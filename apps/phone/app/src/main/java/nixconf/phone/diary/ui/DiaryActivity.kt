@@ -2,6 +2,7 @@ package nixconf.phone.diary.ui
 
 import android.content.Context
 import android.content.Intent
+import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Bundle
@@ -174,7 +175,7 @@ private suspend fun loadEntry(app: AppServices, id: String): EntryLoadResult = w
 private fun showBiometricUnlock(activity: ComponentActivity, onSuccess: () -> Unit, onFailure: () -> Unit) {
     val prompt = BiometricPrompt.Builder(activity)
         .setTitle(activity.getString(R.string.diary_unlock_title))
-        .setAllowedAuthenticators(BiometricPrompt.BIOMETRIC_STRONG or BiometricPrompt.DEVICE_CREDENTIAL)
+        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
         .build()
     prompt.authenticate(
         CancellationSignal(),
