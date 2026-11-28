@@ -948,4 +948,47 @@ the desks; ciphertext only). After deploying both hosts:
 
 - [ ] After a few hours: `ls /var/lib/attn-sink/raw/` shows both device ids on both
       hosts (each daemon writes its own, Syncthing brings the other's).
-- [ ] The brain (butternut) comes in a follow-up once attn's `brain` branch lands.
+- [ ] **The brain (butternut).** It needs its device registry, which never goes in
+      git: each device's id and signing public key. The daemons and the brain make
+      their signing keys on first start, so deploy both hosts first, then run this
+      on **butternut** (bash: `bash ~/attn-devices.sh` after saving it there):
+
+  ```bash
+  #!/usr/bin/env bash
+  # Writes /var/lib/attn-brain/devices.json from the deployed config's device
+  # ids and each host's signing public key. Re-run after re-keying a device.
+  set -euo pipefail
+  cd ~/nixconf
+  devid() { nix eval --raw ".#nixosConfigurations.$1.config.services.attn.$2.deviceId"; }
+  hazel_id=$(devid hazel device); butternut_id=$(devid butternut device); brain_id=$(devid butternut brain)
+  hazel_key=$(ssh -p 7654 hazel doas attn pubkey /var/lib/attn/signing.key)
+  butternut_key=$(doas attn pubkey /var/lib/attn/signing.key)
+  brain_key=$(doas attn pubkey /var/lib/attn-brain/signing.key)
+  jq -n \
+    --arg hi "$hazel_id" --arg hk "$hazel_key" \
+    --arg bi "$butternut_id" --arg bk "$butternut_key" \
+    --arg ri "$brain_id" --arg rk "$brain_key" \
+    '[{name: "hazel", device_id: $hi, signing_public_key: $hk},
+      {name: "butternut", device_id: $bi, signing_public_key: $bk},
+      {name: "brain", device_id: $ri, signing_public_key: $rk}]' |
+    doas install -D -o attn-brain -g attn-brain -m 0400 /dev/stdin /var/lib/attn-brain/devices.json
+  doas systemctl restart attn-brain
+  echo "devices.json written; brain restarted"
+  ```
+
+  If `/var/lib/attn-brain/signing.key` doesn't exist yet, start the brain once
+  (`doas systemctl start attn-brain`; it makes the key before it needs the
+  registry) and run the script again.
+
+- [ ] **First week, daily** (butternut):
+
+  ```fish
+  systemctl status attn-daemon attn-brain
+  systemctl --user status attn-sensor awatcher
+  doas attn-brain-status        # last cycle's counts (JSON)
+  ls /var/lib/attn-sink/raw/    # three ids: hazel, butternut, the brain
+  ```
+
+  On hazel the same minus the brain: `systemctl status attn-daemon`,
+  `systemctl --user status attn-sensor awatcher`, `ls /var/lib/attn-sink/raw/`
+  (hazel's and butternut's ids; the brain's stays on butternut).

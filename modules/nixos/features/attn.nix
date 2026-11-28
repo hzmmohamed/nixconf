@@ -17,6 +17,12 @@
 # the brain recipient (peacelily's host key via ssh-to-age, once it's up).
 # ptrace_scope and agent deny rules belong to the agent-isolation work.
 # Hosts set services.attn.device.deviceId.
+#
+#   attn-brain    (preferences.attn.brain.enable; butternut for the test
+#                 week) reads the shared sink, keys derived from the host's
+#                 SSH key at boot (nothing in sops). The owner writes its
+#                 device registry (/var/lib/attn-brain/devices.json, never in
+#                 git): docs/plans/2026-11-17-user-actions.md.
 {
   inputs,
   self,
@@ -32,8 +38,18 @@
     home = config.users.users.${user}.home;
     inherit (config.services.attn.sensor) idleCommands;
     sink = "/var/lib/attn-sink";
+    brain = config.services.attn.brain;
+    recipients = [
+      # The brain: ssh-to-age of butternut's public SSH host key (the brain
+      # derives the matching identity from the private one at boot).
+      "age15pkcy0rgfgvujumyd64td34rlg973sdmyl05ukd3x83lpudjng5qxqs3gp"
+      # The owner's offline vault key (KeePassXC: "attn vault age key").
+      "age1favv7nunf736jmccarlxgc3lqrvpschs6m4xqs733jxdh09z65wqd8xkvk"
+    ];
   in {
-    imports = [inputs.attn.nixosModules.device];
+    imports = [inputs.attn.nixosModules.device inputs.attn.nixosModules.brain];
+
+    options.preferences.attn.brain.enable = lib.mkEnableOption "attn-brain on this host (reads the shared sink; set its services.attn.brain.deviceId)";
 
     options.preferences.attn.sinkDevices = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -51,13 +67,9 @@
         # Age-encrypted, signed segments in a directory Syncthing shares
         # between the desks; the brain (butternut) reads it. No cloud yet.
         sink = "dir://${sink}";
-        recipients = [
-          # The brain: ssh-to-age of butternut's public SSH host key (the
-          # brain derives the matching identity from the private one at boot).
-          "age15pkcy0rgfgvujumyd64td34rlg973sdmyl05ukd3x83lpudjng5qxqs3gp"
-          # The owner's offline vault key (KeePassXC: "attn vault age key").
-          "age1favv7nunf736jmccarlxgc3lqrvpschs6m4xqs733jxdh09z65wqd8xkvk"
-        ];
+        # SupplementaryGroups, ReadWritePaths and UMask=0027 for the sink.
+        sinkGroup = "attn-sink";
+        inherit recipients;
         # Holds bulk uploads on a metered link.
         # Known gap: the daemon (system user, ProtectHome) can't see the
         # user's `agent-net set` override, only NetworkManager's metered flag.
@@ -68,19 +80,25 @@
       # On the first deploy ActivityWatch's aw-server (a user unit) may still
       # hold 127.0.0.1:5600 for a moment; the default 100 ms restart delay
       # would hit the start limit and leave the daemon failed.
-      systemd.services.attn-daemon.serviceConfig = {
-        RestartSec = 5;
-        # ProtectSystem=strict: the shared sink is its one writable path
-        # outside its StateDirectory.
-        ReadWritePaths = [sink];
-        SupplementaryGroups = ["attn-sink"];
+      systemd.services.attn-daemon.serviceConfig.RestartSec = 5;
+
+      # `attn status`, `attn pubkey <keyfile>` (the devices file needs it).
+      environment.systemPackages = [config.services.attn.device.package];
+
+      services.attn.brain = lib.mkIf config.preferences.attn.brain.enable {
+        enable = true;
+        source = "dir://${sink}";
+        keysFromHostKey = true;
+        sinkGroup = "attn-sink";
+        devicesFile = "/var/lib/attn-brain/devices.json";
+        # Must include the brain's own recipient (the first one).
+        inherit recipients;
       };
 
       # The shared sink: setgid so everything in it stays group attn-sink,
       # whoever writes it (the daemon, or Syncthing as the owner). Holds only
       # ciphertext; 2770 keeps it to the group anyway.
       users.groups.attn-sink = {};
-      users.users.attn.extraGroups = ["attn-sink"];
       users.users.${user}.extraGroups = ["attn-sink"];
       systemd.tmpfiles.settings.attn-sink = {
         ${sink}.d = {
@@ -89,14 +107,20 @@
           group = "attn-sink";
         };
         # The daemon writes each segment as a dot-prefixed temp file, then
-        # hard-links it into place: keep the temp files out of the sync.
-        "${sink}/.stignore".f = {
+        # hard-links it into place: keep the temp files out of the sync. The
+        # brain's own raw/<id>/ stays on its host. f+: rewritten on every
+        # activation, so the content follows the config.
+        "${sink}/.stignore"."f+" = {
           mode = "0640";
           user = "root";
           group = "attn-sink";
-          argument = "(?d).*";
+          argument = lib.concatStringsSep "\n" (["(?d).*"] ++ lib.optional brain.enable "/raw/${brain.deviceId}");
         };
       };
+      # raw/ group-writable and sticky, so Syncthing (the owner) can add the
+      # other hosts' raw/<id>/ next to the daemon's; the brain module makes
+      # the same directory on its host.
+      systemd.tmpfiles.rules = lib.mkIf (!brain.enable) ["d ${sink}/raw 3770 root attn-sink -"];
 
       services.syncthing.settings.folders.attn-sink = lib.mkIf (config.preferences.attn.sinkDevices != []) {
         path = sink;

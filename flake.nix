@@ -74,7 +74,9 @@
     # over the owner's GitHub SSH key. Deliberately NOT following our
     # nixpkgs: attn's own package keeps the store path attn's CI builds, so a
     # cache it pushes to can serve deploys.
-    attn.url = "git+ssh://git@github.com/hzmmohamed/attn";
+    # On attn's brain branch (PR hzmmohamed/attn#5) for the butternut test
+    # week; back to the default branch once it merges.
+    attn.url = "git+ssh://git@github.com/hzmmohamed/attn?ref=brain";
   };
 
   outputs = inputs: inputs.flake-parts.lib.mkFlake {inherit inputs;} (inputs.import-tree ./modules);

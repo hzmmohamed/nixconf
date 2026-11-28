@@ -97,8 +97,13 @@ butternut with no cloud; fences-only key custody accepted for the test.
 - Brain on butternut (`services.attn.brain`, attn's `brain` branch): `source` =
   the sink, `keysFromHostKey = true`, `sinkGroup = "attn-sink"`, `devicesFile =
   /var/lib/attn-brain/devices.json` (written by the owner, never in git),
-  `recipients` = brain + vault. **Waits** for those options to land on attn's
-  `brain` branch; a second commit/PR then pins the input to it.
+  `recipients` = brain + vault. Input pinned to attn's `brain` branch (attn PR
+  #5, 42a3bef) until it merges. The daemons use attn's `sinkGroup` (group,
+  ReadWritePaths, `UMask=0027`); nixconf owns the group, the 2770 root, `raw/`
+  (3770, sticky) on hosts without the brain (the brain module makes it on
+  butternut) and the per-host `.stignore` (`f+`; butternut also ignores
+  `/raw/<brain id>`). Both Syncthing sides send-receive (receive-only would let
+  "Revert Local Changes" delete butternut's own segments).
 - Watch on first deploy: Syncthing runs with `PrivateUsers=true`; group access to
   the sink should still work (supplementary groups keep applying), check that
   `.stfolder` appears and both sides sync.
