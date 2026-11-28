@@ -69,6 +69,21 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Diary's own home screen (Task 8): unlock, the week strip, playback, settings.
+             Its own launcher entry, separate from RecordActivity (capture) and MainActivity
+             (the keyboard/dictation app) - label "Diary", the app's own icon (inherited from
+             the application tag, not overridden here). -->
+        <activity
+            android:name=".diary.ui.DiaryActivity"
+            android:exported="true"
+            android:label="@string/diary_app_title"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".diary.RecordTile"
             android:exported="true"
