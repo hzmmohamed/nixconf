@@ -294,4 +294,25 @@ class EntryStoreTest {
         assertNull(listed[0].entry)
         assertNotNull(listed[0].error)
     }
+
+    @Test
+    fun typed_entry_has_no_codec_and_no_audio() {
+        // create() needs a non-null Codec; a typed entry (Task 8, DiaryActivity's "Write
+        // instead") clears it right back out before finish() and never calls appendAudio -
+        // no audio.pdy is ever written.
+        val store = newStore()
+        val open = store.create(Kind.typed, Codec.pcm_s16le, "Africa/Cairo")
+        val id = open.entry.id
+        open.update { it.copy(codec = null, text = "hello") }
+        open.finish(0)
+
+        assertFalse(File(File(tmp.root, id), "audio.pdy").exists())
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        val entry = listed[0].entry!!
+        assertEquals(Kind.typed, entry.kind)
+        assertNull(entry.codec)
+        assertEquals("hello", entry.text)
+    }
 }
