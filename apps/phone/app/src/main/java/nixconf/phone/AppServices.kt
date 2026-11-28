@@ -20,6 +20,7 @@ import nixconf.phone.audio.Recorder
 import nixconf.phone.diary.DeviceKeys
 import nixconf.phone.diary.DiaryRecording
 import nixconf.phone.diary.EntryStore
+import nixconf.phone.diary.Nudges
 import nixconf.phone.diary.OAEP_DEVICE
 import nixconf.phone.diary.pickEncoder
 import nixconf.phone.drafts.Draft
@@ -152,6 +153,9 @@ class AppServices private constructor(context: Context) {
         // thread, so the capture path (publicRecipients(), which can't choose its thread) and
         // status() usually find the device key already there.
         scope.launch(Dispatchers.IO) { diaryKeys.warmUp() }
+        // Cheap (SharedPreferences + a couple of AlarmManager calls): re-arms the nudges on
+        // every app start, same as BootReceiver does after a reboot or a zone/clock change.
+        scope.launch(Dispatchers.IO) { Nudges.schedule(context, Nudges.settings(context)) }
     }
 
     /**

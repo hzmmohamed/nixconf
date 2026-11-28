@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Diary: earbud mic routing (MicRoute). -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Diary: BootReceiver re-arms the daily/weekly nudges after a reboot (Task 9). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Cleartext: the app only talks to the tailnet/LAN URLs of the profile. -->
     <application
@@ -109,6 +111,23 @@
         <receiver
             android:name=".update.InstallReceiver"
             android:exported="false" />
+
+        <!-- Diary: nudges (Task 9). NudgeReceiver only ever gets explicit-component Intents
+             (the alarm itself, the notification's own Later button) - no intent-filter needed.
+             BootReceiver reacts to system broadcasts, so it does. -->
+        <receiver
+            android:name=".diary.NudgeReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".diary.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Share a draft's audio from the drafts list. -->
         <provider

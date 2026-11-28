@@ -177,6 +177,7 @@ class RecordActivity : ComponentActivity() {
             seenEntryId = nextSeen.entryId
         }
 
+        // attn chips (design §5.17)
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
                 if (saveError) {

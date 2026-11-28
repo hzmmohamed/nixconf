@@ -1,17 +1,23 @@
 package nixconf.phone.diary.ui
 
+import android.Manifest
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,10 +28,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,12 +55,15 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -67,6 +79,8 @@ import nixconf.phone.diary.EntryStore
 import nixconf.phone.diary.Kind
 import nixconf.phone.diary.Listed
 import nixconf.phone.diary.Mood
+import nixconf.phone.diary.NudgeSettings
+import nixconf.phone.diary.Nudges
 import nixconf.phone.diary.OpusPlayer
 import nixconf.phone.diary.RecordActivity
 import nixconf.phone.diary.RecoveryKey
@@ -95,12 +109,31 @@ import nixconf.phone.ui.NixconfTheme
 class DiaryActivity : ComponentActivity() {
     private lateinit var app: AppServices
 
+    // Read by SettingsScreen (Task 9): whether a "Notifications are off for Pollen" row needs
+    // showing. Never requested automatically on app start - only this button asks.
+    var notifyGranted by mutableStateOf(true)
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { notifyGranted = it }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = AppServices.of(this)
+        notifyGranted = notificationsGranted(this)
         setContent { NixconfTheme { Root(app, this) } }
     }
+
+    override fun onResume() {
+        super.onResume()
+        // Picks up a grant/revoke made from system Settings while this activity was paused.
+        notifyGranted = notificationsGranted(this)
+    }
+
+    fun requestNotifications() {
+        if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
 }
+
+private fun notificationsGranted(context: Context): Boolean =
+    Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
 // Screen navigation, encoded the same way as RecordActivity's Stage: a kind tag plus the one
 // nullable string payload each variant needs, so it survives rememberSaveable across a
@@ -232,7 +265,7 @@ private fun showBiometricUnlock(activity: ComponentActivity, onSuccess: () -> Un
 }
 
 @Composable
-private fun Root(app: AppServices, activity: ComponentActivity) {
+private fun Root(app: AppServices, activity: DiaryActivity) {
     var screenKind by rememberSaveable { mutableStateOf(SCREEN_HOME) }
     var screenPayload by rememberSaveable { mutableStateOf<String?>(null) }
     val screen = decodeScreen(screenKind, screenPayload)
@@ -289,7 +322,13 @@ private fun Root(app: AppServices, activity: ComponentActivity) {
                 onBack = { navigate(Screen.Home); reload() },
                 onRequestUnlock = ::requestUnlock,
             )
-            Screen.Settings -> SettingsScreen(app, onBack = { navigate(Screen.Home) }, onHidden = { navigate(Screen.Hidden) })
+            Screen.Settings -> SettingsScreen(
+                app,
+                notifyGranted = activity.notifyGranted,
+                onRequestNotifications = activity::requestNotifications,
+                onBack = { navigate(Screen.Home) },
+                onHidden = { navigate(Screen.Hidden) },
+            )
             Screen.Hidden -> HiddenScreen(
                 app,
                 listed,
@@ -579,7 +618,13 @@ private fun MoodSection(entry: Entry, onSave: (Mood?) -> Unit) {
 }
 
 @Composable
-private fun SettingsScreen(app: AppServices, onBack: () -> Unit, onHidden: () -> Unit) {
+private fun SettingsScreen(
+    app: AppServices,
+    notifyGranted: Boolean,
+    onRequestNotifications: () -> Unit,
+    onBack: () -> Unit,
+    onHidden: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pemInput by remember { mutableStateOf("") }
@@ -620,7 +665,17 @@ private fun SettingsScreen(app: AppServices, onBack: () -> Unit, onHidden: () ->
             }) { Text(stringResource(R.string.diary_recovery_key_save)) }
         }
 
-        Text(stringResource(R.string.diary_nudge_times_placeholder), style = MaterialTheme.typography.bodySmall)
+        if (!notifyGranted) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(stringResource(R.string.diary_notifications_off), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = onRequestNotifications) { Text(stringResource(R.string.diary_notifications_enable)) }
+            }
+        }
+
+        NudgeSettingsSection(context, scope)
 
         OutlinedButton(onClick = onHidden, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.diary_hidden_entries)) }
 
@@ -639,6 +694,56 @@ private fun SettingsScreen(app: AppServices, onBack: () -> Unit, onHidden: () ->
         }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.diary_export)) }
         exportStatus?.let { Text(it) }
     }
+}
+
+/**
+ * Daily reminder (switch + time) and weekly review (switch + day + time) rows. Each change
+ * is saved and re-armed immediately ([Nudges.save]) - there's no separate "Apply" step.
+ */
+@Composable
+private fun NudgeSettingsSection(context: Context, scope: CoroutineScope) {
+    var settings by remember { mutableStateOf(Nudges.settings(context)) }
+    fun update(f: (NudgeSettings) -> NudgeSettings) {
+        val next = f(settings)
+        settings = next
+        scope.launch(Dispatchers.IO) { Nudges.save(context, next) }
+    }
+
+    Text(stringResource(R.string.diary_nudge_daily_title), style = MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(stringResource(R.string.diary_nudge_daily_row, settings.dailyAt.toString()))
+        Switch(checked = settings.dailyOn, onCheckedChange = { on -> update { it.copy(dailyOn = on) } })
+    }
+    OutlinedButton(onClick = { pickTime(context, settings.dailyAt) { t -> update { it.copy(dailyAt = t) } } }) {
+        Text(stringResource(R.string.diary_nudge_change_time))
+    }
+
+    Text(stringResource(R.string.diary_nudge_weekly_title), style = MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(stringResource(R.string.diary_nudge_weekly_row, settings.weeklyDay.name, settings.weeklyAt.toString()))
+        Switch(checked = settings.weeklyOn, onCheckedChange = { on -> update { it.copy(weeklyOn = on) } })
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { pickTime(context, settings.weeklyAt) { t -> update { it.copy(weeklyAt = t) } } }) {
+            Text(stringResource(R.string.diary_nudge_change_time))
+        }
+        var dayMenuOpen by remember { mutableStateOf(false) }
+        Box {
+            OutlinedButton(onClick = { dayMenuOpen = true }) { Text(settings.weeklyDay.name) }
+            DropdownMenu(expanded = dayMenuOpen, onDismissRequest = { dayMenuOpen = false }) {
+                DayOfWeek.values().forEach { day ->
+                    DropdownMenuItem(
+                        text = { Text(day.name) },
+                        onClick = { update { it.copy(weeklyDay = day) }; dayMenuOpen = false },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun pickTime(context: Context, current: LocalTime, onPicked: (LocalTime) -> Unit) {
+    TimePickerDialog(context, { _, hour, minute -> onPicked(LocalTime.of(hour, minute)) }, current.hour, current.minute, true).show()
 }
 
 private fun currentRecoveryFingerprint(app: AppServices): String? =

@@ -7,6 +7,14 @@
     <string name="diary_channel_name">Diary recording</string>
     <string name="diary_recording_notification">Recording a diary entry</string>
     <string name="diary_stop_action">Stop</string>
+
+    <!-- Diary: nudges (Task 9). Fixed copy only - constraints.md: notification text never
+         contains entry content. -->
+    <string name="diary_nudge_channel_name">Diary reminders</string>
+    <string name="diary_nudge_daily">Anything for the diary?</string>
+    <string name="diary_nudge_weekly">Time for the weekly review</string>
+    <string name="diary_nudge_record">Record</string>
+    <string name="diary_nudge_later">Later</string>
     <string name="diary_tile_label">Diary</string>
     <string name="diary_record_widget_label">Diary</string>
     <string name="diary_needs_mic_message">Open Pollen once to allow the microphone</string>
@@ -52,7 +60,13 @@
     <string name="diary_recovery_key_save">Save</string>
     <string name="diary_recovery_key_remove">Remove</string>
     <string name="diary_recovery_key_fingerprint">Fingerprint: %1$s</string>
-    <string name="diary_nudge_times_placeholder">Nudge times: set up in a later update</string>
+    <string name="diary_nudge_daily_title">Daily reminder</string>
+    <string name="diary_nudge_daily_row">Remind me at %1$s</string>
+    <string name="diary_nudge_weekly_title">Weekly review</string>
+    <string name="diary_nudge_weekly_row">%1$s at %2$s</string>
+    <string name="diary_nudge_change_time">Change time</string>
+    <string name="diary_notifications_off">Notifications are off for Pollen</string>
+    <string name="diary_notifications_enable">Turn on</string>
     <string name="diary_hidden_entries">Hidden entries</string>
     <string name="diary_unhide">Unhide</string>
     <string name="diary_no_hidden_entries">No hidden entries</string>
