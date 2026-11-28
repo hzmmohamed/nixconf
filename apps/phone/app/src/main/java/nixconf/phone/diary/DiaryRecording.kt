@@ -72,15 +72,25 @@ class DiaryRecording(
     private var samplesWritten = 0L
     private var configWritten = false
 
+    /**
+     * The entry [stop] most recently finished, kept until the next [start] - lets a caller
+     * (RecordActivity's mood/about step) reseal its meta after the fact without the private
+     * key ([EntryStore.OpenEntry.update] only ever uses public keys). Never set for a [stop]
+     * that itself failed (there, [fail] already reported why - nothing to tap a mood onto).
+     */
+    private var lastOpen: EntryStore.OpenEntry? = null
+
     /** Starts a new entry and the microphone; ignored while already recording. */
     fun start() {
         if (state.value is RecState.Recording) return
+        lastOpen = null
         val enc = encoder()
         val openEntry = try {
             store.create(Kind.spoken, enc.codec, zone())
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             enc.close()
-            mutableState.value = RecState.Failed(null, START_FAILED_MESSAGE)
+            val message = if (e is NoRecipients) e.message ?: START_FAILED_MESSAGE else START_FAILED_MESSAGE
+            mutableState.value = RecState.Failed(null, message)
             return
         }
         DiaryLog.i("entry ${openEntry.entry.id}: codec ${enc.codec}")
@@ -173,10 +183,20 @@ class DiaryRecording(
             entry.finish(durationMs)
             synchronized(lock) { open = null; activeEncoder = null }
             enc.close()
+            lastOpen = entry
             mutableState.value = RecState.Saved(entry.entry.id, durationMs)
         } catch (e: IOException) {
             fail(entry, STORAGE_FAILED_MESSAGE)
         }
+    }
+
+    /**
+     * Applies [f] to the entry [stop] most recently finished - a no-op once [start] begins a
+     * new one, or if the last entry failed rather than saved. Needs no private key: it goes
+     * through [EntryStore.OpenEntry.update], which re-seals meta with public keys only.
+     */
+    fun updateLast(f: (Entry) -> Entry) {
+        lastOpen?.update(f)
     }
 
     // Must be called holding [lock]. The encoder's config, if it has produced one and

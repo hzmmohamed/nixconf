@@ -2,4 +2,24 @@
 <resources>
     <string name="app_name">Pollen</string>
     <string name="subtype_dictation">Dictation</string>
+
+    <!-- Diary: entry points (Task 7). Fixed, content-free copy - never entry text or mood. -->
+    <string name="diary_channel_name">Diary recording</string>
+    <string name="diary_recording_notification">Recording a diary entry</string>
+    <string name="diary_stop_action">Stop</string>
+    <string name="diary_tile_label">Diary</string>
+    <string name="diary_record_widget_label">Diary</string>
+    <string name="diary_needs_mic_message">Open Pollen once to allow the microphone</string>
+    <string name="diary_needs_mic_button">Allow microphone</string>
+    <string name="diary_starting">Starting…</string>
+    <string name="diary_stop">Stop</string>
+    <string name="diary_mood_title">How are you?</string>
+    <string name="diary_mood_skip">Skip</string>
+    <string name="diary_mood_save">Save</string>
+    <string name="diary_about_title">About when?</string>
+    <string name="diary_about_now">Now</string>
+    <string name="diary_about_today">Today</string>
+    <string name="diary_about_yesterday">Yesterday</string>
+    <string name="diary_about_pick_date">Pick a date</string>
+    <string name="diary_error_close">Close</string>
 </resources>

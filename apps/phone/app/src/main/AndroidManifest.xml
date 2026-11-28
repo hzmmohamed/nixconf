@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Diary: earbud mic routing (MicRoute). -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Cleartext: the app only talks to the tailnet/LAN URLs of the profile. -->
     <application
@@ -45,6 +47,49 @@
             android:name=".ime.KeepOnService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Diary: entry points (Task 7). RecordActivity opens over the lock screen from any
+             of them; DiaryService is the microphone foreground service it starts. -->
+        <activity
+            android:name=".diary.RecordActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="nixconf.phone.diary.RECORD" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".diary.DiaryService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".diary.RecordTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_mic"
+            android:label="@string/diary_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".diary.RecordWidget"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/record_widget" />
+        </receiver>
 
         <receiver
             android:name=".update.InstallReceiver"
