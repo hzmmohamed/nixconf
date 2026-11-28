@@ -208,6 +208,49 @@ runs as the user on an agent host (butternut); lock-in is bounded if our
 own append-only capture log (attn-style) stays the source of truth and
 Anytype is a view built from it.
 
+**Direction (user said).** Build our own, boldly: don't conform to tools
+that are almost aligned; chase the ideal version with diligent engineering
+rather than short-term pragmatism. Effect throughout (as in routelab),
+layered so the same core runs in memory (tests) or on disk. Learn from or
+partly adopt others (Karakeep's platform fetching, Anytype's model,
+codemix's graph). A graph CRDT as the source of truth; other forms (graph
+for retrieval, search) derived and synchronised from it.
+
+**Core approach: B, chosen (user said).** Our own graph CRDT where the
+event log is the CRDT: signed, encrypted, content-addressed events
+(item, why, link, type…) whose projection is order-independent; graph,
+search and chat index are projections (in memory or on disk). Considered
+and not chosen: A, a Loro/Automerge document with our graph on top; C,
+Effect's `eventlog` with graph rules in conflict handlers. Prior art:
+routelab's `graph-eventstore`. The user pointed at
+[front-depiction/Effect-CRDTs](https://github.com/front-depiction/Effect-CRDTs)
+(MIT, early, 15 commits, 6 stars): Effect state-based CRDTs (G/PN
+counters, G/2P/OR sets, LWW/MV registers, LWW map), Schema-based
+persistence, property tests for commutativity, associativity,
+idempotence; no graph CRDT, no network protocol. Candidate primitives
+for B's merge rules (or a model to follow).
+
+**Memgraph (user said).** The name was Memgraph, an open-source graph
+database on GitHub; the transcription garbled it and the agent searched
+the web for the wrong word. (Research note: Memgraph runs as a server,
+not embedded.)
+
+**The knowledge system as context for agents (user said).** Saying a
+known thing while dictating to an agent (T3 Code via Pollen) should: be
+transcribed correctly, be linked to its object in the knowledge system,
+and reach the model with its relevant metadata or a link to where the
+knowledge system's API serves it, so the model reads it fast instead of
+guessing with web searches (hit or miss, wasted tokens, possible
+misunderstanding). Integration points:
+1. The dictation vocabulary (training lab / Pollen profile) is fed from
+   the knowledge system's objects.
+2. Linking in the prompt: a hook or pre-processing step, or inside
+   Pollen, that links words matching the personal dictionary to objects.
+3. Explicit triggers: a spoken cue ("this is from my knowledge system"),
+   or a button pressed before and after the word while recording; the
+   transcript between the two timestamps is searched and hyperlinked.
+Richer coding sessions are the payoff.
+
 ## Open (next to explore)
 
 - A: capture flow and interface on phone and desktop; what "ask the diary"
