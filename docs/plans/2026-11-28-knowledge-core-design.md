@@ -417,6 +417,13 @@ tests; segment size limits; RPC transport details on the Unix socket.
 - **LAN sync** between phone and desktop without S3.
 - **Shared code with attn**: whether the frame-log writer/reader
   becomes a shared library or is copied.
+- **graph-eventstore as a dependency**: K0 borrows its patterns but
+  no code. It is going to be open-sourced (user, 2026-11-28), so for
+  K1 and later kb could depend on its storage ports (SQLite, KV/MMKV)
+  and contract tests rather than copying them, provided they store
+  kb's events as opaque content-addressed bytes. kb's event identity
+  (`spec/FORMAT.md`) and fold stay its own, since Kotlin must match
+  them.
 
 ## 10. Decisions
 
