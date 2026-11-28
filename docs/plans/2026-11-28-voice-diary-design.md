@@ -371,7 +371,7 @@ clipboard (my call).
   the owner, kept in the vault**, not derived from a host key (my call:
   one host key yields one age identity, so a derived key could not be
   separate from attn-brain's, and peacelily is not up). The phone needs
-  only its public half, so **D0 uploads real entries** before any brain
+  only its public half, so **D0b uploads real entries** before any brain
   exists. At D1 it is installed on peacelily as a sops secret encrypted
   to peacelily's host key and the vault, owned by `diary-brain`; that
   needs attn's P0 (primary key off agent hosts) done first.
@@ -413,9 +413,10 @@ clipboard (my call).
   deletes every object version holding that entry, then tells the brain
   to rebuild. Object Lock is in **governance** mode for `diary/` so this
   is possible; the everyday device and brain roles still cannot delete.
-- Consequence for the format (D0): **one entry per segment** (an entry's
-  audio and records are sealed into their own segments, never mixed
-  with another entry's), so purging one entry never destroys others.
+- Consequence for the format: **one entry per segment**, in both D0a
+  (one directory per entry, locally) and D0b (an entry's audio and
+  records sealed into their own frame-log segments, never mixed with
+  another entry's), so purging one entry never destroys others.
   Later edits (mood, corrections, links) about a purged entry live in
   small segments of their own and are purged with it (the brain's index
   maps entry → object keys).
@@ -465,7 +466,7 @@ themes, places to go back to.
 share, events; later the opt-in Immich album mirror.
 
 **D5, backfill and import**: Backfill screen, audio/text import; can move
-earlier if the user wants to start backfilling during D0 (it only needs
+earlier if the user wants to start backfilling during D0a (it only needs
 capture).
 
 **D6, re-transcription and corrections**: runs, compare, switch,
@@ -492,10 +493,11 @@ the user and the open models see); the mood word list's defaults.
 
 1. Egyptian Arabic transcripts are poor at first → audio is the record,
    playback is first-class, re-transcription is designed in.
-2. peacelily not up → D0 is useful without it; the queue holds entries.
+2. peacelily not up → D0a is useful without it; the queue holds entries
+   for D0b once a brain exists.
 3. The habit lapses → one-tap capture, welcome nudges, no guilt.
 4. Ask hallucinates → citations required, answers without sources hidden.
-5. Bluetooth mic quality varies → verify on the user's earbuds in D0.
+5. Bluetooth mic quality varies → verify on the user's earbuds in D0a.
 6. Two frame-log writers drift → attn's `spec/` vectors in both CIs.
 7. Immich ids change on migration → check in the move runbook.
 
