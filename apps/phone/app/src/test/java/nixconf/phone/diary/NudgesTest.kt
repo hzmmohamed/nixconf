@@ -121,6 +121,46 @@ class NudgesTest {
     }
 
     @Test
+    fun rearm_clock_set_back_clamps_next() {
+        // nextAt was armed before the clock was set backwards: against the new, earlier "now"
+        // it looks days away, but a fresh computeNext() (from that same new "now") gives a
+        // much nearer value - the stale, too-far-out nextAt must never win.
+        val now = 1_000_000L
+        val staleNextAt = now + 5 * 86_400_000L
+        val freshNext = now + 3_600_000L
+        val plan = rearmPlan(now, nextAt = staleNextAt, snoozeUntil = null, on = true) { freshNext }
+        assertEquals(freshNext, plan.armAt)
+        assertEquals(freshNext, plan.nextAt)
+    }
+
+    @Test
+    fun rearm_zone_change_recomputes() {
+        // recompute=true (BootReceiver's timezone/clock-change path) always takes computeNext()
+        // fresh - even here, where the stored nextAt is both future *and* numerically smaller
+        // than computeNext()'s answer, so the plain clamp above wouldn't have touched it: a
+        // zone change can make that same absolute instant fire at the wrong local time, which
+        // only ignoring the stale value entirely can fix.
+        val now = 1_000_000L
+        val nextAt = now + 1_000L
+        val freshNext = now + 50_000L
+        val plan = rearmPlan(now, nextAt = nextAt, snoozeUntil = null, on = true, recompute = true) { freshNext }
+        assertEquals(freshNext, plan.armAt)
+        assertEquals(freshNext, plan.nextAt)
+    }
+
+    @Test
+    fun rearm_snooze_beyond_bound_is_clamped() {
+        // A stored snoozeUntil far beyond what a snooze can actually run (clock skew, or any
+        // other drift) is clamped to now + NUDGE_SNOOZE_MINUTES, never armed as-is.
+        val now = 1_000_000L
+        val farSnoozeUntil = now + 10 * 3_600_000L
+        val plan = rearmPlan(now, nextAt = null, snoozeUntil = farSnoozeUntil, on = true) { now + 2_000_000L }
+        val bound = now + NUDGE_SNOOZE_MINUTES * 60_000L
+        assertEquals(bound, plan.armSnoozeAt)
+        assertEquals(bound, plan.snoozeUntil)
+    }
+
+    @Test
     fun rearm_off_cancels() {
         val now = 10_000_000L
         val plan = rearmPlan(now, nextAt = now + 500_000L, snoozeUntil = now + 5_000L, on = false) { now + 2_000_000L }
