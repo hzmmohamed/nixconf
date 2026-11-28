@@ -108,20 +108,32 @@ class EntryStore(
         // Set before the first write so a concurrent list()/openForRead() never sees this id
         // as unattended (Interrupted) while it is, in fact, about to be written.
         if (active) activeId = entry.id
-        writeMeta(dir, entry)
+        try {
+            writeMeta(dir, entry)
+        } catch (e: Exception) {
+            // No meta, no entry: an empty dir left behind would list as "can't be opened"
+            // (and point the user at a recovery key that has nothing to open), and a stale
+            // activeId would hide whichever entry reuses the slot. Undo both, then report.
+            if (active && activeId == entry.id) activeId = null
+            dir.deleteRecursively()
+            throw e
+        }
         return OpenEntry(entry, dir)
     }
 
     /**
      * Every entry dir under [root] except [activeId] (that one has its own live state, held by
-     * its [OpenEntry]). An entry whose meta is unreadable is still listed, with [Listed.error] set
+     * its [OpenEntry]) and dirs with no meta file at all (never became an entry). An entry whose meta is unreadable is still listed, with [Listed.error] set
      * instead of [Listed.entry]. An entry whose stored state is still Recording has no live writer
      * here (this is a fresh [EntryStore], or it would be [activeId]): reported Interrupted, though
      * the file on disk is left as Recording - a later writer may still resume it.
      */
     fun list(privateKey: PrivateKey): List<Listed> {
         val dirs = root.listFiles { f -> f.isDirectory } ?: emptyArray()
-        return dirs.filter { it.name != activeId }.map { dir ->
+        // A dir with neither meta file never became an entry (a create() that failed before
+        // its first meta write - older builds left those behind): nothing to list or count.
+        val entries = dirs.filter { File(it, META_FILE).isFile || File(it, META_TMP).isFile }
+        return entries.filter { it.name != activeId }.map { dir ->
             try {
                 val entry = readMeta(dir, privateKey)
                 val reported = if (entry.state == State.Recording) entry.copy(state = State.Interrupted) else entry
