@@ -388,6 +388,17 @@ clipboard (my call).
 - S3: `diary/<device_id>/…` prefix, PUT-only per device, versioning +
   Object Lock, nobody's everyday role deletes (attn §6).
 - Rekey and stolen-device handling as attn §6.
+- **Local format, D0a (my call, Claude)**: each entry file gets its own
+  random AES-256-GCM key, wrapped RSA-OAEP to two recipients - the
+  **device key** (AndroidKeyStore, RSA-3072, auth-bound 300 s, OAEP
+  SHA-256 with MGF1-SHA-1, because Keystore before API 34 only supports
+  MGF1-SHA-1) and an optional **offline recovery key** (RSA ≥3072, OAEP
+  SHA-256/MGF1-SHA-256, generated outside the phone and never touching
+  it in private form). Capture only ever needs the public halves, so
+  recording never depends on unlock. Losing the device key (screen lock
+  removed, Keystore invalidation) leaves entries readable only through
+  the recovery key, via the offline `apps/phone/tools/diary_recover.py`
+  tool and Settings → Export (sealed files only, never plaintext).
 
 ### 5.16 Hiding and purging (decided)
 
@@ -424,13 +435,21 @@ user's day).
 
 ## 6. Milestones
 
-**D0, capture that never loses anything** (no peacelily needed; real
-entries upload from the start, §5.15):
-Kotlin frame-log writer passing attn's `spec/` vectors (shared with attn's
-Pollen M1); Diary module with record (tile, widget, foreground service),
-mood tap, local cache, local playback, nudges; S3 prefix and device
-enrolment; upload queue. Value from day one: one place for every new
-entry.
+**D0, capture that never loses anything** (no peacelily needed), split
+into two plans (my call, Claude - D0 as drafted bundled capture with the
+upload path; building them separately lets capture ship, and get used,
+before attn's S3 stack and diary-brain identity exist):
+
+- **D0a, local only**: Diary module with record (tile, widget,
+  foreground service), mood tap, local encrypted store (own key format,
+  §5.15), local playback, nudges, an offline recovery key, and Export.
+  Nothing uploaded - no S3 prefix, no device enrolment, no diary-brain
+  identity. Value from day one: one place for every new entry, readable
+  even if peacelily and attn's stack never show up.
+- **D0b, upload**: re-seal D0a's local entries into attn `tracker-lib`
+  frames (§5.15's original upload recipients), the S3 prefix and purge
+  role in attn's Alchemy stack, `diary device enrol`, and the upload
+  queue.
 
 **D1, transcripts and listening**: diary-brain pull/verify/decrypt,
 Whisper, sentence-timed transcripts; Entry screen with follow-along

@@ -732,6 +732,25 @@ built-in profile URL; the phone's resolver may not search the tailnet domain, so
 Later updates are the last item: commit, `build --release`, `publish`, tap "Update" on the phone.
 No butternut redeploy is needed for a new APK.
 
+## Diary recovery key (Pollen)
+
+Second recipient for every sealed diary entry (design doc §5.15), in case the
+phone's own device key is ever lost. Your shell is fish, so run the script
+with `bash`, not by sourcing it:
+
+```fish
+bash apps/phone/tools/diary-recovery-key.sh
+```
+
+It generates an RSA-3072 key, asks you to attach the private PEM to a
+KeePassXC entry called "Diary recovery key", then prints the fingerprint and
+the public PEM - paste that into Pollen → Diary → Settings → Recovery key.
+Temp files are shredded on exit either way.
+
+(Optional, probably already done: the Nixconf phone release-signing key
+script a few sections up, "Phone: Nixconf dictation keyboard" → butternut
+step - skip if `~/.config/phone-app/signing.properties` already exists.)
+
 ## Phone hotspot (wildflower): direct tailnet path, untrusted profile
 
 Design: `docs/plans/2026-11-22-hotspot-mode-design.md`. The tailnet policy now
