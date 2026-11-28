@@ -3,7 +3,10 @@ package nixconf.phone.audio
 import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioRouting
 import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import java.io.IOException
 import kotlin.math.sqrt
@@ -16,10 +19,23 @@ import nixconf.phone.session.AudioSource
 // source tuned for speech), written to the draft's WAV on a thread of its own
 // and fsynced every 2 s, so a killed app loses at most that much. Each read
 // also goes to the tap (the segmenter's queue), after the WAV.
+// [mode] PHONE pins the phone's own mic (a headset's would win otherwise);
+// [routed] is the mic Android actually records from, while recording.
 // The caller holds RECORD_AUDIO (the keyboard checks before starting).
-class Recorder(private val sampleRate: Int = 16000) : AudioSource {
+class Recorder(
+    private val inputs: MicInputs,
+    private val mode: () -> MicMode,
+    private val sampleRate: Int = 16000,
+) : AudioSource {
     private val mutableLevel = MutableStateFlow(0f)
     override val level: StateFlow<Float> = mutableLevel.asStateFlow()
+
+    private val mutableRouted = MutableStateFlow<MicInput?>(null)
+
+    /** The mic being recorded from; null when not recording (or not known yet). */
+    val routed: StateFlow<MicInput?> = mutableRouted.asStateFlow()
+
+    private val onRouting = AudioRouting.OnRoutingChangedListener { mutableRouted.value = routedInput(it) }
 
     private var record: AudioRecord? = null
     private var thread: Thread? = null
@@ -42,11 +58,15 @@ class Recorder(private val sampleRate: Int = 16000) : AudioSource {
             rec.release()
             throw IOException("microphone unavailable")
         }
+        rec.setPreferredDevice(preferred())
+        rec.addOnRoutingChangedListener(onRouting, Handler(Looper.getMainLooper()))
         rec.startRecording()
         if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            rec.removeOnRoutingChangedListener(onRouting)
             rec.release()
             throw IOException("microphone busy")
         }
+        mutableRouted.value = routedInput(rec)
         record = rec
         running = true
         thread = Thread({ loop(rec, out, tap) }, "recorder").apply { start() }
@@ -57,11 +77,22 @@ class Recorder(private val sampleRate: Int = 16000) : AudioSource {
         running = false
         rec.stop()
         thread?.join()
+        rec.removeOnRoutingChangedListener(onRouting)
         rec.release()
         record = null
         thread = null
         mutableLevel.value = 0f
+        mutableRouted.value = null
     }
+
+    /** The mic chip was tapped: a running recording moves to the mic [mode] now asks for. */
+    fun reroute() {
+        record?.setPreferredDevice(preferred())
+    }
+
+    private fun preferred() = if (mode() == MicMode.PHONE) inputs.builtin() else null
+
+    private fun routedInput(routing: AudioRouting): MicInput? = routing.routedDevice?.let(MicInputs::micInput)
 
     private fun loop(rec: AudioRecord, out: WavWriter, tap: ((ShortArray, Int) -> Unit)?) {
         val buf = ShortArray(sampleRate / 10)

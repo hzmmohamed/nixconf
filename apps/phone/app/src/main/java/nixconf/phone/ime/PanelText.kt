@@ -1,6 +1,9 @@
 package nixconf.phone.ime
 
 import java.net.URI
+import nixconf.phone.audio.MicInput
+import nixconf.phone.audio.MicKind
+import nixconf.phone.audio.MicMode
 import nixconf.phone.drafts.TIER_WORK
 import nixconf.phone.engine.Engine
 import nixconf.phone.engine.Where
@@ -36,6 +39,33 @@ fun whereLabel(where: Where): String = when (where) {
 fun whereDescription(where: Where): String = when (where) {
     Where.AUTO -> "Transcribes on a plugged-in server, else on the phone"
     Where.PHONE -> "Transcribes on the phone"
+}
+
+/**
+ * The mic chip: "📌 Phone mic" when pinned to the phone, else the mic Auto
+ * records from ("🎧 Galaxy Buds", "🎤 Phone mic"); [input] null: none known.
+ */
+fun micLabel(mode: MicMode, input: MicInput?): String = when {
+    mode == MicMode.PHONE -> "📌 Phone mic"
+    input == null || input.kind == MicKind.PHONE -> "🎤 Phone mic"
+    else -> "${if (input.kind == MicKind.USB) "🎤" else "🎧"} ${micName(input)}"
+}
+
+/** What the mic chip means and what a tap does, for TalkBack. */
+fun micInputDescription(mode: MicMode, input: MicInput?): String = when {
+    mode == MicMode.PHONE -> "Microphone: phone, kept. Double-tap to use a headset's when connected"
+    input == null || input.kind == MicKind.PHONE -> "Microphone: phone. Double-tap to keep the phone's even with a headset"
+    else -> "Microphone: ${micName(input)}. Double-tap to use the phone's instead"
+}
+
+/** A headset's product name, or its kind when it has none. */
+private fun micName(input: MicInput): String = input.name.ifBlank {
+    when (input.kind) {
+        MicKind.BLUETOOTH -> "Bluetooth headset"
+        MicKind.WIRED -> "Wired headset"
+        MicKind.USB -> "USB mic"
+        MicKind.PHONE -> "Phone mic"
+    }
 }
 
 /** A draft's engine as stored ([nixconf.phone.drafts.Draft.engine]): server URL or "local". */

@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import nixconf.phone.audio.MicInput
+import nixconf.phone.audio.MicMode
 import nixconf.phone.drafts.Draft
 import nixconf.phone.drafts.TIER_WORK
 import nixconf.phone.engine.Where
@@ -94,6 +96,10 @@ data class PanelModel(
     val phoneModel: Boolean = false,
     // The draft's privacy tier (training lab); null: no chip (incognito, password).
     val tier: String? = null,
+    // The mic chip: Auto or pinned to the phone, and the mic recorded from
+    // (while recording: the one Android routed to; else the one Auto would use).
+    val micMode: MicMode = MicMode.AUTO,
+    val micInput: MicInput? = null,
 )
 
 /** A one-line message under the status: info ("Copied") or an error. */
@@ -118,6 +124,7 @@ class PanelActions(
     val delete: () -> Unit,
     val enter: () -> Unit,
     val flipTier: () -> Unit = {},
+    val micInput: () -> Unit = {},
 )
 
 // Close to a system keyboard's height, so neither the host app nor the mic
@@ -188,7 +195,9 @@ fun Panel(model: PanelModel, actions: PanelActions) {
                 }
             }
 
-            KeyRow(enabled = !active, model.enterLabel, actions)
+            KeyRow(enabled = !active, model.enterLabel, actions) {
+                if (!password) MicChip(model.micMode, model.micInput, actions.micInput)
+            }
         }
     }
 }
@@ -445,13 +454,25 @@ private fun PendingList(drafts: List<Draft>, retrying: Set<String>, actions: Pan
     }
 }
 
-// Delete (left) and the editor's enter key (right), off while a session
-// runs: its text is still on the way.
+// Which mic records, between the keys: tap pins the phone's (a headset in
+// another room) or goes back to Auto. Also while recording: it switches then.
 @Composable
-private fun KeyRow(enabled: Boolean, enterLabel: String, actions: PanelActions) {
+private fun MicChip(mode: MicMode, input: MicInput?, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.semantics { contentDescription = micInputDescription(mode, input) },
+    ) {
+        Text(micLabel(mode, input), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// Delete (left) and the editor's enter key (right), off while a session
+// runs: its text is still on the way. [middle]: the mic chip, centred.
+@Composable
+private fun KeyRow(enabled: Boolean, enterLabel: String, actions: PanelActions, middle: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         DeleteKey(enabled, actions.delete)
-        Spacer(Modifier.weight(1f))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { middle() }
         TextButton(
             onClick = actions.enter,
             enabled = enabled,

@@ -29,6 +29,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import nixconf.phone.AppServices
+import nixconf.phone.audio.autoPick
 import nixconf.phone.drafts.Draft
 import nixconf.phone.session.DictationSession
 import nixconf.phone.session.EditorTarget
@@ -117,6 +118,9 @@ class DictationIme :
                 val profile by app.profile.collectAsState()
                 val pending by app.pending.collectAsState()
                 val where by app.where.collectAsState()
+                val micMode by app.mic.collectAsState()
+                val micInputs by app.micInputs.inputs.collectAsState()
+                val routed by app.recorder.routed.collectAsState()
                 val languages = profile?.languages.orEmpty()
                 NixconfTheme {
                     Panel(
@@ -140,6 +144,8 @@ class DictationIme :
                             retrying = retrying,
                             where = where,
                             phoneModel = profile?.localModel != null,
+                            micMode = micMode,
+                            micInput = routed ?: autoPick(micInputs),
                         ),
                         PanelActions(
                             mic = ::onMic,
@@ -157,6 +163,7 @@ class DictationIme :
                             delete = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) },
                             enter = ::onEnter,
                             flipTier = { tierOverride = flipped(tier) },
+                            micInput = { app.setMic(app.mic.value.next()) },
                         ),
                     )
                 }

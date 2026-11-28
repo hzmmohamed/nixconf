@@ -1,5 +1,8 @@
 package nixconf.phone.ime
 
+import nixconf.phone.audio.MicInput
+import nixconf.phone.audio.MicKind
+import nixconf.phone.audio.MicMode
 import nixconf.phone.drafts.TIER_PERSONAL
 import nixconf.phone.drafts.TIER_WORK
 import nixconf.phone.engine.Engine
@@ -24,6 +27,17 @@ class PanelTextTest {
     fun where_label() {
         assertEquals("Auto", whereLabel(Where.AUTO))
         assertEquals("Phone", whereLabel(Where.PHONE))
+    }
+
+    @Test
+    fun mic_label_names_the_headset_or_the_phone() {
+        val buds = MicInput(7, MicKind.BLUETOOTH, "Galaxy Buds")
+        assertEquals("🎧 Galaxy Buds", micLabel(MicMode.AUTO, buds))
+        assertEquals("🎧 Wired headset", micLabel(MicMode.AUTO, MicInput(9, MicKind.WIRED, "")))
+        assertEquals("🎤 Phone mic", micLabel(MicMode.AUTO, MicInput(1, MicKind.PHONE, "Pixel 8")))
+        assertEquals("🎤 Phone mic", micLabel(MicMode.AUTO, null))
+        // Pinned: the phone whatever is connected.
+        assertEquals("📌 Phone mic", micLabel(MicMode.PHONE, buds))
     }
 
     @Test
