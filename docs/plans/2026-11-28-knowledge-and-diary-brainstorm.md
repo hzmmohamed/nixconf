@@ -167,6 +167,43 @@ project, highlight) and make adding a type or a link kind a cheap,
 everyday act, not a schema migration; the local model may *suggest* a new
 type from repeated "why" notes but never creates one silently.
 
+**Where the tray is sorted (user said).** Unsure, to be found in
+practice; start on the phone, the most mobile device.
+
+**Anytype (user asked).** Wants to know what it offers before choosing:
+integration points (can a custom app or inbox view sit on it?), how it
+stores data, lock-in, openness, privacy.
+
+Findings (checked on hazel, offline, from the nixpkgs build
+`anytype-0.53.1` in the store; items marked *memory* are unverified):
+- **Local API**: the desktop app's Go helper (`anytypeHelper`, from
+  anytype-heart) serves REST on `localhost:31009`: `/v1/spaces`,
+  `…/objects`, `…/types`, `…/properties` (+ tags), `…/lists/{id}/views`,
+  `…/templates`, `/v1/search`; API keys through `/v1/auth/challenges` →
+  `/v1/auth/api_keys` (a code shown in the app). So a custom tray/inbox can
+  create and query typed objects. Strings mention MCP (official MCP server:
+  *memory*). It runs only while the desktop app is running and unlocked;
+  the Android app has no such API. A headless CLI/server exists (*memory*).
+- **Storage**: SQLite through `anystore` (badger code still present);
+  objects are logs of signed changes synced by any-sync, encrypted with
+  keys from the 12-word recovery phrase (*memory*). Sync via Anytype's
+  nodes, a self-hosted any-sync network, or local-only/LAN (*memory*).
+  Whether the local store is app-encrypted at rest: unknown.
+- **License**: "Any Source Available License 1.0": source-available, not
+  OSI open source (nixpkgs builds it from source). any-sync is MIT
+  (*memory*).
+- `~/.config/anytype` on hazel holds only Electron caches: no account set
+  up yet.
+
+Implications (proposals, not agreed): typed objects with user-made types
+and relations match "schema grows by use"; the tray/inbox would be our own
+UI over the API, Anytype's UI for browsing the graph; phone capture can't
+write into Anytype on the phone, so Pollen queues and a desktop/server
+instance ingests; key custody clashes with attn §3.3 if the unlocked app
+runs as the user on an agent host (butternut); lock-in is bounded if our
+own append-only capture log (attn-style) stays the source of truth and
+Anytype is a view built from it.
+
 ## Open (next to explore)
 
 - A: capture flow and interface on phone and desktop; what "ask the diary"
