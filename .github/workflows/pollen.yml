@@ -12,6 +12,7 @@ on:
       - modules/packages/phone-app.*
       - flake.lock
       - .github/workflows/pollen.yml
+      - .github/actions/nix-setup/**
   workflow_dispatch:
 
 permissions:
@@ -31,7 +32,11 @@ jobs:
         with:
           # versionCode is the commit count.
           fetch-depth: 0
-      - uses: cachix/install-nix-action@v31
+      # Nix + the GitHub cache, and the private attn input: phone-app reads the
+      # dictation server's URL from the host configs, which import attn.
+      - uses: ./.github/actions/nix-setup
+        with:
+          attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
       - name: Gradle cache (AGP, Kotlin, AndroidX from Maven)
         uses: actions/cache@v4
         with:
