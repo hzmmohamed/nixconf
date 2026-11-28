@@ -907,3 +907,25 @@ and deploy from a shell with your GitHub SSH key loaded. Then, on each host:
   5600 during the switch): `doas systemctl restart attn-daemon`.
 - [ ] The old ActivityWatch data (`~/.local/share/activitywatch`) is no longer read;
       keep or delete it as you like.
+
+## CI: attn deploy key (GitHub Actions, once)
+
+`.github/workflows/ci.yml` evaluates every host and runs the flake checks on each PR
+and push to main. hazel, butternut and the checks reading them need the private attn
+input; until this key exists they show as skipped (notice, not failure). A read-only
+deploy key on attn, its private half stored as a nixconf Actions secret (fork PRs never
+see it). The key only passes through `/tmp`:
+
+- [ ] Create, install and delete the local copy:
+
+  ```fish
+  ssh-keygen -t ed25519 -N '' -C nixconf-ci -f /tmp/nixconf-ci
+  gh repo deploy-key add /tmp/nixconf-ci.pub -R hzmmohamed/attn --title nixconf-ci
+  gh secret set ATTN_DEPLOY_KEY -R hzmmohamed/nixconf < /tmp/nixconf-ci
+  rm /tmp/nixconf-ci /tmp/nixconf-ci.pub
+  ```
+
+  (`gh repo deploy-key add` is read-only unless given `--allow-write`.)
+- [ ] Re-run the latest `ci` run (`gh run rerun <id> -R hzmmohamed/nixconf`): hazel and
+      butternut now show OK in the job summary, and `attn-wiring`, `phone-profile`,
+      `immich-butternut-config` run.

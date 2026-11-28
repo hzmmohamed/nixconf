@@ -1,0 +1,221 @@
+name: ci
+
+# The repo's golden checks (justfile: fmt-check, lint, eval-all) plus the
+# flake's cheap checks, on every PR and every push to main. Eval only: no host
+# toplevel is ever built (NVIDIA/CUDA closures, ~14 GB runner disk).
+#
+# The private attn input (flake.nix) needs the ATTN_DEPLOY_KEY secret, a
+# read-only deploy key on hzmmohamed/attn (setup: docs/plans/2026-11-17-
+# user-actions.md, "CI: attn deploy key"). Without it (fork PRs, or before the
+# owner adds it) whatever needs attn (hazel, butternut, checks reading them)
+# is reported as skipped and everything else still runs.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hosts:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+      skipped: ${{ steps.list.outputs.skipped }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nix-setup
+      # Every nixosConfiguration minus the justfile's known-broken `skip` list.
+      - name: List hosts
+        id: list
+        run: |
+          skip=$(sed -n 's/^skip := "\(.*\)"$/\1/p' justfile)
+          all=$(nix eval --json ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} \
+            .#nixosConfigurations --apply builtins.attrNames)
+          echo "matrix=$(jq -c --arg skip "$skip" '($skip | split(" ")) as $s | map(select(. as $h | $s | index($h) | not))' <<<"$all")" >> "$GITHUB_OUTPUT"
+          echo "skipped=$skip" >> "$GITHUB_OUTPUT"
+          echo "hosts: $all; known broken: $skip"
+
+  eval:
+    needs: hosts
+    name: eval (${{ matrix.host }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        host: ${{ fromJSON(needs.hosts.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nix-setup
+        with:
+          attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
+      - name: Evaluate the system (drvPath, no build)
+        env:
+          HOST: ${{ matrix.host }}
+        run: |
+          mkdir -p results
+          if nix eval --raw ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} \
+            ".#nixosConfigurations.$HOST.config.system.build.toplevel.drvPath" >drv 2>err; then
+            echo "OK $HOST: $(cat drv)"
+            printf 'OK\t\n' > "results/$HOST"
+          elif grep -q attn-unavailable-in-ci err; then
+            echo "::notice title=eval $HOST skipped::$HOST imports the private attn input and this run has no ATTN_DEPLOY_KEY secret"
+            printf 'SKIP\tneeds attn (no ATTN_DEPLOY_KEY in this run)\n' > "results/$HOST"
+          else
+            cat err
+            msg=$(grep -E 'error' err | tail -n 1 | sed 's/^ *//' | cut -c1-300)
+            echo "::error title=eval $HOST failed::$msg"
+            printf 'FAIL\t%s\n' "$msg" > "results/$HOST"
+            exit 1
+          fi
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-${{ matrix.host }}
+          path: results/
+          if-no-files-found: ignore
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nix-setup
+      - name: Formatting (treefmt/alejandra, read-only)
+        run: nix build --no-link -L ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} .#checks.x86_64-linux.treefmt
+      - name: deadnix (fatal)
+        run: nix shell --inputs-from . nixpkgs#deadnix -c deadnix --fail modules
+      - name: statix (advisory, config in statix.toml)
+        run: nix shell --inputs-from . nixpkgs#statix -c statix check modules || echo "::warning title=statix::advisory warnings, see the log"
+
+  # Every flake check except the per-host evals (the eval matrix does those),
+  # treefmt (lint) and VM tests that build whole systems (immich-vm). Includes
+  # the Python unittest suites (agent-env, dictation, dictation-lab), which run
+  # inside their check derivations.
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nix-setup
+        with:
+          attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
+      - name: Evaluate and build the checks
+        run: |
+          set -uo pipefail
+          stub=(${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"})
+          names=$(nix eval --json "${stub[@]}" .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]')
+          declare -A drv=() status=()
+          fail=0
+          for c in $names; do
+            case $c in
+              *-eval | treefmt | immich-vm) continue ;;
+            esac
+            if d=$(nix eval --raw "${stub[@]}" ".#checks.x86_64-linux.$c.drvPath" 2>err); then
+              drv[$c]=$d
+            elif grep -q attn-unavailable-in-ci err; then
+              status[$c]="SKIP: needs attn (no ATTN_DEPLOY_KEY in this run)"
+              echo "::notice title=check $c skipped::reads the private attn input (hazel/butternut)"
+            else
+              cat err
+              status[$c]="FAIL: eval: $(grep -E 'error' err | tail -n 1 | sed 's/^ *//' | cut -c1-200)"
+              echo "::error title=check $c::${status[$c]}"
+              fail=1
+            fi
+          done
+          if [ ${#drv[@]} -gt 0 ]; then
+            targets=()
+            for c in "${!drv[@]}"; do targets+=("${drv[$c]}^*"); done
+            nix build --no-link -L --keep-going "${targets[@]}" || true
+          fi
+          for c in "${!drv[@]}"; do
+            # shellcheck disable=SC2046 # one argument per output path
+            if nix-store --check-validity $(nix-store -q --outputs "${drv[$c]}") 2>/dev/null; then
+              status[$c]=OK
+            else
+              status[$c]="FAIL: build"
+              echo "::error title=check $c::build failed, see the log"
+              fail=1
+            fi
+          done
+          {
+            echo "### Flake checks"
+            echo
+            echo "| Check | Result |"
+            echo "|---|---|"
+            for c in $(printf '%s\n' "${!status[@]}" | sort); do echo "| \`$c\` | ${status[$c]} |"; done
+            echo
+            echo "Not run here: \`<host>-eval\` (eval job), \`treefmt\` (lint job), \`immich-vm\` (VM test; run it on butternut)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $fail
+
+  summary:
+    needs: [hosts, eval]
+    if: always() && needs.hosts.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # fleet affects compares against origin/main's history.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: eval-*
+          merge-multiple: true
+          path: results
+      - name: Per-host table
+        id: table
+        env:
+          MATRIX: ${{ needs.hosts.outputs.matrix }}
+          SKIPPED: ${{ needs.hosts.outputs.skipped }}
+        run: |
+          attn_skipped=()
+          {
+            echo "### Host evaluation"
+            echo
+            echo "| Host | Result | Detail |"
+            echo "|---|---|---|"
+            for h in $(jq -r '.[]' <<<"$MATRIX"); do
+              if [ -f "results/$h" ]; then
+                IFS=$'\t' read -r st detail < "results/$h"
+              else
+                st=FAIL detail="no result (job cancelled or crashed)"
+              fi
+              [ "$st" = SKIP ] && attn_skipped+=("$h")
+              echo "| \`$h\` | $st | $detail |"
+            done
+            for h in $SKIPPED; do echo "| \`$h\` | SKIP | known broken (justfile \`skip\`) |"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "attn_skipped=${attn_skipped[*]}" >> "$GITHUB_OUTPUT"
+      - if: github.event_name == 'pull_request'
+        uses: ./.github/actions/nix-setup
+        with:
+          attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
+      # Informational: never fails the run (the eval job owns eval failures).
+      - name: Hosts this PR affects (fleet affects origin/main)
+        if: github.event_name == 'pull_request'
+        env:
+          SKIPPED: ${{ needs.hosts.outputs.skipped }}
+          ATTN_SKIPPED: ${{ steps.table.outputs.attn_skipped }}
+        run: |
+          export FLEET_SKIP="$SKIPPED $ATTN_SKIPPED"
+          if out=$(nix run ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} .#fleet -- affects origin/main 2>err); then
+            note=""
+          else
+            note="fleet affects failed; see the step log."
+          fi
+          cat err
+          echo "$out"
+          {
+            echo "### Deploy impact"
+            echo
+            echo '```'
+            echo "$out"
+            echo '```'
+            [ -z "$ATTN_SKIPPED" ] || echo "Not compared (need attn, no ATTN_DEPLOY_KEY in this run): $ATTN_SKIPPED."
+            [ -z "$note" ] || echo "$note"
+          } >> "$GITHUB_STEP_SUMMARY"
