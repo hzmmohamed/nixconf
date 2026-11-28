@@ -180,3 +180,73 @@ a rate limit, fetch on demand, and a throwaway account for backfill.
 model extraction noise without a review step; schema evolution (renames,
 merges) is where hobby PKMs die; the tray, inbox and mobile are mostly UI
 work; one brain host and its keys must be right from day one.
+
+## 4. Graph CRDTs, sync engines, and our own prior art
+
+Second pass, after the user chose to build a bespoke system with a graph
+CRDT as the source of truth, in Effect.
+
+**codemix/graph** ([repo](https://github.com/codemix/graph), MIT, 0.3.0,
+2026-04, alpha; a reference clone sits in routelab's
+`.repos/code-mix-graph`). A schema-typed in-memory property graph
+(Standard Schema, so Effect Schema works) with Gremlin-style traversals,
+mostly-Cypher, hash/B-tree/full-text indexes, live queries and change
+events. **Not Effect**: its only runtime dependency is
+`@standard-schema/spec`. The CRDT is `@codemix/y-graph-storage`, which
+puts the whole graph in a Yjs document; no graph-level move, no
+encryption, sync via any Yjs provider. No Effect graph CRDT was found
+anywhere.
+
+**Effect.** No official CRDT library. Effect 4.0 stable 2026-09-30
+(LTS to 2029-09). `Graph` is a plain graph structure.
+`effect/unstable/eventlog` is event sourcing with app-defined conflict
+handlers, compaction, SQL/IndexedDB journals and an encrypted server
+(`EventLogServerEncrypted`: AES-256-GCM per identity, ciphertext-only
+server) over Effect RPC; unstable, recent bug fixes.
+
+**Sync engines** (fit for a typed graph):
+- **Loro**: Map, List, MovableList, Text, movable tree; stable; no
+  official Kotlin (UniFFI could generate it); no E2EE.
+- **Automerge 3**: JSON CRDT, Rust core, 10x less memory than v2;
+  Keyhive (E2EE, convergent capabilities) in progress.
+- **Yjs**: very mature; codemix builds on it; no Kotlin.
+- **DXOS ECHO**: typed objects + relations + refs on Automerge, schemas
+  in Effect Schema (Effect 3), epochs for compaction and migration;
+  web/Node only, heavy.
+- **Jazz 2.0** (E2EE, signed, groups; alpha), **Evolu** (E2EE SQLite,
+  dropped Effect), **LiveStore** (Effect inside, event-sourced SQLite,
+  pre-1.0, no Kotlin), Triplit (Supabase-acquired), Electric (wrong
+  model), Ditto (proprietary, has KMP).
+
+**Graph CRDT research.** 2P2P and add-wins graphs (Shapiro);
+Kleppmann's replicated-tree move op (2021) and JSON move (2024);
+"Towards Local-First Distributed Property Graphs" (PaPoC 2025: graph
+invariants such as no dangling edges, structure sync); "A Datalog
+Framework for CRDTs" (2026-05: graph CRDTs as Datalog, checked by
+property tests). Hard parts: edge to a deleted node (add-wins revives,
+remove-wins cascades, or weak refs filtered at read: the common choice);
+schema migration across replicas (Cambria lenses, DXOS epochs, migrate on
+replay); tombstone GC needs causal stability, so snapshots/epochs;
+encryption means the server can't merge, so it stores opaque blobs or
+client-made encrypted snapshots.
+
+**"Memograph."** Memgraph is a C++ Cypher server, not embedded, no
+device sync. Embedded candidates: **Grafeo** (Rust, Apache-2.0, GQL,
+Cypher, Gremlin, SQL/PGQ; Node, WASM, C FFI; no sync), **LadybugDB**
+(Kuzu fork, Cypher, Node/WASM; no sync), **NodeDB-Lite** (embedded
+multi-model with Loro-based CRDT sync to a server, Android Kotlin/JNI;
+beta 2026-05; no E2EE), **Silk-graph** (Merkle-CRDT typed property graph,
+Rust/Python, FSL licence).
+
+**Our own prior art: routelab's `packages/graph-eventstore`** (Effect
+4.1.1, Node). A content-addressed DAG of events (SHA-256 ids, backlinks
+to parent events, no aggregates); `EventRegistry` with schema evolution
+(`revisePayload`, `addBacklink`, `deprecate`); `Commutativity` rules;
+swappable stores behind one `EventStore` interface (memory, KV over MMKV
+on mobile, SQLite, Postgres) with shared contract tests; projectors with
+checkpoints and leases; replication slices (`ReplicationStream`),
+`SyncClient`/`SyncServer` over Effect RPC; tests with `@effect/vitest`
+and `RpcTest` in memory. Patterns: `Context.Service`, `Layer.effect`,
+`Schema.TaggedError` on the wire, `Config.nested`, exact version pins.
+This already is most of a log-is-the-truth, graph-is-a-projection
+system, with the in-memory/on-disk layering the user wants.
