@@ -1,0 +1,53 @@
+name: nix-setup
+description: >-
+  Nix with the GitHub cache, plus read access to the private attn input when
+  the ATTN_DEPLOY_KEY secret reaches this run. Without it (fork PRs, or before
+  the owner adds the key) ATTN_STUB points at a stand-in flake that throws
+  "attn-unavailable-in-ci", so anything needing attn fails fast with that
+  marker and the caller reports it as skipped; nothing else touches attn.
+
+inputs:
+  attn-key:
+    description: The ATTN_DEPLOY_KEY secret (read-only deploy key on hzmmohamed/attn)
+    required: false
+    default: ""
+
+outputs:
+  attn:
+    description: "'true' when the private attn input can be fetched"
+    value: ${{ steps.attn.outputs.available }}
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@v32
+      with:
+        extra_nix_config: accept-flake-config = true
+    # Fetched inputs and the small check derivations, reused across runs.
+    # GitHub throttles it on many small paths; that slows a run, never fails it.
+    - uses: DeterminateSystems/magic-nix-cache-action@v15
+    - name: attn input available?
+      id: attn
+      shell: bash
+      env:
+        KEY: ${{ inputs.attn-key }}
+      run: |
+        if [ -n "$KEY" ]; then
+          echo "available=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "available=false" >> "$GITHUB_OUTPUT"
+          stub=$RUNNER_TEMP/attn-stub
+          mkdir -p "$stub"
+          echo '{ outputs = _: throw "attn-unavailable-in-ci: no ATTN_DEPLOY_KEY secret in this run"; }' > "$stub/flake.nix"
+          echo "ATTN_STUB=$stub" >> "$GITHUB_ENV"
+        fi
+    - if: steps.attn.outputs.available == 'true'
+      uses: webfactory/ssh-agent@v0.10.0
+      with:
+        ssh-private-key: ${{ inputs.attn-key }}
+    # GitHub's published host key (docs: "GitHub's SSH key fingerprints").
+    - if: steps.attn.outputs.available == 'true'
+      shell: bash
+      run: |
+        mkdir -p ~/.ssh
+        echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >> ~/.ssh/known_hosts
