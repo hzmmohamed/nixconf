@@ -929,3 +929,23 @@ see it). The key only passes through `/tmp`:
 - [ ] Re-run the latest `ci` run (`gh run rerun <id> -R hzmmohamed/nixconf`): hazel and
       butternut now show OK in the job summary, and `attn-wiring`, `phone-profile`,
       `immich-butternut-config` run.
+
+## attn: one-week local test (hazel + butternut, no cloud)
+
+Segments go to `/var/lib/attn-sink` (group `attn-sink`, synced by Syncthing between
+the desks; ciphertext only). After deploying both hosts:
+
+- [ ] Group membership applies to new logins: log out and back in once (or reboot)
+      so Syncthing, running as you, can read and write the sink.
+- [ ] On each host:
+
+  ```fish
+  systemctl status attn-daemon
+  systemctl --user status attn-sensor awatcher
+  ls -la /var/lib/attn-sink            # drwxrws--- root attn-sink, .stfolder, .stignore
+  systemctl status syncthing           # the "attn-sink" folder appears in the GUI (127.0.0.1:8384)
+  ```
+
+- [ ] After a few hours: `ls /var/lib/attn-sink/raw/` shows both device ids on both
+      hosts (each daemon writes its own, Syncthing brings the other's).
+- [ ] The brain (butternut) comes in a follow-up once attn's `brain` branch lands.

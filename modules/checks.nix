@@ -15,7 +15,8 @@
 # values it relies on (version, servers, four hashed Parakeet files).
 #
 # attn-wiring: hazel and butternut run attn instead of ActivityWatch (the
-# attn feature): daemon + sensor, a dir:// sink, agent-net for the metered
+# attn feature): daemon + sensor, a shared dir:// sink (group attn-sink,
+# synced by Syncthing), agent-net for the metered
 # policy, swayidle's extra idle/resume entry, awatcher, the fish cwd hook,
 # SWAYSOCK in the user manager, distinct device ids, no ActivityWatch units.
 {
@@ -58,8 +59,22 @@
       noCtx = builtins.unsafeDiscardStringContext;
       checks = {
         "daemon and sensor enabled" = dev.enable && sensor.enable;
-        "sink is the local dir" = dev.sink == "dir:///var/lib/attn/sink";
-        "at least one recipient" = dev.recipients != [];
+        "sink is the shared dir" = dev.sink == "dir:///var/lib/attn-sink";
+        "recipients: brain and vault" = builtins.length dev.recipients == 2;
+        "daemon may write the sink" =
+          lib.elem "/var/lib/attn-sink" (lib.toList (c.systemd.services.attn-daemon.serviceConfig.ReadWritePaths or []))
+          && lib.elem "attn-sink" (lib.toList (c.systemd.services.attn-daemon.serviceConfig.SupplementaryGroups or []));
+        "sink group holds attn and the owner" =
+          lib.all (u: lib.elem "attn-sink" c.users.users.${u}.extraGroups) ["attn" c.preferences.user.name];
+        "sink dir is setgid 2770 for the group" =
+          lib.filterAttrs (n: _: lib.elem n ["mode" "user" "group"])
+          (c.systemd.tmpfiles.settings.attn-sink."/var/lib/attn-sink".d or {})
+          == {
+            mode = "2770";
+            user = "root";
+            group = "attn-sink";
+          };
+        "sink is a Syncthing folder" = (c.services.syncthing.settings.folders.attn-sink.path or null) == "/var/lib/attn-sink";
         "agent-net on the daemon's PATH" = lib.any (p: (p.pname or p.name) == "agent-net") c.systemd.services.attn-daemon.path;
         "daemon may open AF_NETLINK" = lib.hasInfix "AF_NETLINK" (noCtx c.systemd.units."attn-daemon.service".text);
         "swayidle keeps lock + screen-off and adds attn" = builtins.length hm.services.swayidle.timeouts == 3;

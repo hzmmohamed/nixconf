@@ -75,3 +75,30 @@ without changing `agent-env`'s behaviour.
 
 `systemctl status attn-daemon`, `systemctl --user status attn-sensor` (its
 `PrivateTmp` may fail in a user manager), `systemctl --user status awatcher`.
+
+## Addendum (2026-11-28): one-week local test run, no cloud
+
+Owner decision (via the parent thread): before isolation Phase 1, a week on
+butternut with no cloud; fences-only key custody accepted for the test.
+
+- Sink moves to `dir:///var/lib/attn-sink`, a shared directory owned by group
+  `attn-sink` (`2770`, systemd-tmpfiles) on hazel and butternut. Members: `attn`
+  (daemon), `attn-brain` (butternut), the owner (Syncthing runs as the owner).
+  The daemon gets `ReadWritePaths` and `SupplementaryGroups` for it
+  (`ProtectSystem=strict`).
+- A Syncthing folder `attn-sink` for that path between the hosts in
+  `preferences.attn.sinkDevices` (both send-receive). Each daemon writes only
+  `raw/<its device id>/…`; segments are age-encrypted and signed, so Syncthing and
+  the owner only ever see ciphertext. A `.stignore` keeps the daemon's dot-prefixed
+  temp files out of the sync.
+- Recipients on both daemons: the brain's (`ssh-to-age` of butternut's public SSH
+  host key: `age15pkcy0rgfgvujumyd64td34rlg973sdmyl05ukd3x83lpudjng5qxqs3gp`) and
+  the vault's. Public keys only in git.
+- Brain on butternut (`services.attn.brain`, attn's `brain` branch): `source` =
+  the sink, `keysFromHostKey = true`, `sinkGroup = "attn-sink"`, `devicesFile =
+  /var/lib/attn-brain/devices.json` (written by the owner, never in git),
+  `recipients` = brain + vault. **Waits** for those options to land on attn's
+  `brain` branch; a second commit/PR then pins the input to it.
+- Watch on first deploy: Syncthing runs with `PrivateUsers=true`; group access to
+  the sink should still work (supplementary groups keep applying), check that
+  `.stfolder` appears and both sides sync.
