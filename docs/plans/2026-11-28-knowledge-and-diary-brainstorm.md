@@ -153,6 +153,20 @@ launcher and the IME) as the first capture path; the accessibility reader
 only for when a share yields a bare link. attn's `media.consumed` (§5.10)
 can mark items consumed automatically.
 
+**Missed events (user said).** Mostly saved to catch the next one, though
+often a miss is just a miss. The graph naturally needs venues, artists
+and the like.
+
+**Grow the schema by use (user said).** Don't design every type up front;
+let types (venues in Cairo, …) and features surface as real cases come up,
+and build a thing only when a real case makes it useful. The graph evolves
+over time.
+
+Proposals (not agreed): start with a handful of types (item, question,
+project, highlight) and make adding a type or a link kind a cheap,
+everyday act, not a schema migration; the local model may *suggest* a new
+type from repeated "why" notes but never creates one silently.
+
 ## Open (next to explore)
 
 - A: capture flow and interface on phone and desktop; what "ask the diary"
