@@ -47,10 +47,12 @@ data class Seen(val started: Boolean = false, val entryId: String? = null)
  *   unambiguously that attempt's, id or no id ever actually observed. Otherwise (nothing seen
  *   at all - a stale value from before this launch did anything, or a different id entirely)
  *   [current] is kept unchanged: the stage must not jump to a mood picker for an entry this
- *   launch never made.
+ *   launch never made. If [current] is already [Stage.Mood] or [Stage.About] for that same
+ *   entry (a rotation re-deriving from the unchanged Saved), [current] is kept.
  * - [RecState.Failed]: moves to [Stage.Error] as long as this launch saw at least
  *   [RecState.Starting] (a failure can happen before an entry even gets an id) - never for a
- *   stale [RecState.Failed] left over from before this launch did anything.
+ *   stale [RecState.Failed] left over from before this launch did anything. An existing
+ *   [Stage.Error] is kept as is.
  */
 fun nextStage(current: Stage, seenThisLaunch: Seen, state: RecState): Pair<Stage, Seen> = when (state) {
     RecState.Idle -> current to seenThisLaunch
@@ -59,8 +61,19 @@ fun nextStage(current: Stage, seenThisLaunch: Seen, state: RecState): Pair<Stage
     is RecState.Saved -> {
         val belongsToThisLaunch = seenThisLaunch.entryId == state.entryId ||
             (seenThisLaunch.started && seenThisLaunch.entryId == null)
-        if (belongsToThisLaunch) Stage.Mood(state.entryId) to seenThisLaunch.copy(entryId = state.entryId) else current to seenThisLaunch
+        // Already past Recording for this very entry (a rotation re-derives from the same
+        // Saved): keep the step the user reached instead of snapping About back to Mood.
+        val alreadyWrappingUp = (current is Stage.Mood && current.entryId == state.entryId) ||
+            (current is Stage.About && current.entryId == state.entryId)
+        when {
+            !belongsToThisLaunch -> current to seenThisLaunch
+            alreadyWrappingUp -> current to seenThisLaunch.copy(entryId = state.entryId)
+            else -> Stage.Mood(state.entryId) to seenThisLaunch.copy(entryId = state.entryId)
+        }
     }
-    is RecState.Failed ->
-        if (seenThisLaunch.started) Stage.Error(state.message) to seenThisLaunch else current to seenThisLaunch
+    is RecState.Failed -> when {
+        !seenThisLaunch.started -> current to seenThisLaunch
+        current is Stage.Error -> current to seenThisLaunch // same attempt, re-delivered
+        else -> Stage.Error(state.message) to seenThisLaunch
+    }
 }
