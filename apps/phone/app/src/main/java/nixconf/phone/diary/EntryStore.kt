@@ -24,8 +24,15 @@ private const val META_TMP = "meta.pdy.tmp"
 private const val AUDIO_FILE = "audio.pdy"
 private const val DEVICE_PREFIX = "device:"
 
-/** One entry as [EntryStore.list] sees it: either its decoded [entry], or [error] when meta couldn't be opened. */
-data class Listed(val entry: Entry?, val id: String, val error: String?)
+/**
+ * One entry as [EntryStore.list] sees it: either its decoded [entry], or [error] when meta
+ * couldn't be opened. [error] is a short, content-free label (exception class name) safe to
+ * log; [cause] is the actual exception - e.g. a [KeyUnavailable] whose cause chain a caller
+ * can run through [keyStatusOf] to tell "key is gone" from "just needs unlock" from any other
+ * failure. Null for a cleanly decoded entry or a decode failure unrelated to keys (e.g. corrupt
+ * meta).
+ */
+data class Listed(val entry: Entry?, val id: String, val error: String?, val cause: Throwable? = null)
 
 /** fsyncs [dir] itself, so a rename or a new file inside it survives a crash right after. */
 private fun fsyncDir(dir: File) {
@@ -55,6 +62,16 @@ class EntryStore(
 
     /** Test seam: lets a test inject a stream that fails partway through a write. Production default. */
     internal var openAudioStream: (File) -> FileOutputStream = { f -> FileOutputStream(f) }
+
+    /**
+     * Test seam: how meta/audio unwrap the entry key off a header. Production default is just
+     * [EntryKey.open]; a test overrides this (rather than fighting real JCA Ciphers, which
+     * won't throw an arbitrary exception type on demand) to simulate what a real unwrap failure
+     * looks like - e.g. AndroidKeyStore throwing KeyPermanentlyInvalidatedException, which
+     * EntryKey.open would itself have caught and wrapped into [KeyUnavailable].
+     */
+    internal var unwrapKey: (Header, PrivateKey, String, OAEPParameterSpec) -> EntryKey =
+        { header, privateKey, idPrefix, oaep -> EntryKey.open(header, privateKey, idPrefix, oaep) }
 
     /** Starts a new entry: makes its directory and seals the initial meta. Needs only public keys. */
     fun create(kind: Kind, codec: Codec, zone: String): OpenEntry {
@@ -92,7 +109,7 @@ class EntryStore(
                 val reported = if (entry.state == State.Recording) entry.copy(state = State.Interrupted) else entry
                 Listed(reported, dir.name, null)
             } catch (e: Exception) {
-                Listed(null, dir.name, "meta unreadable: ${e.javaClass.simpleName}")
+                Listed(null, dir.name, "meta unreadable: ${e.javaClass.simpleName}", cause = e)
             }
         }
     }
@@ -150,7 +167,7 @@ class EntryStore(
     private fun decodeMeta(file: File, privateKey: PrivateKey): Entry =
         FileInputStream(file).use { input ->
             val header = readHeader(input)
-            val key = EntryKey.open(header, privateKey, DEVICE_PREFIX, openOaep)
+            val key = unwrapKey(header, privateKey, DEVICE_PREFIX, openOaep)
             val reader = FrameReader(input, key, ROLE_META)
             if (!reader.hasNext()) throw IOException("meta has no frame")
             DiaryJson.decodeFromString(Entry.serializer(), String(reader.next(), Charsets.UTF_8))
@@ -247,7 +264,7 @@ class EntryStore(
             if (!file.isFile) return block(emptySequence())
             return FileInputStream(file).use { input ->
                 val header = readHeader(input)
-                val key = EntryKey.open(header, privateKey, DEVICE_PREFIX, openOaep)
+                val key = unwrapKey(header, privateKey, DEVICE_PREFIX, openOaep)
                 block(FrameReader(input, key, ROLE_AUDIO).asSequence())
             }
         }

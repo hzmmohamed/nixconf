@@ -9,6 +9,24 @@ import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
 
+// Disposable RSA-3072 test key (no private half committed; generated once with
+// `nx openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072`, public half exported with
+// `nx openssl pkey -pubout`). Wraps nothing real; only here to pin fingerprint() against a
+// known answer, computed independently with:
+//   nx openssl pkey -pubin -in key.pem -outform DER | sha256sum | cut -c1-16
+// which prints 3ea1f82cfd5a0745 for this key.
+private const val KNOWN_ANSWER_PEM = """-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAmcbN/BhujsfOSW4WNsdH
+rqJQn2Jrj8y8zyELY+08U/sONQrHUKHgqz62rwoqBK5C+YTanKhuPI80XskCuQF2
+uS7LNQVbC+eQmzRnKmsYQhb//41xr4Sa3Qj5XyVPamWjv/QKBIrOZM/D8wIuPUpy
+enJza+1WlCVIFhRxbtD51K9UF2Xm05DfKaM6D6ZvQkR+lBPmh9DwaaAdnqSQGG3a
+GMb2YjRPUjrngUAhSTyB8WJbSDZLXINYEaq7muFS8lqTNMjny9vTHU4ZJJ/SebI1
+f3fth9UxJKTlrsuOsR4MrRds5X3sES0H/mvB4FjMcVOC8w/VwctS+zEE8zGdizdp
+fL+rt5pttIlHKzkAdZvhoXvtu7irGXMGRnzsvWXVTOwr57dscSHuzyEhSF/tpXRV
+Q3SCLJoW6zxQuCKKdbg/q1iJZst+fLGYEgw81n/KzRA0HA+B3ZW28MYi2yajJgaF
+7shQvIn5OcNOYU0M5ogB/vg7kSTI8yAQbD5tnP4Svqt9AgMBAAE=
+-----END PUBLIC KEY-----"""
+
 class RecoveryKeyTest {
     companion object {
         private lateinit var rsa3072: KeyPair
@@ -69,5 +87,30 @@ class RecoveryKeyTest {
         assertTrue("fingerprint '$a' doesn't match the expected shape", Regex("^[0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4}$").matches(a))
         // Different keys fingerprint differently (not a hardcoded constant).
         assertTrue(a != RecoveryKey.fingerprint(rsa2048.public))
+    }
+
+    /** Pins fingerprint() against an independently-computed answer (see KNOWN_ANSWER_PEM above). */
+    @Test
+    fun fingerprint_known_answer() {
+        val key = RecoveryKey.parsePem(KNOWN_ANSWER_PEM).getOrThrow()
+        assertEquals("3ea1 f82c fd5a 0745", RecoveryKey.fingerprint(key))
+    }
+
+    @Test
+    fun crlf_and_surrounding_text_accepted() {
+        val withProse = "Here's my recovery key, paste it in:\r\n\r\n" +
+            publicPem(rsa3072.public).replace("\n", "\r\n") +
+            "\r\nthanks!\r\n"
+        val result = RecoveryKey.parsePem(withProse)
+        assertTrue(result.isFailure.not())
+        assertEquals(rsa3072.public, result.getOrThrow())
+    }
+
+    @Test
+    fun encrypted_private_key_rejected_as_private() {
+        val encrypted = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFDDBABgkqhkiG9w0=\n-----END ENCRYPTED PRIVATE KEY-----\n"
+        val result = RecoveryKey.parsePem(encrypted)
+        assertTrue(result.isFailure)
+        assertEquals("this is a private key; paste the public one", result.exceptionOrNull()?.message)
     }
 }
