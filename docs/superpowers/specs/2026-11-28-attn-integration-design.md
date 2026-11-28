@@ -97,8 +97,8 @@ butternut with no cloud; fences-only key custody accepted for the test.
 - Brain on butternut (`services.attn.brain`, attn's `brain` branch): `source` =
   the sink, `keysFromHostKey = true`, `sinkGroup = "attn-sink"`, `devicesFile =
   /var/lib/attn-brain/devices.json` (written by the owner, never in git),
-  `recipients` = brain + vault. Input pinned to attn's `brain` branch (attn PR
-  #5, 42a3bef) until it merges. The daemons use attn's `sinkGroup` (group,
+  `recipients` = brain + vault. attn PR #5 (42a3bef) is merged into attn
+  main (squash e829668, same tree); the input tracks main again. The daemons use attn's `sinkGroup` (group,
   ReadWritePaths, `UMask=0027`); nixconf owns the group, the 2770 root, `raw/`
   (3770, sticky) on hosts without the brain (the brain module makes it on
   butternut) and the per-host `.stignore` (`f+`; butternut also ignores
