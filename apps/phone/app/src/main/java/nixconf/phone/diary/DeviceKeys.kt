@@ -26,22 +26,30 @@ import javax.crypto.Cipher
 // apps/phone/tools/diary_recover.py is the only thing that ever uses it.
 //
 // R24: privateKey() never generates or rotates - it returns the current alias's key, or
-// throws. Rotation happens two other ways: publicRecipients() creates/regenerates the current
-// alias lazily when it needs public recipients to seal with (first use, or an alias that's
-// simply missing); probeOnce() runs once per process and checks whether the *current* key is
-// still usable at all (it may be present but KeyPermanentlyInvalidatedException-unusable,
-// which publicRecipients()'s own generation check can't see), persisting a rotation if not.
+// throws. Rotation happens two other ways: ensureGenerated() (called from publicRecipients()
+// and status()) creates the current version's alias lazily and retries on every call until it
+// succeeds (first use, or no secure lock screen yet); probeOnce() runs once per process and
+// checks whether the *current* key - if it was ever actually generated - is still usable at
+// all (it may be present but KeyPermanentlyInvalidatedException-unusable, which
+// ensureGenerated()'s own containsAlias check can't see), persisting a rotation if not.
+//
+// AppServices (Task 7) holds the single DeviceKeys for the process; this class assumes that
+// (one Keystore, one SharedPreferences file) but the alias/version/probe state is still kept
+// process-wide (companion LOCK + probed) in case more than one instance is ever constructed,
+// so two instances can't both generate the same alias or both decide to rotate.
 
 private const val PREFS = "diary"
 private const val PREF_DEVICE_KEY_VERSION = "deviceKeyVersion"
+private const val PREF_GENERATED_VERSION = "deviceKeyGeneratedVersion"
 private const val PREF_LOST_VERSION = "deviceKeyLostVersion"
 private const val PREF_RECOVERY_PEM = "recoveryPem"
 private const val ALIAS_PREFIX = "diary-device-v"
 private const val ANDROID_KEYSTORE = "AndroidKeyStore"
 private const val RSA_KEY_SIZE = 3072
 private const val USER_AUTH_WINDOW_SECONDS = 300
+private const val NO_KEYS_MESSAGE = "Set a screen lock or add a recovery key before recording."
 
-enum class KeyStatus { Ok, NoRecoveryKey, DeviceKeyLost, DeviceKeyUnavailable }
+enum class KeyStatus { Ok, NoRecoveryKey, DeviceKeyLost, DeviceKeyUnavailable, NoKeys }
 
 /**
  * The exact copy shown for [s], or null when there's nothing to say. Never mentions entry
@@ -51,11 +59,12 @@ fun keyStatusMessage(s: KeyStatus): String? = when (s) {
     KeyStatus.NoRecoveryKey -> "Entries can only be read on this phone. Add a recovery key in Diary settings."
     KeyStatus.DeviceKeyLost -> "This phone's key is gone; entries can be read with your recovery key."
     KeyStatus.DeviceKeyUnavailable -> "Set a screen lock to read entries on this phone. New entries are sealed to your recovery key only."
+    KeyStatus.NoKeys -> NO_KEYS_MESSAGE
     KeyStatus.Ok -> null
 }
 
 /** Thrown by [DeviceKeys.publicRecipients] (R23) when neither a device key nor a recovery key could back an entry - never silently seals to an empty recipient list. */
-class NoRecipients : Exception("Set a screen lock or add a recovery key before recording.")
+class NoRecipients : Exception(NO_KEYS_MESSAGE)
 
 /**
  * Pure mapping from a failure (if any) plus whether a recovery key is set, to [KeyStatus]. [t]
@@ -104,17 +113,25 @@ private fun matchesByName(t: Throwable?, simpleName: String): Boolean {
 enum class ProbeOutcome { Ok, Rotate }
 
 /**
- * Pure decision for the device key health probe (R24): [aliasPresent] is whether the current
- * alias is still in the Keystore; [initError] is whatever a `Cipher.init(DECRYPT_MODE, ...)`
- * against it threw (null if it didn't throw, or the probe wasn't attempted because the alias
- * was already missing). An alias that's simply gone, or a key that's permanently invalidated
- * (even buried in [initError]'s cause chain), both mean [ProbeOutcome.Rotate] - the current key
- * can never decrypt again, so the caller should move to the next version before sealing
- * anything else to it. `UserNotAuthenticatedException` (just locked) is [ProbeOutcome.Ok]: that
- * means the key is fine, it's just waiting for unlock.
+ * Pure decision for the device key health probe (R24). [versionGenerated] is whether the
+ * *current* version's alias was ever actually generated (tracked separately from the version
+ * counter itself - see [DeviceKeys] - so a version that's only been recorded as current but
+ * never successfully generated, e.g. because there's no secure lock screen yet, doesn't count).
+ * [aliasPresent] is whether that alias is still in the Keystore (only meaningful when
+ * [versionGenerated] is true; a never-generated version was never there to begin with).
+ * [initError] is whatever a `Cipher.init(DECRYPT_MODE, ...)` against it threw.
+ *
+ * [ProbeOutcome.Rotate] only when [versionGenerated] is true *and* either the alias is now gone
+ * or it's permanently invalidated (even buried in [initError]'s cause chain): a key that was
+ * never generated isn't "lost", it's just pending - the next [DeviceKeys] call retries
+ * generating it, with no lost flag and no version bump (R24 fix: without this,
+ * `ensureVersionRecorded()` running ahead of a failed generation made every restart rotate the
+ * version again, since v1-recorded-but-never-generated looked exactly like v1-lost).
+ * `UserNotAuthenticatedException` (just locked) is [ProbeOutcome.Ok]: the key is fine, it's
+ * just waiting for unlock.
  */
-fun keyProbeOutcome(aliasPresent: Boolean, initError: Throwable?): ProbeOutcome =
-    if (!aliasPresent || isKeyPermanentlyInvalidated(initError)) ProbeOutcome.Rotate else ProbeOutcome.Ok
+fun keyProbeOutcome(versionGenerated: Boolean, aliasPresent: Boolean, initError: Throwable?): ProbeOutcome =
+    if (versionGenerated && (!aliasPresent || isKeyPermanentlyInvalidated(initError))) ProbeOutcome.Rotate else ProbeOutcome.Ok
 
 /** Parses and fingerprints a recovery key's *public* half, pasted in as PEM. */
 object RecoveryKey {
@@ -167,17 +184,22 @@ object RecoveryKey {
 
 /**
  * The device's own Keystore key (generation, export, auth-gated private access) plus the
- * recovery key preference. Thin by design: no UI here (BiometricPrompt is Task 8).
+ * recovery key preference. Thin by design: no UI here (BiometricPrompt is Task 8). AppServices
+ * (Task 7) constructs and holds a single instance for the process; [LOCK]/[probed] are kept
+ * process-wide regardless, so that invariant being violated can't cause two instances to both
+ * generate the same alias or both decide to rotate.
  */
 class DeviceKeys(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-    /** Set once per process by [probeOnce]; read by [status]. */
-    @Volatile private var probed = false
+    companion object {
+        /** Guards every alias/version/probe mutation below - process-wide, not per-instance. */
+        private val LOCK = Any()
 
-    /** Set by the most recent [publicRecipients] call: true iff it couldn't get a device recipient at all. */
-    @Volatile private var deviceKeyUnavailable = false
+        /** Whether [probeOnce] has already run in this process. Process-wide for the same reason as [LOCK]. */
+        @Volatile private var probed = false
+    }
 
     /**
      * SharedPreferences-backed; null means no recovery key has been set. The setter validates
@@ -204,25 +226,35 @@ class DeviceKeys(context: Context) {
 
     private fun currentVersion(): Int = prefs.getInt(PREF_DEVICE_KEY_VERSION, 1)
 
-    /** Records v1 as current if no version has ever been recorded. Idempotent; doesn't touch the Keystore. */
-    @Synchronized
-    private fun ensureVersionRecorded() {
+    /** The version whose alias has actually been generated at least once, or null if none has. */
+    private fun generatedVersion(): Int? = if (prefs.contains(PREF_GENERATED_VERSION)) prefs.getInt(PREF_GENERATED_VERSION, -1) else null
+
+    /**
+     * Ensures the *current* version's alias exists, generating it if needed. Retried on every
+     * call until it succeeds (e.g. the user adds a screen lock later; the very next call picks
+     * it up) - there is deliberately no "already failed, don't bother" short-circuit. Records
+     * [PREF_GENERATED_VERSION] (via `commit()`) only once [generate] actually returns
+     * successfully, never ahead of it - that's what lets [keyProbeOutcome] tell "never
+     * generated" from "generated, then lost" (R24 fix). The containsAlias check reuses an
+     * existing alias rather than regenerating it - needed so a crash or a race between two
+     * calls (or, defensively, two [DeviceKeys] instances - see the class doc) resolving the same
+     * alias can't produce two key pairs under one name; that's also why this whole method runs
+     * under [LOCK].
+     */
+    private fun ensureGenerated(): Result<Unit> = synchronized(LOCK) {
         if (!prefs.contains(PREF_DEVICE_KEY_VERSION)) {
             prefs.edit().putInt(PREF_DEVICE_KEY_VERSION, 1).commit()
         }
-    }
-
-    /**
-     * Generates [alias] unless it's already in the Keystore. The containsAlias check (R24's
-     * "before generating alias N, reuse it if already present") matters for more than just
-     * avoiding wasted work: a crash or a race between two callers both resolving the same
-     * "missing" alias must not regenerate a *second* key pair under the same name - the first
-     * writer's generation wins, and the existing cert/key is reused.
-     */
-    @Synchronized
-    private fun ensureGenerated(alias: String) {
-        if (keyStore.containsAlias(alias)) return
-        generate(alias)
+        val version = currentVersion()
+        if (generatedVersion() == version) return@synchronized Result.success(Unit)
+        val alias = aliasFor(version)
+        try {
+            if (!keyStore.containsAlias(alias)) generate(alias)
+            prefs.edit().putInt(PREF_GENERATED_VERSION, version).commit()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     private fun generate(alias: String) {
@@ -240,8 +272,8 @@ class DeviceKeys(context: Context) {
             .build()
         gen.initialize(spec)
         // Throws (e.g. InvalidAlgorithmParameterException: "Secure lock screen must be enabled")
-        // when there's no secure lock screen to gate auth on - publicRecipients() is what
-        // catches that (R23).
+        // when there's no secure lock screen to gate auth on - ensureGenerated()'s caller is
+        // what reports that (R23/NoKeys/DeviceKeyUnavailable).
         gen.generateKeyPair()
     }
 
@@ -252,26 +284,29 @@ class DeviceKeys(context: Context) {
     }
 
     /**
-     * Runs once per process: checks whether the *current* device key is still usable, beyond
-     * just "is the alias present" (which [ensureGenerated] already handles on its own path).
-     * `Cipher.init` against it is what actually surfaces `KeyPermanentlyInvalidatedException` -
-     * `KeyStore.getKey` alone does not. On [ProbeOutcome.Rotate], persists which version was
-     * lost (so [status] can report [KeyStatus.DeviceKeyLost] until [dismissKeyLost]) and moves
-     * the current version forward, all via `commit()` so a process that dies right after still
-     * leaves a consistent pref, never a dangling in-flight rotation.
+     * Runs once per process ([probed], process-wide): checks whether the *current* device key
+     * is still usable, beyond just "is the alias present" (which [ensureGenerated]'s own path
+     * already handles for the "never generated at all" case). `Cipher.init` against it is what
+     * actually surfaces `KeyPermanentlyInvalidatedException` - `KeyStore.getKey` alone does
+     * not. On [ProbeOutcome.Rotate], persists which version was lost (so [status] can report
+     * [KeyStatus.DeviceKeyLost] until [dismissKeyLost]) and moves the current version forward,
+     * all via `commit()` so a process that dies right after still leaves a consistent pref,
+     * never a dangling in-flight rotation.
      */
-    @Synchronized
     private fun probeOnce() {
         if (probed) return
-        probed = true
-        if (!prefs.contains(PREF_DEVICE_KEY_VERSION)) return // never created yet - nothing to probe
-        val version = currentVersion()
-        val alias = aliasFor(version)
-        val aliasPresent = keyStore.containsAlias(alias)
-        val initError = if (aliasPresent) tryInitCipher(alias) else null
-        if (keyProbeOutcome(aliasPresent, initError) == ProbeOutcome.Rotate) {
-            prefs.edit().putInt(PREF_LOST_VERSION, version).commit()
-            prefs.edit().putInt(PREF_DEVICE_KEY_VERSION, version + 1).commit()
+        synchronized(LOCK) {
+            if (probed) return
+            probed = true
+            val version = currentVersion()
+            val versionGenerated = generatedVersion() == version
+            val alias = aliasFor(version)
+            val aliasPresent = versionGenerated && keyStore.containsAlias(alias)
+            val initError = if (aliasPresent) tryInitCipher(alias) else null
+            if (keyProbeOutcome(versionGenerated, aliasPresent, initError) == ProbeOutcome.Rotate) {
+                prefs.edit().putInt(PREF_LOST_VERSION, version).commit()
+                prefs.edit().putInt(PREF_DEVICE_KEY_VERSION, version + 1).commit()
+            }
         }
     }
 
@@ -285,27 +320,22 @@ class DeviceKeys(context: Context) {
 
     /**
      * The device recipient (current alias, [OAEP_DEVICE]) plus the recovery recipient when set
-     * ([OAEP_SHA256]). Creates the device key on first use; needs no auth to call.
+     * ([OAEP_SHA256]). Creates the device key on first use (and retries on every call until
+     * that succeeds - see [ensureGenerated]); needs no auth to call.
      *
-     * R23: if the device key can't be made at all (typically: no secure lock screen set, so
-     * [generate] throws) and a recovery key is set, this falls back to recovery-only recipients
-     * instead of propagating - new entries are still sealed, just to the recovery key alone
-     * ([status] reports [KeyStatus.DeviceKeyUnavailable] until this succeeds again). With
-     * neither a device key nor a recovery key, there is nothing to seal to at all: this throws
-     * [NoRecipients] rather than ever return an empty list.
+     * R23: if the device key can't be made at all (typically: no secure lock screen set) and a
+     * recovery key is set, this falls back to recovery-only recipients instead of propagating -
+     * new entries are still sealed, just to the recovery key alone ([status] reports
+     * [KeyStatus.DeviceKeyUnavailable] until this succeeds again). With neither a device key
+     * nor a recovery key, there is nothing to seal to at all: this throws [NoRecipients] rather
+     * than ever return an empty list.
      */
     fun publicRecipients(): List<Recipient> {
         probeOnce()
-        val deviceRecipient = try {
-            ensureVersionRecorded()
+        val deviceRecipient = ensureGenerated().map {
             val alias = aliasFor(currentVersion())
-            ensureGenerated(alias)
-            deviceKeyUnavailable = false
             Recipient("device:$alias", publicKeyFor(alias), OAEP_DEVICE)
-        } catch (e: Exception) {
-            deviceKeyUnavailable = true
-            null
-        }
+        }.getOrNull()
         val recoveryKey = recoveryPem?.let { RecoveryKey.parsePem(it).getOrNull() }
         val recoveryRecipient = recoveryKey?.let { key ->
             Recipient("recovery:${RecoveryKey.fingerprint(key).replace(" ", "")}", key, OAEP_SHA256)
@@ -330,16 +360,22 @@ class DeviceKeys(context: Context) {
 
     /**
      * Current key status. Runs [probeOnce] first, so a key invalidated since the last call is
-     * already reflected without the caller having to trigger a read. [lastError] lets a caller
-     * fold in what it just saw unwrapping an entry (e.g. an [EntryStore.list]/[EntryStore.openForRead]
-     * failure) on top of that, via [keyStatusOf].
+     * already reflected without the caller having to trigger a read, then tries [ensureGenerated]
+     * itself (rather than relying on a flag [publicRecipients] happened to set) - so this can
+     * report [KeyStatus.DeviceKeyUnavailable]/[KeyStatus.NoKeys] correctly even before
+     * [publicRecipients] has ever been called. [lastError] lets a caller fold in what it just
+     * saw unwrapping an entry (e.g. an [EntryStore.list]/[EntryStore.openForRead] failure) on
+     * top of that, via [keyStatusOf].
      */
     fun status(lastError: Throwable? = null): KeyStatus {
         probeOnce()
+        if (prefs.contains(PREF_LOST_VERSION)) return KeyStatus.DeviceKeyLost
+        val deviceKeyOk = ensureGenerated().isSuccess
+        val recovery = recoverySet()
         return when {
-            prefs.contains(PREF_LOST_VERSION) -> KeyStatus.DeviceKeyLost
-            deviceKeyUnavailable -> KeyStatus.DeviceKeyUnavailable
-            else -> keyStatusOf(lastError, recoverySet())
+            deviceKeyOk -> keyStatusOf(lastError, recovery)
+            recovery -> KeyStatus.DeviceKeyUnavailable
+            else -> KeyStatus.NoKeys
         }
     }
 

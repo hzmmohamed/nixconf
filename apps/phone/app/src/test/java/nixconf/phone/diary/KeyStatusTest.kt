@@ -47,6 +47,10 @@ class KeyStatusTest {
             "Set a screen lock to read entries on this phone. New entries are sealed to your recovery key only.",
             keyStatusMessage(KeyStatus.DeviceKeyUnavailable),
         )
+        assertEquals(
+            "Set a screen lock or add a recovery key before recording.",
+            keyStatusMessage(KeyStatus.NoKeys),
+        )
         assertNull(keyStatusMessage(KeyStatus.Ok))
     }
 
@@ -95,20 +99,27 @@ class KeyStatusTest {
 
     @Test
     fun probe_ok_when_alias_present_and_no_error() {
-        assertEquals(ProbeOutcome.Ok, keyProbeOutcome(aliasPresent = true, initError = null))
+        assertEquals(ProbeOutcome.Ok, keyProbeOutcome(versionGenerated = true, aliasPresent = true, initError = null))
     }
 
+    /** R24 fix round 2: a version recorded as current but never successfully generated (e.g. no secure lock screen yet) is pending, not lost - no rotation, no lostVersion flag. */
     @Test
-    fun probe_rotates_when_alias_missing() {
-        // The alias was recorded as current but is simply gone from the Keystore.
-        assertEquals(ProbeOutcome.Rotate, keyProbeOutcome(aliasPresent = false, initError = null))
+    fun never_generated_is_not_lost() {
+        assertEquals(ProbeOutcome.Ok, keyProbeOutcome(versionGenerated = false, aliasPresent = false, initError = null))
     }
 
+    /** A version that *was* generated, and whose alias is now simply gone from the Keystore: lost. */
     @Test
-    fun probe_rotates_on_permanently_invalidated() {
+    fun generated_then_missing_is_lost() {
+        assertEquals(ProbeOutcome.Rotate, keyProbeOutcome(versionGenerated = true, aliasPresent = false, initError = null))
+    }
+
+    /** A version that was generated, whose alias is still present, but is now permanently invalidated: lost. */
+    @Test
+    fun kpie_on_generated_is_lost() {
         assertEquals(
             ProbeOutcome.Rotate,
-            keyProbeOutcome(aliasPresent = true, initError = KeyPermanentlyInvalidatedException("biometrics reset")),
+            keyProbeOutcome(versionGenerated = true, aliasPresent = true, initError = KeyPermanentlyInvalidatedException("biometrics reset")),
         )
     }
 
@@ -117,14 +128,14 @@ class KeyStatusTest {
         // Just locked - not lost. The probe must not mistake "needs unlock" for "key is gone".
         assertEquals(
             ProbeOutcome.Ok,
-            keyProbeOutcome(aliasPresent = true, initError = UserNotAuthenticatedException("locked")),
+            keyProbeOutcome(versionGenerated = true, aliasPresent = true, initError = UserNotAuthenticatedException("locked")),
         )
     }
 
     @Test
     fun probe_rotates_on_invalidated_buried_in_cause_chain() {
         val wrapped = RuntimeException("Cipher.init failed", KeyPermanentlyInvalidatedException("inner"))
-        assertEquals(ProbeOutcome.Rotate, keyProbeOutcome(aliasPresent = true, initError = wrapped))
+        assertEquals(ProbeOutcome.Rotate, keyProbeOutcome(versionGenerated = true, aliasPresent = true, initError = wrapped))
     }
 
     // --- needsUnlock: "ask for unlock" vs. any other failure ---
