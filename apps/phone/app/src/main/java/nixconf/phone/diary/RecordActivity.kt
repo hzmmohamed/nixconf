@@ -48,6 +48,32 @@ import nixconf.phone.diary.ui.MoodPicker
 import nixconf.phone.diary.ui.toMood
 import nixconf.phone.ui.NixconfTheme
 
+// Stage's data classes hold only strings, but aren't Parcelable/Serializable, so they can't go
+// into rememberSaveable directly (round 3 fix: before this, stage was a plain remember(), which
+// doesn't survive a configuration-change recreation at all - rotating mid-Mood/About reset the
+// visible step back to Recording even though the recording itself, and DiaryRecording's own
+// state, were untouched). Encoded instead as two plain, directly-saveable primitives - a kind
+// tag plus the one nullable string payload each variant needs (Recording has none) - the same
+// pattern already used for seenEntryId, rather than a custom Saver for the sealed type itself.
+private const val STAGE_KIND_RECORDING = "recording"
+private const val STAGE_KIND_MOOD = "mood"
+private const val STAGE_KIND_ABOUT = "about"
+private const val STAGE_KIND_ERROR = "error"
+
+private fun Stage.encode(): Pair<String, String?> = when (this) {
+    Stage.Recording -> STAGE_KIND_RECORDING to null
+    is Stage.Mood -> STAGE_KIND_MOOD to entryId
+    is Stage.About -> STAGE_KIND_ABOUT to entryId
+    is Stage.Error -> STAGE_KIND_ERROR to message
+}
+
+private fun decodeStage(kind: String, payload: String?): Stage = when (kind) {
+    STAGE_KIND_MOOD -> Stage.Mood(payload!!)
+    STAGE_KIND_ABOUT -> Stage.About(payload!!)
+    STAGE_KIND_ERROR -> Stage.Error(payload!!)
+    else -> Stage.Recording
+}
+
 /**
  * Every diary entry point (tile, widget, lock-screen nudge) opens this: shows while locked
  * ([setShowWhenLocked]/[setTurnScreenOn]), claims the attempt with [DiaryRecording.begin]
@@ -109,16 +135,29 @@ class RecordActivity : ComponentActivity() {
         val launchId = launchToken
         val scope = rememberCoroutineScope()
 
-        // Keyed on launchId, not just remembered once: a genuinely new intent (onNewIntent)
-        // must start a fresh claim/stage/seen, but a configuration-change recreation of this
-        // composition (the *same* launch) must not - rememberSaveable (claimed) survives that
-        // recreation; the plain remember()s (stage, seen) intentionally don't (an in-progress
-        // mood/about step not surviving rotation is a pre-existing, separate limitation).
+        // All rememberSaveable, keyed on launchId: a genuinely new intent (onNewIntent bumps
+        // launchId) must start a fresh claim/stage/seen - rememberSaveable's key only matters
+        // for recomputation *within* a running composition (exactly like remember's), so a
+        // changed key there means "recompute from the init lambda", same as claimed already
+        // relies on. A configuration-change recreation is a *different* composition entirely:
+        // there is no prior key to compare against, so the previously-saved value for this
+        // slot is simply restored regardless of what launchId evaluates to this time - the
+        // same mechanism that already made claimed survive rotation now also keeps stage/seen/
+        // saveError (round 3 fix: these were plain remember()s, which don't survive a
+        // recreation at all, resetting the visible step back to Recording on every rotation).
         var claimed by rememberSaveable(launchId) { mutableStateOf(false) }
-        var stage by remember(launchId) { mutableStateOf<Stage>(Stage.Recording) }
-        var seenStarted by remember(launchId) { mutableStateOf(false) }
-        var seenEntryId by remember(launchId) { mutableStateOf<String?>(null) }
-        var saveError by remember(launchId) { mutableStateOf(false) }
+        var stageKind by rememberSaveable(launchId) { mutableStateOf(STAGE_KIND_RECORDING) }
+        var stagePayload by rememberSaveable(launchId) { mutableStateOf<String?>(null) }
+        var seenStarted by rememberSaveable(launchId) { mutableStateOf(false) }
+        var seenEntryId by rememberSaveable(launchId) { mutableStateOf<String?>(null) }
+        var saveError by rememberSaveable(launchId) { mutableStateOf(false) }
+
+        val stage = decodeStage(stageKind, stagePayload)
+        fun setStage(s: Stage) {
+            val (kind, payload) = s.encode()
+            stageKind = kind
+            stagePayload = payload
+        }
 
         LaunchedEffect(launchId, recState) {
             if (!claimed) {
@@ -133,7 +172,7 @@ class RecordActivity : ComponentActivity() {
             // may have just moved it synchronously (Idle/stale-terminal -> Starting), which the
             // snapshot taken before this effect started wouldn't reflect yet.
             val (nextS, nextSeen) = nextStage(stage, Seen(seenStarted, seenEntryId), app.diaryRecording.state.value)
-            stage = nextS
+            setStage(nextS)
             seenStarted = nextSeen.started
             seenEntryId = nextSeen.entryId
         }
@@ -150,11 +189,11 @@ class RecordActivity : ComponentActivity() {
                 when (val s = stage) {
                     Stage.Recording -> RecordingScreen(recState, level) { stopRecording() }
                     is Stage.Mood -> MoodPicker(
-                        onSkip = { stage = Stage.About(s.entryId) },
+                        onSkip = { setStage(Stage.About(s.entryId)) },
                         onSave = { choice ->
                             scope.launch {
                                 saveError = !tryUpdateLast { it.copy(mood = choice.toMood()) }
-                                stage = Stage.About(s.entryId)
+                                setStage(Stage.About(s.entryId))
                             }
                         },
                     )

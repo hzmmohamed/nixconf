@@ -35,10 +35,19 @@ data class Seen(val started: Boolean = false, val entryId: String? = null)
  *   [RecState.Starting] clears any previously-seen id (a new attempt, even one that follows a
  *   previous attempt - from the same launch, re-claimed after a [RecState.Failed] - that got
  *   as far as naming an entry).
- * - [RecState.Saved]: only moves to [Stage.Mood] when its id matches [Seen.entryId] - i.e. the
- *   entry *this launch* itself saw reach [RecState.Recording]. Otherwise (never seen, or a
- *   different id - a stale value from before this launch did anything) [current] is kept
- *   unchanged: the stage must not jump to a mood picker for an entry this launch never made.
+ * - [RecState.Saved]: moves to [Stage.Mood] when its id matches [Seen.entryId] - i.e. the entry
+ *   *this launch* itself saw reach [RecState.Recording] - or, when this launch saw
+ *   [RecState.Starting] but never actually recorded an entry id ([Seen.started] true,
+ *   [Seen.entryId] still null): `StateFlow` conflation can skip straight from a fresh
+ *   collector's first delivery past [RecState.Recording] to [RecState.Saved] if
+ *   [DiaryRecording.start] reaches [RecState.Saved] quickly (e.g. a Stop queued while still
+ *   Starting, honoured the instant Recording is reached) - [DiaryRecording.begin]'s
+ *   exclusivity means there is only ever one attempt in flight per launch, so a
+ *   [RecState.Saved] arriving once this launch is known to have started something is
+ *   unambiguously that attempt's, id or no id ever actually observed. Otherwise (nothing seen
+ *   at all - a stale value from before this launch did anything, or a different id entirely)
+ *   [current] is kept unchanged: the stage must not jump to a mood picker for an entry this
+ *   launch never made.
  * - [RecState.Failed]: moves to [Stage.Error] as long as this launch saw at least
  *   [RecState.Starting] (a failure can happen before an entry even gets an id) - never for a
  *   stale [RecState.Failed] left over from before this launch did anything.
@@ -47,8 +56,11 @@ fun nextStage(current: Stage, seenThisLaunch: Seen, state: RecState): Pair<Stage
     RecState.Idle -> current to seenThisLaunch
     RecState.Starting -> Stage.Recording to Seen(started = true, entryId = null)
     is RecState.Recording -> Stage.Recording to Seen(started = true, entryId = state.entryId)
-    is RecState.Saved ->
-        if (seenThisLaunch.entryId == state.entryId) Stage.Mood(state.entryId) to seenThisLaunch else current to seenThisLaunch
+    is RecState.Saved -> {
+        val belongsToThisLaunch = seenThisLaunch.entryId == state.entryId ||
+            (seenThisLaunch.started && seenThisLaunch.entryId == null)
+        if (belongsToThisLaunch) Stage.Mood(state.entryId) to seenThisLaunch.copy(entryId = state.entryId) else current to seenThisLaunch
+    }
     is RecState.Failed ->
         if (seenThisLaunch.started) Stage.Error(state.message) to seenThisLaunch else current to seenThisLaunch
 }

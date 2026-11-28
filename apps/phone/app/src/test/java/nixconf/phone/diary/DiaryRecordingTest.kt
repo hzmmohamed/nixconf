@@ -298,20 +298,33 @@ class DiaryRecordingTest {
 
     @Test
     fun second_start_for_same_claim_is_ignored() {
-        // begin() then two start() calls for that one claim (e.g. the activity's begin()
-        // followed by the service dispatching start() twice) must create exactly one entry,
-        // not two - claimStarted guards the second call even though state is still Starting
-        // (or, here, already Recording) for both of them.
+        // The reentrant call below happens from inside the encoder factory - i.e. while the
+        // *first* start() is still mid-flight, before store.create() has even run, so the
+        // shared state is genuinely still Starting (claimStarted already set) for *both*
+        // calls - not after the first has already reached Recording, which wouldn't exercise
+        // claimStarted at all (the pre-existing is-Recording-> false branch would catch it).
         val store = newStore()
         val audio = FakeAudioSource()
-        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        var reentered = false
+        lateinit var rec: DiaryRecording
+        rec = DiaryRecording(
+            store,
+            audio,
+            {
+                if (!reentered) {
+                    reentered = true
+                    rec.start() // reentrant: state is still Starting, claimStarted is already true
+                }
+                PcmPassthrough()
+            },
+            { "Africa/Cairo" },
+            now = { now },
+        )
 
         assertTrue(rec.begin())
         rec.start()
-        val id = (rec.state.value as RecState.Recording).entryId
-        rec.start() // same claim, second call: ignored
-        assertEquals(id, (rec.state.value as RecState.Recording).entryId)
 
+        assertTrue(rec.state.value is RecState.Recording)
         rec.stop()
         assertEquals(1, store.list(device.private).size)
     }

@@ -19,7 +19,20 @@ class RecordStageTest {
         val seenThisLaunch = Seen(started = true, entryId = "id-1")
         val (stage, seen) = nextStage(Stage.Recording, seenThisLaunch, RecState.Saved("id-1", 4000))
         assertEquals(Stage.Mood("id-1"), stage)
-        assertEquals(seenThisLaunch, seen) // unchanged: Saved doesn't itself add to what's seen
+        assertEquals(seenThisLaunch, seen) // already had this id - normalising it is a no-op here
+    }
+
+    @Test
+    fun saved_after_only_starting_goes_to_mood() {
+        // StateFlow conflation can skip the Recording emission entirely (start() reaching
+        // Saved quickly, e.g. a Stop queued while still Starting): this launch only ever saw
+        // Starting, never captured an entry id - the eventual Saved must still be recognised
+        // as this launch's own attempt (begin()'s exclusivity means there's no other
+        // candidate), not treated as a stale value from some other launch.
+        val seenThisLaunch = Seen(started = true, entryId = null)
+        val (stage, seen) = nextStage(Stage.Recording, seenThisLaunch, RecState.Saved("id-1", 0))
+        assertEquals(Stage.Mood("id-1"), stage)
+        assertEquals(Seen(started = true, entryId = "id-1"), seen)
     }
 
     @Test
