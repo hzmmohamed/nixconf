@@ -271,6 +271,14 @@ only.
    suggestions from "why" notes confirmed in the tray.
 5. Questions, inboxes, reflections, chat (local models).
 
+**Core: whole graph on the phone (user said).** Pollen holds a full
+replica: browse and search offline, "fits this?" at save time.
+Proposals (not agreed): merge rules and projection implemented twice
+(Effect TS, Kotlin) and held equal by a shared conformance suite (golden
+event sets → expected graph, plus generated shuffles), rather than
+embedding a JS runtime in Pollen; the phone keeps text, metadata and
+thumbnails, media stays on desktops/server and is fetched on demand.
+
 ## Open (next to explore)
 
 - A: capture flow and interface on phone and desktop; what "ask the diary"
