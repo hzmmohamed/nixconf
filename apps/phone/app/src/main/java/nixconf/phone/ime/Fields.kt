@@ -14,6 +14,18 @@ enum class FieldKind {
 
     /** Number, phone and date fields: dictated words may be rejected or garbled (a warning). */
     NUMERIC,
+
+    /**
+     * Pollen's own diary text field ([diaryFieldDisablesDrafts]): no dictation at all. A
+     * dictation always writes its audio as a plaintext WAV draft (kept keepDays, backed up)
+     * and sends it to the server - never acceptable for a diary entry, so the keyboard refuses
+     * here like a password field, and the user records a voice entry instead.
+     */
+    DIARY,
+    ;
+
+    /** Fields the mic does nothing in (and no draft is offered for). */
+    val noDictation: Boolean get() = this == PASSWORD || this == DIARY
 }
 
 fun fieldKind(inputType: Int): FieldKind {
@@ -35,6 +47,20 @@ private val TEXT_PASSWORDS = setOf(
 
 /** The app asked for no personalized learning (incognito tabs, private chats). */
 fun incognito(imeOptions: Int): Boolean = imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+
+/**
+ * The diary's typed-entry field: an incognito field ([incognito]) in Pollen's own package
+ * ([fieldPackage] == [ownPackage]; the diary's EditText sets that flag, and no other Pollen
+ * field does). Chosen over keeping the audio in memory only, which would mean a second,
+ * draft-less path through DictationSession: refusing is the smallest change that guarantees
+ * no WAV reaches disk from there. Other apps' incognito fields keep dictating as before.
+ */
+fun diaryFieldDisablesDrafts(fieldPackage: String?, ownPackage: String, imeOptions: Int): Boolean =
+    fieldPackage == ownPackage && incognito(imeOptions)
+
+/** [fieldKind], except that the diary's own field ([diaryFieldDisablesDrafts]) is [FieldKind.DIARY]. */
+fun fieldKindFor(inputType: Int, imeOptions: Int, fieldPackage: String?, ownPackage: String): FieldKind =
+    if (diaryFieldDisablesDrafts(fieldPackage, ownPackage, imeOptions)) FieldKind.DIARY else fieldKind(inputType)
 
 /** The editor action the enter key performs (Send, Search, …); null: it types a newline. */
 fun enterAction(imeOptions: Int): Int? {

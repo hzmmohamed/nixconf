@@ -92,3 +92,10 @@ fun Entry.sortKey(): String {
     // comparison matches numeric comparison.
     return "$date|${recordedAt.toString().padStart(19, '0')}"
 }
+
+/**
+ * The recording's total length for display, or null when there is none to show: a typed
+ * entry, or one that was never finished (killed mid-recording, so [Entry.durationMs] was
+ * never written - showing "0:00" would read as an empty recording, not an interrupted one).
+ */
+fun Entry.totalDurationMs(): Long? = durationMs.takeIf { it > 0 }

@@ -133,7 +133,8 @@ fun Panel(model: PanelModel, actions: PanelActions) {
     var showDrafts by remember { mutableStateOf(false) }
     val state = model.state
     val active = state is SessionState.Recording || state is SessionState.Finishing
-    val password = model.field == FieldKind.PASSWORD && !active
+    // Password and diary fields: no mic, no drafts offered (FieldKind.noDictation).
+    val password = model.field.noDictation && !active
     // Newest first: the one most likely wanted. Drafts a server heard nothing
     // in stay listed in the app, not here.
     val offered = model.pending.filter { it.error != DictationSession.NOTHING_HEARD }.sortedByDescending { it.createdMs }

@@ -11,6 +11,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -44,15 +51,20 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import java.io.File
 import java.io.FileOutputStream
 import java.time.DayOfWeek
@@ -90,6 +102,7 @@ import nixconf.phone.diary.keyBanner
 import nixconf.phone.diary.keyStatusOf
 import nixconf.phone.diary.needsUnlock
 import nixconf.phone.diary.sortKey
+import nixconf.phone.diary.totalDurationMs
 import nixconf.phone.diary.unreadableCount
 import nixconf.phone.ui.NixconfTheme
 
@@ -116,6 +129,9 @@ class DiaryActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Decrypted entries on screen: no screenshots, and Recents shows a blank card rather
+        // than the last list/entry. (What is loaded is also dropped in onStop - see Root.)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         app = AppServices.of(this)
         notifyGranted = notificationsGranted(this)
         setContent { NixconfTheme { Root(app, this) } }
@@ -177,6 +193,8 @@ private fun decodeScreen(kind: String, payload: String?): Screen = when (kind) {
  * which needs no key) still reachable.
  */
 private sealed interface HomeLoadState {
+    /** Nothing loaded (yet, or any more: dropped when the activity stops). */
+    data object Loading : HomeLoadState
     data class Loaded(val listed: List<Listed>) : HomeLoadState
     data class Locked(val cause: Throwable?) : HomeLoadState
     data class Failed(val cause: Throwable) : HomeLoadState
@@ -264,6 +282,36 @@ private fun showBiometricUnlock(activity: ComponentActivity, onSuccess: () -> Un
     )
 }
 
+/**
+ * Runs [onStop] on every ON_STOP of [lifecycle], and [onRestart] on an ON_START that follows
+ * one (not the first: that's the initial load's job). Called straight from the lifecycle
+ * callback, not from a recomposition - the decrypted state is gone the moment the activity
+ * leaves the screen, whether or not Compose draws another frame before it comes back.
+ */
+@Composable
+private fun OnStopAndRestart(lifecycle: Lifecycle, onStop: () -> Unit, onRestart: () -> Unit = {}) {
+    val stop by rememberUpdatedState(onStop)
+    val restart by rememberUpdatedState(onRestart)
+    DisposableEffect(lifecycle) {
+        var stopped = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    stopped = true
+                    stop()
+                }
+                Lifecycle.Event.ON_START -> if (stopped) {
+                    stopped = false
+                    restart()
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+}
+
 @Composable
 private fun Root(app: AppServices, activity: DiaryActivity) {
     var screenKind by rememberSaveable { mutableStateOf(SCREEN_HOME) }
@@ -275,7 +323,7 @@ private fun Root(app: AppServices, activity: DiaryActivity) {
         screenPayload = payload
     }
 
-    var homeState by remember { mutableStateOf<HomeLoadState>(HomeLoadState.Loaded(emptyList())) }
+    var homeState by remember { mutableStateOf<HomeLoadState>(HomeLoadState.Loading) }
     var reloadToken by remember { mutableStateOf(0) }
     // Bumped only by a Locked screen's own "Unlock" button (never auto-fired on open: R#2 -
     // a cancelled/failed prompt must leave a Locked screen with its own retry, not loop).
@@ -289,6 +337,11 @@ private fun Root(app: AppServices, activity: DiaryActivity) {
     }
 
     LaunchedEffect(reloadToken) { homeState = loadEntries(app) }
+
+    // Leaving the screen drops every decrypted entry (the list; EntryScreen drops its own);
+    // coming back reloads - silently within the key's 300 s auth window, Locked (with its
+    // Unlock button) after it.
+    OnStopAndRestart(activity.lifecycle, onStop = { homeState = HomeLoadState.Loading }, onRestart = { reload() })
 
     // The single prompt owner for the whole Activity (R#2): every screen below asks for
     // unlock through requestUnlock()/onRequestUnlock, never by showing a prompt itself.
@@ -317,6 +370,7 @@ private fun Root(app: AppServices, activity: DiaryActivity) {
             )
             is Screen.EntryDetail -> EntryScreen(
                 app = app,
+                lifecycle = activity.lifecycle,
                 id = s.id,
                 globalReload = reloadToken,
                 onBack = { navigate(Screen.Home); reload() },
@@ -390,6 +444,7 @@ private fun HomeScreen(
             }
         }
         when (homeState) {
+            HomeLoadState.Loading -> CircularProgressIndicator(Modifier.padding(16.dp))
             is HomeLoadState.Locked -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.diary_locked_message))
                 Button(onClick = onUnlock) { Text(stringResource(R.string.diary_unlock_button)) }
@@ -430,14 +485,25 @@ private fun EntryRow(entry: Entry, onClick: () -> Unit) {
         Column(Modifier.padding(12.dp).fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(formatEntryDate(entry), style = MaterialTheme.typography.bodyMedium)
-                Text(formatDuration(entry.durationMs), style = MaterialTheme.typography.bodySmall)
+                // An interrupted entry was never finished, so it has no total: say so in the
+                // total's place instead of showing "0:00". Typed entries show none.
+                val total = entry.totalDurationMs()
+                when {
+                    total != null -> Text(formatDuration(total), style = MaterialTheme.typography.bodySmall)
+                    entry.state == State.Interrupted -> Text(
+                        stringResource(R.string.diary_entry_interrupted),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    else -> Unit
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(kindLabel(entry.kind), style = MaterialTheme.typography.bodySmall)
                 entry.mood?.scale?.let {
                     Text(stringResource(R.string.diary_mood_summary_scale, it), style = MaterialTheme.typography.bodySmall)
                 }
-                if (entry.state == State.Interrupted) {
+                if (entry.state == State.Interrupted && entry.totalDurationMs() != null) {
                     Text(
                         stringResource(R.string.diary_entry_interrupted),
                         color = MaterialTheme.colorScheme.error,
@@ -464,7 +530,14 @@ private fun EntryStatusScreen(onBack: () -> Unit, content: @Composable () -> Uni
 }
 
 @Composable
-private fun EntryScreen(app: AppServices, id: String, globalReload: Int, onBack: () -> Unit, onRequestUnlock: () -> Unit) {
+private fun EntryScreen(
+    app: AppServices,
+    lifecycle: Lifecycle,
+    id: String,
+    globalReload: Int,
+    onBack: () -> Unit,
+    onRequestUnlock: () -> Unit,
+) {
     var loadState by remember { mutableStateOf<EntryLoadState>(EntryLoadState.Loading) }
     var readEntry by remember { mutableStateOf<EntryStore.ReadEntry?>(null) }
     // Kept separate from readEntry.entry so a mood/about edit (readEntry.update, which needs
@@ -490,6 +563,16 @@ private fun EntryScreen(app: AppServices, id: String, globalReload: Int, onBack:
     DisposableEffect(Unit) {
         onDispose { player?.release() } // signals the decode thread; never joins (review #6)
     }
+
+    // Leaving the screen drops the decrypted entry and its player; Root's reload on the way
+    // back (globalReload) loads it again.
+    OnStopAndRestart(lifecycle, onStop = {
+        player?.release()
+        player = null
+        readEntry = null
+        entrySnapshot = null
+        loadState = EntryLoadState.Loading
+    })
 
     when (loadState) {
         EntryLoadState.Loading -> {
@@ -555,7 +638,9 @@ private fun EntryScreen(app: AppServices, id: String, globalReload: Int, onBack:
                     val p = player ?: return@Button
                     if (isPlaying) p.pause() else p.play()
                 }) { Text(if (isPlaying) stringResource(R.string.diary_entry_pause) else stringResource(R.string.diary_entry_play)) }
-                Text("${formatDuration(positionMs)} / ${formatDuration(entry.durationMs)}")
+                // No total for an entry that was never finished ("Interrupted" shows above).
+                val total = entry.totalDurationMs()
+                Text(if (total != null) "${formatDuration(positionMs)} / ${formatDuration(total)}" else formatDuration(positionMs))
             }
         } else {
             entry.text?.let { Text(it) }
@@ -824,12 +909,7 @@ private fun TypedEntryScreen(app: AppServices, onDone: () -> Unit, onCancel: () 
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.diary_write_instead), style = MaterialTheme.typography.titleLarge)
-        OutlinedTextField(
-            value = text,
-            onValueChange = { text = it },
-            label = { Text(stringResource(R.string.diary_typed_placeholder)) },
-            modifier = Modifier.fillMaxWidth(),
-        )
+        DiaryTextField(onTextChange = { text = it }, modifier = Modifier.fillMaxWidth())
         if (saveFailed) Text(stringResource(R.string.diary_typed_save_failed), color = MaterialTheme.colorScheme.error)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
@@ -859,6 +939,42 @@ private fun TypedEntryScreen(app: AppServices, onDone: () -> Unit, onCancel: () 
             TextButton(onClick = onCancel) { Text(stringResource(R.string.diary_cancel)) }
         }
     }
+}
+
+/**
+ * The typed entry's field: a platform EditText, since Compose's text fields can't set
+ * [EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING]. That flag is what keeps the entry out of
+ * keyboards' learning (Gboard and the like) and, together with this being Pollen's own
+ * package, what makes Pollen's own keyboard refuse dictation here (ime/Fields.kt,
+ * [nixconf.phone.ime.diaryFieldDisablesDrafts]): dictating would write a plaintext WAV draft
+ * to files/drafts and send the audio to the server. Record a voice entry instead.
+ */
+@Composable
+private fun DiaryTextField(onTextChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val onChange by rememberUpdatedState(onTextChange)
+    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+    AndroidView(
+        factory = { context ->
+            EditText(context).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                hint = context.getString(R.string.diary_typed_placeholder)
+                minLines = 4
+                gravity = Gravity.TOP or Gravity.START
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: Editable?) = onChange(s?.toString().orEmpty())
+                })
+            }
+        },
+        update = { field ->
+            field.setTextColor(textColor)
+            field.setHintTextColor(hintColor)
+        },
+        modifier = modifier,
+    )
 }
 
 @Composable
