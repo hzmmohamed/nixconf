@@ -251,6 +251,14 @@ misunderstanding). Integration points:
    transcript between the two timestamps is searched and hyperlinked.
 Richer coding sessions are the payoff.
 
+**Field sensitivity (agreed).** Every field of an object is marked
+shareable or private. Shareable (may reach commercial coding agents):
+public facts such as name, URL, description, type, links to other public
+objects. Private (open-weight local models only): "why" notes,
+reflections and anything derived from them, unless the user marks a
+specific one shareable. The agent-facing lookup serves shareable fields
+only.
+
 ## Open (next to explore)
 
 - A: capture flow and interface on phone and desktop; what "ask the diary"
