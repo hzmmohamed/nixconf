@@ -30,9 +30,17 @@ jobs:
         with:
           # versionCode is the commit count.
           fetch-depth: 0
-      # No attn key on purpose: the app never reads the private attn input,
-      # so it is stubbed (ATTN_STUB) and the run needs no secret for it.
+      # The app's default profile URL comes from butternut's config
+      # (phone-app.nix), and butternut imports the private attn input: this
+      # needs ATTN_DEPLOY_KEY (user-actions.md, "CI: attn deploy key").
       - uses: ./.github/actions/nix-setup
+        id: nix
+        with:
+          attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
+      - if: steps.nix.outputs.attn != 'true'
+        run: |
+          echo "::error title=no ATTN_DEPLOY_KEY::Pollen needs butternut's config (profile URL), which imports the private attn input; add the secret (docs/plans/2026-11-17-user-actions.md, \"CI: attn deploy key\")"
+          exit 1
       - name: Gradle cache (AGP, Kotlin, AndroidX from Maven)
         uses: actions/cache@v4
         with:
@@ -42,7 +50,7 @@ jobs:
           key: gradle-${{ hashFiles('apps/phone/**/*.gradle.kts', 'apps/phone/gradle/libs.versions.toml') }}
           restore-keys: gradle-
       - name: JVM tests
-        run: nix run ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} .#phone-app -- test
+        run: nix run .#phone-app -- test
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -61,7 +69,7 @@ jobs:
             echo "::warning::no POLLEN_ALPHA_KEYSTORE secret: signed with this run's debug key (updates need an uninstall of Pollen α)"
           fi
       - name: Build Pollen α
-        run: nix run ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} .#phone-app -- build --alpha
+        run: nix run .#phone-app -- build --alpha
       - uses: actions/upload-artifact@v4
         with:
           name: pollen-alpha-apk
