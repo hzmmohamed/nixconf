@@ -78,6 +78,17 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
     private val mutablePlaying = MutableStateFlow(false)
     val playing: StateFlow<Boolean> = mutablePlaying.asStateFlow()
 
+    /**
+     * Set when the decode thread dies (e.g. [EntryStore.ReadEntry.useAudioFrames] unwrapping
+     * the entry key past the Keystore's 300s auth window: `useAudioFrames` is only ever called
+     * lazily, at [play] time, not when this player is constructed - so a `Play` tapped long
+     * after unlock can still need a fresh one). Null on a fresh [play] attempt - the caller
+     * (EntryScreen) maps [needsUnlock] on this to asking for unlock, anything else to a short
+     * failure message.
+     */
+    private val mutableError = MutableStateFlow<Throwable?>(null)
+    val error: StateFlow<Throwable?> = mutableError.asStateFlow()
+
     /** The entry's own recorded duration (Task 3/7); not recomputed from the stream. */
     val durationMs: Long = entry.entry.durationMs
 
@@ -95,6 +106,7 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
             mutablePlaying.value = true
             if (thread == null) {
                 mutablePositionMs.value = 0L // a previous run reached the end and cleared itself out
+                mutableError.value = null // a fresh attempt - e.g. after onRequestUnlock() succeeded - starts clean
                 thread = Thread(::runLoop, "diary-opus-player").apply { isDaemon = true; start() }
             } else {
                 lock.notifyAll()
@@ -134,6 +146,7 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
             runLoopBody()
         } catch (e: Exception) {
             DiaryLog.w("entry ${entry.entry.id}: playback stopped (${e.javaClass.simpleName})")
+            mutableError.value = e
         } finally {
             synchronized(lock) {
                 thread = null
@@ -184,8 +197,20 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
             // track, dropping the last ~1s. Wait (bounded) for the hardware to actually catch up.
             if (naturalEnd) drainAudioTrackTail(track, framesWritten)
         } finally {
-            track.stop()
-            track.release()
+            // stop() and release() each in their own try: if makeAudioTrack()/track.play()
+            // above never actually got the track into STATE_INITIALIZED, stop() throws - and
+            // without its own try, that exception would skip release() entirely and leak the
+            // native track.
+            try {
+                if (track.state == AudioTrack.STATE_INITIALIZED) track.stop()
+            } catch (e: Exception) {
+                DiaryLog.w("entry ${entry.entry.id}: AudioTrack.stop() failed (${e.javaClass.simpleName})")
+            }
+            try {
+                track.release()
+            } catch (e: Exception) {
+                DiaryLog.w("entry ${entry.entry.id}: AudioTrack.release() failed (${e.javaClass.simpleName})")
+            }
         }
     }
 
@@ -202,10 +227,20 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
     }
 
     // Bounded wait for AudioTrack's hardware position to reach what was actually written,
-    // so the player's own stop() doesn't cut off buffered-but-not-yet-played audio.
+    // so the player's own stop() doesn't cut off buffered-but-not-yet-played audio. Honours
+    // both release() (stop waiting at once - there's nothing left to play out for) and pause()
+    // (actually pause the track and stop waiting - a Pause tapped during this last ~1s must
+    // silence audio immediately, not let it keep playing out to the end regardless).
     private fun drainAudioTrackTail(track: AudioTrack, framesWritten: Long) {
         val deadline = System.nanoTime() + TAIL_DRAIN_TIMEOUT_NS
         while (track.playbackHeadPosition.toLong() < framesWritten && System.nanoTime() < deadline) {
+            synchronized(lock) {
+                if (released) return
+                if (!wantsPlaying) {
+                    track.pause()
+                    return
+                }
+            }
             Thread.sleep(20)
         }
     }

@@ -74,4 +74,11 @@
     <string name="diary_kind_typed">Typed</string>
     <string name="diary_mood_summary_scale">Mood: %1$d</string>
     <string name="diary_mood_summary_scale_words">Mood: %1$d (%2$s)</string>
+
+    <!-- Diary: Task 8 review round 2. -->
+    <string name="diary_play_failed">Couldn\'t play this entry</string>
+    <plurals name="diary_unreadable_entries">
+        <item quantity="one">%d entry can\'t be opened on this phone. Your recovery key can open it.</item>
+        <item quantity="other">%d entries can\'t be opened on this phone. Your recovery key can open them.</item>
+    </plurals>
 </resources>

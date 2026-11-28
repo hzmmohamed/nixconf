@@ -34,6 +34,14 @@ private const val DEVICE_PREFIX = "device:"
  */
 data class Listed(val entry: Entry?, val id: String, val error: String?, val cause: Throwable? = null)
 
+/**
+ * How many of [listed] couldn't be decoded at all ([Listed.entry] null) - DiaryActivity's Home
+ * shows a count of these (R28) so they don't just silently vanish from the list. A readable
+ * entry is never counted here regardless of [Entry.hidden] - there's no way to know a *decoded*
+ * entry's hidden flag without decoding it, which is exactly what failed for these rows.
+ */
+fun unreadableCount(listed: List<Listed>): Int = listed.count { it.entry == null }
+
 /** fsyncs [dir] itself, so a rename or a new file inside it survives a crash right after. */
 private fun fsyncDir(dir: File) {
     FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
@@ -239,11 +247,17 @@ class EntryStore(
             }
         }
 
-        /** Applies [f] to the in-memory entry and re-seals meta from the result, atomically. No private key needed. */
+        /**
+         * Applies [f] to the in-memory entry and re-seals meta from the result, atomically. No
+         * private key needed. The in-memory [entry] is only replaced *after* [writeMeta]
+         * succeeds - a failed write (NoRecipients, storage full, ...) must leave the in-memory
+         * copy exactly where it was, never ahead of what's actually on disk.
+         */
         fun update(f: (Entry) -> Entry) {
             synchronized(metaLock) {
-                entry = f(entry)
-                writeMeta(dir, entry)
+                val updated = f(entry)
+                writeMeta(dir, updated)
+                entry = updated
             }
         }
 
@@ -279,11 +293,17 @@ class EntryStore(
             }
         }
 
-        /** Applies [f] to the in-memory entry and re-seals meta from the result, atomically. No private key needed. */
+        /**
+         * Applies [f] to the in-memory entry and re-seals meta from the result, atomically. No
+         * private key needed. The in-memory [entry] is only replaced *after* [writeMeta]
+         * succeeds - a failed write (NoRecipients, storage full, ...) must leave the in-memory
+         * copy exactly where it was, never ahead of what's actually on disk.
+         */
         fun update(f: (Entry) -> Entry) {
             synchronized(metaLock) {
-                entry = f(entry)
-                writeMeta(dir, entry)
+                val updated = f(entry)
+                writeMeta(dir, updated)
+                entry = updated
             }
         }
     }

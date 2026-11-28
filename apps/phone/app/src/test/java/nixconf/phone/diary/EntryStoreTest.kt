@@ -341,4 +341,48 @@ class EntryStoreTest {
         assertEquals(typed.entry.id, listed[0].entry?.id)
         assertEquals(State.Recording, spoken.entry.state)
     }
+
+    @Test
+    fun failed_update_keeps_previous_entry() {
+        // The recipients() lambda throws on its 2nd call - the 1st is create()'s own initial
+        // writeMeta, so update() is what hits the failure. The in-memory entry must still be
+        // exactly what it was before this call: update() must not get ahead of what's on disk.
+        var calls = 0
+        val store = EntryStore(
+            tmp.root,
+            {
+                calls++
+                if (calls > 1) throw IOException("injected recipients failure (test)")
+                recipients()
+            },
+            { now },
+        )
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val before = open.entry
+
+        try {
+            open.update { it.copy(mood = Mood(scale = 5)) }
+            fail("expected update() to propagate the injected failure")
+        } catch (e: IOException) {
+            // expected
+        }
+
+        assertEquals(before, open.entry)
+    }
+
+    @Test
+    fun unreadable_count_ignores_readable_and_hidden() {
+        val readableVisible = Listed(Entry(id = "a", recordedAt = 0, zone = "UTC", kind = Kind.spoken, codec = Codec.opus), "a", null)
+        val readableHidden = Listed(
+            Entry(id = "b", recordedAt = 0, zone = "UTC", kind = Kind.spoken, codec = Codec.opus, hidden = true),
+            "b",
+            null,
+        )
+        val unreadable1 = Listed(null, "c", "meta unreadable: BadPaddingException")
+        val unreadable2 = Listed(null, "d", "meta unreadable: IOException")
+
+        assertEquals(2, unreadableCount(listOf(readableVisible, readableHidden, unreadable1, unreadable2)))
+        assertEquals(0, unreadableCount(listOf(readableVisible, readableHidden)))
+        assertEquals(0, unreadableCount(emptyList()))
+    }
 }

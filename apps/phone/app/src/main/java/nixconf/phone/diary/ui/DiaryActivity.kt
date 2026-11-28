@@ -40,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -50,6 +51,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -74,6 +76,7 @@ import nixconf.phone.diary.keyBanner
 import nixconf.phone.diary.keyStatusOf
 import nixconf.phone.diary.needsUnlock
 import nixconf.phone.diary.sortKey
+import nixconf.phone.diary.unreadableCount
 import nixconf.phone.ui.NixconfTheme
 
 /**
@@ -195,9 +198,13 @@ private suspend fun loadEntry(app: AppServices, id: String): EntryLoadState = wi
  * `scope.launch` uncaught (review #3: Hide/Unhide past the 300s auth window, typed save,
  * export). [needsUnlock] routes to [onRequestUnlock] (Root's single prompt); anything else to
  * [onFailure] (the caller's own short, fixed message - never the exception's own text).
+ * [CancellationException] is rethrown, never swallowed - it's how structured concurrency
+ * cancels this coroutine (e.g. the composable leaving), not an app-level failure.
  */
 private suspend fun <T> diaryIo(onRequestUnlock: () -> Unit, onFailure: () -> Unit, block: suspend () -> T): T? = try {
     withContext(Dispatchers.IO) { block() }
+} catch (e: CancellationException) {
+    throw e
 } catch (e: Exception) {
     DiaryLog.w("diary action failed: ${e.javaClass.simpleName}")
     if (needsUnlock(e)) onRequestUnlock() else onFailure()
@@ -353,11 +360,25 @@ private fun HomeScreen(
                 Modifier.padding(16.dp),
                 color = MaterialTheme.colorScheme.error,
             )
-            is HomeLoadState.Loaded -> if (sorted.isEmpty()) {
-                Text(stringResource(R.string.diary_no_entries), Modifier.padding(16.dp))
-            } else {
-                LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
-                    items(sorted, key = { it.id }) { entry -> EntryRow(entry, onClick = { onOpenEntry(entry.id) }) }
+            is HomeLoadState.Loaded -> {
+                // R28: an unreadable entry used to just vanish off the list with nothing to
+                // show for it. unreadableCount is pure (EntryStore.kt) - never counts a
+                // readable entry, hidden or not, since there's no way to know a decoded
+                // entry's hidden flag without decoding it (which is exactly what failed here).
+                val unreadable = unreadableCount(homeState.listed)
+                if (unreadable > 0) {
+                    Text(
+                        pluralStringResource(R.plurals.diary_unreadable_entries, unreadable, unreadable),
+                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (sorted.isEmpty()) {
+                    Text(stringResource(R.string.diary_no_entries), Modifier.padding(16.dp))
+                } else {
+                    LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
+                        items(sorted, key = { it.id }) { entry -> EntryRow(entry, onClick = { onOpenEntry(entry.id) }) }
+                    }
                 }
             }
         }
@@ -457,6 +478,19 @@ private fun EntryScreen(app: AppServices, id: String, globalReload: Int, onBack:
     val isPlaying by playingFlow.collectAsState()
     val positionFlow = remember(player) { player?.positionMs ?: MutableStateFlow(0L) }
     val positionMs by positionFlow.collectAsState()
+
+    // OpusPlayer.error (review #1): useAudioFrames only unwraps the entry key lazily, at Play
+    // time - a Play tapped after the 300s auth window dies on the decode thread with nothing
+    // visible until this is observed. needsUnlock -> ask for unlock (a fresh OpusPlayer gets
+    // created once the reload after a successful unlock re-fetches this entry, so Play works
+    // again); anything else -> a short, fixed message.
+    val errorFlow = remember(player) { player?.error ?: MutableStateFlow<Throwable?>(null) }
+    val playbackError by errorFlow.collectAsState()
+    val playFailedMessage = stringResource(R.string.diary_play_failed)
+    LaunchedEffect(playbackError) {
+        val err = playbackError ?: return@LaunchedEffect
+        if (needsUnlock(err)) onRequestUnlock() else actionFailed = playFailedMessage
+    }
 
     fun applyUpdate(onFailMessage: String, f: (Entry) -> Entry) {
         scope.launch {
