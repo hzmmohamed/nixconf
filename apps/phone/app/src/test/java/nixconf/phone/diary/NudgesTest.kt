@@ -1,0 +1,106 @@
+package nixconf.phone.diary
+
+import java.time.DayOfWeek
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class NudgesTest {
+    private val cairo = ZoneId.of("Africa/Cairo")
+    private val berlin = ZoneId.of("Europe/Berlin")
+
+    @Test
+    fun daily_later_today() {
+        val now = ZonedDateTime.of(2026, 11, 28, 10, 0, 0, 0, cairo)
+        val next = nextDaily(now, LocalTime.of(21, 30))
+        assertEquals(ZonedDateTime.of(2026, 11, 28, 21, 30, 0, 0, cairo), next)
+    }
+
+    @Test
+    fun daily_tomorrow_when_passed() {
+        val now = ZonedDateTime.of(2026, 11, 28, 22, 0, 0, 0, cairo)
+        val next = nextDaily(now, LocalTime.of(21, 30))
+        assertEquals(ZonedDateTime.of(2026, 11, 29, 21, 30, 0, 0, cairo), next)
+    }
+
+    @Test
+    fun daily_exactly_now_goes_to_tomorrow() {
+        val now = ZonedDateTime.of(2026, 11, 28, 21, 30, 0, 0, cairo)
+        val next = nextDaily(now, LocalTime.of(21, 30))
+        assertEquals(ZonedDateTime.of(2026, 11, 29, 21, 30, 0, 0, cairo), next)
+    }
+
+    @Test
+    fun weekly_next_sunday() {
+        // 2026-11-28 is a Saturday.
+        val now = ZonedDateTime.of(2026, 11, 28, 10, 0, 0, 0, cairo)
+        val next = nextWeekly(now, DayOfWeek.SUNDAY, LocalTime.of(20, 0))
+        assertEquals(ZonedDateTime.of(2026, 11, 29, 20, 0, 0, 0, cairo), next)
+    }
+
+    @Test
+    fun daily_across_dst_fires_once() {
+        // Europe/Berlin falls back on 2026-10-25 (02:00-03:00 occurs twice): chaining
+        // nextDaily must still land on exactly one 02:30 per local day, never skipping or
+        // doubling up around the transition.
+        val at = LocalTime.of(2, 30)
+        val now = ZonedDateTime.of(2026, 10, 24, 22, 0, 0, 0, berlin)
+
+        val first = nextDaily(now, at)
+        assertEquals(ZonedDateTime.of(2026, 10, 25, 2, 30, 0, 0, berlin), first)
+
+        val second = nextDaily(first, at)
+        assertEquals(ZonedDateTime.of(2026, 10, 26, 2, 30, 0, 0, berlin), second)
+
+        val third = nextDaily(second, at)
+        assertEquals(ZonedDateTime.of(2026, 10, 27, 2, 30, 0, 0, berlin), third)
+    }
+
+    @Test
+    fun daily_in_spring_gap() {
+        // Europe/Berlin springs forward on 2027-03-28 (02:00 jumps straight to 03:00): 02:30
+        // doesn't exist that day, so it resolves to 03:30 - shifted forward by the gap.
+        val now = ZonedDateTime.of(2027, 3, 28, 0, 0, 0, 0, berlin)
+        val next = nextDaily(now, LocalTime.of(2, 30))
+        assertEquals(ZonedDateTime.of(2027, 3, 28, 3, 30, 0, 0, berlin), next)
+    }
+
+    @Test
+    fun settings_roundtrip() {
+        val settings = NudgeSettings(
+            dailyOn = false,
+            dailyAt = LocalTime.of(7, 15),
+            weeklyOn = true,
+            weeklyDay = DayOfWeek.WEDNESDAY,
+            weeklyAt = LocalTime.of(18, 45),
+        )
+        val decoded = NudgeSettingsCodec.decode(
+            dailyOn = settings.dailyOn,
+            dailyAt = settings.dailyAt.toString(),
+            weeklyOn = settings.weeklyOn,
+            weeklyDay = settings.weeklyDay.name,
+            weeklyAt = settings.weeklyAt.toString(),
+        )
+        assertEquals(settings, decoded)
+    }
+
+    @Test
+    fun bad_values_fall_back_to_defaults() {
+        val defaults = NudgeSettings()
+        val decoded = NudgeSettingsCodec.decode(
+            dailyOn = false,
+            dailyAt = "not-a-time",
+            weeklyOn = true,
+            weeklyDay = "NOT_A_DAY",
+            weeklyAt = null,
+        )
+        // Booleans came through as given - only the string-parsed fields can be "bad".
+        assertEquals(false, decoded.dailyOn)
+        assertEquals(true, decoded.weeklyOn)
+        assertEquals(defaults.dailyAt, decoded.dailyAt)
+        assertEquals(defaults.weeklyDay, decoded.weeklyDay)
+        assertEquals(defaults.weeklyAt, decoded.weeklyAt)
+    }
+}
