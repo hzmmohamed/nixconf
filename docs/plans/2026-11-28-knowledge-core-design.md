@@ -230,6 +230,31 @@ shuffles, duplicates, partitions and delays (fast-check through
 `@effect/vitest`), plus a model-based test against a naive reference fold
 that re-sorts all events.
 
+**As built in K0 (2026-11-28).** The normative statement of these rules
+is now `spec/FORMAT.md` §4 in the kb repo, checked by conformance vectors
+and an independent reference fold; the build refined the sensitivity and
+alias rules while closing privacy holes found in review (record:
+`docs/k0-rulings.md` there). The refinements, all "private wins":
+- An object is shareable only if every type on its alias chain is a live
+  type whose level is shareable and its own override isn't private; an
+  override never lifts an object of a private, unknown or removed type.
+- Schema objects (types, properties, relations) have their own level:
+  Bootstrap ones shareable, user-made ones private unless overridden. A
+  property's name and its values are separate: values default to the
+  definition's unanimous `default_sensitivity`, and are shareable only if
+  the property's own level is too.
+- A link is private if its relation isn't a live, shareable relation; a
+  value (any sibling of it) referencing a private or missing object is
+  private.
+- Aliases: same kind only, meta and Bootstrap ids never sources;
+  overrides never move across an alias; along each origin's chain any
+  private id makes the result private. Writes (not overrides) pool under
+  the resolved property.
+- Bootstrap ids are reserved: creating one is ignored.
+- The shareable view strips a derived link's source event id, and is
+  empty whenever the replica holds an event it can't decode (fail closed,
+  so an outdated replica never serves what a newer one keeps private).
+
 ### 5.5 Storage and sync
 
 - **Log port** (`EventLog`): append, has, read by id, heads, stream
