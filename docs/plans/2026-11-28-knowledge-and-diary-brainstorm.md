@@ -188,12 +188,16 @@ Findings (checked on hazel, offline, from the nixpkgs build
   objects are logs of signed changes synced by any-sync, encrypted with
   keys from the 12-word recovery phrase (*memory*). Sync via Anytype's
   nodes, a self-hosted any-sync network, or local-only/LAN (*memory*).
-  Whether the local store is app-encrypted at rest: unknown.
+  Local store at rest: object data encrypted, but the object store and
+  full-text index are plaintext (see the research doc).
 - **License**: "Any Source Available License 1.0": source-available, not
   OSI open source (nixpkgs builds it from source). any-sync is MIT
   (*memory*).
 - `~/.config/anytype` on hazel holds only Electron caches: no account set
   up yet.
+
+Full research (docs, forum reports, build-our-own options):
+`2026-11-28-knowledge-system-research.md`.
 
 Implications (proposals, not agreed): typed objects with user-made types
 and relations match "schema grows by use"; the tray/inbox would be our own
