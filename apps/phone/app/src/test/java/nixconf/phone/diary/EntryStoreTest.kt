@@ -299,9 +299,9 @@ class EntryStoreTest {
     fun typed_entry_has_no_codec_and_no_audio() {
         // create() needs a non-null Codec; a typed entry (Task 8, DiaryActivity's "Write
         // instead") clears it right back out before finish() and never calls appendAudio -
-        // no audio.pdy is ever written.
+        // no audio.pdy is ever written. active = false: see typed_create_does_not_steal_active_id.
         val store = newStore()
-        val open = store.create(Kind.typed, Codec.pcm_s16le, "Africa/Cairo")
+        val open = store.create(Kind.typed, Codec.pcm_s16le, "Africa/Cairo", active = false)
         val id = open.entry.id
         open.update { it.copy(codec = null, text = "hello") }
         open.finish(0)
@@ -314,5 +314,31 @@ class EntryStoreTest {
         assertEquals(Kind.typed, entry.kind)
         assertNull(entry.codec)
         assertEquals("hello", entry.text)
+    }
+
+    @Test
+    fun typed_create_does_not_steal_active_id() {
+        // A spoken recording is still in progress (unfinished, no appendAudio/finish yet) when
+        // a typed entry ("Write instead") is created and saved in the meantime. Without
+        // active = false, the typed create's own entry.id would overwrite EntryStore.activeId -
+        // the still-recording spoken entry would then show up as State.Interrupted (it's still
+        // State.Recording on disk, with no live writer left to exempt it from that).
+        val store = newStore()
+        val spoken = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        assertEquals(spoken.entry.id, store.activeId)
+
+        val typed = store.create(Kind.typed, Codec.pcm_s16le, "Africa/Cairo", active = false)
+        assertEquals(spoken.entry.id, store.activeId) // unchanged - activeId was never stolen
+        typed.update { it.copy(codec = null, text = "hello") }
+        typed.finish(0)
+
+        assertEquals(spoken.entry.id, store.activeId) // typed.finish() didn't clear it either
+
+        // list() excludes activeId entirely (it has its own live OpenEntry) rather than
+        // reporting it Interrupted - the only way to see that is via the live OpenEntry.entry.
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        assertEquals(typed.entry.id, listed[0].entry?.id)
+        assertEquals(State.Recording, spoken.entry.state)
     }
 }

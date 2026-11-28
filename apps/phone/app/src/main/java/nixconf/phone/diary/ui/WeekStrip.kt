@@ -27,6 +27,10 @@ data class StripDay(val date: LocalDate, val scale: Int?, val entries: Int)
  * strip is about how *this* week felt to record, not what it was about - the entry's own mood
  * stays with the entry). Hidden entries never count, in the mean or in the count.
  *
+ * The mean only ever counts a [Mood] whose [Mood.source] is "user" - model guesses (the field
+ * exists for them, per Entry.kt's doc, but nothing produces one yet) must never silently pull
+ * the mean toward what a model thought a day felt like.
+ *
  * [zone] is accepted for API symmetry (a caller naturally has one) but unused: [today] already
  * pins the 7-day window, and every entry carries the zone it needs to find its own day.
  */
@@ -35,7 +39,7 @@ fun weekStrip(entries: List<Entry>, today: LocalDate, @Suppress("UNUSED_PARAMETE
     return (6 downTo 0).map { daysBack ->
         val date = today.minusDays(daysBack.toLong())
         val dayEntries = byDay[date].orEmpty()
-        val scales = dayEntries.mapNotNull { it.mood?.scale }
+        val scales = dayEntries.mapNotNull { e -> e.mood?.takeIf { it.source == "user" }?.scale }
         val scale = if (scales.isEmpty()) null else roundHalfUp(scales.sum(), scales.size)
         StripDay(date, scale, dayEntries.size)
     }

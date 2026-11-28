@@ -70,6 +70,35 @@ fun keyStatusMessage(s: KeyStatus): String? = when (s) {
 /** Thrown by [DeviceKeys.publicRecipients] (R23) when neither a device key nor a recovery key could back an entry - never silently seals to an empty recipient list. */
 class NoRecipients : Exception(NO_KEYS_MESSAGE)
 
+/** What DiaryActivity's Home banner shows: [message] (always non-blank), and whether "Got it" dismisses it. */
+data class Banner(val message: String, val showDismiss: Boolean)
+
+/**
+ * Pure decision for DiaryActivity's single key-status banner (Task 8 review: previously two
+ * separate banners could both say "key is gone", and the dismiss button on one of them didn't
+ * actually make it disappear). [status] is [DeviceKeys.status] (cheap, main-thread safe);
+ * [causeStatus] is [keyStatusOf] applied to whatever a [nixconf.phone.diary.Listed.cause] the
+ * most recent listing surfaced (null if listing hasn't yet surfaced anything, or nothing
+ * failed). [dismissed] is whether the user already tapped "Got it" for the current
+ * DeviceKeyLost episode (remembered by the caller for the life of the process - see
+ * [DeviceKeys.dismissKeyLost], which clears the underlying persisted flag so a *future* loss
+ * is reported again; this function doesn't know about persistence, only what it's told).
+ *
+ * DeviceKeyLost - from either source - always offers "Got it" and wins over every other
+ * status, unless already [dismissed] (then no banner at all, even if the cause-derived signal
+ * still says Lost: that's exactly the case "Got it" exists to silence). Otherwise, whatever
+ * [keyStatusMessage] has to say about [status] (null for [KeyStatus.Ok]: no banner).
+ */
+fun keyBanner(status: KeyStatus, causeStatus: KeyStatus?, dismissed: Boolean): Banner? {
+    val lost = status == KeyStatus.DeviceKeyLost || causeStatus == KeyStatus.DeviceKeyLost
+    if (lost) {
+        if (dismissed) return null
+        return Banner(keyStatusMessage(KeyStatus.DeviceKeyLost)!!, showDismiss = true)
+    }
+    val message = keyStatusMessage(status) ?: return null
+    return Banner(message, showDismiss = false)
+}
+
 /**
  * Pure mapping from a failure (if any) plus whether a recovery key is set, to [KeyStatus]. [t]
  * is what a caller saw trying to use the device key - e.g. the [KeyUnavailable] an

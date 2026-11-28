@@ -225,4 +225,47 @@ class KeyStatusTest {
             keyStatusFrom(lost = false, deviceKeyReady = false, deviceSecure = true, recoverySet = false),
         )
     }
+
+    // keyBanner (Task 8 review): DiaryActivity's single key-status banner.
+
+    @Test
+    fun banner_lost_from_status_offers_dismiss() {
+        val banner = keyBanner(KeyStatus.DeviceKeyLost, causeStatus = null, dismissed = false)
+        assertEquals(keyStatusMessage(KeyStatus.DeviceKeyLost), banner?.message)
+        assertEquals(true, banner?.showDismiss)
+    }
+
+    @Test
+    fun banner_lost_from_cause_alone_also_offers_dismiss() {
+        // status() itself hasn't caught up yet (e.g. warmUp()'s probe hasn't run), but a
+        // listing just surfaced a KeyPermanentlyInvalidatedException-shaped failure.
+        val banner = keyBanner(KeyStatus.Ok, causeStatus = KeyStatus.DeviceKeyLost, dismissed = false)
+        assertEquals(keyStatusMessage(KeyStatus.DeviceKeyLost), banner?.message)
+        assertEquals(true, banner?.showDismiss)
+    }
+
+    @Test
+    fun banner_dismissed_lost_is_silent_even_if_cause_still_says_lost() {
+        // The exact bug this function fixes: "Got it" must actually make the banner disappear.
+        assertNull(keyBanner(KeyStatus.DeviceKeyLost, causeStatus = KeyStatus.DeviceKeyLost, dismissed = true))
+    }
+
+    @Test
+    fun banner_non_lost_status_never_offers_dismiss() {
+        val banner = keyBanner(KeyStatus.NoRecoveryKey, causeStatus = null, dismissed = false)
+        assertEquals(keyStatusMessage(KeyStatus.NoRecoveryKey), banner?.message)
+        assertEquals(false, banner?.showDismiss)
+    }
+
+    @Test
+    fun banner_ok_and_no_cause_is_null() {
+        assertNull(keyBanner(KeyStatus.Ok, causeStatus = null, dismissed = false))
+    }
+
+    @Test
+    fun banner_dismissed_does_not_suppress_an_unrelated_status() {
+        // Dismissing a past DeviceKeyLost episode must not swallow a *different* banner later.
+        val banner = keyBanner(KeyStatus.NoRecoveryKey, causeStatus = null, dismissed = true)
+        assertEquals(keyStatusMessage(KeyStatus.NoRecoveryKey), banner?.message)
+    }
 }

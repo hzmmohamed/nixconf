@@ -60,4 +60,18 @@
     <string name="diary_exporting">Exporting…</string>
     <string name="diary_export_share_title">Share diary export</string>
     <string name="diary_export_failed">Export failed</string>
+
+    <!-- Diary: Task 8 review round 1 - Locked/Failed states, action failures, remaining copy. -->
+    <string name="diary_locked_message">Unlock to see your diary</string>
+    <string name="diary_unlock_button">Unlock</string>
+    <string name="diary_load_failed">Couldn\'t load your diary</string>
+    <string name="diary_hide_failed">Couldn\'t hide the entry</string>
+    <string name="diary_unhide_failed">Couldn\'t unhide the entry</string>
+    <string name="diary_typed_save_failed">Couldn\'t save the entry</string>
+    <string name="diary_update_failed">Couldn\'t save that change</string>
+    <string name="diary_cancel">Cancel</string>
+    <string name="diary_kind_spoken">Spoken</string>
+    <string name="diary_kind_typed">Typed</string>
+    <string name="diary_mood_summary_scale">Mood: %1$d</string>
+    <string name="diary_mood_summary_scale_words">Mood: %1$d (%2$s)</string>
 </resources>

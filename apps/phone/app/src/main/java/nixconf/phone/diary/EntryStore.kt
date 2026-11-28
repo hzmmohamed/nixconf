@@ -73,8 +73,18 @@ class EntryStore(
     internal var unwrapKey: (Header, PrivateKey, String, OAEPParameterSpec) -> EntryKey =
         { header, privateKey, idPrefix, oaep -> EntryKey.open(header, privateKey, idPrefix, oaep) }
 
-    /** Starts a new entry: makes its directory and seals the initial meta. Needs only public keys. */
-    fun create(kind: Kind, codec: Codec, zone: String): OpenEntry {
+    /**
+     * Starts a new entry: makes its directory and seals the initial meta. Needs only public
+     * keys. [active] marks this as *the* recording [list]/[openForRead] skip/un-interrupt
+     * (see their docs) - true for anything that will actually receive audio frames over time
+     * (a spoken recording in progress). A typed entry ([Kind.typed], written and finished in
+     * one go, Task 8's "Write instead") must pass `active = false`: it never calls
+     * [OpenEntry.appendAudio], so there is no live writer for it to protect, and claiming
+     * [activeId] anyway would steal the slot out from under a *real* spoken recording that's
+     * genuinely in progress at the same time - that recording would then wrongly show up as
+     * Interrupted (it's still `State.Recording` on disk, with no live writer left to exempt it).
+     */
+    fun create(kind: Kind, codec: Codec, zone: String, active: Boolean = true): OpenEntry {
         val recordedAt = now()
         val entry = Entry(
             id = Ulid.next(recordedAt),
@@ -89,7 +99,7 @@ class EntryStore(
         fsyncDir(root)
         // Set before the first write so a concurrent list()/openForRead() never sees this id
         // as unattended (Interrupted) while it is, in fact, about to be written.
-        activeId = entry.id
+        if (active) activeId = entry.id
         writeMeta(dir, entry)
         return OpenEntry(entry, dir)
     }

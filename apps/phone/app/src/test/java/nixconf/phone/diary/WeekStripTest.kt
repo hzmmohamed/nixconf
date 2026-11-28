@@ -68,4 +68,15 @@ class WeekStripTest {
         assertEquals(2, days.last().scale)
         assertEquals(1, days.last().entries)
     }
+
+    @Test
+    fun model_guesses_not_counted() {
+        // Mood.source exists for a future model guess (Entry.kt's own doc); the mean must only
+        // ever reflect what the user actually tapped, never pull toward a guess.
+        val guessed = entryAt(today, scale = 1).let { it.copy(mood = Mood(scale = 1, source = "model")) }
+        val tapped = entryAt(today, scale = 5)
+        val days = weekStrip(listOf(guessed, tapped), today, zone)
+        assertEquals(5, days.last().scale)
+        assertEquals(2, days.last().entries) // still counted as an entry, just not in the mean
+    }
 }

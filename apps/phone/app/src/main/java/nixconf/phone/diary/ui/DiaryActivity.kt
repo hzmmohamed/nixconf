@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,11 +57,11 @@ import kotlinx.coroutines.withContext
 import nixconf.phone.AppServices
 import nixconf.phone.R
 import nixconf.phone.diary.About
+import nixconf.phone.diary.Banner
 import nixconf.phone.diary.Codec
 import nixconf.phone.diary.DiaryLog
 import nixconf.phone.diary.Entry
 import nixconf.phone.diary.EntryStore
-import nixconf.phone.diary.KeyStatus
 import nixconf.phone.diary.Kind
 import nixconf.phone.diary.Listed
 import nixconf.phone.diary.Mood
@@ -69,7 +70,7 @@ import nixconf.phone.diary.RecordActivity
 import nixconf.phone.diary.RecoveryKey
 import nixconf.phone.diary.State
 import nixconf.phone.diary.exportSealed
-import nixconf.phone.diary.keyStatusMessage
+import nixconf.phone.diary.keyBanner
 import nixconf.phone.diary.keyStatusOf
 import nixconf.phone.diary.needsUnlock
 import nixconf.phone.diary.sortKey
@@ -77,14 +78,16 @@ import nixconf.phone.ui.NixconfTheme
 
 /**
  * The diary's own home: unlock (Keystore-backed device key, biometric/device-credential),
- * the key status banner (Task 6 copy), the week strip, Record/Write-instead, the entry list,
- * one entry's playback/mood/about/hide, and Settings (recovery key, hidden entries, export).
- * Its own launcher entry (manifest) - separate from [RecordActivity] (capture, which never
- * needs unlock) and the keyboard's own app screen.
+ * the key status banner ([keyBanner], Task 6 copy), the week strip, Record/Write-instead, the
+ * entry list, one entry's playback/mood/about/hide, and Settings (recovery key, hidden
+ * entries, export). Its own launcher entry (manifest) - separate from [RecordActivity]
+ * (capture, which never needs unlock) and the keyboard's own app screen.
  *
  * All Keystore/crypto/IO work (listing, opening an entry, (un)hiding, export) runs on
  * [Dispatchers.IO]; [AppServices.diaryKeys] / [AppServices.diaryStore] are the shared Task 6/7
- * instances, never re-created here.
+ * instances, never re-created here. [Root] is the *only* place that shows the biometric
+ * prompt (R: "exactly one prompt owner") - every screen that needs unlock asks for it through
+ * a callback instead of showing its own.
  */
 class DiaryActivity : ComponentActivity() {
     private lateinit var app: AppServices
@@ -129,46 +132,76 @@ private fun decodeScreen(kind: String, payload: String?): Screen = when (kind) {
     else -> Screen.Home
 }
 
-/** What [loadEntries] found: either the list, or "ask for unlock first" - never both. */
-private sealed interface LoadResult {
-    data class Loaded(val listed: List<Listed>) : LoadResult
-    data object NeedsUnlock : LoadResult
+/**
+ * What [loadEntries] found. Never lets an exception escape to its caller (review C: a
+ * [nixconf.phone.diary.KeyUnavailable] - e.g. the device key alias is simply missing because
+ * [nixconf.phone.diary.DeviceKeys.warmUp] hasn't finished yet - used to be rethrown straight
+ * out of a `LaunchedEffect`, crashing on every open): [Locked] is "ask for unlock", [Failed]
+ * is any other failure, shown as a short message with the rest of Home (Settings -> Export,
+ * which needs no key) still reachable.
+ */
+private sealed interface HomeLoadState {
+    data class Loaded(val listed: List<Listed>) : HomeLoadState
+    data class Locked(val cause: Throwable?) : HomeLoadState
+    data class Failed(val cause: Throwable) : HomeLoadState
 }
 
 /**
- * [EntryStore.list], after unwrapping the private key - R: "DiaryActivity tries
- * diaryStore.list(diaryKeys.privateKey()); if any Listed.cause satisfies needsUnlock(cause)
- * (or privateKey() throws needing unlock), show the platform BiometricPrompt, then reload."
+ * [EntryStore.list], after unwrapping the private key. Never throws: every failure - whether
+ * [needsUnlock] or not - becomes a [HomeLoadState], the caller never has to catch anything.
  */
-private suspend fun loadEntries(app: AppServices): LoadResult = withContext(Dispatchers.IO) {
-    val privateKey = try {
-        app.diaryKeys.privateKey()
-    } catch (e: Exception) {
-        if (needsUnlock(e)) return@withContext LoadResult.NeedsUnlock
-        throw e
-    }
-    val listed = app.diaryStore.list(privateKey)
-    if (listed.any { needsUnlock(it.cause) }) LoadResult.NeedsUnlock else LoadResult.Loaded(listed)
-}
-
-/** Same shape as [loadEntries], for a single entry ([EntryStore.openForRead]). */
-private sealed interface EntryLoadResult {
-    data class Loaded(val readEntry: EntryStore.ReadEntry) : EntryLoadResult
-    data object NeedsUnlock : EntryLoadResult
-}
-
-private suspend fun loadEntry(app: AppServices, id: String): EntryLoadResult = withContext(Dispatchers.IO) {
-    val privateKey = try {
-        app.diaryKeys.privateKey()
-    } catch (e: Exception) {
-        if (needsUnlock(e)) return@withContext EntryLoadResult.NeedsUnlock
-        throw e
-    }
+private suspend fun loadEntries(app: AppServices): HomeLoadState = withContext(Dispatchers.IO) {
     try {
-        EntryLoadResult.Loaded(app.diaryStore.openForRead(id, privateKey))
+        val privateKey = try {
+            app.diaryKeys.privateKey()
+        } catch (e: Exception) {
+            return@withContext if (needsUnlock(e)) HomeLoadState.Locked(e) else HomeLoadState.Failed(e)
+        }
+        val listed = app.diaryStore.list(privateKey)
+        val lockedCause = listed.firstOrNull { needsUnlock(it.cause) }?.cause
+        if (lockedCause != null) HomeLoadState.Locked(lockedCause) else HomeLoadState.Loaded(listed)
     } catch (e: Exception) {
-        if (needsUnlock(e)) EntryLoadResult.NeedsUnlock else throw e
+        HomeLoadState.Failed(e)
     }
+}
+
+/** Same shape as [HomeLoadState], for a single entry ([EntryStore.openForRead]). Never throws. */
+private sealed interface EntryLoadState {
+    data object Loading : EntryLoadState
+    data class Loaded(val readEntry: EntryStore.ReadEntry) : EntryLoadState
+    data class Locked(val cause: Throwable?) : EntryLoadState
+    data class Failed(val cause: Throwable) : EntryLoadState
+}
+
+private suspend fun loadEntry(app: AppServices, id: String): EntryLoadState = withContext(Dispatchers.IO) {
+    try {
+        val privateKey = try {
+            app.diaryKeys.privateKey()
+        } catch (e: Exception) {
+            return@withContext if (needsUnlock(e)) EntryLoadState.Locked(e) else EntryLoadState.Failed(e)
+        }
+        try {
+            EntryLoadState.Loaded(app.diaryStore.openForRead(id, privateKey))
+        } catch (e: Exception) {
+            if (needsUnlock(e)) EntryLoadState.Locked(e) else EntryLoadState.Failed(e)
+        }
+    } catch (e: Exception) {
+        EntryLoadState.Failed(e)
+    }
+}
+
+/**
+ * Runs [block] on [Dispatchers.IO], catching every failure instead of letting it escape a
+ * `scope.launch` uncaught (review #3: Hide/Unhide past the 300s auth window, typed save,
+ * export). [needsUnlock] routes to [onRequestUnlock] (Root's single prompt); anything else to
+ * [onFailure] (the caller's own short, fixed message - never the exception's own text).
+ */
+private suspend fun <T> diaryIo(onRequestUnlock: () -> Unit, onFailure: () -> Unit, block: suspend () -> T): T? = try {
+    withContext(Dispatchers.IO) { block() }
+} catch (e: Exception) {
+    DiaryLog.w("diary action failed: ${e.javaClass.simpleName}")
+    if (needsUnlock(e)) onRequestUnlock() else onFailure()
+    null
 }
 
 /** The platform BiometricPrompt, title "Open your diary" per the brief - strong biometric or device credential. */
@@ -202,65 +235,79 @@ private fun Root(app: AppServices, activity: ComponentActivity) {
         screenPayload = payload
     }
 
-    var listed by remember { mutableStateOf<List<Listed>>(emptyList()) }
-    var needsUnlockUi by remember { mutableStateOf(false) }
+    var homeState by remember { mutableStateOf<HomeLoadState>(HomeLoadState.Loaded(emptyList())) }
     var reloadToken by remember { mutableStateOf(0) }
+    // Bumped only by a Locked screen's own "Unlock" button (never auto-fired on open: R#2 -
+    // a cancelled/failed prompt must leave a Locked screen with its own retry, not loop).
+    var unlockAttempt by remember { mutableStateOf(0) }
+    var keyLostDismissed by remember { mutableStateOf(false) }
     fun reload() {
         reloadToken++
     }
-
-    LaunchedEffect(reloadToken) {
-        when (val result = loadEntries(app)) {
-            is LoadResult.Loaded -> {
-                listed = result.listed
-                needsUnlockUi = false
-            }
-            LoadResult.NeedsUnlock -> needsUnlockUi = true
-        }
+    fun requestUnlock() {
+        unlockAttempt++
     }
 
-    if (needsUnlockUi) {
-        LaunchedEffect(Unit) {
-            showBiometricUnlock(activity, onSuccess = { reload() }, onFailure = {})
-        }
+    LaunchedEffect(reloadToken) { homeState = loadEntries(app) }
+
+    // The single prompt owner for the whole Activity (R#2): every screen below asks for
+    // unlock through requestUnlock()/onRequestUnlock, never by showing a prompt itself.
+    LaunchedEffect(unlockAttempt) {
+        if (unlockAttempt == 0) return@LaunchedEffect
+        showBiometricUnlock(activity, onSuccess = { reload() }, onFailure = {})
     }
 
-    val keyMessage = keyStatusMessage(app.diaryKeys.status())
+    val listed = (homeState as? HomeLoadState.Loaded)?.listed.orEmpty()
     val recoverySet = app.diaryKeys.recoveryPem != null
-    val keyLost = listed.any { keyStatusOf(it.cause, recoverySet) == KeyStatus.DeviceKeyLost }
+    val causeStatus = (listed.firstNotNullOfOrNull { it.cause } ?: (homeState as? HomeLoadState.Locked)?.cause)
+        ?.let { keyStatusOf(it, recoverySet) }
+    val banner = keyBanner(app.diaryKeys.status(), causeStatus, keyLostDismissed)
 
     Surface(Modifier.fillMaxSize()) {
         when (val s = screen) {
             Screen.Home -> HomeScreen(
-                listed = listed,
-                keyMessage = keyMessage,
-                keyLost = keyLost,
-                onDismissKeyLost = { app.diaryKeys.dismissKeyLost(); reload() },
+                homeState = homeState,
+                banner = banner,
+                onDismissKeyLost = { app.diaryKeys.dismissKeyLost(); keyLostDismissed = true; reload() },
                 onOpenEntry = { navigate(Screen.EntryDetail(it)) },
                 onRecord = { activity.startActivity(RecordActivity.intentFor(activity, RecordActivity.SOURCE_APP)) },
                 onSettings = { navigate(Screen.Settings) },
                 onWriteInstead = { navigate(Screen.Typed) },
+                onUnlock = ::requestUnlock,
             )
-            is Screen.EntryDetail -> EntryScreen(app, activity, s.id, onBack = { navigate(Screen.Home); reload() })
+            is Screen.EntryDetail -> EntryScreen(
+                app = app,
+                id = s.id,
+                globalReload = reloadToken,
+                onBack = { navigate(Screen.Home); reload() },
+                onRequestUnlock = ::requestUnlock,
+            )
             Screen.Settings -> SettingsScreen(app, onBack = { navigate(Screen.Home) }, onHidden = { navigate(Screen.Hidden) })
-            Screen.Hidden -> HiddenScreen(app, listed, onBack = { navigate(Screen.Settings) }, onReload = ::reload)
-            Screen.Typed -> TypedEntryScreen(app, onDone = { navigate(Screen.Home); reload() })
+            Screen.Hidden -> HiddenScreen(
+                app,
+                listed,
+                onBack = { navigate(Screen.Settings) },
+                onReload = ::reload,
+                onRequestUnlock = ::requestUnlock,
+            )
+            Screen.Typed -> TypedEntryScreen(app, onDone = { navigate(Screen.Home); reload() }, onCancel = { navigate(Screen.Home) })
         }
     }
+    BackHandler(enabled = screen != Screen.Home) { navigate(Screen.Home) }
 }
 
 @Composable
 private fun HomeScreen(
-    listed: List<Listed>,
-    keyMessage: String?,
-    keyLost: Boolean,
+    homeState: HomeLoadState,
+    banner: Banner?,
     onDismissKeyLost: () -> Unit,
     onOpenEntry: (String) -> Unit,
     onRecord: () -> Unit,
     onSettings: () -> Unit,
     onWriteInstead: () -> Unit,
+    onUnlock: () -> Unit,
 ) {
-    val visible = listed.mapNotNull { it.entry }.filter { !it.hidden }
+    val visible = (homeState as? HomeLoadState.Loaded)?.listed?.mapNotNull { it.entry }?.filter { !it.hidden }.orEmpty()
     val sorted = remember(visible) { visible.sortedByDescending { it.sortKey() } }
     val zone = remember { ZoneId.systemDefault() }
     val today = remember { LocalDate.now(zone) }
@@ -272,34 +319,46 @@ private fun HomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(stringResource(R.string.diary_app_title), style = MaterialTheme.typography.headlineMedium)
+            // Always reachable, whatever homeState is: Settings -> Export needs no key (critical
+            // review fix - Export must stay reachable even when listing itself is Locked/Failed).
             TextButton(onClick = onSettings) { Text(stringResource(R.string.diary_settings)) }
         }
-        if (keyMessage != null) {
-            Text(keyMessage, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error)
-        }
-        // Shown only when status() itself hasn't already caught up with DeviceKeyLost (it will,
-        // once warmUp()'s probe runs) - otherwise keyMessage above already says the same thing.
-        if (keyLost && keyMessage != keyStatusMessage(KeyStatus.DeviceKeyLost)) {
+        if (banner != null) {
             Row(
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(keyStatusMessage(KeyStatus.DeviceKeyLost).orEmpty(), color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = onDismissKeyLost) { Text(stringResource(R.string.diary_key_lost_dismiss)) }
+                Text(banner.message, color = MaterialTheme.colorScheme.error)
+                if (banner.showDismiss) {
+                    TextButton(onClick = onDismissKeyLost) { Text(stringResource(R.string.diary_key_lost_dismiss)) }
+                }
             }
         }
         WeekStripRow(days, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Record and Write-instead never need a key (capture is key-independent, Task 7) -
+            // kept reachable whatever homeState is, same reasoning as Settings above.
             Button(onClick = onRecord, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.diary_record_button)) }
             OutlinedButton(onClick = onWriteInstead, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.diary_write_instead))
             }
         }
-        if (sorted.isEmpty()) {
-            Text(stringResource(R.string.diary_no_entries), Modifier.padding(16.dp))
-        } else {
-            LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
-                items(sorted, key = { it.id }) { entry -> EntryRow(entry, onClick = { onOpenEntry(entry.id) }) }
+        when (homeState) {
+            is HomeLoadState.Locked -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.diary_locked_message))
+                Button(onClick = onUnlock) { Text(stringResource(R.string.diary_unlock_button)) }
+            }
+            is HomeLoadState.Failed -> Text(
+                stringResource(R.string.diary_load_failed),
+                Modifier.padding(16.dp),
+                color = MaterialTheme.colorScheme.error,
+            )
+            is HomeLoadState.Loaded -> if (sorted.isEmpty()) {
+                Text(stringResource(R.string.diary_no_entries), Modifier.padding(16.dp))
+            } else {
+                LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
+                    items(sorted, key = { it.id }) { entry -> EntryRow(entry, onClick = { onOpenEntry(entry.id) }) }
+                }
             }
         }
     }
@@ -314,8 +373,10 @@ private fun EntryRow(entry: Entry, onClick: () -> Unit) {
                 Text(formatDuration(entry.durationMs), style = MaterialTheme.typography.bodySmall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(entry.kind.name, style = MaterialTheme.typography.bodySmall)
-                entry.mood?.scale?.let { Text("Mood $it", style = MaterialTheme.typography.bodySmall) }
+                Text(kindLabel(entry.kind), style = MaterialTheme.typography.bodySmall)
+                entry.mood?.scale?.let {
+                    Text(stringResource(R.string.diary_mood_summary_scale, it), style = MaterialTheme.typography.bodySmall)
+                }
                 if (entry.state == State.Interrupted) {
                     Text(
                         stringResource(R.string.diary_entry_interrupted),
@@ -329,53 +390,81 @@ private fun EntryRow(entry: Entry, onClick: () -> Unit) {
 }
 
 @Composable
-private fun EntryScreen(app: AppServices, activity: ComponentActivity, id: String, onBack: () -> Unit) {
+private fun kindLabel(kind: Kind): String = when (kind) {
+    Kind.spoken -> stringResource(R.string.diary_kind_spoken)
+    Kind.typed -> stringResource(R.string.diary_kind_typed)
+}
+
+@Composable
+private fun EntryStatusScreen(onBack: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        TextButton(onClick = onBack) { Text(stringResource(R.string.diary_back)) }
+        content()
+    }
+}
+
+@Composable
+private fun EntryScreen(app: AppServices, id: String, globalReload: Int, onBack: () -> Unit, onRequestUnlock: () -> Unit) {
+    var loadState by remember { mutableStateOf<EntryLoadState>(EntryLoadState.Loading) }
     var readEntry by remember { mutableStateOf<EntryStore.ReadEntry?>(null) }
-    var needsUnlockUi by remember { mutableStateOf(false) }
-    var reloadToken by remember { mutableStateOf(0) }
+    // Kept separate from readEntry.entry so a mood/about edit (readEntry.update, which needs
+    // only public keys and never touches the audio file) can update what's shown without ever
+    // re-running loadEntry or recreating the OpusPlayer below (review #6) - that would otherwise
+    // reopen the audio file and restart playback from scratch on every edit mid-listen.
+    var entrySnapshot by remember { mutableStateOf<Entry?>(null) }
     var player by remember { mutableStateOf<OpusPlayer?>(null) }
-    var playing by remember { mutableStateOf(false) }
+    var actionFailed by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(id, reloadToken) {
-        when (val result = loadEntry(app, id)) {
-            is EntryLoadResult.Loaded -> {
-                player?.release()
-                readEntry = result.readEntry
-                player = OpusPlayer(result.readEntry)
-                playing = false
-                needsUnlockUi = false
-            }
-            EntryLoadResult.NeedsUnlock -> needsUnlockUi = true
+    LaunchedEffect(id, globalReload) {
+        val result = loadEntry(app, id)
+        loadState = result
+        if (result is EntryLoadState.Loaded) {
+            player?.release()
+            readEntry = result.readEntry
+            entrySnapshot = result.readEntry.entry
+            player = OpusPlayer(result.readEntry)
         }
     }
 
     DisposableEffect(Unit) {
-        onDispose { player?.release() }
+        onDispose { player?.release() } // signals the decode thread; never joins (review #6)
     }
 
-    if (needsUnlockUi) {
-        LaunchedEffect(Unit) {
-            showBiometricUnlock(activity, onSuccess = { reloadToken++ }, onFailure = {})
+    when (loadState) {
+        EntryLoadState.Loading -> {
+            EntryStatusScreen(onBack) { CircularProgressIndicator() }
+            return
         }
-    }
-
-    val entry = readEntry?.entry
-    if (entry == null) {
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            TextButton(onClick = onBack) { Text(stringResource(R.string.diary_back)) }
-            if (!needsUnlockUi) CircularProgressIndicator()
+        is EntryLoadState.Locked -> {
+            EntryStatusScreen(onBack) {
+                Text(stringResource(R.string.diary_locked_message))
+                Button(onClick = onRequestUnlock) { Text(stringResource(R.string.diary_unlock_button)) }
+            }
+            return
         }
-        return
+        is EntryLoadState.Failed -> {
+            EntryStatusScreen(onBack) {
+                Text(stringResource(R.string.diary_load_failed), color = MaterialTheme.colorScheme.error)
+            }
+            return
+        }
+        is EntryLoadState.Loaded -> Unit // fall through below
     }
+    val entry = entrySnapshot ?: return
 
+    val playingFlow = remember(player) { player?.playing ?: MutableStateFlow(false) }
+    val isPlaying by playingFlow.collectAsState()
     val positionFlow = remember(player) { player?.positionMs ?: MutableStateFlow(0L) }
     val positionMs by positionFlow.collectAsState()
 
-    fun updateAbout(about: About?) {
+    fun applyUpdate(onFailMessage: String, f: (Entry) -> Entry) {
         scope.launch {
-            withContext(Dispatchers.IO) { readEntry?.update { it.copy(about = about) } }
-            reloadToken++
+            val updated = diaryIo(onRequestUnlock, { actionFailed = onFailMessage }) {
+                readEntry?.update(f)
+                readEntry?.entry
+            }
+            if (updated != null) entrySnapshot = updated
         }
     }
 
@@ -385,40 +474,44 @@ private fun EntryScreen(app: AppServices, activity: ComponentActivity, id: Strin
         if (entry.state == State.Interrupted) {
             Text(stringResource(R.string.diary_entry_interrupted), color = MaterialTheme.colorScheme.error)
         }
+        actionFailed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
         if (entry.codec != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(onClick = {
                     val p = player ?: return@Button
-                    if (playing) p.pause() else p.play()
-                    playing = !playing
-                }) { Text(if (playing) stringResource(R.string.diary_entry_pause) else stringResource(R.string.diary_entry_play)) }
+                    if (isPlaying) p.pause() else p.play()
+                }) { Text(if (isPlaying) stringResource(R.string.diary_entry_pause) else stringResource(R.string.diary_entry_play)) }
                 Text("${formatDuration(positionMs)} / ${formatDuration(entry.durationMs)}")
             }
         } else {
             entry.text?.let { Text(it) }
         }
 
-        MoodSection(entry, onSave = { mood ->
-            scope.launch {
-                withContext(Dispatchers.IO) { readEntry?.update { it.copy(mood = mood) } }
-                reloadToken++
-            }
-        })
+        val updateFailedMessage = stringResource(R.string.diary_update_failed)
+        MoodSection(entry, onSave = { mood -> applyUpdate(updateFailedMessage) { it.copy(mood = mood) } })
 
+        Text(stringResource(R.string.diary_entry_about), style = MaterialTheme.typography.titleSmall)
         Text(aboutLabel(entry.about))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { updateAbout(null) }) { Text(stringResource(R.string.diary_about_now)) }
-            TextButton(onClick = { updateAbout(About.Day(LocalDate.now().toString())) }) { Text(stringResource(R.string.diary_about_today)) }
+            TextButton(onClick = { applyUpdate(updateFailedMessage) { it.copy(about = null) } }) {
+                Text(stringResource(R.string.diary_about_now))
+            }
             TextButton(onClick = {
-                updateAbout(About.Day(LocalDate.now().minusDays(1).toString()))
+                applyUpdate(updateFailedMessage) { it.copy(about = About.Day(LocalDate.now().toString())) }
+            }) { Text(stringResource(R.string.diary_about_today)) }
+            TextButton(onClick = {
+                applyUpdate(updateFailedMessage) { it.copy(about = About.Day(LocalDate.now().minusDays(1).toString())) }
             }) { Text(stringResource(R.string.diary_about_yesterday)) }
         }
 
+        val hideFailedMessage = stringResource(R.string.diary_hide_failed)
         OutlinedButton(onClick = {
             scope.launch {
-                withContext(Dispatchers.IO) { app.diaryStore.setHidden(id, true, app.diaryKeys.privateKey()) }
-                onBack()
+                val ok = diaryIo(onRequestUnlock, { actionFailed = hideFailedMessage }) {
+                    app.diaryStore.setHidden(id, true, app.diaryKeys.privateKey())
+                }
+                if (ok != null) onBack()
             }
         }) { Text(stringResource(R.string.diary_hide)) }
     }
@@ -437,10 +530,14 @@ private fun MoodSection(entry: Entry, onSave: (Mood?) -> Unit) {
         )
     } else {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val summary = entry.mood?.let { m ->
-                val words = if (m.words.isEmpty()) "" else " (${m.words.joinToString()})"
-                "Mood: ${m.scale ?: "-"}$words"
-            } ?: stringResource(R.string.diary_entry_no_mood)
+            val words = entry.mood?.words.orEmpty().joinToString()
+            val scale = entry.mood?.scale
+            val summary = when {
+                scale != null && words.isNotEmpty() -> stringResource(R.string.diary_mood_summary_scale_words, scale, words)
+                scale != null -> stringResource(R.string.diary_mood_summary_scale, scale)
+                words.isNotEmpty() -> words
+                else -> stringResource(R.string.diary_entry_no_mood)
+            }
             Text(summary)
             TextButton(onClick = { editing = true }) { Text(stringResource(R.string.diary_entry_edit_mood)) }
         }
@@ -493,16 +590,16 @@ private fun SettingsScreen(app: AppServices, onBack: () -> Unit, onHidden: () ->
 
         OutlinedButton(onClick = onHidden, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.diary_hidden_entries)) }
 
+        val exportFailedMessage = stringResource(R.string.diary_export_failed)
         Button(onClick = {
             scope.launch {
                 exportStatus = context.getString(R.string.diary_exporting)
-                try {
-                    val uri = withContext(Dispatchers.IO) { exportAndWriteZip(context) }
+                val uri = diaryIo(onRequestUnlock = {}, onFailure = { exportStatus = exportFailedMessage }) {
+                    exportAndWriteZip(context)
+                }
+                if (uri != null) {
                     exportStatus = null
                     shareExport(context, uri)
-                } catch (e: java.io.IOException) {
-                    DiaryLog.w("export failed: ${e.javaClass.simpleName}")
-                    exportStatus = context.getString(R.string.diary_export_failed)
                 }
             }
         }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.diary_export)) }
@@ -517,6 +614,7 @@ private val EXPORT_FILE_STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("
 
 // Writes a fresh export zip to cacheDir/export, deleting any older ones first (one export at
 // a time is all the share sheet needs) - never anything but ciphertext, see exportSealed.
+// Needs no private key (review C: Export must stay reachable with the diary locked).
 private fun exportAndWriteZip(context: Context): Uri {
     val dir = File(context.cacheDir, "export")
     dir.mkdirs()
@@ -537,16 +635,25 @@ private fun shareExport(context: Context, uri: Uri) {
 }
 
 @Composable
-private fun HiddenScreen(app: AppServices, listed: List<Listed>, onBack: () -> Unit, onReload: () -> Unit) {
+private fun HiddenScreen(
+    app: AppServices,
+    listed: List<Listed>,
+    onBack: () -> Unit,
+    onReload: () -> Unit,
+    onRequestUnlock: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val hidden = remember(listed) { listed.mapNotNull { it.entry }.filter { it.hidden }.sortedByDescending { it.sortKey() } }
+    var actionFailed by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         TextButton(onClick = onBack) { Text(stringResource(R.string.diary_back)) }
         Text(stringResource(R.string.diary_hidden_entries), style = MaterialTheme.typography.titleLarge)
+        actionFailed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (hidden.isEmpty()) {
             Text(stringResource(R.string.diary_no_hidden_entries), Modifier.padding(top = 8.dp))
         } else {
+            val unhideFailedMessage = stringResource(R.string.diary_unhide_failed)
             LazyColumn {
                 items(hidden, key = { it.id }) { entry ->
                     Row(
@@ -556,8 +663,10 @@ private fun HiddenScreen(app: AppServices, listed: List<Listed>, onBack: () -> U
                         Text(formatEntryDate(entry))
                         TextButton(onClick = {
                             scope.launch {
-                                withContext(Dispatchers.IO) { app.diaryStore.setHidden(entry.id, false, app.diaryKeys.privateKey()) }
-                                onReload()
+                                val ok = diaryIo(onRequestUnlock, { actionFailed = unhideFailedMessage }) {
+                                    app.diaryStore.setHidden(entry.id, false, app.diaryKeys.privateKey())
+                                }
+                                if (ok != null) onReload()
                             }
                         }) { Text(stringResource(R.string.diary_unhide)) }
                     }
@@ -568,9 +677,10 @@ private fun HiddenScreen(app: AppServices, listed: List<Listed>, onBack: () -> U
 }
 
 @Composable
-private fun TypedEntryScreen(app: AppServices, onDone: () -> Unit) {
+private fun TypedEntryScreen(app: AppServices, onDone: () -> Unit, onCancel: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -581,24 +691,34 @@ private fun TypedEntryScreen(app: AppServices, onDone: () -> Unit) {
             label = { Text(stringResource(R.string.diary_typed_placeholder)) },
             modifier = Modifier.fillMaxWidth(),
         )
-        Button(
-            enabled = text.isNotBlank() && !saving,
-            onClick = {
-                saving = true
-                val toSave = text
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        // create() needs a non-null Codec; a typed entry has no audio, so the
-                        // codec is cleared right back out before finish() - no audio.pdy is
-                        // ever written (appendAudio is never called).
-                        val open = app.diaryStore.create(Kind.typed, Codec.pcm_s16le, ZoneId.systemDefault().id)
-                        open.update { it.copy(codec = null, text = toSave) }
-                        open.finish(0)
+        if (saveFailed) Text(stringResource(R.string.diary_typed_save_failed), color = MaterialTheme.colorScheme.error)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = text.isNotBlank() && !saving,
+                onClick = {
+                    saving = true
+                    saveFailed = false
+                    val toSave = text
+                    scope.launch {
+                        // Typed entries need no private key at all (create/update/finish are all
+                        // public-key operations) - diaryIo's needsUnlock branch realistically
+                        // never fires here, but routes through the same helper for consistency.
+                        val done = diaryIo(onRequestUnlock = {}, onFailure = { saveFailed = true }) {
+                            // create() needs a non-null Codec; a typed entry has no audio, so the
+                            // codec is cleared right back out before finish(). active = false:
+                            // this must never steal EntryStore.activeId from a real recording
+                            // that might be in progress at the same time (review fix).
+                            val open = app.diaryStore.create(Kind.typed, Codec.pcm_s16le, ZoneId.systemDefault().id, active = false)
+                            open.update { it.copy(codec = null, text = toSave) }
+                            open.finish(0)
+                        }
+                        saving = false
+                        if (done != null) onDone()
                     }
-                    onDone()
-                }
-            },
-        ) { Text(stringResource(R.string.diary_save)) }
+                },
+            ) { Text(stringResource(R.string.diary_save)) }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.diary_cancel)) }
+        }
     }
 }
 
