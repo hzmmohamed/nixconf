@@ -94,10 +94,10 @@ in {
       syncthingId = "ZOEBYES-RFID2ZK-7CWRNXP-5TTQ5LO-GC6HQK2-H25UYNX-UPYBP7T-KHOI7AV";
       roles = ["desktop" "client" "t3"]; # t3: own T3 Code environment (agent-t3code)
       tags = [];
-      # Root's builder key for butternut (features/nix-builder.nix). TODO(user):
-      # after hazel's next switch, paste the line it prints:
-      #   doas cat /root/.ssh/nix-builder_ed25519.pub | cut -d' ' -f1,2
-      builderKey = null;
+      # Root's builder key for butternut (features/nix-builder.nix).
+      # Public half of hazel's root builder key (/root/.ssh/nix-builder_ed25519),
+      # as hazel's switch printed it (2026-11-28).
+      builderKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBvZcfZeq8Otg91weYVPV9KYjW3GPSfnpmjq7UgxOmAx";
     };
 
     maple = {
