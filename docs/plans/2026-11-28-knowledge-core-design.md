@@ -165,7 +165,8 @@ Everything, schema included, is objects, properties and links:
 - `ObjectCreated {object, type}` · `ObjectRemoved {object, observed: [create ids]}`
 - `PropertySet {object, property, value, sensitivity?}` · `PropertyCleared {object, property}`
 - `LinkAdded {link, from, relation, to}` · `LinkRemoved {link, observed: [add ids]}`
-- `SensitivitySet {object, property, level}`
+- `SensitivitySet {target, property?, level}`: on a property value, an
+  object, a link or a type.
 - `Aliased {from, to}`: a type, property or relation renamed or merged.
 
 **Meta-schema.** `Type`, `Property`, `Relation` are themselves types,
@@ -195,9 +196,22 @@ order. Rules:
 - **Links: add-wins observed-remove set** keyed by link id. A link whose
   end is removed is **hidden, not deleted**; it reappears if the object
   is restored.
-- **Sensitivity: private wins.** Effective level = the property
-  definition's default unless overridden; concurrent overrides resolve to
-  private; unknown properties are private.
+- **Sensitivity: private wins** (agreed with the user). Levels apply to
+  property values, objects, links and types:
+  - **Types** carry a default visibility; the starting types (Item,
+    Question, Project, Highlight) default to shareable, so agents may
+    know such an object exists, its type and kind and its shareable
+    fields; **new types default to private**.
+  - **Property values**: the property definition's default unless
+    overridden; "why" and reflections are private.
+  - **Links**: a link the owner made follows its two ends (shareable
+    only if both are); a link **derived from private text** (e.g. a
+    local model reading a "why") is private until the owner confirms it
+    in the tray, which is a write that sets it to follow its ends.
+    `LinkAdded` records its provenance (`owner` or `derived-from:
+    <event id>`).
+  - Concurrent overrides resolve to private; unknown properties, kinds
+    and types are private.
 - **Schema: alias on read.** `Aliased` maps old ids to new at fold time;
   old events are never rewritten. Changing a property's value schema
   means a new property plus an alias with a pure decode function, the
@@ -249,7 +263,12 @@ that re-sorts all events.
   token kept away from agents); agents get only the shareable view
   (§5.8). Same pattern as attn-brain.
 - **Pollen** holds a full replica (user said) in Kotlin: log, fold and
-  graph projection, keys in the Android Keystore. Text, metadata and
+  graph projection, keys in the Android Keystore. **Private fields sit
+  behind a second unlock** (agreed): a PIN or biometric per session,
+  separate from the screen lock, gates a Keystore key that unwraps the
+  field keys; locked, Pollen still captures, shows shareable fields and
+  queues private writes encrypted. A stolen, revoked phone exposes what
+  it held up to revocation only if that unlock is also broken. Text, metadata and
   thumbnails live on the phone; full media stays on desktops/server and
   is fetched on demand (sub-project 4 defines media).
 - **Two implementations, one behaviour.** The fold is written in Effect
@@ -274,8 +293,10 @@ heads it reflects.
 - **Vectors** (peacelily, sub-project 5): embeddings of private text are
   derived personal data; where and how they are encrypted at rest is
   decided there (Qdrant does not encrypt at rest).
-- **Shareable view**: the graph filtered to shareable fields and links
-  between shareable objects, the only thing the agent API serves.
+- **Shareable view**: the graph filtered by the effective levels above
+  (shareable objects of shareable types, their shareable fields, links
+  whose effective level is shareable), the only thing the agent API
+  serves.
 
 ### 5.8 API for later sub-projects
 
@@ -377,10 +398,16 @@ tests; segment size limits; RPC transport details on the Unix socket.
 User decided: build our own; approach B (event log as graph CRDT); Effect
 throughout, layered memory/disk; types grow by use; field sensitivity
 (shareable/private) with agents seeing shareable only; full replica on
-the phone; sub-project order; erasure left open.
+the phone; sub-project order; erasure left open; private fields on the
+phone behind a second unlock; visibility per type (starting types
+shareable, new types private), owner links follow their ends, derived
+links private until confirmed.
 
-Claude's calls (not yet reviewed by the user): attn's frame log and keys
-reused; per-field key indirection; add-wins sets for objects and links;
+Claude's calls (not yet reviewed by the user): attn's frame log reused;
+shared epoch keys wrapped per replica and to the vault; vault-signed
+enrolment and revocation; quarantine of a revoked device's later
+segments by sequence number; per-batch sealing and S3 polling (~10 s);
+K1 on agent hosts waits for attn's P0; per-field key indirection; add-wins sets for objects and links;
 multi-value registers with surfaced conflicts; private-wins sensitivity;
 alias-on-read schema changes; unknown kinds kept and skipped; kb-replica
 as its own system user; dual TS/Kotlin fold held by a conformance suite;
