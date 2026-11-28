@@ -74,6 +74,27 @@ class EntryStoreTest {
     }
 
     @Test
+    fun update_after_finish_reseals_meta() {
+        // OpenEntry.update after finish() is what RecordActivity's mood/about step relies on
+        // (Task 7): the entry is Done, but update() must still work - meta is always re-sealed
+        // with a *fresh* key wrapped to public recipients (EntryKey.new), never the private key.
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        open.finish(1500)
+
+        open.update { it.copy(mood = Mood(scale = 5, words = listOf("calm"))) }
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        val entry = listed[0].entry!!
+        assertEquals(State.Done, entry.state)
+        assertEquals(1500L, entry.durationMs)
+        assertEquals(5, entry.mood?.scale)
+        assertEquals(listOf("calm"), entry.mood?.words)
+    }
+
+    @Test
     fun no_plaintext_on_disk() {
         val store = newStore()
         val open = store.create(Kind.typed, Codec.pcm_s16le, "Africa/Cairo")

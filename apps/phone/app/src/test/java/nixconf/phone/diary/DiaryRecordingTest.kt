@@ -294,6 +294,48 @@ class DiaryRecordingTest {
     }
 
     @Test
+    fun update_last_reseals_the_just_finished_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+        val id = (rec.state.value as RecState.Saved).entryId
+
+        rec.updateLast { it.copy(mood = Mood(scale = 5)) }
+
+        val listed = store.list(device.private)
+        assertEquals(5, listed[0].entry!!.mood?.scale)
+
+        // A new start() drops the handle: updateLast after it must not touch the old entry.
+        rec.start()
+        rec.updateLast { it.copy(mood = Mood(scale = 1)) }
+        val stillFive = store.list(device.private).first { it.id == id }
+        assertEquals(5, stillFive.entry!!.mood?.scale)
+    }
+
+    @Test
+    fun no_recipients_fails_with_its_message() {
+        // Neither a device key nor a recovery key: EntryStore.create's writeMeta throws
+        // NoRecipients, not an IOException - start() must still report Failed with its message
+        // rather than let it escape.
+        val store = EntryStore(tmp.root, { throw NoRecipients() }, { now })
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+
+        val state = rec.state.value
+        assertTrue(state is RecState.Failed)
+        val failed = state as RecState.Failed
+        assertEquals(null, failed.entryId)
+        assertEquals("Set a screen lock or add a recovery key before recording.", failed.message)
+        assertFalse(audio.running)
+    }
+
+    @Test
     fun close_throwing_still_fails_cleanly() {
         val store = newStore()
         val audio = FakeAudioSource()
