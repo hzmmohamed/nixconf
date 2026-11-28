@@ -228,8 +228,13 @@ that re-sorts all events.
   (unlike attn, every replica is a reader); LAN direct later. Missing
   parents are fetched by id; a replica's state is the union of all
   segments it has verified.
-- **Signatures and enrolment** reuse attn §6: per-device signing keys,
-  enrolment records as events, revocation quarantines later segments.
+- **Signatures, enrolment, revocation**: §6.
+- **Latency.** kb writes are human-paced, so unlike attn a replica seals
+  a segment per command batch (within seconds), not every 15 min.
+  Replicas poll S3 listings every few seconds while active and back off
+  when idle; S3 event notifications or LAN sync can replace polling
+  later. Goal: a save on the phone is visible on the desktop within
+  ~10 s when both are online (Claude's call).
 - **Compaction**: none in v1 (text events for a few thousand items are
   megabytes). Snapshots (an encrypted fold state at a set of heads) are
   the planned path when needed; tombstones are never garbage collected
@@ -309,16 +314,34 @@ kb-replica, mirrored in Pollen in-process:
   sops for its keys, socket, firewall) land in nixconf when the service
   exists; hosts opt in.
 
-## 6. Keys
+## 6. Keys, enrolment, revocation
 
-Reuses attn §6 rather than inventing a second scheme: device signing
-keys generated on the device (Keystore on Android, a file owned by the
-kb user on desktops); segment recipients = every enrolled replica's
-age key plus the owner's offline vault key (KeePassXC), so the archive
-survives losing any device; S3 credentials scoped to the replica's own
-prefix for writes. The space key (v1's only field key) is distributed
-at enrolment, encrypted to the new replica. Rotation and rekey follow
-attn's runbook.
+Builds on attn §6 (device signing keys generated on the device: Keystore
+on Android, a file owned by the kb user on desktops), with one change
+forced by full replicas: every replica reads, so segments are encrypted
+to a **shared epoch key**, not to per-device keys.
+
+- **Epoch key.** Segments (and v1's field keys) are encrypted under the
+  current epoch's space key. Each epoch key is wrapped to every enrolled
+  replica's age key and to the owner's offline vault key (KeePassXC), and
+  the wrapped copies are published as events. A newly enrolled replica
+  receives every past epoch key, so it reads the whole archive from S3;
+  the archive survives losing any device.
+- **Trust root.** The offline vault key signs enrolment and revocation
+  events; replicas accept a device's signatures only under a vault-signed
+  enrolment. Devices are few and enrolment rare, so a manual step is
+  acceptable (Claude's call). The new replica's prefix-scoped S3
+  credentials are created by the owner's IaC run, as attn's are.
+- **Revocation.** A vault-signed `Revoked {device, last_seq}` names the
+  last segment sequence number of that device that counts. Its later
+  segments are **quarantined, not dropped**: shown to the owner to
+  accept or discard (deterministic: by sequence number, not by clock).
+  Revocation also starts a new epoch, wrapped only to the remaining
+  replicas; the revoked device can't read anything written after it.
+- **Dependency.** kb-replica's keys must not be readable by the owner's
+  Unix user on agent hosts (§3.3); that needs attn's P0 (sops primary key
+  off agent hosts) or keys that never pass through sops. K1 on an agent
+  host waits for it.
 
 ## 7. Milestones
 
