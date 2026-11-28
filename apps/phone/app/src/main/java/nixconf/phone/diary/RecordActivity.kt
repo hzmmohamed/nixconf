@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -99,6 +100,9 @@ class RecordActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // No screenshots, and a blank Recents thumbnail: this screen is shown over the lock
+        // screen and its mood/date step is the entry's own metadata.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         app = AppServices.of(this)
@@ -209,8 +213,10 @@ class RecordActivity : ComponentActivity() {
                     )
                     is Stage.About -> AboutScreen { about ->
                         scope.launch {
-                            saveError = saveError || !tryUpdateLast { it.copy(about = about) }
-                            finish()
+                            // Finishing right away would hide a failure: stay on this step
+                            // with the "couldn't save" line above it instead (tap again to
+                            // retry, Back to leave - the recording itself is kept either way).
+                            if (tryUpdateLast { it.copy(about = about) }) finish() else saveError = true
                         }
                     }
                     is Stage.Error -> ErrorScreen(s.message) { finish() }
@@ -221,10 +227,13 @@ class RecordActivity : ComponentActivity() {
 
     // Never lets a failed reseal (storage full, a key problem) crash the activity or block
     // the mood/about flow - the recording itself is already saved; only this last bit of
-    // metadata would be missing. True on success.
+    // metadata would be missing. True on success; false too when nothing was applied (the
+    // process died between Stop and this tap, so there is no last entry any more) - shown
+    // with the same "couldn't save" copy rather than pretending it saved.
     private suspend fun tryUpdateLast(f: (Entry) -> Entry): Boolean = try {
-        withContext(Dispatchers.IO) { app.diaryRecording.updateLast(f) }
-        true
+        withContext(Dispatchers.IO) { app.diaryRecording.updateLast(f) }.also { applied ->
+            if (!applied) DiaryLog.w("updateLast: no entry to update")
+        }
     } catch (e: Exception) {
         DiaryLog.w("updateLast failed: ${e.javaClass.simpleName}")
         false

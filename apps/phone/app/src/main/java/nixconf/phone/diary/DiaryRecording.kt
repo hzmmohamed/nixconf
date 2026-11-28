@@ -104,6 +104,14 @@ class DiaryRecording(
     private var pendingStop = false
 
     /**
+     * Claimed (under [lock]) by the one [stop] that actually stops this entry; any other
+     * [stop] while it runs - the notification's Stop and the screen's both tapped, or a
+     * Stop landing mid-stop - returns at once instead of draining/finishing a second time.
+     * Reset when [start] opens the next entry.
+     */
+    private var stopping = false
+
+    /**
      * Atomically claims the right to start one new entry: Idle/Saved/Failed -> [RecState.Starting].
      * False (no state change) if a recording is already Starting or Recording - the caller must
      * not then also run [start] itself for this attempt.
@@ -179,18 +187,25 @@ class DiaryRecording(
             return
         }
         DiaryLog.i("entry ${openEntry.entry.id}: codec ${enc.codec}")
+        // open/activeEncoder are set before the microphone opens (the recorder thread may
+        // write() as soon as audio.start() spins it up), but the state stays Starting until
+        // audio.start() has returned: a Stop in that window must take the pendingStop path.
+        // Published as Recording earlier, a Stop there ran against a Recorder that had no
+        // AudioRecord yet (a no-op), saved the entry, and then the microphone opened anyway
+        // and stayed open, with no foreground service, for the rest of the process.
         synchronized(lock) {
             open = openEntry
             activeEncoder = enc
             buffer = ByteArrayOutputStream()
             samplesWritten = 0L
             configWritten = false
+            stopping = false
         }
-        mutableState.value = RecState.Recording(openEntry.entry.id, now(), 0f)
+        val startedAt = now()
         try {
             audio.start(this)
         } catch (e: Exception) {
-            synchronized(lock) { open = null; activeEncoder = null }
+            synchronized(lock) { open = null; activeEncoder = null; pendingStop = false }
             try {
                 openEntry.finish(0)
             } catch (ignored: IOException) {
@@ -200,10 +215,16 @@ class DiaryRecording(
             mutableState.value = RecState.Failed(openEntry.entry.id, MIC_FAILED_MESSAGE)
             return
         }
-        // Honour a Stop tapped too early (while still Starting) now that there is finally an
-        // entry to seal - cleared first so stop() itself (called right below) doesn't see it
-        // as still pending and no-op.
-        if (synchronized(lock) { pendingStop.also { pendingStop = false } }) stop()
+        // Recording only if nothing failed meanwhile: a write()/flush() failure on the
+        // recorder thread (already started inside audio.start()) has set Failed and cleared
+        // open - that report must stand. Then honour a Stop tapped too early (while still
+        // Starting), cleared first so stop() itself (called right below) doesn't see it as
+        // still pending and no-op.
+        val stopNow = synchronized(lock) {
+            if (open === openEntry) mutableState.value = RecState.Recording(openEntry.entry.id, startedAt, 0f)
+            pendingStop.also { pendingStop = false }
+        }
+        if (stopNow) stop()
     }
 
     override fun write(samples: ShortArray, n: Int) {
@@ -250,13 +271,16 @@ class DiaryRecording(
      * moment it reaches [RecState.Recording].
      */
     fun stop() {
-        synchronized(lock) {
+        val entry = synchronized(lock) {
             if (mutableState.value is RecState.Starting) {
                 pendingStop = true
                 return
             }
+            if (stopping) return // another stop() already owns this entry
+            val e = open ?: return
+            stopping = true
+            e
         }
-        val entry = synchronized(lock) { open } ?: return
         audio.stop()
         val enc = synchronized(lock) { activeEncoder } ?: return
         val packets = try {
@@ -295,9 +319,14 @@ class DiaryRecording(
      * Applies [f] to the entry [stop] most recently finished - a no-op once [start] begins a
      * new one, or if the last entry failed rather than saved. Needs no private key: it goes
      * through [EntryStore.OpenEntry.update], which re-seals meta with public keys only.
+     * True if [f] was applied; false if there was no entry to apply it to (e.g. the process
+     * died between Stop and the mood tap, so this is a fresh instance) - the caller reports
+     * that as not saved. A failed reseal throws, as [EntryStore.OpenEntry.update] does.
      */
-    fun updateLast(f: (Entry) -> Entry) {
-        lastOpen?.update(f)
+    fun updateLast(f: (Entry) -> Entry): Boolean {
+        val entry = lastOpen ?: return false
+        entry.update(f)
+        return true
     }
 
     // Must be called holding [lock]. The encoder's config, if it has produced one and

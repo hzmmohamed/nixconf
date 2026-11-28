@@ -69,7 +69,7 @@ class FieldsTest {
     }
 
     @Test
-    fun diaryFieldDisablesDrafts() {
+    fun diary_field_disables_drafts() {
         val own = "nixconf.phone"
         val noLearning = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         // Pollen's own diary field: no dictation at all (no WAV draft, nothing sent to a server).

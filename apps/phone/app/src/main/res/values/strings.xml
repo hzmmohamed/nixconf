@@ -31,7 +31,7 @@
     <string name="diary_about_pick_date">Pick a date</string>
     <string name="diary_error_close">Close</string>
     <string name="diary_could_not_start_background">Could not start recording in the background</string>
-    <string name="diary_save_failed">Couldn\'t save the mood; the recording is kept</string>
+    <string name="diary_save_failed">Couldn\'t save the mood or date; the recording is kept</string>
 
     <!-- Diary: DiaryActivity (Task 8) - Home, Entry, Settings. -->
     <string name="diary_app_title">Diary</string>
