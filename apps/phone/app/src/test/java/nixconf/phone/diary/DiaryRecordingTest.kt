@@ -297,6 +297,47 @@ class DiaryRecordingTest {
     }
 
     @Test
+    fun second_start_for_same_claim_is_ignored() {
+        // begin() then two start() calls for that one claim (e.g. the activity's begin()
+        // followed by the service dispatching start() twice) must create exactly one entry,
+        // not two - claimStarted guards the second call even though state is still Starting
+        // (or, here, already Recording) for both of them.
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        assertTrue(rec.begin())
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        rec.start() // same claim, second call: ignored
+        assertEquals(id, (rec.state.value as RecState.Recording).entryId)
+
+        rec.stop()
+        assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
+    fun stop_during_starting_stops_once_recording() {
+        // A Stop tap that lands while still Starting (no entry to seal yet) must not be
+        // dropped on the floor - it is honoured as soon as start() reaches Recording.
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        assertTrue(rec.begin())
+        assertTrue(rec.state.value is RecState.Starting)
+        rec.stop() // too early: queued, not a no-op forever
+        assertTrue(rec.state.value is RecState.Starting) // unchanged so far
+
+        rec.start() // reaches Recording, then immediately honours the queued stop
+
+        val state = rec.state.value
+        assertTrue(state is RecState.Saved)
+        assertEquals(0L, (state as RecState.Saved).durationMs)
+        assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
     fun flush_failure_on_recorder_thread_closes_encoder() {
         val store = newStore()
         // 1st appendAudio (header + frame-0: calls 1-3, at the 2 s flush) succeeds; the

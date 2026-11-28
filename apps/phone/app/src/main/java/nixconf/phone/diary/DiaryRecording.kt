@@ -87,6 +87,23 @@ class DiaryRecording(
     @Volatile private var lastOpen: EntryStore.OpenEntry? = null
 
     /**
+     * True once this claimed attempt's [start] has actually run (claimed the attempt for
+     * itself, under [lock]) - guards against *two* [start] calls for the *same* claim (e.g.
+     * [begin] then [start] from the activity's and the service's separate callers, or a
+     * duplicate service dispatch) both seeing [RecState.Starting] and both creating an entry.
+     * Reset to false only by [begin] (a fresh claim) or by [start] itself claiming fresh.
+     */
+    private var claimStarted = false
+
+    /**
+     * True when [stop] was called while still [RecState.Starting] - too early (there is no
+     * [open] entry yet to seal). Honoured as soon as [start] reaches [RecState.Recording]:
+     * the entry is created and immediately stopped again (saved with whatever was captured,
+     * possibly 0 ms), rather than the tap being silently lost.
+     */
+    private var pendingStop = false
+
+    /**
      * Atomically claims the right to start one new entry: Idle/Saved/Failed -> [RecState.Starting].
      * False (no state change) if a recording is already Starting or Recording - the caller must
      * not then also run [start] itself for this attempt.
@@ -107,6 +124,8 @@ class DiaryRecording(
     fun begin(): Boolean = synchronized(lock) {
         if (mutableState.value is RecState.Starting || mutableState.value is RecState.Recording) return@synchronized false
         lastOpen = null
+        pendingStop = false
+        claimStarted = false
         mutableState.value = RecState.Starting
         true
     }
@@ -128,14 +147,22 @@ class DiaryRecording(
      * the slot (the normal case: a caller that split the two), or on its own - then this claims
      * it itself via the same check [begin] does, so [start] alone still behaves as callers (and
      * every existing test) expect: ignored while a recording is already Starting or Recording.
+     * A *second* [start] call for the same claim (whether or not [begin] was involved) is a
+     * no-op - [claimStarted] is only ever consumed once per claim.
      */
     fun start() {
         val claimed = synchronized(lock) {
             when (mutableState.value) {
-                is RecState.Starting -> true // begin() already claimed this attempt
+                is RecState.Starting -> {
+                    if (claimStarted) return@synchronized false // this claim already started once
+                    claimStarted = true
+                    true
+                }
                 is RecState.Recording -> false // already running: ignored, as before
                 else -> {
                     lastOpen = null
+                    pendingStop = false
+                    claimStarted = true
                     mutableState.value = RecState.Starting
                     true
                 }
@@ -171,7 +198,12 @@ class DiaryRecording(
             }
             enc.close()
             mutableState.value = RecState.Failed(openEntry.entry.id, MIC_FAILED_MESSAGE)
+            return
         }
+        // Honour a Stop tapped too early (while still Starting) now that there is finally an
+        // entry to seal - cleared first so stop() itself (called right below) doesn't see it
+        // as still pending and no-op.
+        if (synchronized(lock) { pendingStop.also { pendingStop = false } }) stop()
     }
 
     override fun write(samples: ShortArray, n: Int) {
@@ -211,8 +243,19 @@ class DiaryRecording(
         }
     }
 
-    /** Stops the microphone, seals the last frame (encoder drain + whatever is buffered) and finishes the entry. */
+    /**
+     * Stops the microphone, seals the last frame (encoder drain + whatever is buffered) and
+     * finishes the entry. Tapped while still [RecState.Starting] (there is no [open] entry
+     * yet): queued as [pendingStop] instead of silently dropped - [start] honours it the
+     * moment it reaches [RecState.Recording].
+     */
     fun stop() {
+        synchronized(lock) {
+            if (mutableState.value is RecState.Starting) {
+                pendingStop = true
+                return
+            }
+        }
         val entry = synchronized(lock) { open } ?: return
         audio.stop()
         val enc = synchronized(lock) { activeEncoder } ?: return

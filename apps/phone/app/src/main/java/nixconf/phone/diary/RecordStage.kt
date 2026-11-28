@@ -1,0 +1,54 @@
+package nixconf.phone.diary
+
+// RecordActivity's UI stage machine, kept as plain (Android-free) code so it is a JVM unit
+// test rather than an instrumented/Robolectric one - this is exactly the part that silently
+// regressed once already (R27): a *stale* Saved/Failed, replayed to a fresh collector from
+// whatever the *previous* recording in this process left behind, used to be read as if it
+// belonged to the launch currently on screen, jumping straight to the old entry's mood picker
+// (or its error) and never getting back to showing the new recording in progress.
+
+/** What the record screen shows, after the (fixed) permission check. */
+sealed interface Stage {
+    data object Recording : Stage
+    data class Mood(val entryId: String) : Stage
+    data class About(val entryId: String) : Stage
+    data class Error(val message: String) : Stage
+}
+
+/**
+ * What *this launch* (one claimed attempt - reset on a fresh [DiaryRecording.begin], which is
+ * also what a genuinely new intent to an already-open RecordActivity triggers) has itself
+ * observed from [DiaryRecording.state] so far. [started] once [RecState.Starting] or
+ * [RecState.Recording] has arrived for this launch; [entryId] once [RecState.Recording] has
+ * named one - used to check a later [RecState.Saved] actually belongs to this launch before
+ * treating it as "done" (not a stale value left over from whatever the previous launch did).
+ */
+data class Seen(val started: Boolean = false, val entryId: String? = null)
+
+/**
+ * Pure transition: what the next [state] [DiaryRecording.state] emitted does to [current]'s
+ * stage and to [seenThisLaunch], given what this launch has observed so far.
+ *
+ * - [RecState.Idle]: nothing has even been claimed yet - no change.
+ * - [RecState.Starting]/[RecState.Recording]: always (re)shows [Stage.Recording] and marks
+ *   this launch as [Seen.started]; [RecState.Recording] also records its entry id. A fresh
+ *   [RecState.Starting] clears any previously-seen id (a new attempt, even one that follows a
+ *   previous attempt - from the same launch, re-claimed after a [RecState.Failed] - that got
+ *   as far as naming an entry).
+ * - [RecState.Saved]: only moves to [Stage.Mood] when its id matches [Seen.entryId] - i.e. the
+ *   entry *this launch* itself saw reach [RecState.Recording]. Otherwise (never seen, or a
+ *   different id - a stale value from before this launch did anything) [current] is kept
+ *   unchanged: the stage must not jump to a mood picker for an entry this launch never made.
+ * - [RecState.Failed]: moves to [Stage.Error] as long as this launch saw at least
+ *   [RecState.Starting] (a failure can happen before an entry even gets an id) - never for a
+ *   stale [RecState.Failed] left over from before this launch did anything.
+ */
+fun nextStage(current: Stage, seenThisLaunch: Seen, state: RecState): Pair<Stage, Seen> = when (state) {
+    RecState.Idle -> current to seenThisLaunch
+    RecState.Starting -> Stage.Recording to Seen(started = true, entryId = null)
+    is RecState.Recording -> Stage.Recording to Seen(started = true, entryId = state.entryId)
+    is RecState.Saved ->
+        if (seenThisLaunch.entryId == state.entryId) Stage.Mood(state.entryId) to seenThisLaunch else current to seenThisLaunch
+    is RecState.Failed ->
+        if (seenThisLaunch.started) Stage.Error(state.message) to seenThisLaunch else current to seenThisLaunch
+}

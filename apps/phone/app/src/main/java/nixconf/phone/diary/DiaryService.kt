@@ -45,10 +45,21 @@ class DiaryService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            // The recorder thread's own stop()/join()/fsync/RSA meta rewrite: never on the
-            // main thread (ANR risk) - the state flow (observed below) drives the UI and the
-            // eventual stopSelf(), not this call returning.
-            ACTION_STOP -> app.scope.launch(Dispatchers.IO) { app.diaryRecording.stop() }
+            ACTION_STOP -> {
+                val current = app.diaryRecording.state.value
+                if (current is RecState.Starting || current is RecState.Recording) {
+                    // The recorder thread's own stop()/join()/fsync/RSA meta rewrite: never on
+                    // the main thread (ANR risk) - the state flow (observed below) drives the
+                    // UI and the eventual stopSelf(), not this call returning.
+                    app.scope.launch(Dispatchers.IO) { app.diaryRecording.stop() }
+                } else {
+                    // Nothing running for this (or any) attempt - a stray/duplicate Stop (e.g.
+                    // a notification tapped after the recording already ended) - sawStarting
+                    // will never flip for an instance that never actually started anything, so
+                    // this is the only way it would ever stop. Nothing else to do.
+                    stopSelf()
+                }
+            }
             else -> {
                 try {
                     startForeground(ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -61,6 +72,13 @@ class DiaryService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                // Set synchronously here, not left for observeState()'s collector to discover:
+                // RecordActivity's begin() already moved the shared state to Starting before
+                // this service was even started, but StateFlow conflation could still let a
+                // *fresh* collector's very first delivery land directly on Recording (skipping
+                // Starting) if it is slow to subscribe - sawStarting must not depend on ever
+                // actually seeing a Starting emission.
+                sawStarting = true
                 val earbuds = MicRoute.preferEarbuds(audioManager())
                 app.diaryRecorder.source = if (earbuds) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
                 DiaryLog.i("mic source: ${if (earbuds) "VOICE_COMMUNICATION (earbuds)" else "VOICE_RECOGNITION"}")
@@ -71,17 +89,21 @@ class DiaryService : Service() {
         return START_NOT_STICKY
     }
 
-    // sawStarting guards against a *stale* Saved/Failed - left in the shared state by a
-    // previous entry - being present the instant a fresh instance subscribes, before this
-    // instance's own start() has run at all: only Starting, which RecordActivity's begin()
-    // sets synchronously before this service is even started, flips it true.
+    // Guards against a *stale* Saved/Failed - left in the shared state by a previous entry -
+    // being present the instant a fresh instance subscribes, before this instance's own
+    // start() has run at all. Set synchronously in onStartCommand's start path (see above);
+    // also set defensively on Recording here, in case anything ever starts a recording for
+    // this service without going through that path first.
     private var sawStarting = false
 
     private fun observeState(): Job = app.scope.launch {
         app.diaryRecording.state.collect { state ->
             when (state) {
                 RecState.Starting -> sawStarting = true
-                is RecState.Recording -> getSystemService(NotificationManager::class.java).notify(ID, notification())
+                is RecState.Recording -> {
+                    sawStarting = true
+                    getSystemService(NotificationManager::class.java).notify(ID, notification())
+                }
                 is RecState.Saved, is RecState.Failed -> if (sawStarting) stopSelf()
                 RecState.Idle -> Unit
             }

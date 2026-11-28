@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,16 +48,6 @@ import nixconf.phone.diary.ui.MoodPicker
 import nixconf.phone.diary.ui.toMood
 import nixconf.phone.ui.NixconfTheme
 
-// What drives the screen after Stop: recState (RecState.Saved) only ever moves this stage
-// forward once (see Screen's LaunchedEffect(recState)); Mood/About never come from recState
-// itself, which stays Saved - they are local UI progress through the two-step wrap-up.
-private sealed interface UiStage {
-    data object Recording : UiStage
-    data class Mood(val entryId: String) : UiStage
-    data class About(val entryId: String) : UiStage
-    data class Error(val message: String) : UiStage
-}
-
 /**
  * Every diary entry point (tile, widget, lock-screen nudge) opens this: shows while locked
  * ([setShowWhenLocked]/[setTurnScreenOn]), claims the attempt with [DiaryRecording.begin]
@@ -65,12 +56,20 @@ private sealed interface UiStage {
  * walks Stop -> mood tap -> "about when?" without ever needing the private key
  * (constraints.md: capture never depends on unlock). Not in recents (manifest
  * `excludeFromRecents`).
+ *
+ * `singleTask` means a second tap (tile/widget) while this activity is already alive is
+ * delivered to [onNewIntent], not a fresh [onCreate] - [launchToken] is bumped there so the
+ * Compose side treats it as a new launch (a fresh claim, a fresh [Stage]/[Seen]) without
+ * recreating the Activity itself.
  */
 class RecordActivity : ComponentActivity() {
     private lateinit var app: AppServices
     private var micGranted by mutableStateOf(false)
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { micGranted = it }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    /** Bumped by [onNewIntent]; read by [Screen] to key its per-launch state (claim, stage, seen). */
+    private var launchToken by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,6 +92,12 @@ class RecordActivity : ComponentActivity() {
         micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launchToken++
+    }
+
     @Composable
     private fun Screen() {
         if (!micGranted) {
@@ -101,27 +106,36 @@ class RecordActivity : ComponentActivity() {
         }
         val recState by app.diaryRecording.state.collectAsState()
         val level by app.diaryRecorder.level.collectAsState()
-        var stage by remember { mutableStateOf<UiStage>(UiStage.Recording) }
-        var saveError by remember { mutableStateOf(false) }
+        val launchId = launchToken
         val scope = rememberCoroutineScope()
 
-        // rememberSaveable, not remember: a configuration change (rotation) recreates this
-        // composition from scratch, which would otherwise re-run this effect and call begin()
-        // (and start the service) a second time for the *same* launch. begin()'s own atomic
-        // refusal is the backstop if this flag is ever lost (e.g. a process-death restart).
-        var claimed by rememberSaveable { mutableStateOf(false) }
-        LaunchedEffect(Unit) {
+        // Keyed on launchId, not just remembered once: a genuinely new intent (onNewIntent)
+        // must start a fresh claim/stage/seen, but a configuration-change recreation of this
+        // composition (the *same* launch) must not - rememberSaveable (claimed) survives that
+        // recreation; the plain remember()s (stage, seen) intentionally don't (an in-progress
+        // mood/about step not surviving rotation is a pre-existing, separate limitation).
+        var claimed by rememberSaveable(launchId) { mutableStateOf(false) }
+        var stage by remember(launchId) { mutableStateOf<Stage>(Stage.Recording) }
+        var seenStarted by remember(launchId) { mutableStateOf(false) }
+        var seenEntryId by remember(launchId) { mutableStateOf<String?>(null) }
+        var saveError by remember(launchId) { mutableStateOf(false) }
+
+        LaunchedEffect(launchId, recState) {
             if (!claimed) {
                 claimed = true
+                // begin() refusing means a recording is already under way (this is a second
+                // tap landing on an already-live activity, not a fresh one) - RecordActivity
+                // must not then also start a second service for it; the UI below still shows
+                // whatever is actually happening, via the state read right after this call.
                 if (app.diaryRecording.begin()) startForegroundService(Intent(this@RecordActivity, DiaryService::class.java))
             }
-        }
-        LaunchedEffect(recState) {
-            when (val s = recState) {
-                is RecState.Saved -> if (stage is UiStage.Recording) stage = UiStage.Mood(s.entryId)
-                is RecState.Failed -> stage = UiStage.Error(s.message)
-                else -> Unit
-            }
+            // Always primed from the *current* value, not the recState captured above - begin()
+            // may have just moved it synchronously (Idle/stale-terminal -> Starting), which the
+            // snapshot taken before this effect started wouldn't reflect yet.
+            val (nextS, nextSeen) = nextStage(stage, Seen(seenStarted, seenEntryId), app.diaryRecording.state.value)
+            stage = nextS
+            seenStarted = nextSeen.started
+            seenEntryId = nextSeen.entryId
         }
 
         Surface(Modifier.fillMaxSize()) {
@@ -134,23 +148,23 @@ class RecordActivity : ComponentActivity() {
                     )
                 }
                 when (val s = stage) {
-                    UiStage.Recording -> RecordingScreen(recState, level) { stopRecording() }
-                    is UiStage.Mood -> MoodPicker(
-                        onSkip = { stage = UiStage.About(s.entryId) },
+                    Stage.Recording -> RecordingScreen(recState, level) { stopRecording() }
+                    is Stage.Mood -> MoodPicker(
+                        onSkip = { stage = Stage.About(s.entryId) },
                         onSave = { choice ->
                             scope.launch {
                                 saveError = !tryUpdateLast { it.copy(mood = choice.toMood()) }
-                                stage = UiStage.About(s.entryId)
+                                stage = Stage.About(s.entryId)
                             }
                         },
                     )
-                    is UiStage.About -> AboutScreen { about ->
+                    is Stage.About -> AboutScreen { about ->
                         scope.launch {
                             saveError = saveError || !tryUpdateLast { it.copy(about = about) }
                             finish()
                         }
                     }
-                    is UiStage.Error -> ErrorScreen(s.message) { finish() }
+                    is Stage.Error -> ErrorScreen(s.message) { finish() }
                 }
             }
         }
