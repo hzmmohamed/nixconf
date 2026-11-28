@@ -12,6 +12,7 @@ on:
       - modules/packages/phone-app.*
       - flake.lock
       - .github/workflows/pollen.yml
+      - .github/actions/nix-setup/**
   workflow_dispatch:
 
 permissions:
@@ -29,7 +30,9 @@ jobs:
         with:
           # versionCode is the commit count.
           fetch-depth: 0
-      - uses: cachix/install-nix-action@v31
+      # No attn key on purpose: the app never reads the private attn input,
+      # so it is stubbed (ATTN_STUB) and the run needs no secret for it.
+      - uses: ./.github/actions/nix-setup
       - name: Gradle cache (AGP, Kotlin, AndroidX from Maven)
         uses: actions/cache@v4
         with:
@@ -39,7 +42,7 @@ jobs:
           key: gradle-${{ hashFiles('apps/phone/**/*.gradle.kts', 'apps/phone/gradle/libs.versions.toml') }}
           restore-keys: gradle-
       - name: JVM tests
-        run: nix run .#phone-app -- test
+        run: nix run ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} .#phone-app -- test
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -58,7 +61,7 @@ jobs:
             echo "::warning::no POLLEN_ALPHA_KEYSTORE secret: signed with this run's debug key (updates need an uninstall of Pollen α)"
           fi
       - name: Build Pollen α
-        run: nix run .#phone-app -- build --alpha
+        run: nix run ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} .#phone-app -- build --alpha
       - uses: actions/upload-artifact@v4
         with:
           name: pollen-alpha-apk
