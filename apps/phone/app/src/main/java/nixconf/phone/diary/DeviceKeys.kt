@@ -1,5 +1,6 @@
 package nixconf.phone.diary
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -27,11 +28,14 @@ import javax.crypto.Cipher
 //
 // R24: privateKey() never generates or rotates - it returns the current alias's key, or
 // throws. Rotation happens two other ways: ensureGenerated() (called from publicRecipients()
-// and status()) creates the current version's alias lazily and retries on every call until it
-// succeeds (first use, or no secure lock screen yet); probeOnce() runs once per process and
-// checks whether the *current* key - if it was ever actually generated - is still usable at
-// all (it may be present but KeyPermanentlyInvalidatedException-unusable, which
+// and warmUp(), never from status() - round 3 fix #1, see status()'s own doc) creates the
+// current version's alias lazily and retries on every call until it succeeds (first use, or no
+// secure lock screen yet); probeOnce() runs once per process (also only from publicRecipients()
+// and warmUp()) and checks whether the *current* key - if it was ever actually generated - is
+// still usable at all (it may be present but KeyPermanentlyInvalidatedException-unusable, which
 // ensureGenerated()'s own containsAlias check can't see), persisting a rotation if not.
+// warmUp() exists purely so AppServices (Task 7) can run that work once, off the main thread,
+// at app start, rather than status() (read on the main thread, e.g. a UI banner) ever having to.
 //
 // AppServices (Task 7) holds the single DeviceKeys for the process; this class assumes that
 // (one Keystore, one SharedPreferences file) but the alias/version/probe state is still kept
@@ -133,6 +137,33 @@ enum class ProbeOutcome { Ok, Rotate }
 fun keyProbeOutcome(versionGenerated: Boolean, aliasPresent: Boolean, initError: Throwable?): ProbeOutcome =
     if (versionGenerated && (!aliasPresent || isKeyPermanentlyInvalidated(initError))) ProbeOutcome.Rotate else ProbeOutcome.Ok
 
+/**
+ * Pure decision for [DeviceKeys.status] (round 3 fix: `status()` must be side-effect-free and
+ * cheap - no Keystore generation, no probe, no `commit()` - so it's safe to call from the main
+ * thread, e.g. a UI banner). [lost] is whether the current device key version is known lost
+ * (the persisted flag [probeOnce]/[DeviceKeys.warmUp] sets, or a caller's own observation -
+ * e.g. [keyStatusOf] on a read failure - folded in by the caller). [deviceKeyReady] is whether
+ * the current version's alias has actually been generated and is still present - a cheap,
+ * read-only Keystore check ([KeyStore.containsAlias]), not a generation attempt. [deviceSecure]
+ * is `KeyguardManager.isDeviceSecure()`: whether generating a key is even possible right now.
+ * [recoverySet] is whether a recovery key is on file.
+ *
+ * Ordering (round 3 fix #3): when the current key is lost *and* there's no recovery key, the
+ * more actionable [KeyStatus.NoKeys] ("set a screen lock or add a recovery key") wins over
+ * [KeyStatus.DeviceKeyLost] ("read with your recovery key") - that copy would otherwise point
+ * the user at a recovery key that doesn't exist, with no warning that new entries can't be
+ * sealed at all. A device key that's merely pending (not ready, but the screen lock is there to
+ * generate one) is reported as if it were already ready - [DeviceKeys.publicRecipients] and
+ * [DeviceKeys.warmUp] are what actually produce it, on the next call.
+ */
+fun keyStatusFrom(lost: Boolean, deviceKeyReady: Boolean, deviceSecure: Boolean, recoverySet: Boolean): KeyStatus = when {
+    lost && !recoverySet -> KeyStatus.NoKeys
+    lost -> KeyStatus.DeviceKeyLost
+    deviceKeyReady || deviceSecure -> if (recoverySet) KeyStatus.Ok else KeyStatus.NoRecoveryKey
+    recoverySet -> KeyStatus.DeviceKeyUnavailable
+    else -> KeyStatus.NoKeys
+}
+
 /** Parses and fingerprints a recovery key's *public* half, pasted in as PEM. */
 object RecoveryKey {
     /**
@@ -192,6 +223,7 @@ object RecoveryKey {
 class DeviceKeys(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    private val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
 
     companion object {
         /** Guards every alias/version/probe mutation below - process-wide, not per-instance. */
@@ -239,15 +271,19 @@ class DeviceKeys(context: Context) {
      * existing alias rather than regenerating it - needed so a crash or a race between two
      * calls (or, defensively, two [DeviceKeys] instances - see the class doc) resolving the same
      * alias can't produce two key pairs under one name; that's also why this whole method runs
-     * under [LOCK].
+     * under [LOCK]. The short-circuit also re-checks `containsAlias` (round 3 fix #2) rather
+     * than trusting [PREF_GENERATED_VERSION] alone - the alias can vanish mid-process (the same
+     * event [probeOnce] exists to catch, but that only runs once per process) without this
+     * pref ever being cleared, and a caller blindly trusting it would otherwise NPE on
+     * [publicKeyFor] rather than regenerate or fall back.
      */
     private fun ensureGenerated(): Result<Unit> = synchronized(LOCK) {
         if (!prefs.contains(PREF_DEVICE_KEY_VERSION)) {
             prefs.edit().putInt(PREF_DEVICE_KEY_VERSION, 1).commit()
         }
         val version = currentVersion()
-        if (generatedVersion() == version) return@synchronized Result.success(Unit)
         val alias = aliasFor(version)
+        if (generatedVersion() == version && keyStore.containsAlias(alias)) return@synchronized Result.success(Unit)
         try {
             if (!keyStore.containsAlias(alias)) generate(alias)
             prefs.edit().putInt(PREF_GENERATED_VERSION, version).commit()
@@ -321,18 +357,21 @@ class DeviceKeys(context: Context) {
     /**
      * The device recipient (current alias, [OAEP_DEVICE]) plus the recovery recipient when set
      * ([OAEP_SHA256]). Creates the device key on first use (and retries on every call until
-     * that succeeds - see [ensureGenerated]); needs no auth to call.
+     * that succeeds - see [ensureGenerated]); needs no auth to call. Runs [probeOnce] and
+     * Keystore generation, so - like [warmUp] - this belongs off the main thread when possible,
+     * though capture (the caller) can't avoid needing it synchronously.
      *
-     * R23: if the device key can't be made at all (typically: no secure lock screen set) and a
-     * recovery key is set, this falls back to recovery-only recipients instead of propagating -
-     * new entries are still sealed, just to the recovery key alone ([status] reports
-     * [KeyStatus.DeviceKeyUnavailable] until this succeeds again). With neither a device key
-     * nor a recovery key, there is nothing to seal to at all: this throws [NoRecipients] rather
-     * than ever return an empty list.
+     * R23: if the device key can't be made at all (typically: no secure lock screen set), or
+     * [publicKeyFor] itself fails (round 3 fix #2: `mapCatching`, not `map` - the alias can
+     * vanish between [ensureGenerated] succeeding and this reading its certificate, e.g. a race
+     * with another process clearing Keystore state) and a recovery key is set, this falls back
+     * to recovery-only recipients instead of propagating - new entries are still sealed, just to
+     * the recovery key alone. With neither a device key nor a recovery key, there is nothing to
+     * seal to at all: this throws [NoRecipients] rather than ever return an empty list.
      */
     fun publicRecipients(): List<Recipient> {
         probeOnce()
-        val deviceRecipient = ensureGenerated().map {
+        val deviceRecipient = ensureGenerated().mapCatching {
             val alias = aliasFor(currentVersion())
             Recipient("device:$alias", publicKeyFor(alias), OAEP_DEVICE)
         }.getOrNull()
@@ -359,24 +398,37 @@ class DeviceKeys(context: Context) {
     }
 
     /**
-     * Current key status. Runs [probeOnce] first, so a key invalidated since the last call is
-     * already reflected without the caller having to trigger a read, then tries [ensureGenerated]
-     * itself (rather than relying on a flag [publicRecipients] happened to set) - so this can
-     * report [KeyStatus.DeviceKeyUnavailable]/[KeyStatus.NoKeys] correctly even before
-     * [publicRecipients] has ever been called. [lastError] lets a caller fold in what it just
-     * saw unwrapping an entry (e.g. an [EntryStore.list]/[EntryStore.openForRead] failure) on
-     * top of that, via [keyStatusOf].
+     * Current key status - side-effect-free and cheap (round 3 fix #1): no Keystore
+     * generation, no [probeOnce], no `commit()`, safe to call from the main thread (e.g. a UI
+     * banner). Reads only the persisted lost flag, a read-only `containsAlias` check, device
+     * security (`KeyguardManager.isDeviceSecure()`) and whether a recovery key is set, and
+     * folds them through the pure [keyStatusFrom]. [lastError] lets a caller add what it just
+     * saw unwrapping an entry (e.g. an [EntryStore.list]/[EntryStore.openForRead] failure) -
+     * if it's a `KeyPermanentlyInvalidatedException`-shaped failure, that counts as "lost" even
+     * before [warmUp]'s probe has had a chance to persist it itself.
+     *
+     * Generation (so this can ever report [KeyStatus.Ok] instead of a pending state) happens
+     * in [publicRecipients] and [warmUp], never here.
      */
     fun status(lastError: Throwable? = null): KeyStatus {
+        val lost = prefs.contains(PREF_LOST_VERSION) || isKeyPermanentlyInvalidated(lastError)
+        val version = currentVersion()
+        val deviceKeyReady = generatedVersion() == version && keyStore.containsAlias(aliasFor(version))
+        return keyStatusFrom(lost, deviceKeyReady, keyguardManager.isDeviceSecure, recoverySet())
+    }
+
+    /**
+     * Proactively probes the device key's health and generates it if it's missing - the same
+     * work [publicRecipients] does, exposed on its own so a caller (AppServices, Task 7) can
+     * run it once from a background coroutine at app start. RSA-3072 Keystore generation takes
+     * real time (seconds) and this also takes [LOCK]; call it off the main thread. Doing this
+     * eagerly means [publicRecipients] - on the capture path, which can't choose its thread -
+     * usually finds the key already generated and [status] usually finds it already ready.
+     * Idempotent and safe to call more than once (e.g. speculatively, on every app start).
+     */
+    fun warmUp() {
         probeOnce()
-        if (prefs.contains(PREF_LOST_VERSION)) return KeyStatus.DeviceKeyLost
-        val deviceKeyOk = ensureGenerated().isSuccess
-        val recovery = recoverySet()
-        return when {
-            deviceKeyOk -> keyStatusOf(lastError, recovery)
-            recovery -> KeyStatus.DeviceKeyUnavailable
-            else -> KeyStatus.NoKeys
-        }
+        ensureGenerated()
     }
 
     /** Clears the [KeyStatus.DeviceKeyLost] flag once the user has acknowledged it (Task 8). */

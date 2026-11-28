@@ -154,4 +154,75 @@ class KeyStatusTest {
     fun needs_unlock_false_for_null() {
         assertEquals(false, needsUnlock(null))
     }
+
+    // --- keyStatusFrom: the pure, side-effect-free decision behind status() (round 3 fix #1) ---
+
+    /** Round 3 fix #3 (ordering): lost + no recovery key - NoKeys wins, not DeviceKeyLost. */
+    @Test
+    fun lost_and_no_recovery_is_no_keys() {
+        assertEquals(
+            KeyStatus.NoKeys,
+            keyStatusFrom(lost = true, deviceKeyReady = false, deviceSecure = false, recoverySet = false),
+        )
+    }
+
+    /** Round 3 fix #3 (ordering): lost + a recovery key on file - DeviceKeyLost, there's something to point at. */
+    @Test
+    fun lost_and_recovery_set_is_device_key_lost() {
+        assertEquals(
+            KeyStatus.DeviceKeyLost,
+            keyStatusFrom(lost = true, deviceKeyReady = false, deviceSecure = true, recoverySet = true),
+        )
+    }
+
+    @Test
+    fun ready_and_recovery_set_is_ok() {
+        assertEquals(
+            KeyStatus.Ok,
+            keyStatusFrom(lost = false, deviceKeyReady = true, deviceSecure = true, recoverySet = true),
+        )
+    }
+
+    @Test
+    fun ready_and_no_recovery_is_no_recovery_key() {
+        assertEquals(
+            KeyStatus.NoRecoveryKey,
+            keyStatusFrom(lost = false, deviceKeyReady = true, deviceSecure = true, recoverySet = false),
+        )
+    }
+
+    /** No secure lock screen, device key not ready, but a recovery key is set: new entries still seal (to the recovery key alone). */
+    @Test
+    fun insecure_and_not_ready_with_recovery_is_device_key_unavailable() {
+        assertEquals(
+            KeyStatus.DeviceKeyUnavailable,
+            keyStatusFrom(lost = false, deviceKeyReady = false, deviceSecure = false, recoverySet = true),
+        )
+    }
+
+    /** No secure lock screen, device key not ready, no recovery key: nothing to seal to at all. */
+    @Test
+    fun insecure_and_not_ready_without_recovery_is_no_keys() {
+        assertEquals(
+            KeyStatus.NoKeys,
+            keyStatusFrom(lost = false, deviceKeyReady = false, deviceSecure = false, recoverySet = false),
+        )
+    }
+
+    /** Device key not yet generated, but the screen lock is there to generate one on the next publicRecipients()/warmUp() call: reported optimistically, not as a problem. */
+    @Test
+    fun secure_but_not_yet_generated_is_ok_pending() {
+        assertEquals(
+            KeyStatus.Ok,
+            keyStatusFrom(lost = false, deviceKeyReady = false, deviceSecure = true, recoverySet = true),
+        )
+    }
+
+    @Test
+    fun secure_but_not_yet_generated_without_recovery_is_no_recovery_key() {
+        assertEquals(
+            KeyStatus.NoRecoveryKey,
+            keyStatusFrom(lost = false, deviceKeyReady = false, deviceSecure = true, recoverySet = false),
+        )
+    }
 }
