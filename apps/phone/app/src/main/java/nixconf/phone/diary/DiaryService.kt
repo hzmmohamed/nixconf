@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.media.MediaRecorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -18,10 +19,15 @@ import nixconf.phone.R
  * Foreground microphone service for one diary entry: starts the recording (off the main
  * thread - [DeviceKeys] may still be generating a key on first use) as soon as it has
  * while-in-use mic access, shows a fixed-text notification with Stop, and stops itself once
- * the recording leaves [RecState.Recording] (Saved or Failed). Started only from
- * [RecordActivity] while it is in the foreground - that is what gets it past Android 14's
- * background-start limit for microphone services (the failure [nixconf.phone.ime.KeepOnService]
- * already has to handle for the keyboard's own Keep On).
+ * the recording *this instance* started leaves [RecState.Recording] (Saved or Failed).
+ * [RecordActivity] has already claimed the attempt with [DiaryRecording.begin] before
+ * starting this service - that is what keeps [observeState] from mistaking a *stale*
+ * terminal value, left over from a previous entry, for this one finishing before [start]
+ * has even run (R26 fix). Started only while [RecordActivity] is itself in the foreground -
+ * that is what gets it past Android 14's background-start limit for microphone services
+ * (the failure [nixconf.phone.ime.KeepOnService] already has to handle for the keyboard's
+ * own Keep On) - but eligibility can still be lost between the activity starting this
+ * service and [startForeground] actually running, so that call is guarded the same way.
  */
 class DiaryService : Service() {
     private lateinit var app: AppServices
@@ -39,10 +45,25 @@ class DiaryService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> app.diaryRecording.stop()
+            // The recorder thread's own stop()/join()/fsync/RSA meta rewrite: never on the
+            // main thread (ANR risk) - the state flow (observed below) drives the UI and the
+            // eventual stopSelf(), not this call returning.
+            ACTION_STOP -> app.scope.launch(Dispatchers.IO) { app.diaryRecording.stop() }
             else -> {
-                startForeground(ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-                MicRoute.preferEarbuds(audioManager())
+                try {
+                    startForeground(ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                } catch (e: Exception) {
+                    // No while-in-use mic access any more (e.g. the activity lost the
+                    // foreground between starting this service and this call running):
+                    // report it through the same state RecordActivity already watches,
+                    // rather than crash.
+                    app.diaryRecording.failToStart(getString(R.string.diary_could_not_start_background))
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val earbuds = MicRoute.preferEarbuds(audioManager())
+                app.diaryRecorder.source = if (earbuds) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+                DiaryLog.i("mic source: ${if (earbuds) "VOICE_COMMUNICATION (earbuds)" else "VOICE_RECOGNITION"}")
                 app.scope.launch(Dispatchers.IO) { app.diaryRecording.start() }
             }
         }
@@ -50,13 +71,18 @@ class DiaryService : Service() {
         return START_NOT_STICKY
     }
 
-    // Only Saved/Failed stop the service - the initial Idle value (seen the instant this
-    // subscribes, before start() has had a chance to run on its own coroutine) must not.
+    // sawStarting guards against a *stale* Saved/Failed - left in the shared state by a
+    // previous entry - being present the instant a fresh instance subscribes, before this
+    // instance's own start() has run at all: only Starting, which RecordActivity's begin()
+    // sets synchronously before this service is even started, flips it true.
+    private var sawStarting = false
+
     private fun observeState(): Job = app.scope.launch {
         app.diaryRecording.state.collect { state ->
             when (state) {
+                RecState.Starting -> sawStarting = true
                 is RecState.Recording -> getSystemService(NotificationManager::class.java).notify(ID, notification())
-                is RecState.Saved, is RecState.Failed -> stopSelf()
+                is RecState.Saved, is RecState.Failed -> if (sawStarting) stopSelf()
                 RecState.Idle -> Unit
             }
         }

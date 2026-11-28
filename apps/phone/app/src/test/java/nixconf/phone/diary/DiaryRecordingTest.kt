@@ -256,6 +256,47 @@ class DiaryRecordingTest {
     }
 
     @Test
+    fun two_recordings_in_a_row() {
+        // R26 fix: state never used to return to Idle (it goes Saved/Failed instead), so a UI
+        // that only re-triggered start() while state read Idle could never record a second
+        // entry in the same process. start() itself must still accept a second attempt once
+        // the first one is Saved - not just while Idle.
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+        val firstId = (rec.state.value as RecState.Saved).entryId
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+        val secondState = rec.state.value
+        assertTrue(secondState is RecState.Saved)
+        val secondId = (secondState as RecState.Saved).entryId
+
+        assertFalse(firstId == secondId)
+        assertEquals(2, store.list(device.private).size)
+    }
+
+    @Test
+    fun begin_twice_is_refused() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        assertTrue(rec.begin())
+        assertTrue(rec.state.value is RecState.Starting)
+        assertFalse(rec.begin()) // already Starting: refused, no second claim
+
+        // start() still completes the attempt begin() claimed.
+        rec.start()
+        assertTrue(rec.state.value is RecState.Recording)
+    }
+
+    @Test
     fun flush_failure_on_recorder_thread_closes_encoder() {
         val store = newStore()
         // 1st appendAudio (header + frame-0: calls 1-3, at the 2 s flush) succeeds; the

@@ -2,9 +2,11 @@ package nixconf.phone.diary
 
 import android.Manifest
 import android.app.DatePickerDialog
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -28,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -56,11 +59,12 @@ private sealed interface UiStage {
 
 /**
  * Every diary entry point (tile, widget, lock-screen nudge) opens this: shows while locked
- * ([setShowWhenLocked]/[setTurnScreenOn]), starts [DiaryService] (a microphone foreground
- * service - only while this activity is itself in the foreground, which is what gets a mic
- * service started on Android 14+), and walks Stop -> mood tap -> "about when?" without ever
- * needing the private key (constraints.md: capture never depends on unlock). Not in recents
- * (manifest `excludeFromRecents`).
+ * ([setShowWhenLocked]/[setTurnScreenOn]), claims the attempt with [DiaryRecording.begin]
+ * and starts [DiaryService] (a microphone foreground service - only while this activity is
+ * itself in the foreground, which is what gets a mic service started on Android 14+), and
+ * walks Stop -> mood tap -> "about when?" without ever needing the private key
+ * (constraints.md: capture never depends on unlock). Not in recents (manifest
+ * `excludeFromRecents`).
  */
 class RecordActivity : ComponentActivity() {
     private lateinit var app: AppServices
@@ -98,10 +102,19 @@ class RecordActivity : ComponentActivity() {
         val recState by app.diaryRecording.state.collectAsState()
         val level by app.diaryRecorder.level.collectAsState()
         var stage by remember { mutableStateOf<UiStage>(UiStage.Recording) }
+        var saveError by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
 
+        // rememberSaveable, not remember: a configuration change (rotation) recreates this
+        // composition from scratch, which would otherwise re-run this effect and call begin()
+        // (and start the service) a second time for the *same* launch. begin()'s own atomic
+        // refusal is the backstop if this flag is ever lost (e.g. a process-death restart).
+        var claimed by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(Unit) {
-            if (app.diaryRecording.state.value is RecState.Idle) startForegroundService(Intent(this@RecordActivity, DiaryService::class.java))
+            if (!claimed) {
+                claimed = true
+                if (app.diaryRecording.begin()) startForegroundService(Intent(this@RecordActivity, DiaryService::class.java))
+            }
         }
         LaunchedEffect(recState) {
             when (val s = recState) {
@@ -112,26 +125,46 @@ class RecordActivity : ComponentActivity() {
         }
 
         Surface(Modifier.fillMaxSize()) {
-            when (val s = stage) {
-                UiStage.Recording -> RecordingScreen(recState, level) { stopRecording() }
-                is UiStage.Mood -> MoodPicker(
-                    onSkip = { stage = UiStage.About(s.entryId) },
-                    onSave = { choice ->
-                        scope.launch {
-                            withContext(Dispatchers.IO) { app.diaryRecording.updateLast { it.copy(mood = choice.toMood()) } }
-                            stage = UiStage.About(s.entryId)
-                        }
-                    },
-                )
-                is UiStage.About -> AboutScreen { about ->
-                    scope.launch {
-                        withContext(Dispatchers.IO) { app.diaryRecording.updateLast { it.copy(about = about) } }
-                        finish()
-                    }
+            Column(Modifier.fillMaxSize()) {
+                if (saveError) {
+                    Text(
+                        stringResource(R.string.diary_save_failed),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(16.dp),
+                    )
                 }
-                is UiStage.Error -> ErrorScreen(s.message) { finish() }
+                when (val s = stage) {
+                    UiStage.Recording -> RecordingScreen(recState, level) { stopRecording() }
+                    is UiStage.Mood -> MoodPicker(
+                        onSkip = { stage = UiStage.About(s.entryId) },
+                        onSave = { choice ->
+                            scope.launch {
+                                saveError = !tryUpdateLast { it.copy(mood = choice.toMood()) }
+                                stage = UiStage.About(s.entryId)
+                            }
+                        },
+                    )
+                    is UiStage.About -> AboutScreen { about ->
+                        scope.launch {
+                            saveError = saveError || !tryUpdateLast { it.copy(about = about) }
+                            finish()
+                        }
+                    }
+                    is UiStage.Error -> ErrorScreen(s.message) { finish() }
+                }
             }
         }
+    }
+
+    // Never lets a failed reseal (storage full, a key problem) crash the activity or block
+    // the mood/about flow - the recording itself is already saved; only this last bit of
+    // metadata would be missing. True on success.
+    private suspend fun tryUpdateLast(f: (Entry) -> Entry): Boolean = try {
+        withContext(Dispatchers.IO) { app.diaryRecording.updateLast(f) }
+        true
+    } catch (e: Exception) {
+        DiaryLog.w("updateLast failed: ${e.javaClass.simpleName}")
+        false
     }
 
     private fun stopRecording() {
@@ -221,7 +254,34 @@ class RecordActivity : ComponentActivity() {
         const val SOURCE_NUDGE = "nudge"
         const val SOURCE_APP = "app"
 
+        // One PendingIntent request code per source, and the source in the Intent's data URI
+        // too (not just the extra, which doesn't factor into Intent/PendingIntent identity) -
+        // otherwise two sources sharing a request code and an otherwise-identical Intent
+        // collide, and whichever PendingIntent was created first "wins" for every source after
+        // it (the tile's and the widget's used to both resolve to request code 0).
+        private const val REQUEST_CODE_TILE = 1
+        private const val REQUEST_CODE_WIDGET = 2
+        private const val REQUEST_CODE_NUDGE = 3
+        private const val REQUEST_CODE_APP = 4
+
+        private fun requestCodeFor(source: String) = when (source) {
+            SOURCE_TILE -> REQUEST_CODE_TILE
+            SOURCE_WIDGET -> REQUEST_CODE_WIDGET
+            SOURCE_NUDGE -> REQUEST_CODE_NUDGE
+            else -> REQUEST_CODE_APP
+        }
+
         fun intentFor(context: Context, source: String): Intent =
-            Intent(ACTION_RECORD, null, context, RecordActivity::class.java).putExtra(EXTRA_SOURCE, source)
+            Intent(ACTION_RECORD, Uri.parse("pollen://diary/record?source=$source"), context, RecordActivity::class.java)
+                .putExtra(EXTRA_SOURCE, source)
+
+        /**
+         * A [PendingIntent] that opens [RecordActivity] for [source] - its own request code and
+         * its own Intent data, so the tile's, the widget's and (Task 9) a nudge's PendingIntents
+         * never collide. Used directly by the tile (API 34+'s `startActivityAndCollapse`) and
+         * the widget (`RemoteViews.setOnClickPendingIntent`).
+         */
+        fun recordIntent(context: Context, source: String): PendingIntent =
+            PendingIntent.getActivity(context, requestCodeFor(source), intentFor(context, source), PendingIntent.FLAG_IMMUTABLE)
     }
 }

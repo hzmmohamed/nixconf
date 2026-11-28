@@ -22,4 +22,6 @@
     <string name="diary_about_yesterday">Yesterday</string>
     <string name="diary_about_pick_date">Pick a date</string>
     <string name="diary_error_close">Close</string>
+    <string name="diary_could_not_start_background">Could not start recording in the background</string>
+    <string name="diary_save_failed">Couldn\'t save the mood; the recording is kept</string>
 </resources>

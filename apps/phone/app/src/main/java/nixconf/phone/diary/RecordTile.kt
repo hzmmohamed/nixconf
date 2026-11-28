@@ -43,12 +43,10 @@ class RecordTile : TileService() {
     @Suppress("DEPRECATION")
     override fun onClick() {
         super.onClick()
-        val intent = RecordActivity.intentFor(this, RecordActivity.SOURCE_TILE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pending = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-            startActivityAndCollapse(pending)
+            startActivityAndCollapse(RecordActivity.recordIntent(this, RecordActivity.SOURCE_TILE))
         } else {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = RecordActivity.intentFor(this, RecordActivity.SOURCE_TILE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivityAndCollapse(intent)
         }
     }

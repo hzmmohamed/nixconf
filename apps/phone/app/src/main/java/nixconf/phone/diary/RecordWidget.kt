@@ -1,6 +1,5 @@
 package nixconf.phone.diary
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
@@ -15,9 +14,7 @@ class RecordWidget : AppWidgetProvider() {
 
     private fun remoteViews(context: Context): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.record_widget)
-        val intent = RecordActivity.intentFor(context, RecordActivity.SOURCE_WIDGET)
-        val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-        views.setOnClickPendingIntent(R.id.diary_widget_button, pending)
+        views.setOnClickPendingIntent(R.id.diary_widget_button, RecordActivity.recordIntent(context, RecordActivity.SOURCE_WIDGET))
         return views
     }
 }

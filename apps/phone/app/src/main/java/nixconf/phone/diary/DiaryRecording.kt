@@ -12,6 +12,9 @@ import nixconf.phone.session.AudioSource
 /** Recording state as the diary UI sees it. */
 sealed interface RecState {
     data object Idle : RecState
+
+    /** Claimed by [DiaryRecording.begin] - a recording is about to start, but [DiaryRecording.start] (the slow part: a key may still be generating, the microphone may still be opening) hasn't produced an entry id yet. */
+    data object Starting : RecState
     data class Recording(val entryId: String, val startedAt: Long, val level: Float) : RecState
     data class Saved(val entryId: String, val durationMs: Long) : RecState
     data class Failed(val entryId: String?, val message: String) : RecState
@@ -77,13 +80,68 @@ class DiaryRecording(
      * (RecordActivity's mood/about step) reseal its meta after the fact without the private
      * key ([EntryStore.OpenEntry.update] only ever uses public keys). Never set for a [stop]
      * that itself failed (there, [fail] already reported why - nothing to tap a mood onto).
+     * Volatile: set under [lock] (by [begin]/[start]/[stop]), read without it by [updateLast] -
+     * a caller on a different thread (RecordActivity, after a `Dispatchers.IO` hop) must see
+     * whichever entry [stop] most recently set, not a stale null or a torn reference.
      */
-    private var lastOpen: EntryStore.OpenEntry? = null
+    @Volatile private var lastOpen: EntryStore.OpenEntry? = null
 
-    /** Starts a new entry and the microphone; ignored while already recording. */
-    fun start() {
-        if (state.value is RecState.Recording) return
+    /**
+     * Atomically claims the right to start one new entry: Idle/Saved/Failed -> [RecState.Starting].
+     * False (no state change) if a recording is already Starting or Recording - the caller must
+     * not then also run [start] itself for this attempt.
+     *
+     * This is what a caller that can act fast (RecordActivity, on the main thread, before it
+     * even starts the foreground service) uses to reserve the slot *before* the slow part - a
+     * device key may still be generating, the microphone may still be opening - runs on [start].
+     * Without this split: (1) two almost-simultaneous callers (e.g. the tile while the lock
+     * screen's own entry point is also live) could both see "not Recording yet" and both start
+     * an entry; (2) a UI that only re-triggers [start] while [state] reads [RecState.Idle] can
+     * never record a *second* entry in the same process (state never returns to Idle - it goes
+     * Saved/Failed instead); and (3) a service that restarts for a new recording subscribes to
+     * [state] and may see a *stale* terminal value left over from the previous entry before
+     * [start] has had any chance to run, and wrongly treats that as "done, stop" - [begin]
+     * flips the state to Starting synchronously, before that subscription ever happens, so
+     * there is no stale value left to misread.
+     */
+    fun begin(): Boolean = synchronized(lock) {
+        if (mutableState.value is RecState.Starting || mutableState.value is RecState.Recording) return@synchronized false
         lastOpen = null
+        mutableState.value = RecState.Starting
+        true
+    }
+
+    /**
+     * Reports that this attempt never got far enough to even try the microphone (e.g. the
+     * foreground service itself could not start) - only meaningful from [RecState.Starting],
+     * the slot [begin] claimed; a no-op from any other state (nothing to fail out of).
+     */
+    fun failToStart(message: String) {
+        synchronized(lock) {
+            if (mutableState.value !is RecState.Starting) return
+            mutableState.value = RecState.Failed(null, message)
+        }
+    }
+
+    /**
+     * Starts a new entry and the microphone. Safe to call either after [begin] already claimed
+     * the slot (the normal case: a caller that split the two), or on its own - then this claims
+     * it itself via the same check [begin] does, so [start] alone still behaves as callers (and
+     * every existing test) expect: ignored while a recording is already Starting or Recording.
+     */
+    fun start() {
+        val claimed = synchronized(lock) {
+            when (mutableState.value) {
+                is RecState.Starting -> true // begin() already claimed this attempt
+                is RecState.Recording -> false // already running: ignored, as before
+                else -> {
+                    lastOpen = null
+                    mutableState.value = RecState.Starting
+                    true
+                }
+            }
+        }
+        if (!claimed) return
         val enc = encoder()
         val openEntry = try {
             store.create(Kind.spoken, enc.codec, zone())
