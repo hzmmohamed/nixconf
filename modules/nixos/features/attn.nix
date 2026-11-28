@@ -100,22 +100,10 @@
       # ciphertext; 2770 keeps it to the group anyway.
       users.groups.attn-sink = {};
       users.users.${user}.extraGroups = ["attn-sink"];
-      systemd.tmpfiles.settings.attn-sink = {
-        ${sink}.d = {
-          mode = "2770";
-          user = "root";
-          group = "attn-sink";
-        };
-        # The daemon writes each segment as a dot-prefixed temp file, then
-        # hard-links it into place: keep the temp files out of the sync. The
-        # brain's own raw/<id>/ stays on its host. f+: rewritten on every
-        # activation, so the content follows the config.
-        "${sink}/.stignore"."f+" = {
-          mode = "0640";
-          user = "root";
-          group = "attn-sink";
-          argument = lib.concatStringsSep "\n" (["(?d).*"] ++ lib.optional brain.enable "/raw/${brain.deviceId}");
-        };
+      systemd.tmpfiles.settings.attn-sink.${sink}.d = {
+        mode = "2770";
+        user = "root";
+        group = "attn-sink";
       };
       # raw/ group-writable and sticky, so Syncthing (the owner) can add the
       # other hosts' raw/<id>/ next to the daemon's; the brain module makes
@@ -125,7 +113,22 @@
       services.syncthing.settings.folders.attn-sink = lib.mkIf (config.preferences.attn.sinkDevices != []) {
         path = sink;
         devices = config.preferences.attn.sinkDevices;
+        # Send-receive on every host: receive-only would let "Revert Local
+        # Changes" delete this host's own segments.
+        type = "sendreceive";
+        # Ciphertext in a 2770 root: permission bits don't need syncing.
+        ignorePerms = true;
+        # The daemon writes each segment as a dot-prefixed temp file, then
+        # hard-links it into place: keep the temp files out of the sync. The
+        # brain's own raw/<id>/ stays on its host. Syncthing writes the
+        # .stignore itself.
+        ignorePatterns = ["(?d).*"] ++ lib.optional brain.enable "/raw/${brain.deviceId}";
       };
+      # Syncthing chmods the directories it creates keeping setgid, which the
+      # default RestrictSUIDSGID seccomp filter refuses (EPERM): every peer
+      # raw/<id>/ would stay "out of sync". It runs as the owner, so setgid
+      # here can only hand files to groups the owner is already in.
+      systemd.services.syncthing.serviceConfig.RestrictSUIDSGID = lib.mkIf (config.preferences.attn.sinkDevices != []) (lib.mkForce false);
 
       services.attn.sensor = {
         enable = true;

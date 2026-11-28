@@ -60,14 +60,20 @@
       checks = {
         "daemon and sensor enabled" = dev.enable && sensor.enable;
         "sink is the shared dir" = dev.sink == "dir:///var/lib/attn-sink";
-        "recipients: brain and vault" = builtins.length dev.recipients == 2;
+        # The brain's: ssh-to-age of butternut's host key (hosts-registry hostKey).
+        "recipients: brain and vault" =
+          builtins.length dev.recipients == 2 && lib.elem "age15pkcy0rgfgvujumyd64td34rlg973sdmyl05ukd3x83lpudjng5qxqs3gp" dev.recipients;
         "daemon shares the sink with its group" = dev.sinkGroup == "attn-sink";
         "daemon may write the sink" =
           lib.elem "/var/lib/attn-sink" (lib.toList (c.systemd.services.attn-daemon.serviceConfig.ReadWritePaths or []))
           && lib.elem "attn-sink" (lib.toList (c.systemd.services.attn-daemon.serviceConfig.SupplementaryGroups or []));
         "owner (Syncthing) is in the sink group" = lib.elem "attn-sink" c.users.users.${c.preferences.user.name}.extraGroups;
         "raw/ is group-writable and sticky" = lib.any (lib.hasPrefix "d /var/lib/attn-sink/raw 3770 root attn-sink") c.systemd.tmpfiles.rules;
-        "stignore skips the daemon's temp files" = lib.hasPrefix "(?d).*" (c.systemd.tmpfiles.settings.attn-sink."/var/lib/attn-sink/.stignore"."f+".argument or "");
+        "Syncthing skips the daemon's temp files" = lib.elem "(?d).*" (c.services.syncthing.settings.folders.attn-sink.ignorePatterns or []);
+        "Syncthing folder is send-receive" = (c.services.syncthing.settings.folders.attn-sink.type or "sendreceive") == "sendreceive";
+        # Syncthing chmods directories keeping setgid; the default seccomp
+        # filter would refuse that on the setgid sink.
+        "Syncthing may keep setgid on sink dirs" = !c.systemd.services.syncthing.serviceConfig.RestrictSUIDSGID;
         "sink dir is setgid 2770 for the group" =
           lib.filterAttrs (n: _: lib.elem n ["mode" "user" "group"])
           (c.systemd.tmpfiles.settings.attn-sink."/var/lib/attn-sink".d or {})
@@ -103,7 +109,7 @@
     brainOn = h: let
       c = self.nixosConfigurations.${h}.config;
       b = c.services.attn.brain;
-      stignore = c.systemd.tmpfiles.settings.attn-sink."/var/lib/attn-sink/.stignore"."f+".argument or "";
+      ignores = c.services.syncthing.settings.folders.attn-sink.ignorePatterns or [];
     in
       if h == "butternut"
       then [
@@ -113,7 +119,7 @@
         (lib.assertMsg (b.sinkGroup == "attn-sink") "attn-wiring: butternut: brain in the sink group")
         (lib.assertMsg (b.devicesFile == "/var/lib/attn-brain/devices.json") "attn-wiring: butternut: devices file outside git")
         (lib.assertMsg (b.recipients == c.services.attn.device.recipients) "attn-wiring: butternut: brain encrypts to the same recipients")
-        (lib.assertMsg (lib.hasInfix "/raw/${b.deviceId}" stignore) "attn-wiring: butternut: Syncthing ignores the brain's own raw dir")
+        (lib.assertMsg (lib.elem "/raw/${b.deviceId}" ignores) "attn-wiring: butternut: Syncthing ignores the brain's own raw dir")
       ]
       else [(lib.assertMsg (!c.services.attn.brain.enable) "attn-wiring: ${h}: no brain")];
     attnDeviceIds =

@@ -935,8 +935,11 @@ see it). The key only passes through `/tmp`:
 Segments go to `/var/lib/attn-sink` (group `attn-sink`, synced by Syncthing between
 the desks; ciphertext only). After deploying both hosts:
 
-- [ ] Group membership applies to new logins: log out and back in once (or reboot)
-      so Syncthing, running as you, can read and write the sink.
+- [ ] Syncthing is a system unit running as you; it only picks up the new
+      `attn-sink` group when it restarts. After deploying, on each host:
+      `doas systemctl restart syncthing` (your own shell gets the group at the next
+      login). Then `journalctl -u syncthing -n 50 | grep -i -E 'denied|not permitted'`
+      should print nothing.
 - [ ] On each host:
 
   ```fish
@@ -955,12 +958,20 @@ the desks; ciphertext only). After deploying both hosts:
 
   ```bash
   #!/usr/bin/env bash
-  # Writes /var/lib/attn-brain/devices.json from the deployed config's device
+  # Writes /var/lib/attn-brain/devices.json from the running units' device
   # ids and each host's signing public key. Re-run after re-keying a device.
   set -euo pipefail
-  cd ~/nixconf
-  devid() { nix eval --raw ".#nixosConfigurations.$1.config.services.attn.$2.deviceId"; }
-  hazel_id=$(devid hazel device); butternut_id=$(devid butternut device); brain_id=$(devid butternut brain)
+  # unit_env <unit> <VAR> [ssh-host]: a variable from a unit's Environment=.
+  unit_env() {
+    local out
+    if [ -n "${3:-}" ]; then out=$(ssh -p 7654 "$3" systemctl show -p Environment "$1")
+    else out=$(systemctl show -p Environment "$1"); fi
+    grep -o "$2=[^ ]*" <<<"$out" | cut -d= -f2
+  }
+  hazel_id=$(unit_env attn-daemon ATTN_DEVICE_ID hazel)
+  butternut_id=$(unit_env attn-daemon ATTN_DEVICE_ID)
+  brain_id=$(unit_env attn-brain ATTN_BRAIN_DEVICE_ID)
+  for v in hazel_id butternut_id brain_id; do [ -n "${!v}" ] || { echo "no $v: deployed yet?" >&2; exit 1; }; done
   hazel_key=$(ssh -p 7654 hazel doas attn pubkey /var/lib/attn/signing.key)
   butternut_key=$(doas attn pubkey /var/lib/attn/signing.key)
   brain_key=$(doas attn pubkey /var/lib/attn-brain/signing.key)
@@ -976,7 +987,10 @@ the desks; ciphertext only). After deploying both hosts:
   echo "devices.json written; brain restarted"
   ```
 
-  If `/var/lib/attn-brain/signing.key` doesn't exist yet, start the brain once
+  Until the registry exists, `attn-brain` fails and restarts every few seconds;
+  that's expected (stop it with `doas systemctl stop attn-brain` if the journal
+  noise bothers you). If `/var/lib/attn-brain/signing.key` doesn't exist yet,
+  start the brain once
   (`doas systemctl start attn-brain`; it makes the key before it needs the
   registry) and run the script again.
 
