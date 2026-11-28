@@ -5,7 +5,9 @@ Run from the repo root with:
 """
 
 import json
+import os
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -52,6 +54,41 @@ class DiaryRecoverTest(unittest.TestCase):
         self.assertEqual(b"WAVE", wav[8:12])
         data_len = struct.unpack("<I", wav[40:44])[0]
         self.assertEqual(16000, data_len // 2)
+        # The samples themselves, not just the count: exactly the frames the phone sealed.
+        self.assertEqual((GOLDEN / "expected_frames.bin").read_bytes(), wav[44:])
+
+    def test_output_is_private(self):
+        out = self.out / "fresh" / "out"
+        rc = diary_recover.main(["--key", str(RECOVERY_KEY), "--out", str(out), str(_entry_dir())])
+        self.assertEqual(0, rc)
+        entry_out = out / _entry_dir().name
+        for d in (out, entry_out):
+            self.assertEqual(0o700, stat.S_IMODE(os.stat(d).st_mode), d)
+        for f in ("meta.json", "audio.wav"):
+            self.assertEqual(0o600, stat.S_IMODE(os.stat(entry_out / f).st_mode), f)
+
+    def test_bad_opus_entry_does_not_stop_the_next(self):
+        bad_id = "01M7Q5CQG00VKP61JMHXG1PGJ0"
+        src = self.out / "src"
+        bad = src / bad_id
+        bad.mkdir(parents=True)
+        meta = {"id": bad_id, "recordedAt": 1795000000000, "zone": "Africa/Cairo", "kind": "spoken", "codec": "opus", "codecConfig": "abc", "state": "Done"}
+        _seal(bad / "meta.pdy", diary_recover.ROLE_META, [json.dumps(meta).encode()])
+        _seal(bad / "audio.pdy", diary_recover.ROLE_AUDIO, [struct.pack(">H", 3) + bytes([0x08, 0x01, 0x02])])
+        good = src / _entry_dir().name
+        shutil.copytree(_entry_dir(), good)
+
+        result = subprocess.run(
+            [sys.executable, str(TOOLS_DIR / "diary_recover.py"), "--key", str(RECOVERY_KEY), "--out", str(self.out / "dst"), str(bad), str(good)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(f"{bad_id}: audio not rebuilt", result.stderr)
+        self.assertTrue((self.out / "dst" / bad_id / "meta.json").is_file())
+        self.assertFalse((self.out / "dst" / bad_id / "audio.ogg").exists())
+        wav = (self.out / "dst" / good.name / "audio.wav").read_bytes()
+        self.assertEqual((GOLDEN / "expected_frames.bin").read_bytes(), wav[44:])
 
     def test_truncated_audio_keeps_first_frame(self):
         entry_id = _entry_dir().name
@@ -119,6 +156,32 @@ class DiaryRecoverTest(unittest.TestCase):
             stored_crc = struct.unpack("<I", page[22:26])[0]
             zeroed = page[:22] + b"\x00\x00\x00\x00" + page[26:]
             self.assertEqual(stored_crc, diary_recover.ogg_crc(zeroed))
+
+
+def _seal(path: Path, role: int, frames: list):
+    """Writes a sealed file the way EntryCipher.kt does, to the golden recovery key only
+    (synthetic test content - lets a test build entries the committed fixture doesn't have)."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    public_key = serialization.load_pem_private_key(RECOVERY_KEY.read_bytes(), password=None).public_key()
+    secret = os.urandom(32)
+    nonce_prefix = os.urandom(4)
+    rid = b"recovery:test-key-v1"
+    wrapped = public_key.encrypt(secret, diary_recover.OAEP)
+    out = bytearray(diary_recover.MAGIC)
+    out.append(1)
+    out.append(len(rid))
+    out += rid
+    out += struct.pack(">H", len(wrapped)) + wrapped
+    out += nonce_prefix
+    aesgcm = AESGCM(secret)
+    for index, plain in enumerate(frames):
+        nonce = nonce_prefix + struct.pack(">Q", index)
+        aad = diary_recover.MAGIC + bytes([role]) + struct.pack(">Q", index)
+        ct = aesgcm.encrypt(nonce, plain, aad)
+        out += struct.pack(">I", len(ct)) + ct
+    path.write_bytes(bytes(out))
 
 
 def _split_ogg_pages(data: bytes):

@@ -488,6 +488,13 @@ the user and the open models see); the mood word list's defaults.
 - **Dictation lab**: diary audio as training data only by per-entry
   opt-in, later.
 - **Desktop reading**: a PWA on diary-brain, attn's passkey pattern.
+- **Plan 2, re-sealing into attn frames**: bind the entry id into the
+  AAD (D0a's AAD is magic + role + frame index only), so a frame can't
+  be moved between entries that happen to share a key.
+- **Plan 2, device-key alias**: make the alias unique per generation
+  (e.g. a counter suffix). D0a regenerates the device key under the
+  same alias, so a screen lock removed and re-added within one process
+  reuses that alias for a different key.
 
 ## 9. Risks
 

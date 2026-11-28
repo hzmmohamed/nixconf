@@ -18,7 +18,8 @@ permissions:
   contents: read
 
 # One run per commit: a red (tests-only) push and the green push after it
-# both finish, so each keeps its own test results.
+# both finish, so each keeps its own test results. (The pre-release job has a
+# group of its own, per branch: see below.)
 concurrency:
   group: pollen-${{ github.sha }}
 
@@ -75,13 +76,36 @@ jobs:
     if: github.event_name == 'push'
     needs: test-and-build
     runs-on: ubuntu-latest
+    # Per-sha test runs finish in any order: without this, an older commit's run
+    # finishing last would replace the branch's pre-release with an older APK.
+    # One pre-release job per branch at a time (a newer one cancels an older one
+    # still waiting or running), and each checks it is still the branch head.
+    concurrency:
+      group: pollen-prerelease-${{ github.ref }}
+      cancel-in-progress: true
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Still the branch head?
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$BRANCH has moved on to ${head::7}: leaving its pre-release to that run"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.head.outputs.current == 'true'
+        uses: actions/download-artifact@v4
         with:
           name: pollen-alpha-apk
       - name: Replace this branch's pre-release
+        if: steps.head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

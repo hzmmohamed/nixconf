@@ -19,7 +19,10 @@ For every entry recovered, this writes:
 A frame that is short (truncated write), has a ciphertext length outside
 16..MAX_FRAME_CT, or fails GCM authentication stops that file's recovery
 there (as the phone's own reader does) - everything before it is kept, and
-a warning goes to stderr. Exit code: 0 if at least the meta was recovered
+a warning goes to stderr. An entry whose audio can't be rebuilt (e.g. a bad
+codecConfig) keeps its meta.json, gets a warning, and recovery moves on to the
+next entry. Output is private: directories 0700, files 0600 (it is plaintext).
+Exit code: 0 if at least the meta was recovered
 for every ENTRY_DIR given; 1 if any entry's key could not be unwrapped with
 this recovery key.
 """
@@ -27,6 +30,7 @@ this recovery key.
 import argparse
 import base64
 import json
+import os
 import struct
 import sys
 from pathlib import Path
@@ -259,6 +263,23 @@ def build_ogg_opus(packets: list, codec_config: bytes, serial: int = 0x50444959)
 # --- per-entry recovery --------------------------------------------------------
 
 
+def _private_dir(path: Path):
+    """mkdir -p with mode 0700 for whatever this creates (the output is plaintext)."""
+    if not path.is_dir():
+        if not path.parent.is_dir():
+            _private_dir(path.parent)
+        path.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(path, 0o700)  # mkdir's mode is masked by the umask
+
+
+def _write_private(path: Path, data: bytes):
+    """Writes data to path, readable by the owner only (0600, also when path existed)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(data)
+
+
 def recover_entry(entry_dir: Path, private_key, out_root: Path, warn) -> bool:
     """Recovers one entry into out_root/<id>/. Returns True iff meta was recovered."""
     entry_id = entry_dir.name
@@ -286,8 +307,9 @@ def recover_entry(entry_dir: Path, private_key, out_root: Path, warn) -> bool:
         return False
 
     out_dir = out_root / entry_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "meta.json").write_bytes(meta_bytes)
+    _private_dir(out_dir)
+    os.chmod(out_dir, 0o700)  # an existing <id> dir from an earlier run too
+    _write_private(out_dir / "meta.json", meta_bytes)
 
     audio_path = entry_dir / "audio.pdy"
     if audio_path.is_file():
@@ -306,12 +328,17 @@ def recover_entry(entry_dir: Path, private_key, out_root: Path, warn) -> bool:
             frame_bytes = b""
 
         if frame_bytes:
-            if meta.get("codec") == "opus":
-                packets = unpack_opus_packets(frame_bytes, meta_warn)
-                codec_config = base64.b64decode(meta["codecConfig"]) if meta.get("codecConfig") else b""
-                (out_dir / "audio.ogg").write_bytes(build_ogg_opus(packets, codec_config))
-            else:
-                (out_dir / "audio.wav").write_bytes(build_wav(frame_bytes))
+            # One entry's bad audio (an undecodable codecConfig, a packet too large for an
+            # Ogg page, ...) must not stop the entries after it from being recovered.
+            try:
+                if meta.get("codec") == "opus":
+                    packets = unpack_opus_packets(frame_bytes, meta_warn)
+                    codec_config = base64.b64decode(meta["codecConfig"], validate=True) if meta.get("codecConfig") else b""
+                    _write_private(out_dir / "audio.ogg", build_ogg_opus(packets, codec_config))
+                else:
+                    _write_private(out_dir / "audio.wav", build_wav(frame_bytes))
+            except Exception as e:  # noqa: BLE001 - warn and go on with the next entry
+                meta_warn(f"audio not rebuilt ({type(e).__name__}: {e}); meta.json kept")
 
     return True
 
