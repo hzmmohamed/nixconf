@@ -129,7 +129,7 @@ class AppServices private constructor(context: Context) {
     /** Delivered drafts the training lab has not received yet (shown on the app screen). */
     val unsent: StateFlow<Int> = mutableUnsent.asStateFlow()
 
-    val updater = Updater(http, File(context.cacheDir, "updates")) { installApk(context, it) }
+    val updater = Updater(http, File(context.cacheDir, "updates"), enabled = BuildConfig.UPDATER_ENABLED) { installApk(context, it) }
 
     private val mutablePending = MutableStateFlow<List<Draft>>(emptyList())
 

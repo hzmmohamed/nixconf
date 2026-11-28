@@ -24,6 +24,8 @@ android {
         // (dictation-server phone.url, flake data); empty means set it in the app.
         val profileUrl = providers.gradleProperty("profileUrl").orNull.orEmpty()
         buildConfigField("String", "PROFILE_URL", "\"$profileUrl\"")
+        // In-app updater (update/Updater.kt): off in alpha, which must never offer the release APK.
+        buildConfigField("boolean", "UPDATER_ENABLED", "true")
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -66,6 +68,7 @@ android {
             versionNameSuffix = "-alpha"
             signingConfig = signingConfigs.findByName("alpha") ?: signingConfigs.getByName("debug")
             matchingFallbacks += "debug"
+            buildConfigField("boolean", "UPDATER_ENABLED", "false")
         }
     }
 

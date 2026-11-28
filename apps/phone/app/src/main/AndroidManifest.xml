@@ -55,12 +55,16 @@
             android:foregroundServiceType="microphone" />
 
         <!-- Diary: entry points (Task 7). RecordActivity opens over the lock screen from any
-             of them; DiaryService is the microphone foreground service it starts. -->
+             of them; DiaryService is the microphone foreground service it starts. An empty
+             taskAffinity keeps it in a task of its own: singleTask with the app's affinity
+             would otherwise start it in (and bring forward) whatever app task is open, e.g.
+             the Diary itself or the keyboard's screen. -->
         <activity
             android:name=".diary.RecordActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
+            android:taskAffinity=""
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:theme="@android:style/Theme.Material.NoActionBar">
