@@ -279,6 +279,8 @@ event sets → expected graph, plus generated shuffles), rather than
 embedding a JS runtime in Pollen; the phone keeps text, metadata and
 thumbnails, media stays on desktops/server and is fetched on demand.
 
+**Core design** (sub-project 1): `2026-11-28-knowledge-core-design.md`.
+
 ## Open (next to explore)
 
 - A: capture flow and interface on phone and desktop; what "ask the diary"
