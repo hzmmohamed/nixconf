@@ -154,8 +154,11 @@ class AppServices private constructor(context: Context) {
         // status() usually find the device key already there.
         scope.launch(Dispatchers.IO) { diaryKeys.warmUp() }
         // Cheap (SharedPreferences + a couple of AlarmManager calls): re-arms the nudges on
-        // every app start, same as BootReceiver does after a reboot or a zone/clock change.
-        scope.launch(Dispatchers.IO) { Nudges.schedule(context, Nudges.settings(context)) }
+        // every app start, same as BootReceiver does after a reboot or a zone/clock change -
+        // rearm() (not a blind reschedule) so this never cancels an outstanding "Later" snooze
+        // or skips today's nudge just because some other entry point (the keyboard, a tile)
+        // happened to construct AppServices first (review #2).
+        scope.launch(Dispatchers.IO) { Nudges.rearm(context) }
     }
 
     /**

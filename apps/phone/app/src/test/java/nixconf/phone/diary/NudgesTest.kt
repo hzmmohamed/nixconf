@@ -1,10 +1,12 @@
 package nixconf.phone.diary
 
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class NudgesTest {
@@ -65,6 +67,67 @@ class NudgesTest {
         val now = ZonedDateTime.of(2027, 3, 28, 0, 0, 0, 0, berlin)
         val next = nextDaily(now, LocalTime.of(2, 30))
         assertEquals(ZonedDateTime.of(2027, 3, 28, 3, 30, 0, 0, berlin), next)
+    }
+
+    @Test
+    fun daily_repeated_hour_at_later_offset() {
+        // Same fall-back day as above, but "now" is the *second* (later-offset, +01:00)
+        // occurrence of 02:40 - review #6: at=02:30 already passed even within the repeated
+        // hour, so this must still land on the next day, not re-fire within the same hour.
+        val now = ZonedDateTime.ofInstant(Instant.parse("2026-10-25T01:40:00Z"), berlin)
+        assertEquals(1, now.offset.totalSeconds / 3600)
+        val next = nextDaily(now, LocalTime.of(2, 30))
+        assertEquals(ZonedDateTime.of(2026, 10, 26, 2, 30, 0, 0, berlin), next)
+    }
+
+    @Test
+    fun rearm_keeps_future_snooze() {
+        val now = 1_000_000L
+        val plan = rearmPlan(now, nextAt = now + 999_999L, snoozeUntil = now + 5_000L, on = true) { now + 10_000_000L }
+        assertEquals(now + 5_000L, plan.armSnoozeAt)
+        assertNull(plan.armAt)
+        assertEquals(now + 999_999L, plan.nextAt)
+        assertEquals(now + 5_000L, plan.snoozeUntil)
+    }
+
+    @Test
+    fun rearm_keeps_future_next() {
+        val now = 1_000_000L
+        val plan = rearmPlan(now, nextAt = now + 500_000L, snoozeUntil = null, on = true) { now + 10_000_000L }
+        assertEquals(now + 500_000L, plan.armAt)
+        assertNull(plan.armSnoozeAt)
+        assertEquals(now + 500_000L, plan.nextAt)
+        assertNull(plan.snoozeUntil)
+    }
+
+    @Test
+    fun rearm_missed_next_fires_soon() {
+        val now = 10_000_000L
+        val past = now - 3_600_000L // an hour ago, well within the 12h grace
+        val plan = rearmPlan(now, nextAt = past, snoozeUntil = null, on = true) { now + 2_000_000L }
+        assertEquals(now + 60_000L, plan.armAt)
+        assertEquals(now + 60_000L, plan.nextAt)
+        assertNull(plan.armSnoozeAt)
+        assertNull(plan.snoozeUntil)
+    }
+
+    @Test
+    fun rearm_stale_next_beyond_grace_recomputes() {
+        val now = 100_000_000L
+        val past = now - 13 * 3_600_000L // past the 12h grace: treated as stale, not caught up
+        val plan = rearmPlan(now, nextAt = past, snoozeUntil = null, on = true) { now + 2_000_000L }
+        assertEquals(now + 2_000_000L, plan.armAt)
+        assertEquals(now + 2_000_000L, plan.nextAt)
+    }
+
+    @Test
+    fun rearm_off_cancels() {
+        val now = 10_000_000L
+        val plan = rearmPlan(now, nextAt = now + 500_000L, snoozeUntil = now + 5_000L, on = false) { now + 2_000_000L }
+        assertNull(plan.armAt)
+        assertNull(plan.armSnoozeAt)
+        assertNull(plan.nextAt)
+        assertNull(plan.snoozeUntil)
     }
 
     @Test

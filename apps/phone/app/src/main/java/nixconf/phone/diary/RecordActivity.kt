@@ -110,6 +110,7 @@ class RecordActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        dismissNudgeNotificationIfRecording(this.intent)
         setContent { NixconfTheme { Screen() } }
     }
 
@@ -121,7 +122,15 @@ class RecordActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        dismissNudgeNotificationIfRecording(intent)
         launchToken++
+    }
+
+    // The daily nudge's notification is "Record"/body-tap launches this same Activity
+    // (review #3) - starting a recording from it should clear it, same as it clears itself
+    // when the user instead taps Later (Nudges.snooze).
+    private fun dismissNudgeNotificationIfRecording(intent: Intent) {
+        if (intent.getStringExtra(EXTRA_SOURCE) == SOURCE_NUDGE) Nudges.cancelNotification(this, Nudges.KIND_DAILY)
     }
 
     @Composable

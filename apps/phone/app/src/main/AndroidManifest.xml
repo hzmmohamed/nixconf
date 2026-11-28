@@ -125,7 +125,9 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
-                <action android:name="android.intent.action.TIME_CHANGED" />
+                <!-- Intent.ACTION_TIME_CHANGED's actual value is TIME_SET, not TIME_CHANGED
+                     (review #1) - this is that broadcast's real action string. -->
+                <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
 

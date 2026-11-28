@@ -90,6 +90,47 @@ fun nextWeekly(now: ZonedDateTime, day: DayOfWeek, at: LocalTime): ZonedDateTime
 }
 
 /**
+ * What [Nudges.rearm] decides to do for one kind, given its persisted state. [armAt]/
+ * [armSnoozeAt] say what to (re)arm (at most one is non-null; both null means cancel
+ * everything for this kind); [nextAt]/[snoozeUntil] are what the caller should then persist.
+ */
+data class RearmPlan(val armAt: Long?, val armSnoozeAt: Long?, val nextAt: Long?, val snoozeUntil: Long?)
+
+/** `now + this` never fires: see [rearmPlan]'s catch-up branch. */
+private const val MISSED_CATCH_UP_DELAY_MS = 60_000L
+
+/** Beyond this, a missed [RearmPlan.nextAt] is treated as stale rather than caught up - a
+ * phone off for a week shouldn't fire a nudge the instant it comes back. */
+private const val MISSED_GRACE_MS = 12 * 3_600_000L
+
+/**
+ * Pure (no [Context], no [AlarmManager]): decides what [Nudges.rearm] should (re)arm for one
+ * kind from [now] (epoch ms) and that kind's persisted [nextAt]/[snoozeUntil] (both epoch ms,
+ * or null if never set) - called on every process start, boot, and time/zone change, so it
+ * must never blindly recompute (that would drop an outstanding "Later" snooze, or skip
+ * today's nudge if it runs between the originally-armed time and the alarm actually firing).
+ *
+ * - [on] false: cancel everything, forget the persisted state.
+ * - A future [snoozeUntil] wins outright (kept as-is; [nextAt] is kept too, untouched, for
+ *   when the snooze itself fires and the regular cycle resumes).
+ * - Otherwise a future [nextAt] is kept as-is.
+ * - A [nextAt] in the past: fires soon (`now + 1 min`) if the miss is within [MISSED_GRACE_MS],
+ *   otherwise treated as stale and recomputed via [computeNext] like a missing [nextAt].
+ */
+fun rearmPlan(now: Long, nextAt: Long?, snoozeUntil: Long?, on: Boolean, computeNext: () -> Long): RearmPlan {
+    if (!on) return RearmPlan(armAt = null, armSnoozeAt = null, nextAt = null, snoozeUntil = null)
+    if (snoozeUntil != null && snoozeUntil > now) {
+        return RearmPlan(armAt = null, armSnoozeAt = snoozeUntil, nextAt = nextAt, snoozeUntil = snoozeUntil)
+    }
+    val resolvedNextAt = when {
+        nextAt != null && nextAt > now -> nextAt
+        nextAt != null && now - nextAt < MISSED_GRACE_MS -> now + MISSED_CATCH_UP_DELAY_MS
+        else -> computeNext()
+    }
+    return RearmPlan(armAt = resolvedNextAt, armSnoozeAt = null, nextAt = resolvedNextAt, snoozeUntil = null)
+}
+
+/**
  * Schedules, fires and snoozes the daily/weekly nudges. [AlarmManager.setWindow] (never an
  * exact alarm - no SCHEDULE_EXACT_ALARM permission needed) with a 10-minute window; one
  * PendingIntent request code per kind (daily, weekly, daily-snooze, weekly-snooze) so
@@ -97,6 +138,12 @@ fun nextWeekly(now: ZonedDateTime, day: DayOfWeek, at: LocalTime): ZonedDateTime
  * kind replaces whatever was pending for it rather than stacking a second alarm. Notification
  * channel "Diary reminders" (IMPORTANCE_DEFAULT) - never the recording channel
  * ([DiaryService]'s own, IMPORTANCE_LOW).
+ *
+ * Each kind's armed `nextAt`/`snoozeUntil` (epoch ms) is persisted in the "diary"
+ * SharedPreferences file via `commit()` (synchronous - this is written from inside a
+ * [BroadcastReceiver], which may not outlive an `apply()`'s background write) so [rearm] can
+ * tell "still pending" from "missed" without ever asking [AlarmManager] (which can't be
+ * queried for what it holds).
  */
 object Nudges {
     const val KIND_DAILY = "daily"
@@ -110,6 +157,12 @@ object Nudges {
     private const val CHANNEL = "diary_nudges"
     private const val WINDOW_MS = 10 * 60_000L
     private const val DEFAULT_SNOOZE_MINUTES = 60
+    private const val NO_VALUE = -1L
+
+    private const val KEY_DAILY_NEXT_AT = "nudgeDailyNextAt"
+    private const val KEY_DAILY_SNOOZE_UNTIL = "nudgeDailySnoozeUntil"
+    private const val KEY_WEEKLY_NEXT_AT = "nudgeWeeklyNextAt"
+    private const val KEY_WEEKLY_SNOOZE_UNTIL = "nudgeWeeklySnoozeUntil"
 
     private const val REQUEST_DAILY = 20
     private const val REQUEST_WEEKLY = 21
@@ -135,7 +188,7 @@ object Nudges {
         )
     }
 
-    /** Persists [settings] and immediately re-arms both alarms from it. */
+    /** Persists [settings], then re-applies it (see [applySettings]). */
     fun save(context: Context, settings: NudgeSettings) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(NudgeSettingsCodec.KEY_DAILY_ON, settings.dailyOn)
@@ -144,69 +197,163 @@ object Nudges {
             .putString(NudgeSettingsCodec.KEY_WEEKLY_DAY, settings.weeklyDay.name)
             .putString(NudgeSettingsCodec.KEY_WEEKLY_AT, settings.weeklyAt.toString())
             .apply()
-        schedule(context, settings)
+        applySettings(context, settings)
     }
 
     /**
-     * (Re)arms both alarms from [settings] - called on a settings change, app start, boot and
-     * a time/zone change (see [BootReceiver]). Any outstanding snooze is dropped first: a
-     * fresh schedule always wins over a stale "remind me later".
+     * The user changed [settings] in the Settings screen: recompute each kind's next
+     * occurrence fresh from now (never "keep" a stale persisted value - the time/day may have
+     * just changed) and drop any outstanding snooze. A kind turned off cancels its alarms,
+     * clears its persisted state, and cancels its shown notification (review #5).
      */
-    fun schedule(context: Context, settings: NudgeSettings) {
+    fun applySettings(context: Context, settings: NudgeSettings) {
         ensureChannel(context)
         val now = ZonedDateTime.now()
-        cancelAlarm(context, KIND_DAILY, REQUEST_DAILY_SNOOZE)
-        cancelAlarm(context, KIND_WEEKLY, REQUEST_WEEKLY_SNOOZE)
-        if (settings.dailyOn) {
-            armAlarm(context, KIND_DAILY, REQUEST_DAILY, nextDaily(now, settings.dailyAt))
-        } else {
-            cancelAlarm(context, KIND_DAILY, REQUEST_DAILY)
+        applyKind(context, KIND_DAILY, settings.dailyOn) { nextDaily(now, settings.dailyAt).toInstant().toEpochMilli() }
+        applyKind(context, KIND_WEEKLY, settings.weeklyOn) { nextWeekly(now, settings.weeklyDay, settings.weeklyAt).toInstant().toEpochMilli() }
+    }
+
+    private fun applyKind(context: Context, kind: String, on: Boolean, computeNextMs: () -> Long) {
+        if (!on) {
+            cancelAlarm(context, kind, regularCode(kind))
+            cancelAlarm(context, kind, snoozeCode(kind))
+            clearState(context, kind)
+            cancelNotification(context, kind)
+            return
         }
-        if (settings.weeklyOn) {
-            armAlarm(context, KIND_WEEKLY, REQUEST_WEEKLY, nextWeekly(now, settings.weeklyDay, settings.weeklyAt))
-        } else {
-            cancelAlarm(context, KIND_WEEKLY, REQUEST_WEEKLY)
+        val nextAt = computeNextMs()
+        cancelAlarm(context, kind, snoozeCode(kind))
+        armAlarm(context, kind, regularCode(kind), nextAt)
+        persistState(context, kind, nextAt = nextAt, snoozeUntil = null)
+    }
+
+    /**
+     * App start (every process that creates [nixconf.phone.AppServices] - the keyboard, a
+     * tile, …, not just [DiaryActivity]), boot, and a timezone/clock change: re-arms each kind
+     * from its *persisted* `nextAt`/`snoozeUntil` via [rearmPlan], rather than recomputing
+     * blindly - that would cancel an outstanding "Later" snooze, or skip today's nudge if this
+     * runs between the originally-armed time and the alarm actually firing (review #2).
+     */
+    fun rearm(context: Context) {
+        ensureChannel(context)
+        val settings = settings(context)
+        val now = System.currentTimeMillis()
+        rearmKind(context, KIND_DAILY, settings.dailyOn, now) { nextDaily(ZonedDateTime.now(), settings.dailyAt).toInstant().toEpochMilli() }
+        rearmKind(context, KIND_WEEKLY, settings.weeklyOn, now) {
+            nextWeekly(ZonedDateTime.now(), settings.weeklyDay, settings.weeklyAt).toInstant().toEpochMilli()
         }
     }
 
-    /** "Later": replaces the regular alarm for [kind] with a one-off [minutes] from now. */
+    private fun rearmKind(context: Context, kind: String, on: Boolean, now: Long, computeNext: () -> Long) {
+        val (nextAt, snoozeUntil) = readState(context, kind)
+        val plan = rearmPlan(now, nextAt, snoozeUntil, on, computeNext)
+        when {
+            plan.armSnoozeAt != null -> {
+                cancelAlarm(context, kind, regularCode(kind))
+                armAlarm(context, kind, snoozeCode(kind), plan.armSnoozeAt)
+            }
+            plan.armAt != null -> {
+                cancelAlarm(context, kind, snoozeCode(kind))
+                armAlarm(context, kind, regularCode(kind), plan.armAt)
+            }
+            else -> {
+                cancelAlarm(context, kind, regularCode(kind))
+                cancelAlarm(context, kind, snoozeCode(kind))
+                if (!on) cancelNotification(context, kind)
+            }
+        }
+        persistState(context, kind, plan.nextAt, plan.snoozeUntil)
+    }
+
+    /**
+     * "Later": snoozes [kind] [minutes] from now, replacing its regular alarm - unless the
+     * kind has been turned off (between the nudge firing and the tap, or just stale), in which
+     * case there's nothing to snooze (review #5). Either way the shown notification is
+     * cancelled (review #3) - [minutes] defaults to 60.
+     */
     fun snooze(context: Context, kind: String, minutes: Int = DEFAULT_SNOOZE_MINUTES) {
-        val (regularCode, snoozeCode) = requestCodesFor(kind)
-        cancelAlarm(context, kind, regularCode)
-        armAlarm(context, kind, snoozeCode, ZonedDateTime.now().plusMinutes(minutes.toLong()))
+        cancelNotification(context, kind)
+        cancelAlarm(context, kind, regularCode(kind))
+        val settings = settings(context)
+        val on = if (kind == KIND_DAILY) settings.dailyOn else settings.weeklyOn
+        if (!on) {
+            cancelAlarm(context, kind, snoozeCode(kind))
+            clearState(context, kind)
+            return
+        }
+        val snoozeUntil = System.currentTimeMillis() + minutes * 60_000L
+        armAlarm(context, kind, snoozeCode(kind), snoozeUntil)
+        val (nextAt, _) = readState(context, kind)
+        persistState(context, kind, nextAt, snoozeUntil)
         DiaryLog.i("nudge snoozed: $kind +${minutes}m")
     }
 
     /**
      * [NudgeReceiver] calls this once an alarm (regular or snoozed) actually fires: shows the
      * fixed-copy notification, then arms the next *regular* occurrence from the current
-     * settings - a snoozed nudge never reschedules itself again on its own.
+     * settings - a snoozed nudge never reschedules itself again on its own. If the kind was
+     * turned off between arming and firing, there's nothing to re-arm.
      */
     internal fun fire(context: Context, kind: String) {
         DiaryLog.i("nudge fired: $kind")
         notify(context, kind)
         val settings = settings(context)
-        val now = ZonedDateTime.now()
-        when (kind) {
-            KIND_DAILY -> if (settings.dailyOn) armAlarm(context, KIND_DAILY, REQUEST_DAILY, nextDaily(now, settings.dailyAt))
-            KIND_WEEKLY -> if (settings.weeklyOn) armAlarm(context, KIND_WEEKLY, REQUEST_WEEKLY, nextWeekly(now, settings.weeklyDay, settings.weeklyAt))
+        val on = if (kind == KIND_DAILY) settings.dailyOn else settings.weeklyOn
+        if (!on) {
+            clearState(context, kind)
+            return
         }
+        val now = ZonedDateTime.now()
+        val nextAt = when (kind) {
+            KIND_DAILY -> nextDaily(now, settings.dailyAt)
+            else -> nextWeekly(now, settings.weeklyDay, settings.weeklyAt)
+        }.toInstant().toEpochMilli()
+        armAlarm(context, kind, regularCode(kind), nextAt)
+        persistState(context, kind, nextAt = nextAt, snoozeUntil = null)
     }
 
-    private fun requestCodesFor(kind: String): Pair<Int, Int> =
-        if (kind == KIND_DAILY) REQUEST_DAILY to REQUEST_DAILY_SNOOZE else REQUEST_WEEKLY to REQUEST_WEEKLY_SNOOZE
+    private fun regularCode(kind: String) = if (kind == KIND_DAILY) REQUEST_DAILY else REQUEST_WEEKLY
 
-    private fun armAlarm(context: Context, kind: String, requestCode: Int, at: ZonedDateTime) {
+    private fun snoozeCode(kind: String) = if (kind == KIND_DAILY) REQUEST_DAILY_SNOOZE else REQUEST_WEEKLY_SNOOZE
+
+    private fun nextAtKey(kind: String) = if (kind == KIND_DAILY) KEY_DAILY_NEXT_AT else KEY_WEEKLY_NEXT_AT
+
+    private fun snoozeUntilKey(kind: String) = if (kind == KIND_DAILY) KEY_DAILY_SNOOZE_UNTIL else KEY_WEEKLY_SNOOZE_UNTIL
+
+    private fun notifyId(kind: String) = if (kind == KIND_DAILY) NOTIFY_ID_DAILY else NOTIFY_ID_WEEKLY
+
+    private fun readState(context: Context, kind: String): Pair<Long?, Long?> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val nextAt = prefs.getLong(nextAtKey(kind), NO_VALUE).takeIf { it != NO_VALUE }
+        val snoozeUntil = prefs.getLong(snoozeUntilKey(kind), NO_VALUE).takeIf { it != NO_VALUE }
+        return nextAt to snoozeUntil
+    }
+
+    // commit(), not apply(): this runs from inside a BroadcastReceiver (fire/snooze), whose
+    // process may not survive long enough for apply()'s deferred background write.
+    private fun persistState(context: Context, kind: String, nextAt: Long?, snoozeUntil: Long?) {
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (nextAt != null) editor.putLong(nextAtKey(kind), nextAt) else editor.remove(nextAtKey(kind))
+        if (snoozeUntil != null) editor.putLong(snoozeUntilKey(kind), snoozeUntil) else editor.remove(snoozeUntilKey(kind))
+        editor.commit()
+    }
+
+    private fun clearState(context: Context, kind: String) = persistState(context, kind, nextAt = null, snoozeUntil = null)
+
+    private fun armAlarm(context: Context, kind: String, requestCode: Int, atMs: Long) {
         val pending = firePendingIntent(context, kind, requestCode)
-        context.getSystemService(AlarmManager::class.java)
-            .setWindow(AlarmManager.RTC_WAKEUP, at.toInstant().toEpochMilli(), WINDOW_MS, pending)
-        DiaryLog.i("nudge armed: $kind at $at")
+        context.getSystemService(AlarmManager::class.java).setWindow(AlarmManager.RTC_WAKEUP, atMs, WINDOW_MS, pending)
+        DiaryLog.i("nudge armed: $kind at $atMs")
     }
 
     private fun cancelAlarm(context: Context, kind: String, requestCode: Int) {
         val pending = firePendingIntent(context, kind, requestCode)
         context.getSystemService(AlarmManager::class.java).cancel(pending)
         pending.cancel()
+    }
+
+    fun cancelNotification(context: Context, kind: String) {
+        context.getSystemService(NotificationManager::class.java).cancel(notifyId(kind))
     }
 
     // The source in the Intent's data URI too, not just the extra (same reasoning as
@@ -241,8 +388,9 @@ object Nudges {
     }
 
     // Fixed copy only (constraints.md): never entry content. Daily - tap and "Record" both
-    // open RecordActivity (source "nudge"); weekly - tap opens DiaryActivity (the review
-    // screen itself is a later plan). Both get "Later" (NudgeReceiver.ACTION_LATER).
+    // open RecordActivity (source "nudge"), which clears this notification on launch
+    // (review #3); weekly - tap opens DiaryActivity (the review screen itself is a later
+    // plan). Both get "Later" (NudgeReceiver.ACTION_LATER).
     private fun notify(context: Context, kind: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -269,8 +417,7 @@ object Nudges {
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_REMINDER)
             .build()
-        val id = if (kind == KIND_DAILY) NOTIFY_ID_DAILY else NOTIFY_ID_WEEKLY
-        context.getSystemService(NotificationManager::class.java).notify(id, notification)
+        context.getSystemService(NotificationManager::class.java).notify(notifyId(kind), notification)
     }
 }
 
@@ -288,10 +435,14 @@ class NudgeReceiver : BroadcastReceiver() {
 /**
  * BOOT_COMPLETED (alarms don't survive a reboot) and a timezone/clock change (which can
  * silently invalidate an already-armed alarm's local time) - both just re-arm from the
- * persisted settings.
+ * persisted state ([Nudges.rearm]). Ignores anything else: the manifest's intent-filter
+ * already limits what this receives, but checking the action here too means a stray/unknown
+ * broadcast is a no-op rather than a surprise re-arm (review #4).
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        Nudges.schedule(context, Nudges.settings(context))
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED -> Nudges.rearm(context)
+        }
     }
 }
