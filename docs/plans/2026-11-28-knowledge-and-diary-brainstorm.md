@@ -259,6 +259,18 @@ reflections and anything derived from them, unless the user marks a
 specific one shareable. The agent-facing lookup serves shareable fields
 only.
 
+**Sub-projects and order (agreed).** Designed one at a time:
+1. Core: event log as graph CRDT, merge rules, types that grow by use,
+   field sensitivity, projections (graph, search), encrypted sync,
+   in-memory for tests.
+2. Capture and tray in Pollen: share target, "why" prompt, daily tray,
+   sort by kind.
+3. Agent context: vocabulary from objects, prompt linking, button cue,
+   agent lookup service (shareable fields only).
+4. Fetch and enrichment: posts and pages, captions, summaries, link
+   suggestions from "why" notes confirmed in the tray.
+5. Questions, inboxes, reflections, chat (local models).
+
 ## Open (next to explore)
 
 - A: capture flow and interface on phone and desktop; what "ask the diary"
