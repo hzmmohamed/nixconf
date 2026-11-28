@@ -65,4 +65,31 @@ class RecordStageTest {
         val result = nextStage(stageAndSeen.first, stageAndSeen.second, RecState.Idle)
         assertEquals(stageAndSeen, result)
     }
+
+    @Test
+    fun about_survives_resaved_state_for_same_entry() {
+        // Rotation on the About screen: the recreated LaunchedEffect re-derives the stage from
+        // a state that is still Saved(id-1) - it must stay on About, not snap back to Mood.
+        val seenThisLaunch = Seen(started = true, entryId = "id-1")
+        val (stage, seen) = nextStage(Stage.About("id-1"), seenThisLaunch, RecState.Saved("id-1", 4000))
+        assertEquals(Stage.About("id-1"), stage)
+        assertEquals(seenThisLaunch, seen)
+    }
+
+    @Test
+    fun mood_survives_resaved_state_for_same_entry() {
+        val seenThisLaunch = Seen(started = true, entryId = "id-1")
+        val (stage, seen) = nextStage(Stage.Mood("id-1"), seenThisLaunch, RecState.Saved("id-1", 4000))
+        assertEquals(Stage.Mood("id-1"), stage)
+        assertEquals(seenThisLaunch, seen)
+    }
+
+    @Test
+    fun error_survives_refailed_state_for_same_attempt() {
+        // Rotation on the Error screen re-delivers the same Failed: the error stays.
+        val seenThisLaunch = Seen(started = true, entryId = null)
+        val (stage, seen) = nextStage(Stage.Error("boom"), seenThisLaunch, RecState.Failed(null, "boom"))
+        assertEquals(Stage.Error("boom"), stage)
+        assertEquals(seenThisLaunch, seen)
+    }
 }
