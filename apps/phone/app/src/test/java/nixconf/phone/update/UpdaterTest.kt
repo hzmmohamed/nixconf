@@ -110,4 +110,12 @@ class UpdaterTest {
             assertFalse(e is HashMismatch)
         }
     }
+
+    @Test
+    fun disabled_updater_offers_nothing() = runBlocking {
+        // The alpha build (BuildConfig.UPDATER_ENABLED false) must never offer the release APK.
+        val u = Updater(OkHttpClient(), tmp.newFolder("updates"), enabled = false) { installed += it }
+        assertNull(u.check(publish(99), currentVersionCode = 1))
+        assertEquals(0, server.requestCount)
+    }
 }

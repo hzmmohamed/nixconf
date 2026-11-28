@@ -8,6 +8,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,13 +108,59 @@ private class SelfFlushingAudioSource(private val samples: ShortArray, private v
     }
 }
 
-/** Wraps a real [AudioEncoder] but counts [close] calls - used to assert an encoder is closed exactly once. */
+/**
+ * Models the real Recorder's opening window: [start] blocks (the microphone still opening)
+ * until [release] is counted down, and a [stop] before [start] has returned does nothing -
+ * Recorder.stop() sees `record == null` then. That is the window where a Stop used to be
+ * swallowed and leave the microphone open for the rest of the process.
+ */
+private class SlowOpeningAudioSource : AudioSource {
+    override val level = MutableStateFlow(0f)
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+
+    @Volatile var running = false
+
+    override fun start(out: PcmSink, tap: ((ShortArray, Int) -> Unit)?) {
+        entered.countDown()
+        release.await(5, TimeUnit.SECONDS)
+        running = true
+    }
+
+    override fun stop() {
+        running = false
+    }
+}
+
+/** Counts [stop] calls; [onStop] (run once, from inside the first [stop]) lets a test land a second Stop mid-stop. */
+private class ReentrantStopAudioSource : AudioSource {
+    override val level = MutableStateFlow(0f)
+    var running = false
+    var stopCalls = 0
+    var onStop: (() -> Unit)? = null
+
+    override fun start(out: PcmSink, tap: ((ShortArray, Int) -> Unit)?) {
+        running = true
+    }
+
+    override fun stop() {
+        stopCalls++
+        running = false
+        onStop?.also { onStop = null }?.invoke()
+    }
+}
+
+/** Wraps a real [AudioEncoder] but counts [close] (and [drain]) calls - used to assert an encoder is closed (drained) exactly once. */
 private class CountingCloseEncoder(private val delegate: AudioEncoder = PcmPassthrough()) : AudioEncoder {
     var closeCalls = 0
+    var drainCalls = 0
     override val codec get() = delegate.codec
     override val config get() = delegate.config
     override fun encode(samples: ShortArray, n: Int) = delegate.encode(samples, n)
-    override fun drain() = delegate.drain()
+    override fun drain(): List<ByteArray> {
+        drainCalls++
+        return delegate.drain()
+    }
     override fun close() {
         closeCalls++
         delegate.close()
@@ -399,14 +447,14 @@ class DiaryRecordingTest {
         rec.stop()
         val id = (rec.state.value as RecState.Saved).entryId
 
-        rec.updateLast { it.copy(mood = Mood(scale = 5)) }
+        assertTrue(rec.updateLast { it.copy(mood = Mood(scale = 5)) })
 
         val listed = store.list(device.private)
         assertEquals(5, listed[0].entry!!.mood?.scale)
 
         // A new start() drops the handle: updateLast after it must not touch the old entry.
         rec.start()
-        rec.updateLast { it.copy(mood = Mood(scale = 1)) }
+        assertFalse(rec.updateLast { it.copy(mood = Mood(scale = 1)) }) // nothing applied: the caller says so
         val stillFive = store.list(device.private).first { it.id == id }
         assertEquals(5, stillFive.entry!!.mood?.scale)
     }
@@ -445,5 +493,53 @@ class DiaryRecordingTest {
         val state = rec.state.value
         assertTrue(state is RecState.Failed)
         assertEquals("Recording stopped: the audio encoder failed", (state as RecState.Failed).message)
+    }
+
+    @Test
+    fun update_last_reports_nothing_applied() {
+        // A fresh DiaryRecording (the process died between Stop and the mood tap): there is no
+        // last entry to reseal - updateLast must say so, not silently report success.
+        val rec = DiaryRecording(newStore(), FakeAudioSource(), { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        assertFalse(rec.updateLast { it.copy(mood = Mood(scale = 3)) })
+    }
+
+    @Test
+    fun stop_while_mic_opening_stops_after_start() {
+        val store = newStore()
+        val audio = SlowOpeningAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        val starter = Thread { rec.start() }.apply { start() }
+        assertTrue(audio.entered.await(5, TimeUnit.SECONDS))
+        // The microphone is still opening: not Recording yet, so the Stop below is queued
+        // (pendingStop) rather than run against a microphone that isn't open.
+        assertFalse(rec.state.value is RecState.Recording)
+        rec.stop()
+        audio.release.countDown()
+        starter.join(5000)
+
+        assertTrue(rec.state.value is RecState.Saved)
+        assertFalse(audio.running) // the microphone was stopped once it had actually opened
+        assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
+    fun double_stop_runs_once() {
+        val store = newStore()
+        val audio = ReentrantStopAudioSource()
+        val encoder = CountingCloseEncoder()
+        val rec = DiaryRecording(store, audio, { encoder }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        // A second Stop (notification and screen button both tapped) lands while the first is
+        // still stopping the microphone.
+        audio.onStop = { rec.stop() }
+        rec.stop()
+
+        assertTrue(rec.state.value is RecState.Saved)
+        assertEquals(1, audio.stopCalls)
+        assertEquals(1, encoder.drainCalls)
+        assertEquals(1, encoder.closeCalls)
+        assertEquals(1, store.list(device.private).size)
     }
 }

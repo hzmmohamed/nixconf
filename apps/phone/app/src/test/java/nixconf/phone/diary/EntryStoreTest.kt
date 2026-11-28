@@ -385,4 +385,26 @@ class EntryStoreTest {
         assertEquals(0, unreadableCount(listOf(readableVisible, readableHidden)))
         assertEquals(0, unreadableCount(emptyList()))
     }
+
+    @Test
+    fun failed_create_leaves_no_dir() {
+        var noKeys = true
+        val store = EntryStore(tmp.root, { if (noKeys) throw NoRecipients() else recipients() }, { now })
+
+        try {
+            store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+            fail("create without recipients must throw")
+        } catch (e: NoRecipients) {
+            // expected
+        }
+
+        assertNull(store.activeId)
+        assertEquals(0, tmp.root.listFiles { f -> f.isDirectory }!!.size)
+
+        // An empty entry dir (left by an older build's failed create) is not an entry: not
+        // listed, so Home never counts it as "can't be opened".
+        assertTrue(File(tmp.root, "01M7Q5CQG00VKP61JMHXG1PGJ9").mkdirs())
+        noKeys = false
+        assertEquals(0, store.list(device.private).size)
+    }
 }

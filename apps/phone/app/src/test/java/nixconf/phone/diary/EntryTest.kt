@@ -79,4 +79,13 @@ class EntryTest {
     private fun epochMs(year: Int, month: Int, day: Int, hour: Int, minute: Int, zone: String): Long =
         java.time.ZonedDateTime.of(year, month, day, hour, minute, 0, 0, java.time.ZoneId.of(zone))
             .toInstant().toEpochMilli()
+
+    @Test
+    fun no_total_without_a_duration() {
+        val base = Entry(id = "01ARZ3NDEKTSV4RRFFQ69G5FAV", recordedAt = 1_700_000_000_000L, zone = "Africa/Cairo", kind = Kind.spoken, codec = Codec.opus)
+        // An interrupted entry was never finished, so it has no duration: no "0:00" total.
+        assertEquals(null, base.copy(state = State.Interrupted).totalDurationMs())
+        assertEquals(null, base.copy(kind = Kind.typed, codec = null, state = State.Done).totalDurationMs())
+        assertEquals(61_000L, base.copy(state = State.Done, durationMs = 61_000L).totalDurationMs())
+    }
 }
