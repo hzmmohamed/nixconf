@@ -130,6 +130,29 @@ plus a screenshot for images (one-time manual permission for a sideloaded
 app); headless browser on butternut for public pages, with the risk that a
 logged-in automated session gets the account flagged. To test in a spike.
 
+### B, second conversation (2026-11-28)
+
+**What a save is for (user said).** It varies by what was saved: an
+upcoming event (a play, a screening) goes to the calendar; a past event
+that was missed is saved too; social commentary is to read; a podcast is
+to listen to later; a photo or painting is kept. The "why" is often an
+intended *action*, and the kind of thing decides where it ends up.
+
+**Zotero (user said).** Not precious about it. Bloated (a Firefox
+wrapper), search by name only, rarely indexes contents, links are manual
+and only visible on the entry they're attached to, no graph; v7 is mostly
+a new look; the useful bits are plugins (often Chinese-only UI). Over the
+years it has given little value.
+
+Proposals (not agreed): this system is the centre, not Zotero; Zotero at
+most a later export for citations when writing (or dropped). Saves carry a
+*kind* (event, read, listen, watch, image, …) that picks a default
+destination, e.g. an event's date and place go to the calendar from the
+tray. Pollen gets an Android share target (it has none today: only the
+launcher and the IME) as the first capture path; the accessibility reader
+only for when a share yields a bare link. attn's `media.consumed` (§5.10)
+can mark items consumed automatically.
+
 ## Open (next to explore)
 
 - A: capture flow and interface on phone and desktop; what "ask the diary"
