@@ -123,6 +123,10 @@ in {
       syncthingId = null;
       roles = ["server" "agent-host" "gpu" "photos"]; # photos: Immich (features/immich.nix)
       tags = ["tag:server" "tag:gpu"];
+      # Wired, 14 cores: `deploy` builds here and substitutes the multi-GB CUDA
+      # closures (llama.cpp, Immich ML) straight from the caches, instead of
+      # butternut fetching them and copying them over Wi-Fi.
+      buildOnTarget = true;
     };
 
     # On-demand EC2 agent host (docs/plans/2026-11-17-aws-agent-host.md).
