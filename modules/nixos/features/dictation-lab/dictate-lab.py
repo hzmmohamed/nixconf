@@ -482,6 +482,169 @@ def print_census(c, top_pairs=None):
             print(f"  {n:>3}×  {text!r} → {suggestion!r}")
 
 
+# --- game: cards, answers -----------------------------------------------------
+# A card is an open suspect: never answered, or skipped more than SKIP_AGAIN_MS
+# ago. Answers go to corrections.jsonl, append-only; the last row per suspect
+# wins (a skip, then a fix; or two devices).
+ANSWERS = ("accept", "edit", "right", "skip")
+TEACHES = ("word-public", "word-private", "rule", "once", "none")
+SKIP_AGAIN_MS = 12 * 3_600_000
+CONTEXT = 80
+MAX_TO = 200
+TECHNICAL = re.compile(r"[a-z][A-Z]|\d|[-_./]")
+
+
+def answers(data_dir):
+    """{suspect id: its last answer row}."""
+    out = {}
+    for row in _rows(data_dir, "corrections.jsonl"):
+        if isinstance(row.get("suspect"), str):
+            out[row["suspect"]] = row
+    return out
+
+
+def _suspects(data_dir):
+    """{id: suspect}, first row per id."""
+    out = {}
+    for s in _rows(data_dir, "suspects.jsonl"):
+        if isinstance(s.get("id"), str):
+            out.setdefault(s["id"], s)
+    return out
+
+
+def record_answer(data_dir, body, now_ms):
+    """Validate a game answer {suspect, answer, to?, teaches?} and append it to
+    corrections.jsonl; ValueError (nothing written) when it is invalid."""
+    if not isinstance(body, dict):
+        raise ValueError("bad body")
+    s = _suspects(data_dir).get(body.get("suspect"))
+    if s is None:
+        raise ValueError("no such suspect")
+    answer = body.get("answer")
+    if answer not in ANSWERS:
+        raise ValueError("bad answer")
+    if answer == "edit":
+        to = body.get("to")
+        if not isinstance(to, str) or not to.strip() or len(to) > MAX_TO:
+            raise ValueError("bad to")
+    elif answer == "accept":
+        to = s.get("suggestion") if s.get("suggestion") is not None else s.get("text")
+    else:
+        to = s.get("text")
+    fix = answer in ("accept", "edit")
+    teaches = body.get("teaches", "once" if fix else "none")
+    if teaches not in TEACHES or (not fix and teaches != "none"):
+        raise ValueError("bad teaches")
+    row = {"suspect": s["id"], "draft": s.get("draft"), "segment": s.get("segment"), "from": s.get("text"),
+           "to": to, "kind": s.get("kind"), "teaches": teaches, "source": s.get("source"), "answer": answer,
+           "ts": now_ms}
+    data_dir = Path(data_dir)
+    with open(data_dir / "suspects.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = data_dir / "corrections.jsonl"
+        torn = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
+        with open(path, "a") as f:
+            f.write(("\n" if torn else "") + json.dumps(row, ensure_ascii=False) + "\n")
+    return row
+
+
+def why(s, tier):
+    """One line on why a suspect was flagged (no model involved)."""
+    kind, source = s.get("kind"), s.get("source")
+    if source == "agent-diff":
+        line = "Case or punctuation changed when sent" if kind == "punct" else "You changed this before sending it"
+    elif kind == "term" and s.get("suggestion"):
+        line = "Close to a vocabulary word"
+    elif kind in ("term", "other"):
+        line = "Not in the dictionary, or low confidence"
+    elif kind == "hallucination":
+        line = "Possibly text over silence or a repeat"
+    elif kind == "language":
+        line = "Unexpected script for the language"
+    else:
+        line = "Case or punctuation changed when sent"
+    return line + (" \u00b7 checked on your machines only" if tier != "work" else "")
+
+
+def _teach(s, repeats):
+    if repeats >= 2:
+        return "rule"
+    if TECHNICAL.search(s.get("suggestion") or s.get("text") or ""):
+        return "word-public"
+    return "word-private" if s.get("kind") == "term" else "once"
+
+
+def _context(text, start, end):
+    before, after = text[max(0, start - CONTEXT):start], text[end:end + CONTEXT]
+    if start > CONTEXT:
+        before = before[before.find(" ") + 1:] if " " in before else ""
+    if end + CONTEXT < len(text):
+        after = after[:after.rfind(" ")] if " " in after else ""
+    return before.lstrip(), after.rstrip()
+
+
+def _span_text(meta, segments, segment):
+    if segment is None:
+        return meta.get("text") or ""
+    for i, seg in enumerate(segments):
+        if seg.get("i", i) == segment:
+            return seg.get("text") if isinstance(seg.get("text"), str) else ""
+    return None
+
+
+def open_cards(data_dir, now_ms):
+    """Every open card, in play order (see cards)."""
+    drafts = {key: (meta, segments) for key, meta, segments in iter_drafts(data_dir)}
+    suspects = _suspects(data_dir)
+    done = answers(data_dir)
+    counts = {}
+    for s in suspects.values():
+        if s.get("suggestion") is not None and s.get("kind") != "punct":
+            k = (s.get("text"), s.get("suggestion"))
+            counts[k] = counts.get(k, 0) + 1
+    out = []
+    for s in suspects.values():
+        a = done.get(s["id"])
+        if a and (a.get("answer") != "skip" or now_ms - (a.get("ts") or 0) < SKIP_AGAIN_MS):
+            continue
+        if s.get("draft") not in drafts:
+            continue
+        meta, segments = drafts[s["draft"]]
+        start, end = s.get("start"), s.get("end")
+        text = _span_text(meta, segments, s.get("segment"))
+        if not isinstance(start, int) or not isinstance(end, int) or text is None or text[start:end] != s.get("text"):
+            continue
+        repeats = counts.get((s.get("text"), s.get("suggestion")), 1) if s.get("suggestion") is not None else 1
+        before, after = _context(text, start, end)
+        origin, ident = s["draft"].split("/", 1)
+        tier = meta.get("tier") or "personal"
+        out.append({"id": s["id"], "draft": s["draft"], "segment": s.get("segment"), "start": start, "end": end,
+                    "text": s.get("text"), "suggestion": s.get("suggestion"), "kind": s.get("kind"),
+                    "source": s.get("source"), "score": s.get("score") or 0, "before": before, "after": after,
+                    "tier": tier, "app": meta.get("app"), "lang": meta.get("lang"),
+                    "created_ms": meta.get("created_ms"),
+                    "audio": s.get("segment") is not None
+                    and (Path(data_dir) / "drafts" / origin / ident / "audio.opus").exists(),
+                    "repeats": repeats, "why": why(s, tier), "teach": _teach(s, repeats),
+                    "_skipped": a is not None})
+
+    def order(c):
+        group = 1 if c["repeats"] >= 2 else 0 if c["source"] == "agent-diff" else 2
+        return (c["_skipped"], group, -c["score"])
+
+    out.sort(key=order)
+    for c in out:
+        del c["_skipped"]
+    return out
+
+
+def cards(data_dir, n=10, now_ms=None):
+    """Up to n open cards: agent-prompt edits, then repeated edits, then by
+    score; skipped ones after the never-seen ones. Cards whose draft is gone
+    or whose span no longer matches the stored text are left out."""
+    return open_cards(data_dir, now_ms if now_ms is not None else int(time.time() * 1000))[:n]
+
+
 MINED_MAX = 16 * 1024 * 1024
 DRAFT_KEY = re.compile(r"^([^/]+)/([^/]+)$")
 
