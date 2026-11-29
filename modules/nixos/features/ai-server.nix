@@ -24,8 +24,16 @@
       };
     };
 
+    # Stays on 26.05's b9190 (2026-05-16): it already has MTP (#22673), and
+    # unstable's 1.0.0 is built against CUDA 13.5 and is past the MTP + --fit
+    # crash range (#24117, b9503+). See docs/plans/2026-11-29-local-ai-on-nixos.md.
     llama-cpp-cuda = pkgsCuda.llama-cpp;
     llama-server = lib.getExe' llama-cpp-cuda "llama-server";
+
+    # Pure Go, no CUDA: unstable's 268 vs 26.05's 224 (Prometheus /metrics,
+    # peers, -validate). The 26.05 module passes only --listen/--config, and
+    # settings is freeform, so the newer binary drops in.
+    unstable = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system};
 
     # One flag per list element, joined with spaces: rules out the
     # `--no-mmproj--ctx-size` class of bug. Fixed ports instead of llama-swap's
@@ -49,6 +57,11 @@
       "--no-webui"
       "--spec-type ngram-simple"
     ];
+
+    # Kept loaded beside whichever chat model is swapped in (~5 GB together):
+    # embeddings + reranker for Qdrant search, and the title/summary model so
+    # LibreChat and OpenCode titles don't evict the chat model.
+    residentModels = ["qwen3-embedding:0.6b" "qwen3-reranker:0.6b" "qwen3.5:4b"];
 
     kokoroPython = pkgsCuda.python313.withPackages (ps: [
       ps.kokoro
@@ -132,15 +145,27 @@
       # (concurrent requests queue instead of splitting the KV cache).
       services.llama-swap = {
         enable = true;
+        package = unstable.llama-swap;
         listenAddress = "0.0.0.0";
         port = 9292;
         openFirewall = false;
         settings = {
           healthCheckTimeout = 600;
-          ttl = 3600;
+          # Idle chat models unload after an hour (the old top-level `ttl` key
+          # was silently ignored); the resident group sets ttl 0 (never).
+          globalTTL = 3600;
+          # Load the resident group first, so --fit sizes the chat models
+          # around it instead of the small models failing to fit later.
+          hooks.on_startup.preload = residentModels;
 
           models = {
-            # OpenCode `qwen-coder`. 9B Q4 (~6.5 GB) + 64k q8_0 KV fits in 16 GB.
+            # Chat models leave out --gpu-layers so --fit (default on; it skips
+            # placement when -ngl or --n-cpu-moe is set) fits them around the
+            # resident group, Whisper and Kokoro, offloading if VRAM runs short.
+            #
+            # OpenCode `qwen-coder`. 9B Q4 (~6.5 GB) + 64k q8_0 KV. Thinking off:
+            # on llama.cpp b9190, Qwen3.5 tool calls made inside the thinking
+            # block are dropped (#20837, fixed in 1.1.0 by #32271).
             "qwen3.5:9b-coding" = mkModel 8010 ([
                 "-hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL"
                 "--alias qwen3.5:9b-coding"
@@ -150,18 +175,18 @@
                 "--batch-size 4096"
                 "--ubatch-size 1024"
                 "--threads 14"
-                "--gpu-layers 99"
-                "--reasoning on"
+                "--reasoning off"
               ]
               ++ chatFlags);
+            # The 9B chat entries keep the mmproj (photo captions, Arabic OCR).
+            # `--reasoning` replaces the deprecated enable_thinking kwarg.
             "qwen3.5:9b" = mkModel 8011 ([
                 "-hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL"
                 "--ctx-size 32768"
                 "--batch-size 2048"
                 "--ubatch-size 2048"
                 "--threads 1"
-                "--gpu-layers 99"
-                "--chat-template-kwargs '{\"enable_thinking\":true}'"
+                "--reasoning on"
               ]
               ++ chatFlags);
             "qwen3.5:9b-nothinker" = mkModel 8012 ([
@@ -170,47 +195,87 @@
                 "--batch-size 2048"
                 "--ubatch-size 2048"
                 "--threads 1"
-                "--gpu-layers 99"
-                "--chat-template-kwargs '{\"enable_thinking\":false}'"
+                "--reasoning off"
               ]
               ++ chatFlags);
-            # OpenCode `qwen-moe`. ~22 GB of weights can't fit in 16 GB VRAM, so
-            # no --gpu-layers: llama.cpp's --fit (default on) places layers and
-            # keeps MoE expert weights on the CPU around the fixed 64k context.
-            "qwen3.5:35b-a3b" = mkModel 8013 ([
-                "-hf unsloth/Qwen3.5-35B-A3B-GGUF:UD-Q4_K_XL"
+            # OpenCode `qwen-moe`, LibreChat's large model. Qwen3.6-35B-A3B
+            # (2026-04) replaces Qwen3.5-35B-A3B at the same size: SWE-bench
+            # Verified 73.4 vs 70.0, Terminal-Bench 2.0 51.5 vs 40.5 (model card).
+            # The -MTP- repo carries the MTP head (the plain GGUF has none);
+            # draft-mtp is single-slot and replaces ngram-simple. ~22.9 GB of
+            # weights: --fit keeps MoE experts on the CPU around the 64k context.
+            # If MTP is slower with experts on the CPU, drop the two --spec flags.
+            # Sampling: the card's thinking / precise-coding preset.
+            "qwen3.6:35b-a3b" = mkModel 8013 ([
+                "-hf unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q4_K_XL"
+                "--no-mmproj"
                 "--ctx-size 65536"
                 "--parallel 1"
                 "--batch-size 2048"
                 "--ubatch-size 512"
                 "--threads 12"
+                "--spec-type draft-mtp"
+                "--spec-draft-n-max 2"
+                "--temp 0.6"
+                "--top-p 0.95"
+                "--top-k 20"
+                "--min-p 0"
               ]
-              ++ chatFlags);
+              ++ lib.remove "--spec-type ngram-simple" chatFlags);
+            # Resident (see residentModels): ttl 0 overrides globalTTL.
             # OpenCode `qwen-small` (titles, summaries) and LibreChat titles.
-            "qwen3.5:4b" = mkModel 8014 ([
-                "-hf unsloth/Qwen3.5-4B-GGUF:Q8_0"
-                "--ctx-size 32768"
-                "--batch-size 2048"
-                "--ubatch-size 2048"
-                "--threads 1"
+            # Q4_K_M (2.7 GB) instead of Q8_0 to keep the resident set small.
+            "qwen3.5:4b" =
+              mkModel 8014 ([
+                  "-hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
+                  "--no-mmproj"
+                  "--ctx-size 32768"
+                  "--batch-size 2048"
+                  "--ubatch-size 2048"
+                  "--threads 1"
+                  "--gpu-layers 99"
+                  "--reasoning off"
+                ]
+                ++ chatFlags)
+              // {ttl = 0;};
+            # Replaces embeddinggemma-300M (2k context): 32k context, Arabic
+            # incl. Egyptian on the card. Last-token pooling (also the GGUF's
+            # default). Changing the embedder means re-embedding: switch before
+            # any Qdrant collection is filled. Each input must fit one ubatch.
+            "qwen3-embedding:0.6b" =
+              mkModel 8015 [
+                "-hf Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
+                "--embeddings"
+                "--pooling last"
+                "--ctx-size 16384"
+                "--parallel 2"
+                "--batch-size 8192"
+                "--ubatch-size 8192"
                 "--gpu-layers 99"
               ]
-              ++ chatFlags);
-            "embeddinggemma:300m" = mkModel 8015 [
-              "-hf ggml-org/embeddinggemma-300M-GGUF"
-              "--embeddings"
-              "--batch-size 2048"
-              "--ubatch-size 2048"
-              "--gpu-layers 99"
-            ];
+              // {ttl = 0;};
+            # /v1/rerank for search results. ggml-org's conversion carries the
+            # rank pooling, classifier labels and rerank template; --reranking
+            # implies --embeddings. Query + document must fit one ubatch.
+            "qwen3-reranker:0.6b" =
+              mkModel 8016 [
+                "-hf ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF"
+                "--reranking"
+                "--ctx-size 16384"
+                "--parallel 2"
+                "--batch-size 8192"
+                "--ubatch-size 8192"
+                "--gpu-layers 99"
+              ]
+              // {ttl = 0;};
           };
 
           groups = {
-            embedding = {
+            resident = {
               persistent = true;
               swap = false;
               exclusive = false;
-              members = ["embeddinggemma:300m"];
+              members = residentModels;
             };
           };
         };
@@ -368,6 +433,10 @@
         };
         env = {
           HOST = "0.0.0.0"; # firewall: tailscale0 only
+          # The module's enableLocalDB URI names no database, so LibreChat
+          # writes to Mongo's `test` db (nixpkgs#563577; the fix PR closed
+          # unmerged). Data an earlier deploy wrote stays in `test`.
+          MONGO_URI = lib.mkForce "mongodb://localhost:27017/LibreChat";
           # Closed. To create the first account, deploy once with this set to
           # true, register, then set it back to false and redeploy.
           ALLOW_REGISTRATION = false;
@@ -403,7 +472,7 @@
                   default = [
                     "qwen3.5:9b"
                     "qwen3.5:9b-nothinker"
-                    "qwen3.5:35b-a3b"
+                    "qwen3.6:35b-a3b"
                     "qwen3.5:4b"
                   ];
                 };
