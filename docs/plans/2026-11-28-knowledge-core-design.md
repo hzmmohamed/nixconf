@@ -389,6 +389,22 @@ to a **shared epoch key**, not to per-device keys.
   off agent hosts) or keys that never pass through sops. K1 on an agent
   host waits for it.
 
+**As built in K1 (2026-11-29).** Normative statement: kb `spec/FORMAT.md`
+§6–§8; decisions: kb `docs/k1-rulings.md`. Changes against §5.2–§6:
+- Segments are signed, events are not: an event is accepted only inside
+  its author's signed segment (`header.replica` = the segment's device).
+  No relay; every replica reads every prefix.
+- Field keys (§5.2) are not built: a value's level is decided by the fold
+  and can change after the write, so a writer can't know what to seal.
+  Needs an answer before the phone's second unlock (K2).
+- One epoch, no revocation yet (K2). Wrapped epoch copies are store files
+  under the device's prefix (`keys/<n>.age`, `<n>.vault.age` with a
+  device-signed sidecar), not events.
+- Sidecars always say `bucket_id: "kb"`, `tz: "UTC"`.
+- A segment per writer command; `kb watch` is the service for now,
+  running as the owner on hazel only.
+- The single-writer lock is a kernel-held abstract Unix socket (Linux).
+
 ## 7. Milestones
 
 - **K0**: schema, canonical encoding, fold, property tests, in-memory
