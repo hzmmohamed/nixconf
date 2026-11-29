@@ -184,7 +184,9 @@
             done
 
             echo "== hardcoded hex colours in themed modules"
-            if grep -rnE '#[0-9a-fA-F]{6}\b' ${nixOnly "nixos"} ${nixOnly "wrappedPrograms"}; then
+            # A `#` right after a word character is a reference, not a colour
+            # (nixpkgs#563577, owner/repo#123456).
+            if grep -rnE '(^|[^[:alnum:]_])#[0-9a-fA-F]{6}\b' ${nixOnly "nixos"} ${nixOnly "wrappedPrograms"}; then
               echo "colours must come from the palette (modules/theme.nix)"; fail=1
             fi
 

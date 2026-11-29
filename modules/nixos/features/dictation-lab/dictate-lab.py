@@ -861,6 +861,8 @@ def host_ok(host):
         return True
     except ValueError:
         return False
+
+
 CLIP_PATH = re.compile(r"^/api/clip/([^/]+)/([^/]+)/(\d{1,6})$")
 
 
