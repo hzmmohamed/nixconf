@@ -15,9 +15,12 @@ nx openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$d/diary-r
 nx openssl pkey -in "$d/diary-recovery.pem" -pubout -out "$d/diary-recovery.pub.pem"
 
 echo "Attach $d/diary-recovery.pem to a KeePassXC entry 'Diary recovery key' now, then press Enter."
+echo "(No KeePassXC window here? Ctrl-C and run apps/phone/grove/tools/vault-save-keys.sh instead:"
+echo " it puts the key into the vault with keepassxc-cli. This copy is shredded when the script ends.)"
 read -r
 
-fingerprint=$(nx openssl pkey -pubin -in "$d/diary-recovery.pub.pem" -outform DER | sha256sum | cut -c1-16)
+# Grouped in fours, as Grove's Settings -> Recovery key card shows it.
+fingerprint=$(nx openssl pkey -pubin -in "$d/diary-recovery.pub.pem" -outform DER | sha256sum | cut -c1-16 | sed 's/..../& /g; s/ $//')
 echo "Fingerprint: $fingerprint"
 echo "Public key (paste into Grove -> Settings -> Recovery key):"
 cat "$d/diary-recovery.pub.pem"

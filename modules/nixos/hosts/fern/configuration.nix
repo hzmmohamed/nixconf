@@ -11,7 +11,7 @@
 
   # fern: on-demand EC2 agent host next to the d_abm data in S3
   # (docs/plans/2026-11-17-aws-agent-host.md). Headless, no desktop. Started
-  # with `cloud-box up`, stops itself when idle (cloud-idle-stop). Born from the
+  # with `cloud-box up`, stops itself when idle (idle-stop). Born from the
   # official NixOS AMI + infra/aws/bootstrap.nix.tftpl, then `just deploy fern`
   # (builds on the box: hosts-registry `buildOnTarget`).
   flake.nixosModules.hostFern = {
@@ -49,7 +49,7 @@
       self.nixosModules.secretspec
 
       # Cloud box specifics
-      self.nixosModules.cloud-idle-stop
+      self.nixosModules.idle-stop
       self.nixosModules.workspace-bootstrap
     ];
 
@@ -94,7 +94,7 @@
       packages = with pkgs; [s5cmd duckdb awscli2];
     };
 
-    preferences.cloudIdleStop.idleMinutes = 45;
+    preferences.idleStop.idleMinutes = 45;
 
     # The SDKs find the instance role through IMDS; no AWS_PROFILE here.
     environment.variables = {

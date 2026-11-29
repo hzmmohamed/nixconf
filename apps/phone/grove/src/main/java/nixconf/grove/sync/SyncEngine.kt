@@ -1,0 +1,292 @@
+package nixconf.grove.sync
+
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
+import kotlinx.serialization.json.Json
+import nixconf.grove.DiaryLog
+import nixconf.grove.length
+import nixconf.grove.readHeader
+import nixconf.grove.wholeFramesEnd
+
+private const val META_FILE = "meta.pdy"
+private const val AUDIO_FILE = "audio.pdy"
+
+/**
+ * Measures the sealed files under [root] for the queue: sizes, SHA-256s, whether the header
+ * has the brain recipient. Reads only headers and ciphertext, never a key. A file whose size
+ * and mtime match its last [FileStamp] isn't read again.
+ */
+class LocalScan(private val root: File, private val brainId: () -> String?) {
+    fun scan(state: SyncState): List<LocalEntry> {
+        val brain = brainId()
+        val dirs = root.listFiles { f -> f.isDirectory && File(f, META_FILE).isFile } ?: return emptyList()
+        return dirs.map { scanOne(it.name, state, brain) }
+    }
+
+    /** One entry measured again (after its upload); null when it is gone. */
+    fun scanOne(id: String, state: SyncState, brain: String? = brainId()): LocalEntry {
+        val dir = File(root, id)
+        val e = state.entries[id]
+        return LocalEntry(
+            id,
+            stamp(File(dir, META_FILE), e?.metaStamp, brain, wholeFrames = false),
+            stamp(File(dir, AUDIO_FILE), e?.audioStamp, brain, wholeFrames = true),
+        )
+    }
+
+    private fun stamp(file: File, cached: FileStamp?, brain: String?, wholeFrames: Boolean): FileStamp? {
+        if (!file.isFile) return null
+        val size = file.length()
+        val mtime = file.lastModified()
+        // Same size and mtime, checked against the same brain id (a new pairing changes it): same bytes.
+        if (cached != null && cached.size == size && cached.mtime == mtime && cached.checkedFor == brain) return cached
+        return try {
+            FileChannel.open(file.toPath(), StandardOpenOption.READ).use { ch ->
+                val header = readHeader(Channels.newInputStream(ch.position(0)))
+                val headerLength = header.length()
+                val sendLength = if (wholeFrames) wholeFramesEnd(ch, headerLength) else ch.size()
+                FileStamp(
+                    size = size,
+                    mtime = mtime,
+                    sha256 = FileRangeBody(ch, sendLength).sha256(),
+                    sendLength = sendLength,
+                    headerLength = headerLength,
+                    hasBrain = brain != null && brain in header.recipients,
+                    checkedFor = brain,
+                )
+            }
+        } catch (e: IOException) {
+            null // gone or mid-write: the next pass measures it again
+        }
+    }
+
+    fun ids(): Set<String> = root.listFiles { f -> f.isDirectory }?.map { it.name }?.toSet().orEmpty()
+
+    fun open(id: String, file: String): FileChannel = FileChannel.open(File(File(root, id), if (file == FILE_AUDIO) AUDIO_FILE else META_FILE).toPath(), StandardOpenOption.READ)
+}
+
+/** [SyncState] in one JSON file, replaced atomically. Holds no content (ids, hashes, sizes, revs). */
+class SyncStateStore(private val file: File) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
+    fun load(): SyncState = try {
+        if (file.isFile) json.decodeFromString(SyncState.serializer(), file.readText()) else SyncState()
+    } catch (e: Exception) {
+        DiaryLog.w("sync state unreadable, starting over: ${e.javaClass.simpleName}")
+        SyncState()
+    }
+
+    fun save(state: SyncState) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.path + ".tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(json.encodeToString(SyncState.serializer(), state).toByteArray())
+            out.fd.sync()
+        }
+        if (!tmp.renameTo(file)) throw IOException("cannot save sync state")
+    }
+
+    fun delete() {
+        file.delete()
+    }
+}
+
+/** How a pass ended, for the scheduler. */
+sealed interface PassResult {
+    /** Reached the brain; nothing left that it can take right now. */
+    data object Done : PassResult
+
+    /** Offline, unreachable or the brain failing: try again after [delayMs]. */
+    data class Retry(val delayMs: Long) : PassResult
+
+    /** The brain no longer knows this device: pair again. */
+    data object Unpaired : PassResult
+
+    /** Not paired at all. */
+    data object Off : PassResult
+}
+
+/**
+ * One sync pass (protocol §5-§7): send what the brain lacks, one file at a time, oldest
+ * entry first; read the change feed; fetch new transcripts into [transcripts]. Blocking; the
+ * caller ([SyncWorker], tests) runs it off the main thread, one pass at a time. [onState] gets
+ * every saved state, so the UI and `uploaded()` follow along. [deleteLocal] removes an entry
+ * this phone asked the brain to purge once the brain confirms it (§7).
+ */
+class SyncEngine(
+    private val client: BrainClient,
+    private val scan: LocalScan,
+    private val store: SyncStateStore,
+    private val transcripts: TranscriptCache,
+    private val activeId: () -> String?,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val deleteLocal: (String) -> Unit = {},
+    private val onState: (SyncState) -> Unit = {},
+) {
+    private var state = store.load()
+
+    private fun save(s: SyncState) {
+        state = s
+        store.save(s)
+        onState(s)
+    }
+
+    /** The user's wish for entry [id] (§7: purge is only ever asked for here); the next pass sends it. */
+    fun setPurgeWanted(id: String, wanted: Boolean?) {
+        state = store.load()
+        save(state.with(id) { it.copy(purgeWanted = wanted) })
+    }
+
+    /**
+     * "Delete everywhere" on the Entry screen (§7): the purge wish for [id], which the next pass
+     * sends once the brain holds the entry, and [deleteLocal] when the owner confirms it there.
+     * An entry nothing of which has left (no file on the brain, no meta answer outstanding) or
+     * that the brain already purged goes here at once: true. The wish stays saved either way,
+     * so an upload that was in flight still gets its purge request.
+     */
+    fun deleteEverywhere(id: String): Boolean {
+        state = store.load()
+        val e = state.entry(id)
+        save(state.with(id) { it.copy(purgeWanted = true) })
+        if (e.onBrain && !e.purged) return false
+        if (e.metaAttempt != null && !e.purged) return false
+        deleteLocal(id)
+        return true
+    }
+
+    fun pass(): PassResult {
+        state = store.load()
+        if (state.unpaired) return PassResult.Unpaired
+        return try {
+            upload()
+            readFeed()
+            // The feed can show a copy the phone didn't know of (a lost answer) that a purge
+            // was asked for here: ask now rather than on some later pass.
+            if (state.entries.any { (_, e) -> e.purgeWanted == true && !e.brainPurgeRequested && e.onBrain && !e.purged }) upload()
+            fetchTranscripts()
+            save(state.copy(failures = 0, offlineSince = null, lastSyncedAt = clock()))
+            PassResult.Done
+        } catch (e: IOException) {
+            failed(e.javaClass.simpleName)
+        } catch (e: BrainError) {
+            if (e.status == 401 && (e.code == "revoked" || e.code == "unknown_device")) {
+                save(state.copy(unpaired = true))
+                PassResult.Unpaired
+            } else {
+                failed("${e.status} ${e.code}")
+            }
+        }
+    }
+
+    private fun failed(why: String): PassResult {
+        val failures = state.failures + 1
+        DiaryLog.w("sync pass failed ($why), attempt $failures")
+        save(state.copy(failures = failures, offlineSince = state.offlineSince ?: clock()))
+        return PassResult.Retry(UploadQueue.retryDelayMs(failures))
+    }
+
+    private fun upload() {
+        var locals = scan.scan(state)
+        save(withStamps(state, locals))
+        // Bounded, and never the same task twice running, so a brain that keeps answering
+        // oddly can't spin a pass; whatever is left goes in the next one.
+        var last: UploadTask? = null
+        repeat(MAX_TASKS_PER_PASS) {
+            val task = UploadQueue.next(state, locals, activeId()) ?: return
+            if (task == last) return // (a meta after rev_conflict differs: it has a new rev)
+            last = task
+            save(UploadQueue.sending(state, task))
+            save(UploadQueue.applied(state, task, perform(task)))
+            val again = scan.scanOne(task.id, state)
+            locals = locals.map { if (it.id == task.id) again else it }
+            save(withStamps(state, listOf(again)))
+        }
+    }
+
+    private fun withStamps(s: SyncState, locals: List<LocalEntry>): SyncState {
+        var out = s
+        for (l in locals) {
+            val e = out.entry(l.id)
+            if (e.metaStamp != l.meta || e.audioStamp != l.audio) out = out.with(l.id) { it.copy(metaStamp = l.meta, audioStamp = l.audio) }
+        }
+        return out
+    }
+
+    private fun perform(task: UploadTask): UploadOutcome = try {
+        when (task) {
+            is UploadTask.Audio -> scan.open(task.id, FILE_AUDIO).use { ch ->
+                UploadOutcome.Stored(client.putAudio(task.id, FileRangeBody(ch, task.stamp.sendLength)))
+            }
+            is UploadTask.Meta -> scan.open(task.id, FILE_META).use { ch ->
+                UploadOutcome.Stored(client.putMeta(task.id, task.rev, FileRangeBody(ch, task.stamp.sendLength)))
+            }
+            is UploadTask.Purge -> {
+                client.purgeRequest(task.id, task.requested)
+                UploadOutcome.PurgeSet(task.requested)
+            }
+        }
+    } catch (e: BrainError) {
+        outcomeOf(e) ?: throw e
+    }
+
+    /** The answers that settle this one task; null for those that end the pass (auth, 5xx, 429). */
+    private fun outcomeOf(e: BrainError): UploadOutcome? = when {
+        e.code == "stale_rev" -> UploadOutcome.StaleRev(e.long("stored_rev") ?: 0)
+        e.code == "rev_conflict" -> UploadOutcome.RevConflict(e.long("stored_rev") ?: 0)
+        e.status == 410 -> UploadOutcome.Purged
+        e.code == "not_prefix" || e.status == 413 || e.status == 422 || e.status == 404 -> UploadOutcome.Rejected(e.code)
+        e.status == 400 && e.code == "bad_request" -> UploadOutcome.Rejected(e.code)
+        else -> null
+    }
+
+    private fun readFeed() {
+        repeat(MAX_FEED_PAGES) {
+            val changes = client.changes(state.cursor)
+            save(UploadQueue.withFeed(state, changes))
+            for (f in changes.entries) {
+                if (f.purged && state.entry(f.entryId).purgeWanted == true && f.entryId != activeId()) {
+                    deleteLocal(f.entryId)
+                }
+            }
+            if (!changes.more) return
+        }
+    }
+
+    private fun fetchTranscripts() {
+        for (id in UploadQueue.transcriptsToFetch(state, scan.ids())) {
+            val e = state.entry(id)
+            val etag = e.transcript?.etag ?: continue
+            try {
+                when (val r = client.transcript(id, e.cachedEtag?.takeIf { transcripts.has(id) })) {
+                    is TranscriptFetch.Fetched -> try {
+                        transcripts.write(id, r.json)
+                        save(state.with(id) { it.copy(cachedEtag = r.etag) })
+                    } catch (bad: Exception) {
+                        // Not one we can keep (malformed, or the entry went meanwhile): the next pass asks again.
+                        DiaryLog.w("transcript not cached: ${bad.javaClass.simpleName}")
+                    }
+                    TranscriptFetch.NotModified -> save(state.with(id) { it.copy(cachedEtag = etag) })
+                }
+            } catch (err: BrainError) {
+                when (err.status) {
+                    410 -> save(state.with(id) { it.copy(purged = true) })
+                    404 -> Unit // hidden or gone since the feed: the next feed says
+                    else -> throw err
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_TASKS_PER_PASS = 2_000
+        const val MAX_FEED_PAGES = 1_000
+    }
+}

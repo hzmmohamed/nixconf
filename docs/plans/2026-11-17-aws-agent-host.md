@@ -27,7 +27,7 @@ Related: `2026-11-17-agentic-workspace-design.md` (§ AWS target),
 | Market | **Persistent spot, interruption = stop** (`var.market = "on-demand"` switches) | ~60 % cheaper. An interruption only stops the box. EBS, checkouts and T3 threads survive, and `cloud-box up` resumes |
 | Instance | `r7i.2xlarge` (8 vCPU, 64 GiB), `var.instance_type` | memory-heavy MATSim events/plans analysis (DuckDB/pandas). Go up to `r7i.4xlarge` (128 GiB) for full-population joins |
 | Disk | One gp3 root volume, 100 GiB, encrypted, kept when the instance is terminated | Nix store, checkouts, `~/.t3` and `~/.claude` persist across stops |
-| Idle | `cloud-idle-stop` timer: power off after **45 min** with no agent working, no agent CPU, no active SSH tty and no open T3 tab. Sends an ntfy note | the box must never stay up idle. `poweroff` + shutdown behaviour `stop` = stopped instance |
+| Idle | `idle-stop` timer: power off after **45 min** with no agent working, no agent CPU, no active SSH tty and no open T3 tab. Sends an ntfy note | the box must never stay up idle. `poweroff` + shutdown behaviour `stop` = stopped instance |
 | Access | Instance role: S3 read on the data prefixes, write on one scratch prefix, optional ECS RunTask for the d_abm analysis task. IMDSv2 only, hop limit 1. SG with **no inbound** | no long-lived keys on the box. Tailscale is the only way in |
 | IaC | **OpenTofu** in `infra/aws/` (identifiers in a gitignored `*.auto.tfvars`). Remote state on S3 with native locking | plain HCL that the AWS docs and provider examples match 1:1. terranix would add a Nix→JSON layer for a ~10-resource stack |
 | Agent auth | Claude Code: **subscription OAuth login over SSH** (`claude` → `/login`), stored on the encrypted EBS. GitLab: one **read-only deploy key** for fern, from sops | nothing for Anthropic in git. The deploy key can't push and can be revoked per box |
@@ -38,7 +38,7 @@ Related: `2026-11-17-agentic-workspace-design.md` (§ AWS target),
 `nixosConfigurations.fern` = `amazon-image.nix` (nixpkgs
 `nixos/modules/virtualisation/amazon-image.nix`, still the right module on 26.05)
 + `base` + `general` + `sops` `openssh` `tailscale` `doas` + `agent-common`
-`agent-host` `agent-t3code` `agent-opencode` + `cloud-idle-stop`
+`agent-host` `agent-t3code` `agent-opencode` + `idle-stop`
 `workspace-bootstrap`. No desktop, no NetworkManager (EC2 DHCP via the default
 `dhcpcd`), so `preferences.desktop.enable` stays false.
 
@@ -110,7 +110,7 @@ never replaces the instance.
 
 ```
 cloud-box up       start → wait running → wait for fern on the tailnet → wait for T3 → open https://fern.<tailnet>/
-cloud-box down     show cloud-idle status (agents working?) → stop-instances (-f skips the check)
+cloud-box down     show idle-stop status (agents working?) → stop-instances (-f skips the check)
 cloud-box status   EC2 state, type, market, launch time; tailnet reachability; idle report
 cloud-box ssh …    ssh fern …
 cloud-box hold N   keep it up N minutes despite idleness (long unattended job)
@@ -122,7 +122,7 @@ The instance is found by tag `Name=$CLOUD_BOX_NAME` (default `fern`). Region:
 instance. Admin covers it; a narrow policy is in `infra/aws/outputs.tf`
 (`operator_policy_json`) if you want a dedicated profile.
 
-### Idle auto-stop (`features/cloud-idle-stop.nix`)
+### Idle auto-stop (`features/idle-stop.nix`)
 
 A root timer every 5 min marks the box **busy** if any of these holds:
 
@@ -132,14 +132,14 @@ A root timer every 5 min marks the box **busy** if any of these holds:
 | agent CPU > 20 % of one core (avg over the interval) | `cpu.stat` of `user-<uid>.slice` + `nix-daemon.service` | long tool runs (a DuckDB query, a Kedro node, a nix build started by an agent) don't touch the status file |
 | an SSH/tty session with input in the last 30 min | `/dev/pts/*` mtime of logged-in sessions (like `w`'s IDLE) | you are working in a shell. A forgotten `ssh` with keepalives doesn't count |
 | an open T3 tab | established TCP to `127.0.0.1:<t3 port>` (Tailscale Serve proxies the websocket) | you are watching a thread. A laptop that sleeps drops the socket |
-| `cloud-box hold` | `/run/cloud-idle/hold-until` | explicit override |
+| `cloud-box hold` | `/run/idle-stop/hold-until` | explicit override |
 
-Busy resets `/run/cloud-idle/last-busy`. After **45 min** without busy (counted from
+Busy resets `/run/idle-stop/last-busy`. After **45 min** without busy (counted from
 boot on a fresh start), it sends `agent-notify "fern: stopping (idle 45 min)"`
 (ntfy when `preferences.agents.ntfy` is on) and runs `systemctl poweroff`. With
 `instance_initiated_shutdown_behavior = "stop"` that leaves a **stopped**
 instance (spot: request `disabled`, restartable with `start-instances`).
-`cloud-idle status` prints the signals. Tunables: `preferences.cloudIdleStop.*`.
+`idle-stop status` prints the signals. Tunables: `preferences.idleStop.*`.
 
 ### Spot vs on-demand
 
@@ -289,7 +289,7 @@ no secrets, because `user_data` is stored as a hash, but it does hold ARNs and I
   and the bootstrap system has nothing to migrate.
 - MagicDNS name: `fern` must be free in the tailnet (delete stale nodes first),
   or the node becomes `fern-1`.
-- `cloud-idle-stop` counts an open T3 tab as activity. If a phone browser keeps
+- `idle-stop` counts an open T3 tab as activity. If a phone browser keeps
   the websocket alive in the background, the box stays up. `cloud-box down` and
   the budget alert are the backstops.
 - Passwordless doas for the user = agents can become root (same as butternut).

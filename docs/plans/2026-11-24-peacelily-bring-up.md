@@ -346,3 +346,25 @@ nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
 # expect wyoming-faster-whisper (~1.5 GB), python (kokoro), wyoming-piper, llama-server
 journalctl -u wyoming-faster-whisper-english -u wyoming-piper-english -u kokoro-tts -b --no-pager | grep -iE 'cuda|error' | tail
 ```
+
+### 4.6 Power: back after outages, sleep when unused
+
+peacelily powers itself off when idle and is woken over the LAN
+(`features/wake-on-lan.nix`, `features/idle-stop.nix`). The config side is done:
+WoL armed on `enp130s0` (registry `mac`), `wake` on butternut and maple, and an
+idle check (3 h, plus llama-swap's 1 h model ttl) that stays **off** until
+the firmware is set up.
+
+1. **Firmware** (needs a screen; the key is usually Del or F2 at boot):
+   - Restore on AC Power Loss (ASUS: Advanced → APM; MSI: Power Management;
+     Gigabyte: AC BACK; ASRock: Chipset) → **Power On**
+   - Wake on LAN / Power On by PCI-E → **Enabled**
+   - ErP / EuP Ready → **Disabled** (it cuts standby power to the NIC)
+2. Test from butternut: `ssh peacelily doas poweroff`, wait 30 s, then
+   `wake peacelily`. It should print `peacelily is up after …s`.
+3. Tell Claude it worked. Claude then flips `preferences.idleStop.enable` to
+   `true` (peacelily `configuration.nix`), and you deploy.
+
+Day to day: `ssh peacelily idle-stop status` shows what keeps it up.
+`idle-stop hold 240` keeps it up for 4 h. From outside home, use
+`ssh butternut wake peacelily`, since the packet must start on the home LAN.

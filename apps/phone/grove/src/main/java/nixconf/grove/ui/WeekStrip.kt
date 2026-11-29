@@ -1,17 +1,19 @@
 package nixconf.grove.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import nixconf.core.ui.MoodSteps
+import nixconf.core.ui.WeekDay
+import nixconf.core.ui.WeekStrip
 import nixconf.grove.Entry
+import nixconf.grove.R
 
 /**
  * One day of the week strip: [scale] is the mean (rounded half up) of that day's recorded
@@ -51,22 +53,34 @@ private fun entryLocalDate(entry: Entry): LocalDate =
 /** Mean of [sum]/[n] (both positive), rounded half up: 3 and 4 (sum 7, n 2) -> 3.5 -> 4. */
 private fun roundHalfUp(sum: Int, n: Int): Int = (2 * sum + n) / (2 * n)
 
-private val DAY_LABEL: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE")
-
 /**
- * The week strip itself: one column per [days], a short weekday label and either the day's
- * mean mood (1-5) or a plain mark for entries with no mood tapped, nothing at all for an
- * empty day.
+ * Home's week strip: [days] (from [weekStrip]) drawn by :core's [WeekStrip], one mood mark
+ * and weekday initial per day, today on the inversion plate, each day one TalkBack node
+ * ([GroveFormat.dayDescription]).
  */
 @Composable
-fun WeekStripRow(days: List<StripDay>, modifier: Modifier = Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.SpaceEvenly) {
-        for (day in days) {
-            Column {
-                Text(day.date.format(DAY_LABEL), style = MaterialTheme.typography.labelSmall)
-                val mark = day.scale?.toString() ?: if (day.entries > 0) "·" else ""
-                Text(mark, style = MaterialTheme.typography.bodyMedium)
-            }
+fun HomeWeekStrip(days: List<StripDay>, today: LocalDate, modifier: Modifier = Modifier) {
+    val locale = LocalConfiguration.current.locales[0]
+    val res = LocalResources.current
+    val noEntries = stringResource(R.string.diary_week_no_entries)
+    val noMood = stringResource(R.string.diary_week_no_mood)
+    val week = remember(days, today, locale) {
+        days.map { day ->
+            WeekDay(
+                initial = GroveFormat.weekdayInitial(day.date.dayOfWeek, locale),
+                mood = day.scale,
+                hasEntries = day.entries > 0,
+                isToday = day.date == today,
+                description = GroveFormat.dayDescription(
+                    day,
+                    locale,
+                    entries = { n -> res.getQuantityString(R.plurals.diary_week_entries, n, n) },
+                    noEntries = noEntries,
+                    mood = { n -> res.getString(R.string.diary_week_mood, n, MoodSteps.MAX) },
+                    noMood = noMood,
+                ),
+            )
         }
     }
+    WeekStrip(week, modifier)
 }

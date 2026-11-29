@@ -5,6 +5,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
@@ -22,7 +23,7 @@ import javax.crypto.spec.SecretKeySpec
 //         u16 wrapped_len, wrapped (RSA-OAEP-SHA256 of the 32-byte entry key)
 //         | 4-byte nonce_prefix
 // frames: repeated  u32 ct_len | ct  (AES-256-GCM, nonce = nonce_prefix . u64 frame_index,
-//         AAD = "PDY1" . file_role byte (0x01 meta, 0x02 audio) . u64 frame_index)
+//         AAD = "PDY1" . file_role byte (0x01 meta, 0x02 audio, 0x03 transcript) . u64 frame_index)
 //         ct_len is capped at MAX_FRAME_CT (4 MiB) and must be at least 16
 //         (the GCM tag alone); outside that range a reader treats it as
 //         end of stream rather than trusting it as an allocation size.
@@ -33,6 +34,9 @@ import javax.crypto.spec.SecretKeySpec
 
 const val ROLE_META: Byte = 1
 const val ROLE_AUDIO: Byte = 2
+
+/** A transcript diary-brain sent back, cached sealed next to the entry (protocol §6.2): one frame of JSON. */
+const val ROLE_TRANSCRIPT: Byte = 3
 
 /** Largest ciphertext a single frame may carry; a larger ct_len is rejected (write) or treated as end of stream (read). */
 const val MAX_FRAME_CT = 4_194_304
@@ -86,21 +90,7 @@ class EntryKey private constructor(
     private val keySpec = SecretKeySpec(secret, "AES")
 
     /** The exact header bytes for this entry: magic, recipients, nonce prefix. */
-    fun header(): ByteArray {
-        val out = ByteArrayOutputStream()
-        out.write(MAGIC)
-        out.write(wrapped.size)
-        for ((id, w) in wrapped) {
-            val idBytes = id.toByteArray(Charsets.US_ASCII)
-            out.write(idBytes.size)
-            out.write(idBytes)
-            out.write((w.size ushr 8) and 0xFF)
-            out.write(w.size and 0xFF)
-            out.write(w)
-        }
-        out.write(noncePrefix)
-        return out.toByteArray()
-    }
+    fun header(): ByteArray = headerBytes(wrapped, noncePrefix)
 
     private fun nonceFor(frameIndex: Long): ByteArray =
         ByteBuffer.allocate(noncePrefix.size + 8).put(noncePrefix).putLong(frameIndex).array()
@@ -144,22 +134,94 @@ class EntryKey private constructor(
          * a device recipient, [OAEP_SHA256] - the default - for everyone else).
          * Throws [KeyUnavailable] when none of them unwrap.
          */
-        fun open(header: Header, privateKey: PrivateKey, idPrefix: String, oaep: OAEPParameterSpec = OAEP_SHA256): EntryKey {
-            var lastError: Throwable? = null
-            for ((id, w) in header.recipients) {
-                if (!id.startsWith(idPrefix)) continue
-                try {
-                    val cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
-                    cipher.init(Cipher.DECRYPT_MODE, privateKey, oaep)
-                    val secret = cipher.doFinal(w)
-                    return EntryKey(secret, header.noncePrefix, header.recipients, canEncrypt = false)
-                } catch (e: Exception) {
-                    lastError = e
-                }
-            }
-            throw KeyUnavailable(lastError ?: IOException("no recipient matches '$idPrefix'"))
+        fun open(header: Header, privateKey: PrivateKey, idPrefix: String, oaep: OAEPParameterSpec = OAEP_SHA256): EntryKey =
+            EntryKey(unwrapSecret(header, privateKey, idPrefix, oaep), header.noncePrefix, header.recipients, canEncrypt = false)
+    }
+}
+
+/** The file key off [header] through the first recipient starting with [idPrefix] that unwraps; [KeyUnavailable] if none does. */
+private fun unwrapSecret(header: Header, privateKey: PrivateKey, idPrefix: String, oaep: OAEPParameterSpec): ByteArray {
+    var lastError: Throwable? = null
+    for ((id, w) in header.recipients) {
+        if (!id.startsWith(idPrefix)) continue
+        try {
+            val cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+            cipher.init(Cipher.DECRYPT_MODE, privateKey, oaep)
+            return cipher.doFinal(w)
+        } catch (e: Exception) {
+            lastError = e
         }
     }
+    throw KeyUnavailable(lastError ?: IOException("no recipient matches '$idPrefix'"))
+}
+
+/** Header bytes: magic, the recipients in order, the nonce prefix (the layout at the top of this file). */
+private fun headerBytes(wrapped: Map<String, ByteArray>, noncePrefix: ByteArray): ByteArray {
+    require(wrapped.size <= 255) { "too many recipients" }
+    val out = ByteArrayOutputStream()
+    out.write(MAGIC)
+    out.write(wrapped.size)
+    for ((id, w) in wrapped) {
+        val idBytes = id.toByteArray(Charsets.US_ASCII)
+        require(idBytes.size <= 255 && w.size <= 0xFFFF) { "recipient id or wrapped key too long" }
+        out.write(idBytes.size)
+        out.write(idBytes)
+        out.write((w.size ushr 8) and 0xFF)
+        out.write(w.size and 0xFF)
+        out.write(w)
+    }
+    out.write(noncePrefix)
+    return out.toByteArray()
+}
+
+/** How many bytes [header] takes on disk, i.e. where the first frame starts. */
+fun Header.length(): Int =
+    MAGIC.size + 1 + recipients.entries.sumOf { (id, w) -> 1 + id.toByteArray(Charsets.US_ASCII).size + 2 + w.size } + NONCE_PREFIX_LEN
+
+/**
+ * A new header for a file that already has [header]: the same recipients in the same order,
+ * plus each of [add] (an id already there is re-wrapped in place), and the same nonce prefix.
+ * The file key is unwrapped with [privateKey] through a recipient starting with [idPrefix]
+ * ([oaep] as for [EntryKey.open]) and wrapped to every [add] recipient with its own spec.
+ * The frames after the header are untouched, so this is a re-wrap, not a re-seal: nothing is
+ * encrypted again and no nonce is reused (protocol §5.1; diary-brain's `sealed.rewrap()`
+ * is the reference). Throws [KeyUnavailable] when nothing unwraps.
+ */
+fun rewrapHeader(header: Header, privateKey: PrivateKey, idPrefix: String, oaep: OAEPParameterSpec, add: List<Recipient>): ByteArray {
+    val secret = unwrapSecret(header, privateKey, idPrefix, oaep)
+    try {
+        val wrapped = LinkedHashMap(header.recipients)
+        for (r in add) {
+            val cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+            cipher.init(Cipher.ENCRYPT_MODE, r.publicKey, r.oaep)
+            wrapped[r.id] = cipher.doFinal(secret)
+        }
+        return headerBytes(wrapped, header.noncePrefix)
+    } finally {
+        secret.fill(0)
+    }
+}
+
+/**
+ * Where the last whole frame of a sealed file ends, reading only the length prefixes (no key
+ * needed): the file's size for one written to the end, less when a crash left a partial frame.
+ * What an upload sends (protocol §5.3). The first frame starts [headerLength] bytes in; [file]'s
+ * size is read once, so a file still growing is measured as it was.
+ */
+fun wholeFramesEnd(file: FileChannel, headerLength: Int): Long {
+    val size = file.size()
+    var off = headerLength.toLong()
+    val lenBuf = ByteBuffer.allocate(4)
+    while (off + 4 <= size) {
+        lenBuf.clear()
+        while (lenBuf.hasRemaining()) {
+            if (file.read(lenBuf, off + lenBuf.position()) < 0) return off
+        }
+        val len = lenBuf.getInt(0)
+        if (len < GCM_TAG_BYTES || len > MAX_FRAME_CT || off + 4 + len > size) break
+        off += 4 + len
+    }
+    return off
 }
 
 /** Parses the header written by [EntryKey.header] off [input], positioned at its start. */

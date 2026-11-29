@@ -15,15 +15,15 @@ class RecordStageTest {
     }
 
     @Test
-    fun saved_after_recording_goes_to_mood() {
+    fun saved_after_recording_goes_to_wrap_up() {
         val seenThisLaunch = Seen(started = true, entryId = "id-1")
         val (stage, seen) = nextStage(Stage.Recording, seenThisLaunch, RecState.Saved("id-1", 4000))
-        assertEquals(Stage.Mood("id-1"), stage)
+        assertEquals(Stage.WrapUp("id-1", 4000), stage)
         assertEquals(seenThisLaunch, seen) // already had this id - normalising it is a no-op here
     }
 
     @Test
-    fun saved_after_only_starting_goes_to_mood() {
+    fun saved_after_only_starting_goes_to_wrap_up() {
         // StateFlow conflation can skip the Recording emission entirely (start() reaching
         // Saved quickly, e.g. a Stop queued while still Starting): this launch only ever saw
         // Starting, never captured an entry id - the eventual Saved must still be recognised
@@ -31,7 +31,7 @@ class RecordStageTest {
         // candidate), not treated as a stale value from some other launch.
         val seenThisLaunch = Seen(started = true, entryId = null)
         val (stage, seen) = nextStage(Stage.Recording, seenThisLaunch, RecState.Saved("id-1", 0))
-        assertEquals(Stage.Mood("id-1"), stage)
+        assertEquals(Stage.WrapUp("id-1", 0), stage)
         assertEquals(Seen(started = true, entryId = "id-1"), seen)
     }
 
@@ -40,8 +40,8 @@ class RecordStageTest {
         // A failure before an entry even gets an id (store.create itself failing) only ever
         // follows Starting, never Recording - started alone must be enough.
         val seenThisLaunch = Seen(started = true, entryId = null)
-        val (stage, _) = nextStage(Stage.Recording, seenThisLaunch, RecState.Failed(null, "boom"))
-        assertEquals(Stage.Error("boom"), stage)
+        val (stage, _) = nextStage(Stage.Recording, seenThisLaunch, RecState.Failed(null, "boom", FailReason.Mic))
+        assertEquals(Stage.Error(FailReason.Mic), stage)
     }
 
     @Test
@@ -54,42 +54,51 @@ class RecordStageTest {
     @Test
     fun starting_resets_any_previously_seen_entry_id() {
         val afterAFailure = Seen(started = true, entryId = "old-id")
-        val (stage, seen) = nextStage(Stage.Error("whatever"), afterAFailure, RecState.Starting)
+        val (stage, seen) = nextStage(Stage.Error(FailReason.Start), afterAFailure, RecState.Starting)
         assertEquals(Stage.Recording, stage)
         assertEquals(Seen(started = true, entryId = null), seen)
     }
 
     @Test
     fun idle_never_changes_anything() {
-        val stageAndSeen = Stage.Mood("id-1") to Seen(started = true, entryId = "id-1")
+        val stageAndSeen = Stage.WrapUp("id-1", 4000) to Seen(started = true, entryId = "id-1")
         val result = nextStage(stageAndSeen.first, stageAndSeen.second, RecState.Idle)
         assertEquals(stageAndSeen, result)
     }
 
     @Test
-    fun about_survives_resaved_state_for_same_entry() {
-        // Rotation on the About screen: the recreated LaunchedEffect re-derives the stage from
-        // a state that is still Saved(id-1) - it must stay on About, not snap back to Mood.
+    fun wrap_up_survives_resaved_state_for_same_entry() {
+        // Rotation on the wrap-up: the recreated LaunchedEffect re-derives the stage from a
+        // state that is still Saved(id-1) - it must stay where it is.
         val seenThisLaunch = Seen(started = true, entryId = "id-1")
-        val (stage, seen) = nextStage(Stage.About("id-1"), seenThisLaunch, RecState.Saved("id-1", 4000))
-        assertEquals(Stage.About("id-1"), stage)
+        val (stage, seen) = nextStage(Stage.WrapUp("id-1", 4000), seenThisLaunch, RecState.Saved("id-1", 4000))
+        assertEquals(Stage.WrapUp("id-1", 4000), stage)
         assertEquals(seenThisLaunch, seen)
     }
 
     @Test
-    fun mood_survives_resaved_state_for_same_entry() {
-        val seenThisLaunch = Seen(started = true, entryId = "id-1")
-        val (stage, seen) = nextStage(Stage.Mood("id-1"), seenThisLaunch, RecState.Saved("id-1", 4000))
-        assertEquals(Stage.Mood("id-1"), stage)
-        assertEquals(seenThisLaunch, seen)
+    fun a_new_entry_replaces_an_old_wrap_up() {
+        // Recorded again from the same launch after a wrap-up: the new Saved is a new sheet.
+        val seenThisLaunch = Seen(started = true, entryId = "id-2")
+        val (stage, _) = nextStage(Stage.WrapUp("id-1", 4000), seenThisLaunch, RecState.Saved("id-2", 9000))
+        assertEquals(Stage.WrapUp("id-2", 9000), stage)
     }
 
     @Test
     fun error_survives_refailed_state_for_same_attempt() {
         // Rotation on the Error screen re-delivers the same Failed: the error stays.
         val seenThisLaunch = Seen(started = true, entryId = null)
-        val (stage, seen) = nextStage(Stage.Error("boom"), seenThisLaunch, RecState.Failed(null, "boom"))
-        assertEquals(Stage.Error("boom"), stage)
+        val (stage, seen) = nextStage(Stage.Error(FailReason.Mic), seenThisLaunch, RecState.Failed(null, "boom", FailReason.Mic))
+        assertEquals(Stage.Error(FailReason.Mic), stage)
         assertEquals(seenThisLaunch, seen)
+    }
+
+    @Test
+    fun stage_survives_its_saved_form() {
+        for (stage in listOf(Stage.Recording, Stage.WrapUp("01M7Q5CQG00VKP61JMHXG1PGJ8", 3_240), Stage.Error(FailReason.NoKey))) {
+            val (kind, payload) = stage.encode()
+            assertEquals(stage, decodeStage(kind, payload))
+        }
+        assertEquals(Stage.Recording, decodeStage("wrapUp", "garbled"))
     }
 }
