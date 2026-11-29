@@ -1,5 +1,7 @@
 # Local AI since Qwen 3.5: what to change on peacelily
 
+> **Follow-up:** Nix side, corrections and what was applied: [2026-11-29-local-ai-on-nixos.md](2026-11-29-local-ai-on-nixos.md). The "Recommended model set" sketch below was superseded by what was applied there (commit `6aea625`).
+
 2026-11-29. A research synthesis covering Qwen 3.5 (February 2026) through
 today. It was written for peacelily (Core Ultra 5 245K, RTX 5060 Ti 16 GB,
 Blackwell sm_120, one NVMe, RAM unknown) and butternut (RTX 3050, small
