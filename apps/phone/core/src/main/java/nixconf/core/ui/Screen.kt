@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -93,9 +94,10 @@ data class MenuItem(val label: String, val icon: Int? = null, val destructive: B
 /**
  * The top bar (§5 `TopBar`): 64 high, an optional [nav] icon (described by [navLabel]), a
  * start-aligned [title] (`title`, or `headline` when [large], as on Home) with an optional
- * caption [subtitle], at most two [actions] (more are ignored: put them in [overflow]), and an
- * overflow menu when [overflow] is not empty ([overflowLabel] describes its button). The
- * menu is paper: low surface, strong hairline, radius 12, no shadow.
+ * caption [subtitle], at most two [actions] (more are ignored: put them in [overflow]), an
+ * overflow menu when [overflow] is not empty ([overflowLabel] describes its button), and
+ * [trailing] at the end for a text action (Write's Save). The menu is paper: low surface,
+ * strong hairline, radius 12, no shadow.
  */
 @Composable
 fun TopBar(
@@ -109,6 +111,7 @@ fun TopBar(
     actions: List<TopBarAction> = emptyList(),
     overflow: List<MenuItem> = emptyList(),
     overflowLabel: String = "",
+    trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
         modifier.fillMaxWidth().height(Sizes.topBar).padding(horizontal = Space.xs),
@@ -143,6 +146,7 @@ fun TopBar(
             }
         }
         if (overflow.isNotEmpty()) OverflowMenu(overflow, overflowLabel)
+        trailing()
     }
 }
 

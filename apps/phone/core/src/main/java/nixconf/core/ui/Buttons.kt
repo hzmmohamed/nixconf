@@ -60,8 +60,9 @@ fun PaperButton(
 )
 
 /**
- * Text only (Cancel, Skip, Dismiss); [destructive] draws it in `error` (Discard). A quiet
- * button keeps the 48 dp target but only 12 dp side padding.
+ * Text only (Cancel, Skip, Dismiss); [destructive] draws it in `error` (Discard), [ink] in the
+ * ink (Write's Save in the top bar: where input goes). A quiet button keeps the 48 dp target
+ * but only 12 dp side padding.
  */
 @Composable
 fun QuietButton(
@@ -72,10 +73,15 @@ fun QuietButton(
     enabled: Boolean = true,
     destructive: Boolean = false,
     large: Boolean = false,
+    ink: Boolean = false,
 ) = PaperSystemButton(
     text, onClick, modifier, icon, enabled, large,
     container = Color.Transparent,
-    content = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+    content = when {
+        destructive -> MaterialTheme.colorScheme.error
+        ink -> GroveTheme.colors.accent
+        else -> MaterialTheme.colorScheme.onSurface
+    },
     horizontalPadding = Space.m,
     disabledContainer = Color.Transparent,
 )

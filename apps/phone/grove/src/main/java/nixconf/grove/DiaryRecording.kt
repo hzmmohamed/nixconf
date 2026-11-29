@@ -17,8 +17,15 @@ sealed interface RecState {
     data object Starting : RecState
     data class Recording(val entryId: String, val startedAt: Long, val level: Float) : RecState
     data class Saved(val entryId: String, val durationMs: Long) : RecState
-    data class Failed(val entryId: String?, val message: String) : RecState
+    data class Failed(val entryId: String?, val message: String, val reason: FailReason = FailReason.Start) : RecState
 }
+
+/**
+ * Why a recording failed, for the record screen's copy (strings.xml; [RecState.Failed.message]
+ * stays the fixed English text logs and tests read). [Storage] and [Encoder] stop a recording
+ * that was running, so what came before is kept; the others never got an entry going.
+ */
+enum class FailReason { Start, NoKey, Mic, Storage, Encoder, Background }
 
 private const val SAMPLE_RATE = 16000
 
@@ -31,6 +38,16 @@ private const val STORAGE_FAILED_MESSAGE = "Storage is full: the recording was s
 private const val ENCODER_FAILED_MESSAGE = "Recording stopped: the audio encoder failed"
 private const val START_FAILED_MESSAGE = "Could not start a diary entry"
 private const val MIC_FAILED_MESSAGE = "Could not start the microphone"
+
+/** Below this length a just-saved recording may be discarded instead of hidden (D4). */
+const val DISCARD_UNDER_MS = 5_000L
+
+/**
+ * Whether the wrap-up offers Discard for a recording [durationMs] long (D4): only a very short
+ * one that has never left this phone ([uploaded] is always false until sync lands, D0b);
+ * anything else can only be hidden.
+ */
+fun canDiscard(durationMs: Long, uploaded: Boolean): Boolean = durationMs < DISCARD_UNDER_MS && !uploaded
 
 /**
  * Records one diary entry. Implements [PcmSink]: it is what [AudioSource.start]
@@ -73,11 +90,12 @@ class DiaryRecording(
     private var activeEncoder: AudioEncoder? = null
     private var buffer = ByteArrayOutputStream()
     private var samplesWritten = 0L
+    private var levels = LevelSummary()
     private var configWritten = false
 
     /**
      * The entry [stop] most recently finished, kept until the next [start] - lets a caller
-     * (RecordActivity's mood/about step) reseal its meta after the fact without the private
+     * (RecordActivity's wrap-up) reseal its meta after the fact without the private
      * key ([EntryStore.OpenEntry.update] only ever uses public keys). Never set for a [stop]
      * that itself failed (there, [fail] already reported why - nothing to tap a mood onto).
      * Volatile: set under [lock] (by [begin]/[start]/[stop]), read without it by [updateLast] -
@@ -146,7 +164,7 @@ class DiaryRecording(
     fun failToStart(message: String) {
         synchronized(lock) {
             if (mutableState.value !is RecState.Starting) return
-            mutableState.value = RecState.Failed(null, message)
+            mutableState.value = RecState.Failed(null, message, FailReason.Background)
         }
     }
 
@@ -183,7 +201,7 @@ class DiaryRecording(
         } catch (e: Exception) {
             enc.close()
             val message = if (e is NoRecipients) e.message ?: START_FAILED_MESSAGE else START_FAILED_MESSAGE
-            mutableState.value = RecState.Failed(null, message)
+            mutableState.value = RecState.Failed(null, message, if (e is NoRecipients) FailReason.NoKey else FailReason.Start)
             return
         }
         DiaryLog.i("entry ${openEntry.entry.id}: codec ${enc.codec}")
@@ -198,6 +216,7 @@ class DiaryRecording(
             activeEncoder = enc
             buffer = ByteArrayOutputStream()
             samplesWritten = 0L
+            levels = LevelSummary()
             configWritten = false
             stopping = false
         }
@@ -212,7 +231,7 @@ class DiaryRecording(
                 // Best-effort: the start failure itself is what matters.
             }
             enc.close()
-            mutableState.value = RecState.Failed(openEntry.entry.id, MIC_FAILED_MESSAGE)
+            mutableState.value = RecState.Failed(openEntry.entry.id, MIC_FAILED_MESSAGE, FailReason.Mic)
             return
         }
         // Recording only if nothing failed meanwhile: a write()/flush() failure on the
@@ -236,15 +255,17 @@ class DiaryRecording(
         val packets = try {
             enc.encode(samples, n)
         } catch (e: IOException) {
-            fail(entry, ENCODER_FAILED_MESSAGE)
+            fail(entry, FailReason.Encoder)
             return
         } catch (e: RuntimeException) {
-            fail(entry, ENCODER_FAILED_MESSAGE)
+            fail(entry, FailReason.Encoder)
             return
         }
+        val level = LevelSummary.rms(samples, n)
         val config = synchronized(lock) {
             if (open !== entry) return
             samplesWritten += n
+            levels.add(level, n)
             for (p in packets) appendToBuffer(enc.codec, p)
             pendingConfig(enc)
         }
@@ -260,7 +281,7 @@ class DiaryRecording(
         try {
             entry.appendAudio(bytes)
         } catch (e: IOException) {
-            fail(entry, STORAGE_FAILED_MESSAGE)
+            fail(entry, FailReason.Storage)
         }
     }
 
@@ -286,10 +307,10 @@ class DiaryRecording(
         val packets = try {
             enc.drain()
         } catch (e: IOException) {
-            fail(entry, ENCODER_FAILED_MESSAGE)
+            fail(entry, FailReason.Encoder)
             return
         } catch (e: RuntimeException) {
-            fail(entry, ENCODER_FAILED_MESSAGE)
+            fail(entry, FailReason.Encoder)
             return
         }
         val config = synchronized(lock) {
@@ -305,13 +326,13 @@ class DiaryRecording(
         try {
             bytes?.let { entry.appendAudio(it) }
             val durationMs = samplesWritten * 1000 / SAMPLE_RATE
-            entry.finish(durationMs)
+            entry.finish(durationMs, synchronized(lock) { levels.bars() })
             synchronized(lock) { open = null; activeEncoder = null }
             enc.close()
             lastOpen = entry
             mutableState.value = RecState.Saved(entry.entry.id, durationMs)
         } catch (e: IOException) {
-            fail(entry, STORAGE_FAILED_MESSAGE)
+            fail(entry, FailReason.Storage)
         }
     }
 
@@ -320,12 +341,57 @@ class DiaryRecording(
      * new one, or if the last entry failed rather than saved. Needs no private key: it goes
      * through [EntryStore.OpenEntry.update], which re-seals meta with public keys only.
      * True if [f] was applied; false if there was no entry to apply it to (e.g. the process
-     * died between Stop and the mood tap, so this is a fresh instance) - the caller reports
+     * died between Stop and the wrap-up, so this is a fresh instance) - the caller reports
      * that as not saved. A failed reseal throws, as [EntryStore.OpenEntry.update] does.
      */
     fun updateLast(f: (Entry) -> Entry): Boolean {
         val entry = lastOpen ?: return false
         entry.update(f)
+        return true
+    }
+
+    /**
+     * The entry [stop] most recently saved, still open for meta updates (null after a new
+     * [begin]/[start] or a process restart). The wrap-up keeps this handle, so its last write
+     * still lands on its own entry when a new recording has meanwhile been claimed.
+     */
+    fun lastSavedEntry(): EntryStore.OpenEntry? = lastOpen
+
+    /**
+     * Drops a bookmark (the record screen's Mark) at the current position: the audio written so
+     * far, in ms, appended to [Entry.marks] through the open entry's [EntryStore.OpenEntry.update]
+     * (public keys only, like every capture write). The offset, or null when nothing is
+     * recording (still starting, already stopping) or the reseal failed - a lost mark must
+     * never stop the recording itself. Storage I/O: call it off the main thread.
+     */
+    fun mark(): Long? {
+        val (entry, offsetMs) = synchronized(lock) {
+            if (mutableState.value !is RecState.Recording || stopping) return null
+            val e = open ?: return null
+            e to samplesWritten * 1000 / SAMPLE_RATE
+        }
+        return try {
+            entry.update { it.copy(marks = it.marks + offsetMs) }
+            offsetMs
+        } catch (e: Exception) {
+            DiaryLog.w("entry ${entry.entry.id}: mark not saved: ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * Deletes the entry [stop] most recently saved, when [canDiscard] allows it (the wrap-up's
+     * Discard, D4): shorter than [DISCARD_UNDER_MS] and not [uploaded] yet. Uses the in-memory
+     * entry, so it needs no private key. True if it was deleted; false when there is no last
+     * entry (a new recording began, or the process died since) or it may not go. A failed
+     * delete throws, as [EntryStore.discard] does.
+     */
+    fun discardLast(uploaded: (String) -> Boolean): Boolean {
+        val last = lastOpen ?: return false
+        val entry = last.entry
+        if (!canDiscard(entry.durationMs, uploaded(entry.id))) return false
+        if (!store.discard(entry.id)) return false
+        if (lastOpen === last) lastOpen = null
         return true
     }
 
@@ -366,10 +432,10 @@ class DiaryRecording(
             synchronized(lock) { configWritten = true }
             true
         } catch (e: IOException) {
-            fail(entry, STORAGE_FAILED_MESSAGE)
+            fail(entry, FailReason.Storage)
             false
         } catch (e: RuntimeException) {
-            fail(entry, ENCODER_FAILED_MESSAGE)
+            fail(entry, FailReason.Encoder)
             false
         }
     }
@@ -381,7 +447,7 @@ class DiaryRecording(
     // encoder is already in a bad enough state to have failed once) must not stop the first
     // one from ever being reported, and must not escape to whichever thread called [fail]
     // (the recorder thread, for a failure from write()/flush()).
-    private fun fail(entry: EntryStore.OpenEntry, message: String) {
+    private fun fail(entry: EntryStore.OpenEntry, reason: FailReason) {
         val enc = synchronized(lock) {
             if (open !== entry) return
             val e = activeEncoder
@@ -392,11 +458,12 @@ class DiaryRecording(
         audio.stop()
         val durationMs = samplesWritten * 1000 / SAMPLE_RATE
         try {
-            entry.finish(durationMs)
+            entry.finish(durationMs, synchronized(lock) { levels.bars() })
         } catch (ignored: IOException) {
             // Best-effort: the original failure is what the state reports.
         }
-        mutableState.value = RecState.Failed(entry.entry.id, message)
+        val message = if (reason == FailReason.Storage) STORAGE_FAILED_MESSAGE else ENCODER_FAILED_MESSAGE
+        mutableState.value = RecState.Failed(entry.entry.id, message, reason)
         try {
             enc?.close()
         } catch (e: RuntimeException) {
