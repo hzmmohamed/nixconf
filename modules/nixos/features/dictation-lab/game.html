@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dictation lab</title>
+<!-- The correction game (training lab, plan 4). Served by `dictate-lab serve`
+     at /, tailnet only; colours come from the fleet palette, put in place of
+     the PALETTE marker below (light, and dark under prefers-color-scheme). -->
+<style>/*PALETTE*/</style>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--surface); color: var(--fg); }
+  body { font-family: var(--font), system-ui, sans-serif; font-size: 16px; line-height: 1.5; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; }
+  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 8px 0 16px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  .muted { color: var(--fg-muted); }
+  .grow { flex: 1; }
+  button, select, input {
+    font: inherit; color: inherit; background: var(--surface);
+    border: 1px solid var(--outline-variant); border-radius: 8px;
+  }
+  button { min-height: 44px; padding: 0 16px; cursor: pointer; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  button.likely { border: 2px solid var(--accent); }
+  button.link { background: none; border: none; min-height: 32px; padding: 0; color: var(--fg-muted); text-decoration: underline; }
+  button.tag { min-height: 28px; padding: 0 10px; font-size: 13px; border-radius: 14px; }
+  button.tag.work { background: none; border: 1.5px solid var(--fg); }
+  button.tag.personal { border-color: transparent; }
+  kbd { font-size: 12px; color: var(--fg-muted); margin-left: 6px; }
+  .card { background: var(--surface-container-low); border: 1px solid var(--outline-variant); border-radius: 12px; padding: 16px; }
+  .meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--fg-muted); }
+  .sentence { font-size: 19px; margin: 16px 0 8px; overflow-wrap: anywhere; }
+  .sentence mark { background: none; color: var(--fg); border-bottom: 3px solid var(--accent); padding: 0 2px; }
+  button.play { min-height: 36px; padding: 0 14px; margin-bottom: 8px; }
+  .why { font-size: 14px; color: var(--fg-muted); margin: 4px 0; }
+  .suggestion { margin: 8px 0 16px; }
+  .suggestion b { font-weight: 600; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .row button { flex: 1 1 auto; }
+  .edit input { flex: 1 1 200px; min-height: 44px; padding: 0 12px; background: var(--surface); }
+  .teach-label { font-size: 14px; color: var(--fg-muted); margin-top: 16px; }
+  .foot { display: flex; gap: 16px; justify-content: space-between; margin-top: 12px; font-size: 14px; }
+  .error { color: var(--error); margin: 12px 0; }
+  .empty { text-align: center; padding: 48px 16px; }
+  .summary dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 16px 0; }
+  .summary dt { color: var(--fg-muted); }
+  .summary dd { margin: 0; font-variant-numeric: tabular-nums; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 14px; }
+  th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--outline-variant); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--fg-muted); font-weight: 500; }
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 16px; }
+  .filters select { min-height: 40px; padding: 0 8px; }
+  .bars { margin-top: 16px; }
+  .bar { display: grid; grid-template-columns: 120px 1fr 40px; gap: 8px; align-items: center; margin: 6px 0; font-size: 14px; }
+  .bar span.fill { display: block; height: 12px; border-radius: 6px; background: var(--fg-muted); }
+  .bar.top span.fill { background: var(--accent); }
+  .bar .n { text-align: right; font-variant-numeric: tabular-nums; }
+  h2 { font-size: 16px; font-weight: 600; margin: 24px 0 8px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 600px) {
+    .row { flex-direction: column; }
+    kbd { display: none; }
+    .sentence { font-size: 18px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Dictation lab</h1>
+    <span id="progress" class="muted"></span>
+    <span class="grow"></span>
+    <button id="toggle" class="link" type="button">Census</button>
+  </header>
+
+  <div id="error" class="error" hidden>Lab unreachable — try again.</div>
+
+  <section id="game">
+    <div id="card" class="card" hidden>
+      <div class="meta">
+        <button id="tier" class="tag" type="button" title="Flip the privacy tier"></button>
+        <span id="where"></span>
+      </div>
+      <div id="sentence" class="sentence"></div>
+      <button id="play" class="play" type="button" hidden>▶ Play</button>
+      <audio id="audio" preload="none"></audio>
+      <div id="why" class="why"></div>
+      <div id="suggestion" class="suggestion"></div>
+
+      <div id="answers" class="row">
+        <button id="accept" class="primary" type="button">Accept<kbd>a</kbd></button>
+        <button id="edit" type="button">Edit…<kbd>e</kbd></button>
+        <button id="right" type="button">It's right<kbd>r</kbd></button>
+        <button id="skip" type="button">Skip<kbd>s</kbd></button>
+      </div>
+      <form id="editor" class="row edit" hidden>
+        <input id="editText" autocomplete="off" spellcheck="true" aria-label="What it should say">
+        <button class="primary" type="submit">Save</button>
+        <button id="editCancel" type="button">Cancel</button>
+      </form>
+      <div id="teach" hidden>
+        <div class="teach-label">What does this fix teach?</div>
+        <div class="row" id="teachMain">
+          <button data-teach="word" type="button">Learn the word</button>
+          <button data-teach="rule" type="button">Make a rule</button>
+          <button data-teach="once" type="button">Just this once</button>
+        </div>
+        <div class="row" id="teachWord" hidden>
+          <button data-teach="word-private" type="button">Private list</button>
+          <button data-teach="word-public" type="button">Public vocabulary</button>
+        </div>
+      </div>
+      <div class="foot">
+        <button id="delete" class="link" type="button">Delete this draft</button>
+        <span id="found" class="muted"></span>
+      </div>
+    </div>
+
+    <div id="empty" class="card empty" hidden>
+      <p>Nothing to check right now.</p>
+      <p class="muted">New drafts are looked at every hour.</p>
+    </div>
+
+    <div id="summary" class="card summary" hidden>
+      <h2 style="margin-top:0">Round done</h2>
+      <dl id="summaryList"></dl>
+      <button id="next" class="primary" type="button">Next round</button>
+    </div>
+    <p id="stats" class="muted"></p>
+  </section>
+
+  <section id="census" hidden>
+    <div class="filters">
+      <select id="fOrigin" aria-label="Device"><option value="">All devices</option></select>
+      <select id="fTier" aria-label="Tier">
+        <option value="">Work and personal</option><option value="work">Work</option><option value="personal">Personal</option>
+      </select>
+      <select id="fLang" aria-label="Language">
+        <option value="">All languages</option><option value="en">English</option><option value="ar">Arabic</option>
+      </select>
+    </div>
+    <h2>Per 100 words, by week</h2>
+    <table>
+      <thead><tr><th>Week</th><th>Drafts</th><th>Words</th><th>Flagged</th><th>Your edits</th></tr></thead>
+      <tbody id="weeks"></tbody>
+    </table>
+    <h2>Confirmed mistakes by kind</h2>
+    <div id="confirmed" class="bars"></div>
+    <p id="noConfirmed" class="muted" hidden>None confirmed yet: play a round.</p>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const KIND = { term: "term", punct: "punctuation", language: "language", hallucination: "hallucination",
+               grammar: "grammar", other: "word" };
+const SOURCE = { heuristic: "found by rules", "agent-diff": "found in what you sent" };
+const LOCAL = " · checked on your machines only";
+
+let round = [], at = 0, tally = null, fixing = null, busy = false;
+
+async function api(path, body) {
+  const opts = body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(path + " " + r.status);
+  $("error").hidden = true;
+  return r.json();
+}
+
+function failed(err) {
+  console.warn(err);
+  $("error").hidden = false;
+}
+
+function ago(ms) {
+  if (!ms) return "";
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 60) return m <= 1 ? "just now" : m + " min ago";
+  const h = Math.round(m / 60);
+  if (h < 24) return h + " h ago";
+  const d = Math.round(h / 24);
+  return d === 1 ? "yesterday" : d + " days ago";
+}
+
+async function loadStats() {
+  try {
+    const s = await api("/api/stats");
+    const parts = [];
+    if (s.streak_days) parts.push("streak " + s.streak_days + (s.streak_days === 1 ? " day" : " days"));
+    parts.push(s.fixed_week + " fixed this week");
+    parts.push(s.cards + " to check");
+    $("stats").textContent = parts.join(" · ");
+    const sel = $("fOrigin");
+    for (const origin of Object.keys(s.drafts.by_origin)) {
+      if (![...sel.options].some((o) => o.value === origin)) sel.add(new Option(origin, origin));
+    }
+  } catch (err) { failed(err); }
+}
+
+async function newRound() {
+  $("summary").hidden = true;
+  try {
+    round = (await api("/api/round?n=10")).cards;
+  } catch (err) { failed(err); return; }
+  at = 0;
+  tally = { fixed: 0, right: 0, skipped: 0, rules: 0, words: 0 };
+  show();
+}
+
+function show() {
+  const c = round[at];
+  $("empty").hidden = round.length > 0;
+  $("card").hidden = !c;
+  $("progress").textContent = c ? "round " + (at + 1) + "/" + round.length : "";
+  if (!c) {
+    if (round.length) finish();
+    return;
+  }
+  fixing = null;
+  $("answers").hidden = false;
+  $("editor").hidden = true;
+  $("teach").hidden = true;
+  $("teachWord").hidden = true;
+  setTier(c.tier);
+  const where = [c.app || "no app", ago(c.created_ms), KIND[c.kind] || c.kind];
+  $("where").textContent = where.filter(Boolean).join(" · ");
+  const s = $("sentence");
+  s.replaceChildren();
+  s.dir = c.lang === "ar" ? "rtl" : "auto";
+  const mark = document.createElement("mark");
+  mark.textContent = c.text;
+  s.append(c.before ? "…" + c.before : "", mark, c.after ? c.after + "…" : "");
+  $("why").textContent = c.why;
+  const sug = $("suggestion");
+  sug.replaceChildren();
+  if (c.repeats >= 2) sug.append("You changed this " + c.repeats + " times. ");
+  if (c.suggestion !== null && c.suggestion !== undefined) {
+    const b = document.createElement("b");
+    b.textContent = c.suggestion === "" ? "(remove it)" : c.suggestion;
+    sug.append("Suggestion: ", b);
+  } else {
+    sug.append("No suggestion: edit it, or say it's right.");
+  }
+  $("accept").disabled = c.suggestion === null || c.suggestion === undefined;
+  $("play").hidden = !c.audio;
+  $("audio").removeAttribute("src");
+  $("found").textContent = SOURCE[c.source] || c.source;
+  (c.suggestion === null || c.suggestion === undefined ? $("edit") : $("accept")).focus();
+}
+
+function setTier(tier) {
+  const c = round[at];
+  c.tier = tier;
+  const t = $("tier");
+  t.className = "tag " + tier;
+  t.textContent = tier === "work" ? "Work" : "🔒 Personal";
+  c.why = c.why.replace(LOCAL, "") + (tier === "work" ? "" : LOCAL);
+  $("why").textContent = c.why;
+}
+
+function startFix(to) {
+  const c = round[at];
+  fixing = { suspect: c.id, answer: to === undefined ? "accept" : "edit", to };
+  $("answers").hidden = true;
+  $("editor").hidden = true;
+  $("teach").hidden = false;
+  const likely = c.teach.startsWith("word") ? "word" : c.teach;
+  for (const b of $("teachMain").children) b.classList.toggle("likely", b.dataset.teach === likely);
+  for (const b of $("teachWord").children) {
+    b.classList.toggle("likely", b.dataset.teach === (c.teach === "word-public" ? "word-public" : "word-private"));
+  }
+  $("teachMain").querySelector(".likely").focus();
+}
+
+// One answer in flight at a time: a double tap or a held key answers one card.
+async function send(body) {
+  if (busy) return false;
+  busy = true;
+  try {
+    await api("/api/answer", body);
+  } catch (err) { failed(err); return false; } finally { busy = false; }
+  return true;
+}
+
+async function teach(what) {
+  if (what === "word") {
+    $("teachWord").hidden = false;
+    $("teachWord").querySelector(".likely").focus();
+    return;
+  }
+  const body = Object.assign({}, fixing, { teaches: what });
+  if (body.to === undefined) delete body.to;
+  if (!(await send(body))) return;
+  tally.fixed++;
+  if (what === "rule") tally.rules++;
+  if (what.startsWith("word")) tally.words++;
+  advance();
+}
+
+async function answer(kind) {
+  const c = round[at];
+  if (!(await send({ suspect: c.id, answer: kind }))) return;
+  if (kind === "right") tally.right++; else tally.skipped++;
+  advance();
+}
+
+function advance() {
+  at++;
+  show();
+  loadStats();
+}
+
+function finish() {
+  $("progress").textContent = "";
+  const list = $("summaryList");
+  list.replaceChildren();
+  const rows = [["Fixed", tally.fixed], ["Were right", tally.right], ["Skipped", tally.skipped],
+                ["New rules", tally.rules], ["New words", tally.words]];
+  for (const [label, n] of rows) {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = label;
+    dd.textContent = n;
+    list.append(dt, dd);
+  }
+  $("summary").hidden = false;
+  $("next").focus();
+}
+
+$("accept").onclick = () => startFix();
+$("edit").onclick = () => {
+  const c = round[at];
+  $("answers").hidden = true;
+  $("editor").hidden = false;
+  $("editText").value = c.suggestion || c.text;
+  $("editText").focus();
+  $("editText").select();
+};
+$("editCancel").onclick = () => { $("editor").hidden = true; $("answers").hidden = false; $("edit").focus(); };
+$("editor").onsubmit = (e) => {
+  e.preventDefault();
+  const to = $("editText").value.trim();
+  if (to) startFix(to);
+};
+$("right").onclick = () => answer("right");
+$("skip").onclick = () => answer("skip");
+for (const b of document.querySelectorAll("[data-teach]")) b.onclick = () => teach(b.dataset.teach);
+$("next").onclick = newRound;
+$("play").onclick = () => {
+  const c = round[at], a = $("audio");
+  if (!a.getAttribute("src")) a.src = "/api/clip/" + c.draft + "/" + c.segment;
+  a.currentTime = 0;
+  a.play().catch(failed);
+};
+$("tier").onclick = async () => {
+  const c = round[at], tier = c.tier === "work" ? "personal" : "work";
+  try {
+    await api("/api/tier", { draft: c.draft, tier });
+  } catch (err) { failed(err); return; }
+  for (const other of round) if (other.draft === c.draft) other.tier = tier;
+  setTier(tier);
+};
+$("delete").onclick = async () => {
+  const c = round[at];
+  if (!confirm("Delete this draft from the lab? Its text, audio and cards go.")) return;
+  try {
+    await api("/api/delete", { draft: c.draft });
+  } catch (err) { failed(err); return; }
+  round = round.slice(0, at + 1).concat(round.slice(at + 1).filter((o) => o.draft !== c.draft));
+  tally.skipped++;
+  advance();
+};
+
+document.addEventListener("keydown", (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "INPUT" || $("card").hidden) return;
+  if (e.key === "Escape" && !$("teach").hidden) {
+    $("teach").hidden = true;
+    $("answers").hidden = false;
+    fixing = null;
+    return;
+  }
+  if (!$("answers").hidden) {
+    const id = { a: "accept", e: "edit", r: "right", s: "skip" }[e.key];
+    if (id && !$(id).disabled) { e.preventDefault(); $(id).click(); }
+  }
+});
+
+async function loadCensus() {
+  const q = new URLSearchParams({ weeks: "12" });
+  for (const [key, id] of [["origin", "fOrigin"], ["tier", "fTier"], ["lang", "fLang"]]) {
+    if ($(id).value) q.set(key, $(id).value);
+  }
+  let c;
+  try {
+    c = await api("/api/census?" + q);
+  } catch (err) { failed(err); return; }
+  const body = $("weeks");
+  body.replaceChildren();
+  for (const w of c.weeks.slice().reverse()) {
+    const tr = document.createElement("tr");
+    for (const v of [w.week, w.drafts, w.words, w.heuristic_per_100w, w.agent_diff_per_100w]) {
+      const td = document.createElement("td");
+      td.textContent = v;
+      tr.append(td);
+    }
+    body.append(tr);
+  }
+  const bars = $("confirmed");
+  bars.replaceChildren();
+  const kinds = Object.entries(c.confirmed).sort((a, b) => b[1] - a[1]);
+  $("noConfirmed").hidden = kinds.length > 0;
+  const max = kinds.length ? kinds[0][1] : 1;
+  kinds.forEach(([kind, n], i) => {
+    const row = document.createElement("div"), label = document.createElement("span"),
+      track = document.createElement("span"), fill = document.createElement("span"), count = document.createElement("span");
+    row.className = "bar" + (i === 0 ? " top" : "");
+    label.textContent = KIND[kind] || kind;
+    fill.className = "fill";
+    fill.style.width = Math.max(4, Math.round(n / max * 100)) + "%";
+    track.append(fill);
+    count.className = "n";
+    count.textContent = n;
+    row.append(label, track, count);
+    bars.append(row);
+  });
+}
+
+$("toggle").onclick = () => {
+  const census = $("census").hidden;
+  $("census").hidden = !census;
+  $("game").hidden = census;
+  $("toggle").textContent = census ? "Back to the game" : "Census";
+  if (census) loadCensus();
+};
+for (const id of ["fOrigin", "fTier", "fLang"]) $(id).onchange = loadCensus;
+
+loadStats();
+newRound();
+</script>
+</body>
+</html>

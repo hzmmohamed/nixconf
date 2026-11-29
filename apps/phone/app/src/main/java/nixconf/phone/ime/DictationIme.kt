@@ -35,7 +35,7 @@ import nixconf.phone.session.EditorTarget
 import nixconf.phone.session.SessionState
 import nixconf.phone.session.StartException
 import nixconf.phone.ui.MainActivity
-import nixconf.phone.ui.NixconfTheme
+import nixconf.core.ui.NixconfTheme
 
 /**
  * The dictation keyboard: a Compose panel (Panel.kt) over the shared
@@ -48,7 +48,7 @@ import nixconf.phone.ui.NixconfTheme
  * the background with a notification to stop it, and the text goes into the
  * field it started in if the user is back there, else into a draft.
  * Password fields get no dictation (nothing of them reaches a draft), nor does
- * Pollen's own diary field (FieldKind.DIARY: a draft's WAV is plaintext on disk);
+ * Grove's diary field (FieldKind.DIARY: a draft's WAV is plaintext on disk);
  * number, phone and date fields a warning; incognito fields keep no draft once typed.
  * Compose needs lifecycle/view-model/saved-state owners on the window, which
  * an InputMethodService does not provide: the service is all three.
@@ -171,7 +171,7 @@ class DictationIme :
         val focused = attribute?.packageName
         if (focused != pkg && app.session.state.value !is SessionState.Recording) tierOverride = null
         pkg = focused
-        kind = attribute?.let { fieldKindFor(it.inputType, it.imeOptions, it.packageName, packageName) } ?: FieldKind.TEXT
+        kind = attribute?.let { fieldKindFor(it.inputType, it.imeOptions, it.packageName, it.privateImeOptions) } ?: FieldKind.TEXT
         incognitoField = attribute?.let { incognito(it.imeOptions) } ?: false
         enter = attribute?.let { enterAction(it.imeOptions) }
         // Back in the field a background recording started in: its text goes here again.

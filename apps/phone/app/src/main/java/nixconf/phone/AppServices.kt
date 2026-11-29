@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import java.io.File
 import java.io.IOException
-import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,13 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import nixconf.phone.audio.Recorder
-import nixconf.phone.diary.DeviceKeys
-import nixconf.phone.diary.DiaryRecording
-import nixconf.phone.diary.EntryStore
-import nixconf.phone.diary.Nudges
-import nixconf.phone.diary.OAEP_DEVICE
-import nixconf.phone.diary.pickEncoder
+import nixconf.core.audio.Recorder
 import nixconf.phone.drafts.Draft
 import nixconf.phone.drafts.DraftStore
 import nixconf.phone.engine.LocalEngine
@@ -30,7 +23,13 @@ import nixconf.phone.engine.PowerClient
 import nixconf.phone.engine.SileroVad
 import nixconf.phone.engine.Where
 import nixconf.phone.engine.WhisperClient
+import nixconf.phone.lab.HubStats
+import nixconf.phone.lab.HubStatsClient
+import nixconf.phone.lab.LabCounts
+import nixconf.phone.lab.LabLedger
 import nixconf.phone.lab.LabUploader
+import nixconf.phone.lab.UploadAttempt
+import nixconf.phone.lab.UploadOutcome
 import nixconf.phone.model.ModelDownloader
 import nixconf.phone.profile.Profile
 import nixconf.phone.profile.ProfileStore
@@ -47,6 +46,18 @@ sealed interface ModelStatus {
     data class Missing(val error: String?) : ModelStatus
     data class Downloading(val done: Long, val total: Long) : ModelStatus
 }
+
+/**
+ * The Lab card: this phone's ledger counts and last upload, whether the
+ * network is unmetered (Send now), and the hub's stats (null: not answered).
+ */
+data class LabStatus(
+    val counts: LabCounts = LabCounts(),
+    val last: UploadAttempt? = null,
+    val unsent: Int = 0,
+    val unmetered: Boolean = false,
+    val hub: HubStats? = null,
+)
 
 /**
  * What the keyboard and the app screen share (one process, one instance): the
@@ -89,20 +100,6 @@ class AppServices private constructor(context: Context) {
     private val power = PowerClient(http)
     val models = ModelDownloader(http, File(context.filesDir, "models"), ::isUnmetered)
     val recorder = Recorder()
-
-    // Diary (Task 7): its own device key, its own store, its own recorder - never shared with
-    // dictation's, so a diary recording and a dictation one can't fight over one AudioRecord.
-    val diaryKeys = DeviceKeys(context)
-    val diaryStore = EntryStore(File(context.filesDir, "diary"), { diaryKeys.publicRecipients() }, System::currentTimeMillis, openOaep = OAEP_DEVICE)
-    val diaryRecorder = Recorder()
-    val diaryRecording = DiaryRecording(
-        store = diaryStore,
-        audio = diaryRecorder,
-        encoder = ::pickEncoder,
-        zone = { ZoneId.systemDefault().id },
-        now = System::currentTimeMillis,
-    )
-
     val local = LocalEngine(
         modelDir = { profile.value?.localModel?.takeIf(models::isReady)?.let(models::modelDir) },
         scope = scope,
@@ -123,11 +120,13 @@ class AppServices private constructor(context: Context) {
 
     /** Sends delivered drafts to the training lab (profile `lab`), on unmetered networks only. */
     private val labUploader = LabUploader(http, drafts, System::currentTimeMillis)
+    private val ledger = LabLedger(File(context.filesDir, "lab"))
+    private val hubStats = HubStatsClient(http)
     private var uploadJob: Job? = null
-    private val mutableUnsent = MutableStateFlow(0)
+    private val mutableLab = MutableStateFlow(LabStatus())
 
-    /** Delivered drafts the training lab has not received yet (shown on the app screen). */
-    val unsent: StateFlow<Int> = mutableUnsent.asStateFlow()
+    /** What the Lab card shows (refreshed after each upload run). */
+    val lab: StateFlow<LabStatus> = mutableLab.asStateFlow()
 
     val updater = Updater(http, File(context.cacheDir, "updates"), enabled = BuildConfig.UPDATER_ENABLED) { installApk(context, it) }
 
@@ -149,16 +148,6 @@ class AppServices private constructor(context: Context) {
                 if (it is SessionState.Done) uploadToLab()
             }
         }
-        // RSA-3072 Keystore generation takes real time (seconds): done once here, off the main
-        // thread, so the capture path (publicRecipients(), which can't choose its thread) and
-        // status() usually find the device key already there.
-        scope.launch(Dispatchers.IO) { diaryKeys.warmUp() }
-        // Cheap (SharedPreferences + a couple of AlarmManager calls): re-arms the nudges on
-        // every app start, same as BootReceiver does after a reboot or a zone/clock change -
-        // rearm() (not a blind reschedule) so this never cancels an outstanding "Later" snooze
-        // or skips today's nudge just because some other entry point (the keyboard, a tile)
-        // happened to construct AppServices first (review #2).
-        scope.launch(Dispatchers.IO) { Nudges.rearm(context) }
     }
 
     /**
@@ -190,14 +179,38 @@ class AppServices private constructor(context: Context) {
 
     /**
      * Uploads delivered drafts to the training lab when the profile names one
-     * and the network is unmetered (audio is ~2 MB a minute); one run at a time.
+     * and the network is unmetered (audio is ~2 MB a minute); one run at a
+     * time. Records finished drafts in the ledger before and after (so a
+     * dictation counts even without a lab), then the attempt and the hub's
+     * stats for the Lab card.
      */
     fun uploadToLab() {
         if (uploadJob?.isActive == true) return
         val lab = profile.value?.lab
         uploadJob = scope.launch {
-            if (lab != null && isUnmetered()) labUploader.uploadAll(lab)
-            mutableUnsent.value = if (lab == null) 0 else withContext(Dispatchers.IO) { drafts.toUpload().size }
+            withContext(Dispatchers.IO) { ledger.sync(drafts.finished()) }
+            val unmetered = isUnmetered()
+            if (lab != null) {
+                val now = System.currentTimeMillis()
+                val attempt = if (unmetered) {
+                    val result = labUploader.uploadAll(lab)
+                    val waiting = withContext(Dispatchers.IO) { drafts.toUpload().size }
+                    UploadAttempt.of(now, result, waiting)
+                } else {
+                    // Settled drafts only: a fresh one is not waiting for Wi-Fi yet but for its Undo window.
+                    val waiting = withContext(Dispatchers.IO) { drafts.toUpload(now - LabUploader.SETTLE_MS).size }
+                    if (waiting > 0) UploadAttempt(now, UploadOutcome.METERED, waiting = waiting) else null
+                }
+                attempt?.let { withContext(Dispatchers.IO) { ledger.recordAttempt(it) } }
+            }
+            val unsent = if (lab == null) 0 else withContext(Dispatchers.IO) { drafts.toUpload().size }
+            val counts = withContext(Dispatchers.IO) {
+                ledger.sync(drafts.finished())
+                ledger.counts(System.currentTimeMillis())
+            }
+            val last = withContext(Dispatchers.IO) { ledger.lastAttempt() }
+            mutableLab.value = LabStatus(counts, last, unsent, unmetered, mutableLab.value.hub.takeIf { lab != null })
+            if (lab != null) mutableLab.value = mutableLab.value.copy(hub = hubStats.fetch(lab))
         }
     }
 

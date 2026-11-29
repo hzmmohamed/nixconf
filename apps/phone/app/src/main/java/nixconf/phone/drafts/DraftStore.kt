@@ -12,7 +12,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import nixconf.phone.audio.WavFiles
+import nixconf.core.audio.WavFiles
 
 // Every recording is a draft: <root>/<id>/{audio.wav,meta.json}, plus
 // segments.jsonl when it was transcribed segment by segment (one line per
@@ -53,6 +53,9 @@ data class Draft(
 ) {
     val audio: File get() = File(dir, "audio.wav")
 }
+
+/** A finished draft without its text (the lab ledger's view of it). */
+data class DraftSummary(val id: String, val createdMs: Long, val tier: String, val status: DraftStatus, val uploadedMs: Long?)
 
 /**
  * One line of segments.jsonl: segment [i] (samples [start, end) of audio.wav), its text, who
@@ -211,6 +214,13 @@ class DraftStore(private val root: File, private val clock: () -> Long) {
     fun toUpload(settledBefore: Long = Long.MAX_VALUE): List<Draft> = ids().filter { id ->
         readMeta(File(root, id))?.let { it.status == DraftStatus.DELIVERED && it.uploadedMs == null && it.updatedMs <= settledBefore } == true
     }.mapNotNull(::load).sortedBy { it.createdMs }
+
+    /** Delivered and cancelled drafts as summaries, read from meta.json only (no text, no WAV repair). */
+    fun finished(): List<DraftSummary> = ids().mapNotNull { id ->
+        readMeta(File(root, id))?.takeIf { it.status != DraftStatus.PENDING }?.let {
+            DraftSummary(id, it.createdMs, if (it.tier == TIER_WORK) TIER_WORK else TIER_PERSONAL, it.status, it.uploadedMs)
+        }
+    }.sortedBy { it.createdMs }
 
     /** What goes to the lab: meta.json, segments.jsonl (if any), audio.wav. */
     fun files(draft: Draft): List<File> =

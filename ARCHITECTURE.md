@@ -39,7 +39,7 @@ config. Hosts compose both.
 | `theme.nix` | `flake.palettes`, `flake.fonts`, `flake.color`, `flake.theme`, `flake.catppuccin`, `flake.catppuccinMocha` | Palettes (Catppuccin Latte/Mocha `{light,dark}` consumed via `preferences.theme.palette`; legacy Gruvbox `theme` for the niri wrappers) and fonts. |
 | `flake-parts.nix` | systems (x86_64-linux), options | Declares mergeable flake options (`wrapperModules`, `diskoConfigurations`). |
 | `devshell.nix` | `perSystem.devShells.default`, treefmt | devenv shell (`nix develop --impure`) with nix tooling, sops, age, just, claude-code; alejandra + deadnix git hooks. |
-| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); palette contrast contract; butternut's phone profile against the app's `Profile.kt`. |
+| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile`, `phone-design` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); palette contrast contract; butternut's phone profile against the app's `Profile.kt`; Grove's generated palette/fonts equal a fresh `phone-design` render and its ink keeps its contrast. |
 | `checks/immich-vm.nix` | `perSystem.checks.immich-vm`, `immich-butternut-config` | NixOS VM test of the `immich` feature (Immich 3.x up on 26.05's Postgres/VectorChord, loopback only, settings read back over the API, no serve unit without Tailscale, survives a restart; builds Immich, run on butternut); eval check of butternut's pilot wiring. |
 | `dictation-models.nix` | `flake.dictationModels` | `pkgs -> { parakeet; parakeetArchive; whisperSmall; sileroVadOnnx; }`: dictation model pins shared by the laptops and the phone profile (`dictation.nix` still carries identical copies until it is rewired). |
 | `dictation-vocabulary.nix` | `flake.dictationVocabulary` | Fleet vocabulary for the Whisper prompt (phone profile; desktop clients later). |
@@ -123,7 +123,7 @@ Each file exports one `flake.nixosModules.<name>`. Hosts pick which ones to impo
 | `dictation` | Push-to-talk dictation (`dictate`, Mod4+d): first reachable whisper server, else Parakeet/Whisper small on the CPU; drafts, overlay | |
 | `dictation-server` | whisper.cpp server (Whisper large-v3-turbo, Vulkan, socket-activated with idle unload) on 8178. `phone.enable`: darkhttpd on 8180 serving the phone profile (`profile.json`: servers, languages, vocabulary prompt, hashed Parakeet files, `appUrl`, segmenting `pauseMs`/`maxSegmentSec` from the host's `dictation` settings and `mode`; every URL uses the MagicDNS FQDN, `phone.url` = `http://<host>.<self.tailnet.domain>:8180`), the Parakeet files and the APKs from `phone-app publish` (`/var/lib/phone-profile`, owned by the user) | |
 | `immich` | Immich 3.x photo/video library on `127.0.0.1:2283` with ML, local Postgres 17 (pinned) + Redis. Module and package from `nixpkgs-unstable` (26.05 has 2.7.5; `disabledModules` + unstable's module file; drop at 26.11). Declarative settings: storage template `{{y}}/{{y}}-{{MM}}-{{dd}}/{{filename}}`, daily DB dump (02:00, keep 14), no version check, `server.externalDomain` = `https://<host>.<self.tailnet.domain>[:port]`. With Tailscale: `immich-tailscale-serve` oneshot (`tailscale serve --https=<port>`, no Funnel). `preferences.immich.{mediaLocation,tailscaleServePort,cuda}` (443 default; `cuda` is phase 3, asserts false) | |
-| `attn` | attn attention tracker (replaces ActivityWatch; hazel, butternut): attn's `nixosModules.device` with the system daemon (`User=attn`, ingest-only AW API on `127.0.0.1:5600`, age-encrypted frame log, `dir:///var/lib/attn/sink` until the S3 sink exists, `agent-net` for the metered policy), the `attn-sensor` user unit (fish cwd hook, git roots `~/work` + `~/nixconf`), swayidle's 180 s idle/resume entry and an `awatcher` user unit. The ActivityWatch Chromium/VS Code extensions post to it. Hosts set `services.attn.device.deviceId` | `inputs.attn` |
+| `attn` | attn attention tracker (replaces ActivityWatch; hazel, butternut): attn's `nixosModules.device` with the system daemon (`User=attn`, ingest-only AW API on `127.0.0.1:5600`, age-encrypted frame log in the shared `dir:///var/lib/attn-sink`: group `attn-sink` 2770, a Syncthing folder between `preferences.attn.sinkDevices`, no cloud yet; `agent-net` for the metered policy), `attn-brain` where `preferences.attn.brain.enable` (butternut: reads the sink, keys from the SSH host key, owner-written `/var/lib/attn-brain/devices.json`), the `attn-sensor` user unit (fish cwd hook, git roots `~/work` + `~/nixconf`), swayidle's 180 s idle/resume entry and an `awatcher` user unit. The ActivityWatch Chromium/VS Code extensions post to it. Hosts set `services.attn.device.deviceId` | `inputs.attn` |
 
 ### `modules/nixos/extra/` — integration layers
 
@@ -249,9 +249,20 @@ preferences.zotero.sharing = false;
 This pattern can be reused for other shared resources that need per-host
 secrets and syncthing folders.
 
-### `apps/phone/` — Android companion app
+### `apps/phone/` — Android apps (Pollen, Grove)
 
-"Nixconf" (`nixconf.phone`): a dictation keyboard (IME) for the phone. Records
+One Gradle project, three modules: `:app` is **Pollen** (below), `:grove` is
+**Grove** (`nixconf.grove`), the voice diary (docs/plans/2026-11-28-voice-
+diary-design.md), and `:core` is the library both use (microphone capture,
+the theme, and `DiaryField`, which keeps Pollen's keyboard from dictating into
+Grove's typed-entry field). Grove is local-first: no network permission,
+entries sealed on the phone, out only as ciphertext (Export; a later upload
+plugs into `grove/…/sync/Sync.kt`). Offline recovery tools:
+`apps/phone/grove/tools/`. Each app has its own application id, icon, version
+line and release cadence; CI (`.github/workflows/phone.yml`) tests all modules
+and keeps a "Pollen α" and a "Grove α" pre-release per branch.
+
+**Pollen** (`nixconf.phone`): a dictation keyboard (IME) for the phone. Records
 to crash-safe WAV drafts, sends them to the first reachable `servers` entry of
 the phone profile (butternut's whisper server over the tailnet), falls back to
 Parakeet int8 on the phone (sherpa-onnx; files and hashes from the profile),
@@ -260,17 +271,30 @@ pending on the panel). As on the laptops, Silero VAD (bundled in the APK,
 run through sherpa-onnx) cuts the recording at its pauses (profile
 `pauseMs`/`maxSegmentSec`) and each segment is transcribed while recording
 goes on; profile `mode` picks batch (typed at stop) or stream (composing text
-as it grows). Single Gradle module, Kotlin + Compose; pure logic (profile,
-engine choice, WAV, drafts, segmenter, session) is JVM-tested.
+as it grows). Kotlin + Compose; pure logic (profile, engine choice, WAV,
+drafts, segmenter, session) is JVM-tested.
 
-Built on butternut with `nix run .#phone-app -- build [--release] | test |
-install | publish` (`modules/packages/phone-app.{nix,sh}`: nixpkgs Gradle +
+Built on butternut with `nix run .#phone-app -- build [--release | --alpha]
+[pollen | grove | all] | test | install [pollen | grove] | publish` (`modules/packages/phone-app.{nix,sh}`: nixpkgs Gradle +
 an `androidenv` SDK, refuses on hosts that offload builds). The app's default
 profile URL is built in from flake data (`-PprofileUrl` → `BuildConfig.PROFILE_URL`:
 `phone.url` of the host with `dictation-server.phone.enable`). `publish` copies
-the release APK to `/var/lib/phone-profile/app/` and writes `app.json`, which
-the app's in-app update reads. The release key lives in
+Pollen's release APK to `/var/lib/phone-profile/app/` and writes `app.json`,
+which Pollen's in-app update reads (Grove has none yet). The release key lives in
 `~/.config/phone-app/` (never in git).
+
+Grove's look (`docs/plans/2026-11-29-grove-design-system.md`) comes from the repo:
+`nix run .#phone-design` (`modules/packages/phone-design.{nix,py}`) renders
+`core/src/main/res/values{,-night}/palette.xml` (`paper_*` roles from
+`palettes.catppuccin`, Grove's green ink) and copies IBM Plex Sans Arabic/Mono
+from nixpkgs into `core/src/main/res/font/`; the files are checked in (Gradle
+stays Nix-free) and `checks.phone-design` keeps them equal to a fresh render.
+`:core`'s `GroveTheme` reads them; Material Symbols icons are vendored by
+`core/tools/material-symbols.py`. The component kit of the spec's §5 lives next
+to it in `nixconf.core.ui` (`Screen`, `TopBar`, the buttons, chips, `MoodScale`,
+`WeekStrip`, `EntryRow`, `PlayerBar`, `Banner`, `SettingsRow`, …), token-only and
+free of diary types so Pollen can adopt it; Grove's dates, times and durations go
+through `grove/ui/GroveFormat.kt` (Latin digits everywhere).
 
 ### `scripts/` — deployment automation
 

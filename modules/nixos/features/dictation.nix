@@ -684,6 +684,14 @@
 
           # Training lab: match recent drafts to the messages sent from this
           # host's agent sessions; the user's edits become suspects (no model).
+          # The correction game, in the browser (no keybinding: launcher only).
+          xdg.desktopEntries.dictation-lab = lib.mkIf (cfg.labUrl != null && config.preferences.desktop.enable) {
+            name = "Dictation lab";
+            comment = "Correct likely dictation mistakes";
+            exec = "xdg-open ${cfg.labUrl}/";
+            icon = "accessories-text-editor";
+            categories = ["Utility"];
+          };
           systemd.user.services.dictate-lab-mine = lib.mkIf (cfg.labUrl != null) {
             Unit.Description = "Dictation lab: mine agent prompts for your edits";
             Service = {

@@ -732,19 +732,41 @@ built-in profile URL; the phone's resolver may not search the tailnet domain, so
 Later updates are the last item: commit, `build --release`, `publish`, tap "Update" on the phone.
 No butternut redeploy is needed for a new APK.
 
-## Diary recovery key (Pollen)
+## Grove signing keys (CI)
+
+Android only installs an update signed with the same key as the installed
+app. Until this runs, CI signs Grove α / Pollen α with a throwaway key per run
+(every new build needs an uninstall, which deletes its entries) and builds no
+real Grove at all. On butternut (needs `gh` logged in):
+
+```fish
+bash apps/phone/grove/tools/grove-signing-keys.sh
+```
+
+It creates Grove's release key and the alpha key under `~/.config/phone-app/`
+(an existing key is never replaced) and stores them as the GitHub secrets
+`GROVE_RELEASE_*` and `POLLEN_ALPHA_*`. Attach the four files it lists to a
+KeePassXC entry ("Phone app signing keys"); on a headless host,
+`bash apps/phone/grove/tools/vault-save-keys.sh` does it with keepassxc-cli
+(and makes a new recovery key straight into the vault). **Losing the Grove release key
+means uninstalling Grove, and every entry not yet synced, to install the next
+version.** Then re-run the `phone` workflow on main (or push), uninstall the
+old Grove α once, and install Grove from
+https://github.com/hzmmohamed/nixconf/releases/latest.
+
+## Diary recovery key (Grove)
 
 Second recipient for every sealed diary entry (design doc §5.15), in case the
 phone's own device key is ever lost. Your shell is fish, so run the script
 with `bash`, not by sourcing it:
 
 ```fish
-bash apps/phone/tools/diary-recovery-key.sh
+bash apps/phone/grove/tools/diary-recovery-key.sh
 ```
 
 It generates an RSA-3072 key, asks you to attach the private PEM to a
 KeePassXC entry called "Diary recovery key", then prints the fingerprint and
-the public PEM - paste that into Pollen → Diary → Settings → Recovery key.
+the public PEM - paste that into Grove → Settings → Recovery key.
 Temp files are shredded on exit either way.
 
 (Optional, probably already done: the Nixconf phone release-signing key
@@ -991,3 +1013,80 @@ see it). The key only passes through `/tmp`:
 - [ ] Re-run the latest `ci` run (`gh run rerun <id> -R hzmmohamed/nixconf`): hazel and
       butternut now show OK in the job summary, and `attn-wiring`, `phone-profile`,
       `immich-butternut-config` run.
+
+## attn: one-week local test (hazel + butternut, no cloud)
+
+Segments go to `/var/lib/attn-sink` (group `attn-sink`, synced by Syncthing between
+the desks; ciphertext only). After deploying both hosts:
+
+- [ ] Syncthing is a system unit running as you; it only picks up the new
+      `attn-sink` group when it restarts. After deploying, on each host:
+      `doas systemctl restart syncthing` (your own shell gets the group at the next
+      login). Then `journalctl -u syncthing -n 50 | grep -i -E 'denied|not permitted'`
+      should print nothing.
+- [ ] On each host:
+
+  ```fish
+  systemctl status attn-daemon
+  systemctl --user status attn-sensor awatcher
+  ls -la /var/lib/attn-sink            # drwxrws--- root attn-sink, .stfolder, .stignore
+  systemctl status syncthing           # the "attn-sink" folder appears in the GUI (127.0.0.1:8384)
+  ```
+
+- [ ] After a few hours: `ls /var/lib/attn-sink/raw/` shows both device ids on both
+      hosts (each daemon writes its own, Syncthing brings the other's).
+- [ ] **The brain (butternut).** It needs its device registry, which never goes in
+      git: each device's id and signing public key. The daemons and the brain make
+      their signing keys on first start, so deploy both hosts first, then run this
+      on **butternut** (bash: `bash ~/attn-devices.sh` after saving it there):
+
+  ```bash
+  #!/usr/bin/env bash
+  # Writes /var/lib/attn-brain/devices.json from the running units' device
+  # ids and each host's signing public key. Re-run after re-keying a device.
+  set -euo pipefail
+  # unit_env <unit> <VAR> [ssh-host]: a variable from a unit's Environment=.
+  unit_env() {
+    local out
+    if [ -n "${3:-}" ]; then out=$(ssh -p 7654 "$3" systemctl show -p Environment "$1")
+    else out=$(systemctl show -p Environment "$1"); fi
+    grep -o "$2=[^ ]*" <<<"$out" | cut -d= -f2
+  }
+  hazel_id=$(unit_env attn-daemon ATTN_DEVICE_ID hazel)
+  butternut_id=$(unit_env attn-daemon ATTN_DEVICE_ID)
+  brain_id=$(unit_env attn-brain ATTN_BRAIN_DEVICE_ID)
+  for v in hazel_id butternut_id brain_id; do [ -n "${!v}" ] || { echo "no $v: deployed yet?" >&2; exit 1; }; done
+  hazel_key=$(ssh -p 7654 hazel doas attn pubkey /var/lib/attn/signing.key)
+  butternut_key=$(doas attn pubkey /var/lib/attn/signing.key)
+  brain_key=$(doas attn pubkey /var/lib/attn-brain/signing.key)
+  jq -n \
+    --arg hi "$hazel_id" --arg hk "$hazel_key" \
+    --arg bi "$butternut_id" --arg bk "$butternut_key" \
+    --arg ri "$brain_id" --arg rk "$brain_key" \
+    '[{name: "hazel", device_id: $hi, signing_public_key: $hk},
+      {name: "butternut", device_id: $bi, signing_public_key: $bk},
+      {name: "brain", device_id: $ri, signing_public_key: $rk}]' |
+    doas install -D -o attn-brain -g attn-brain -m 0400 /dev/stdin /var/lib/attn-brain/devices.json
+  doas systemctl restart attn-brain
+  echo "devices.json written; brain restarted"
+  ```
+
+  Until the registry exists, `attn-brain` fails and restarts every few seconds;
+  that's expected (stop it with `doas systemctl stop attn-brain` if the journal
+  noise bothers you). If `/var/lib/attn-brain/signing.key` doesn't exist yet,
+  start the brain once
+  (`doas systemctl start attn-brain`; it makes the key before it needs the
+  registry) and run the script again.
+
+- [ ] **First week, daily** (butternut):
+
+  ```fish
+  systemctl status attn-daemon attn-brain
+  systemctl --user status attn-sensor awatcher
+  doas attn-brain-status        # last cycle's counts (JSON)
+  ls /var/lib/attn-sink/raw/    # three ids: hazel, butternut, the brain
+  ```
+
+  On hazel the same minus the brain: `systemctl status attn-daemon`,
+  `systemctl --user status attn-sensor awatcher`, `ls /var/lib/attn-sink/raw/`
+  (hazel's and butternut's ids; the brain's stays on butternut).

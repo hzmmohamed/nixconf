@@ -135,6 +135,36 @@ Other decisions made along the way, with the rejected options:
 
 ### 5.2 Where the code lives (my call)
 
+> **2026-11-29: the diary is its own app, Grove** (user's decision; PR
+> `grove-split`, stacked on the one that added the diary to Pollen). One
+> Gradle project in `apps/phone/`, three modules:
+>
+> - `:app`: **Pollen**, the dictation keyboard and phone hub (talks to the
+>   other machines over Tailscale), `nixconf.phone`, unchanged id so
+>   installs update. No diary code, permissions, receivers or backup rules
+>   left in it.
+> - `:grove`: **Grove**, the diary, `nixconf.grove` (CI alpha
+>   `nixconf.grove.alpha`, "Grove α"). Code in package `nixconf.grove`
+>   (was `nixconf.phone.diary`), with its manifest entries, services,
+>   receivers, tile, widget, backup rules, strings, tests and golden
+>   fixture; the offline recovery tools moved to `apps/phone/grove/tools/`.
+>   Own launcher icon (placeholder sprout), own version line (versionCode
+>   = commits touching Grove), no in-app updater yet (alpha pre-releases
+>   only). Local-first: no INTERNET permission; `sync/Sync.kt` is the seam
+>   the peacelily upload plugs into (today `Sync.Offline`).
+> - `:core`: Android library both use: microphone capture (`AudioSource`,
+>   `PcmSink`, `Recorder`, `WavWriter`, `MicRoute`), the theme (and a
+>   design-token placeholder), and `DiaryField`, the contract that keeps
+>   Pollen's keyboard from dictating into Grove's typed-entry field (Grove's
+>   package names + an incognito field + the `nixconf.grove.noDictation`
+>   privateImeOptions marker).
+>
+> One CI workflow (`.github/workflows/phone.yml`) tests all three modules
+> and pre-releases both apps per branch (`pollen-alpha-<branch>`,
+> `grove-alpha-<branch>`). Where this section and the rest of the doc say
+> "Pollen" for the diary (§5.1, §5.4, §5.5, …), read Grove. The bullets
+> below are the original plan.
+
 - **Pollen Diary module**: `apps/phone/` in nixconf, a new package next
   to `ime`, `session`, `audio` (code only; public is fine).
 - **Kotlin frame-log writer**: attn's `android/tracker-lib/`, consumed by
@@ -402,7 +432,7 @@ clipboard (my call).
   it in private form). Capture only ever needs the public halves, so
   recording never depends on unlock. Losing the device key (screen lock
   removed, Keystore invalidation) leaves entries readable only through
-  the recovery key, via the offline `apps/phone/tools/diary_recover.py`
+  the recovery key, via the offline `apps/phone/grove/tools/diary_recover.py`
   tool and Settings → Export (sealed files only, never plaintext).
 
 ### 5.16 Hiding and purging (decided)

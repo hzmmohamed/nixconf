@@ -49,13 +49,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import nixconf.core.ui.NixconfTheme
 import nixconf.phone.AppServices
+import nixconf.phone.LabStatus
 import nixconf.phone.ModelStatus
 import nixconf.phone.R
-import nixconf.phone.diary.ui.DiaryActivity
 import nixconf.phone.drafts.DraftStatus
 import nixconf.phone.drafts.Draft
 import nixconf.phone.ime.draftEngineLabel
+import nixconf.phone.lab.describe
 import nixconf.phone.model.NotOnWifi
 import nixconf.phone.profile.Profile
 import nixconf.phone.update.AppRelease
@@ -90,28 +92,19 @@ class MainActivity : ComponentActivity() {
         val profile by app.profile.collectAsState()
         val model by app.modelStatus.collectAsState()
         val pending by app.pending.collectAsState()
-        val unsent by app.unsent.collectAsState()
+        val lab by app.lab.collectAsState()
         Surface(Modifier.fillMaxSize()) {
             LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item { Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 24.dp)) }
-                item { DiarySection() }
                 item { KeyboardSection() }
                 item { ProfileSection(profile) }
                 item { ModelSection(model) }
                 profile?.appUrl?.let { item { UpdateSection(it) } }
+                profile?.lab?.let { item { LabSection(lab) } }
                 drafts(pending)
-                if (unsent > 0) {
-                    item {
-                        Text(
-                            if (unsent == 1) "1 draft waiting to send to the lab" else "$unsent drafts waiting to send to the lab",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
                 item { Text("", Modifier.padding(bottom = 24.dp)) }
             }
         }
@@ -124,13 +117,6 @@ class MainActivity : ComponentActivity() {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 content()
             }
-        }
-    }
-
-    @Composable
-    private fun DiarySection() = Section(stringResource(R.string.diary_app_title)) {
-        Button(onClick = { startActivity(Intent(this@MainActivity, DiaryActivity::class.java)) }) {
-            Text(stringResource(R.string.diary_open_button))
         }
     }
 
@@ -221,6 +207,44 @@ class MainActivity : ComponentActivity() {
                 Text("Downloading ${mb(status.done)} / ${mb(status.total)} MB")
                 val total = status.total.coerceAtLeast(1)
                 LinearProgressIndicator(progress = { status.done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+
+    // The training lab: what this phone dictated and sent (the ledger), and what
+    // the hub holds when its /api/stats answers. The game is a web page for now.
+    @Composable
+    private fun LabSection(lab: LabStatus) = Section("Lab") {
+        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+        val c = lab.counts
+        Text("On this phone", style = MaterialTheme.typography.labelLarge)
+        Text("Dictations: ${c.today} today · ${c.week} this week · ${c.total} total")
+        Text("${c.personal} personal · ${c.work} work", style = MaterialTheme.typography.bodySmall)
+        Text("${c.uploaded} uploaded · ${lab.unsent} waiting", style = MaterialTheme.typography.bodySmall)
+        lab.last?.let { Text("Last upload: ${describe(it, System.currentTimeMillis())}", style = MaterialTheme.typography.bodySmall) }
+        if (lab.unsent > 0) {
+            if (lab.unmetered) {
+                OutlinedButton(onClick = { app.uploadToLab() }) { Text("Send now") }
+            } else {
+                Text("Waiting for Wi-Fi", style = MaterialTheme.typography.bodySmall, color = muted)
+            }
+        }
+        val hub = lab.hub
+        if (hub == null) {
+            Text("Hub stats unavailable", style = MaterialTheme.typography.bodySmall, color = muted)
+        } else {
+            Text("On the hub", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+            val n = { v: Int? -> v?.toString() ?: "–" }
+            Text("Drafts: ${n(hub.fromPhone)} from phones · ${n(hub.total)} from all devices")
+            Text("Suspects found: ${n(hub.suspects)}", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(hub.gameUrl)))
+                } catch (e: android.content.ActivityNotFoundException) {
+                    // No browser: nothing to open it in.
+                }
+            }) {
+                Text("Lab · ${n(hub.cards)} cards")
             }
         }
     }

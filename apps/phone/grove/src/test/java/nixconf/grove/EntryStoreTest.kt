@@ -1,0 +1,462 @@
+package nixconf.grove
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.BeforeClass
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** A FileOutputStream that throws on its [failOnCall]-th raw write() call; used to inject a mid-frame disk failure. */
+private class FailingAfterWrites(file: File, private val failOnCall: Int) : FileOutputStream(file) {
+    private var calls = 0
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        calls++
+        if (calls == failOnCall) throw IOException("injected failure (test)")
+        super.write(b, off, len)
+    }
+
+    override fun write(b: ByteArray) = write(b, 0, b.size)
+}
+
+class EntryStoreTest {
+    companion object {
+        // 2048 bits keeps the suite fast; production uses 3072 (enforced in Task 6).
+        private lateinit var device: KeyPair
+        private lateinit var recovery: KeyPair
+
+        @BeforeClass
+        @JvmStatic
+        fun generateKeys() {
+            val gen = KeyPairGenerator.getInstance("RSA")
+            gen.initialize(2048)
+            device = gen.genKeyPair()
+            recovery = gen.genKeyPair()
+        }
+    }
+
+    @get:Rule val tmp = TemporaryFolder()
+
+    private var now = 1_795_000_000_000L
+    private fun recipients() = listOf(
+        Recipient("device:diary-device-v1", device.public),
+        Recipient("recovery:abcd", recovery.public),
+    )
+    private fun newStore() = EntryStore(tmp.root, ::recipients, { now })
+
+    @Test
+    fun create_and_write_need_no_private_key() {
+        // Public recipients only - no private key anywhere in this block.
+        val store = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { now })
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        open.appendAudio("chunk-0".toByteArray())
+        open.appendAudio("chunk-1".toByteArray())
+        open.appendAudio("chunk-2".toByteArray())
+        open.update { it.copy(mood = Mood(scale = 3)) }
+        open.finish(1500)
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        val entry = listed[0].entry!!
+        assertEquals(3, entry.mood?.scale)
+        assertEquals(State.Done, entry.state)
+        assertEquals(1500L, entry.durationMs)
+    }
+
+    @Test
+    fun update_after_finish_reseals_meta() {
+        // OpenEntry.update after finish() is what RecordActivity's wrap-up relies on
+        // (Task 7): the entry is Done, but update() must still work - meta is always re-sealed
+        // with a *fresh* key wrapped to public recipients (EntryKey.new), never the private key.
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        open.finish(1500)
+
+        open.update { it.copy(mood = Mood(scale = 5, words = listOf("calm"))) }
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        val entry = listed[0].entry!!
+        assertEquals(State.Done, entry.state)
+        assertEquals(1500L, entry.durationMs)
+        assertEquals(5, entry.mood?.scale)
+        assertEquals(listOf("calm"), entry.mood?.words)
+    }
+
+    @Test
+    fun no_plaintext_on_disk() {
+        val store = newStore()
+        val open = store.create(Kind.typed, Codec.pcm_s16le, "Africa/Cairo")
+        open.appendAudio("PLAINAUDIO".toByteArray(Charsets.US_ASCII))
+        open.update { it.copy(text = "SECRET-هادي") }
+        open.finish(0)
+
+        val secretUtf8 = "SECRET-هادي".toByteArray(Charsets.UTF_8)
+        val secretUtf16 = "SECRET-هادي".toByteArray(Charsets.UTF_16)
+        val audioAscii = "PLAINAUDIO".toByteArray(Charsets.US_ASCII)
+        tmp.root.walkTopDown().filter { it.isFile }.forEach { f ->
+            val bytes = f.readBytes()
+            assertFalse("found secret text in $f", contains(bytes, secretUtf8))
+            assertFalse("found secret text (utf16) in $f", contains(bytes, secretUtf16))
+            assertFalse("found plain audio in $f", contains(bytes, audioAscii))
+        }
+    }
+
+    private fun contains(haystack: ByteArray, needle: ByteArray): Boolean {
+        if (needle.isEmpty() || needle.size > haystack.size) return false
+        outer@ for (i in 0..haystack.size - needle.size) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return true
+        }
+        return false
+    }
+
+    @Test
+    fun meta_rewrite_is_atomic() {
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        open.update { it.copy(mood = Mood(scale = 2)) }
+        val id = open.entry.id
+        open.finish(0)
+
+        // A stale .tmp left behind by a previous (interrupted) rewrite, next to a *good* meta.pdy,
+        // must not be mistaken for meta: meta.pdy always wins when it's there.
+        File(File(tmp.root, id), "meta.pdy.tmp").writeBytes(byteArrayOf(1, 2, 3))
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        assertEquals(State.Done, listed[0].entry!!.state)
+    }
+
+    @Test
+    fun missing_meta_falls_back_to_tmp() {
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        open.update { it.copy(mood = Mood(scale = 4)) }
+        val id = open.entry.id
+        open.finish(0)
+
+        // Simulate a crash between writing meta.pdy.tmp and renaming it away: the tmp still
+        // holds a good, decodable frame, and the real meta.pdy never made it (or was removed).
+        val dir = File(tmp.root, id)
+        File(dir, "meta.pdy").copyTo(File(dir, "meta.pdy.tmp"), overwrite = true)
+        assertTrue(File(dir, "meta.pdy").delete())
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        assertNull(listed[0].error)
+        assertEquals(State.Done, listed[0].entry!!.state)
+        assertEquals(4, listed[0].entry!!.mood?.scale)
+    }
+
+    @Test
+    fun interrupted_entry_is_listed() {
+        val storeA = newStore()
+        val open = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        open.appendAudio("chunk-0".toByteArray())
+        open.appendAudio("chunk-1".toByteArray())
+        // open is dropped here (simulating a kill) without finish(): storeA's activeId still
+        // holds it, so a *new* EntryStore instance is needed to see it as unattended.
+
+        val storeB = newStore()
+        val listed = storeB.list(device.private)
+        assertEquals(1, listed.size)
+        assertEquals(id, listed[0].id)
+        assertEquals(State.Interrupted, listed[0].entry!!.state)
+
+        val frames = storeB.openForRead(id, device.private).useAudioFrames { seq -> seq.map { String(it) }.toList() }
+        assertEquals(listOf("chunk-0", "chunk-1"), frames)
+    }
+
+    @Test
+    fun open_for_read_reports_interrupted() {
+        val storeA = newStore()
+        val open = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        // Dropped without finish(): storeA still thinks it's active, but a fresh instance
+        // (storeB, activeId == null) has no live writer for it.
+
+        val storeB = newStore()
+        val read = storeB.openForRead(id, device.private)
+        assertEquals(State.Interrupted, read.entry.state)
+    }
+
+    @Test
+    fun failed_append_truncates_and_closes() {
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+
+        // Fail on the 5th raw write(): header (1), frame-0 length+ciphertext (2, 3), frame-1
+        // length prefix (4, succeeds - these bytes really land on disk), then frame-1's
+        // ciphertext (5). So the failure hits after real bytes of frame 1 are written, which
+        // is what actually exercises the truncate-back-to-position path (failing on call 4
+        // instead would leave nothing of frame 1 to truncate, and the test would pass even
+        // with truncation removed).
+        store.openAudioStream = { f -> FailingAfterWrites(f, failOnCall = 5) }
+
+        open.appendAudio("chunk-0".toByteArray())
+        val audioFile = File(File(tmp.root, id), "audio.pdy")
+        val lengthBeforeFailedAppend = audioFile.length()
+
+        try {
+            open.appendAudio("chunk-1".toByteArray())
+            fail("expected the injected write failure to propagate")
+        } catch (e: IOException) {
+            // expected
+        }
+        // Frame 1's length prefix really hit disk (call 4) before ciphertext failed (call 5);
+        // the file must be truncated back, not merely left un-appended-to further.
+        assertEquals(lengthBeforeFailedAppend, audioFile.length())
+
+        // The entry is closed for writing: no retry, no reused frame index/nonce.
+        try {
+            open.appendAudio("chunk-2".toByteArray())
+            fail("expected appendAudio to fail fast after a write failure")
+        } catch (e: IOException) {
+            assertEquals("entry closed after a write failure", e.message)
+        }
+
+        // Exactly one (unreadable-as-garbage) frame made it to disk.
+        val frames = store.openForRead(id, device.private).useAudioFrames { seq -> seq.map { String(it) }.toList() }
+        assertEquals(listOf("chunk-0"), frames)
+    }
+
+    @Test
+    fun failed_header_write_leaves_no_audio_file() {
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+
+        // Fail on the very first raw write(): the audio.pdy header itself.
+        store.openAudioStream = { f -> FailingAfterWrites(f, failOnCall = 1) }
+
+        try {
+            open.appendAudio("chunk-0".toByteArray())
+            fail("expected the injected header-write failure to propagate")
+        } catch (e: IOException) {
+            // expected
+        }
+
+        assertFalse(File(File(tmp.root, id), "audio.pdy").isFile)
+        val frames = store.openForRead(id, device.private).useAudioFrames { seq -> seq.toList() }
+        assertTrue(frames.isEmpty())
+
+        // The entry is closed for writing: no retry.
+        try {
+            open.appendAudio("chunk-1".toByteArray())
+            fail("expected appendAudio to fail fast after a write failure")
+        } catch (e: IOException) {
+            assertEquals("entry closed after a write failure", e.message)
+        }
+    }
+
+    @Test
+    fun hidden_entries_flagged() {
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        open.finish(0)
+
+        store.setHidden(id, true, device.private)
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        assertTrue(listed[0].entry!!.hidden)
+        assertTrue(File(tmp.root, id).isDirectory)
+    }
+
+    @Test
+    fun unreadable_meta_listed_with_error() {
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        open.finish(0)
+
+        FileOutputStream(File(File(tmp.root, id), "meta.pdy")).use { it.write("not a sealed entry".toByteArray()) }
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        assertNull(listed[0].entry)
+        assertNotNull(listed[0].error)
+    }
+
+    @Test
+    fun typed_entry_has_no_codec_and_no_audio() {
+        // create() needs a non-null Codec; a typed entry (Task 8, DiaryActivity's "Write
+        // instead") clears it right back out before finish() and never calls appendAudio -
+        // no audio.pdy is ever written. active = false: see typed_create_does_not_steal_active_id.
+        val store = newStore()
+        val open = store.create(Kind.typed, Codec.pcm_s16le, "Africa/Cairo", active = false)
+        val id = open.entry.id
+        open.update { it.copy(codec = null, text = "hello") }
+        open.finish(0)
+
+        assertFalse(File(File(tmp.root, id), "audio.pdy").exists())
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        val entry = listed[0].entry!!
+        assertEquals(Kind.typed, entry.kind)
+        assertNull(entry.codec)
+        assertEquals("hello", entry.text)
+    }
+
+    @Test
+    fun typed_create_does_not_steal_active_id() {
+        // A spoken recording is still in progress (unfinished, no appendAudio/finish yet) when
+        // a typed entry ("Write instead") is created and saved in the meantime. Without
+        // active = false, the typed create's own entry.id would overwrite EntryStore.activeId -
+        // the still-recording spoken entry would then show up as State.Interrupted (it's still
+        // State.Recording on disk, with no live writer left to exempt it from that).
+        val store = newStore()
+        val spoken = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        assertEquals(spoken.entry.id, store.activeId)
+
+        val typed = store.create(Kind.typed, Codec.pcm_s16le, "Africa/Cairo", active = false)
+        assertEquals(spoken.entry.id, store.activeId) // unchanged - activeId was never stolen
+        typed.update { it.copy(codec = null, text = "hello") }
+        typed.finish(0)
+
+        assertEquals(spoken.entry.id, store.activeId) // typed.finish() didn't clear it either
+
+        // list() excludes activeId entirely (it has its own live OpenEntry) rather than
+        // reporting it Interrupted - the only way to see that is via the live OpenEntry.entry.
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        assertEquals(typed.entry.id, listed[0].entry?.id)
+        assertEquals(State.Recording, spoken.entry.state)
+    }
+
+    @Test
+    fun failed_update_keeps_previous_entry() {
+        // The recipients() lambda throws on its 2nd call - the 1st is create()'s own initial
+        // writeMeta, so update() is what hits the failure. The in-memory entry must still be
+        // exactly what it was before this call: update() must not get ahead of what's on disk.
+        var calls = 0
+        val store = EntryStore(
+            tmp.root,
+            {
+                calls++
+                if (calls > 1) throw IOException("injected recipients failure (test)")
+                recipients()
+            },
+            { now },
+        )
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val before = open.entry
+
+        try {
+            open.update { it.copy(mood = Mood(scale = 5)) }
+            fail("expected update() to propagate the injected failure")
+        } catch (e: IOException) {
+            // expected
+        }
+
+        assertEquals(before, open.entry)
+    }
+
+    @Test
+    fun unreadable_count_ignores_readable_and_hidden() {
+        val readableVisible = Listed(Entry(id = "a", recordedAt = 0, zone = "UTC", kind = Kind.spoken, codec = Codec.opus), "a", null)
+        val readableHidden = Listed(
+            Entry(id = "b", recordedAt = 0, zone = "UTC", kind = Kind.spoken, codec = Codec.opus, hidden = true),
+            "b",
+            null,
+        )
+        val unreadable1 = Listed(null, "c", "meta unreadable: BadPaddingException")
+        val unreadable2 = Listed(null, "d", "meta unreadable: IOException")
+
+        assertEquals(2, unreadableCount(listOf(readableVisible, readableHidden, unreadable1, unreadable2)))
+        assertEquals(0, unreadableCount(listOf(readableVisible, readableHidden)))
+        assertEquals(0, unreadableCount(emptyList()))
+    }
+
+    @Test
+    fun failed_create_leaves_no_dir() {
+        var noKeys = true
+        val store = EntryStore(tmp.root, { if (noKeys) throw NoRecipients() else recipients() }, { now })
+
+        try {
+            store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+            fail("create without recipients must throw")
+        } catch (e: NoRecipients) {
+            // expected
+        }
+
+        assertNull(store.activeId)
+        assertEquals(0, tmp.root.listFiles { f -> f.isDirectory }!!.size)
+
+        // An empty entry dir (left by an older build's failed create) is not an entry: not
+        // listed, so Home never counts it as "can't be opened".
+        assertTrue(File(tmp.root, "01M7Q5CQG00VKP61JMHXG1PGJ9").mkdirs())
+        noKeys = false
+        assertEquals(0, store.list(device.private).size)
+    }
+
+    @Test
+    fun discard_removes_the_entry_and_its_files() {
+        val store = newStore()
+        val keep = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        keep.finish(10_000)
+        now += 1000
+        val gone = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        gone.appendAudio("chunk".toByteArray())
+        gone.finish(2_000)
+
+        assertTrue(store.discard(gone.entry.id))
+
+        assertFalse(File(tmp.root, gone.entry.id).exists())
+        assertEquals(listOf(keep.entry.id), store.list(device.private).map { it.id })
+        // Already gone: nothing to delete, no error.
+        assertFalse(store.discard(gone.entry.id))
+    }
+
+    @Test
+    fun discard_refuses_the_entry_being_recorded() {
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        try {
+            store.discard(open.entry.id)
+            fail("discarding the live recording must throw")
+        } catch (e: IllegalStateException) {
+            // expected
+        }
+        assertTrue(File(tmp.root, open.entry.id).isDirectory)
+    }
+
+    @Test
+    fun discard_refuses_a_path() {
+        val store = newStore()
+        for (bad in listOf("", ".", "..", "../x", "a/b")) {
+            try {
+                store.discard(bad)
+                fail("\"$bad\" must be refused")
+            } catch (e: IllegalArgumentException) {
+                // expected
+            }
+        }
+    }
+
+    @Test
+    fun discard_only_short_and_never_uploaded() {
+        assertTrue(canDiscard(0, uploaded = false))
+        assertTrue(canDiscard(DISCARD_UNDER_MS - 1, uploaded = false))
+        assertFalse(canDiscard(DISCARD_UNDER_MS, uploaded = false))
+        assertFalse(canDiscard(1_000, uploaded = true))
+    }
+}
