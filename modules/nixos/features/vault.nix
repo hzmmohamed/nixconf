@@ -271,6 +271,11 @@
               Browser = {
                 Enabled = true;
                 UpdateBinaryPath = false;
+                # Passkeys on http://localhost and http://*.localhost (the attn viewer,
+                # http://attn.localhost:5681). The GUI toggle can't save into this
+                # read-only file. Key name as in KeePassXC's src/core/Config.cpp:
+                # Browser/Browser_AllowLocalhostWithPasskeys.
+                Browser_AllowLocalhostWithPasskeys = true;
               };
               SSHAgent.Enabled = cfg.sshAgent;
               # Not org.freedesktop.secrets: app secrets stay in gnome-keyring
