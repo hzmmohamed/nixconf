@@ -226,6 +226,6 @@ Recording's `Headline.Status` line is `recordingText(elapsedMs, state)`; since `
 - Modify: `docs/plans/2026-11-29-pollen-keyboard-ux-rethink.md` (status line: implemented, with the date and branch)
 - Modify: `ARCHITECTURE.md` (the `apps/phone` paragraph: mention `ime/PanelLayout.kt`)
 
-- [ ] **Step 1: Update both docs** in one commit `docs: Pollen keyboard layout B implemented`.
-- [ ] **Step 2: `just check`** (raw commands in `justfile`; eval only, the phone app is not evaluated by Nix). Expected: fmt-check and lint pass.
+- [x] **Step 1: Update both docs** in one commit `docs: Pollen keyboard layout B implemented`.
+- [x] **Step 2: `just check`** (raw commands in `justfile`; eval only, the phone app is not evaluated by Nix). Expected: fmt-check and lint pass.
 - [ ] **Step 3: Push** (`agent-push`), confirm the `pollen` workflow is green and the alpha pre-release is updated, open the PR with `Affects: none (apps/phone only)` and the device-check notes from Task 4 step 8.
