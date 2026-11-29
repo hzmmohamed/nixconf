@@ -340,18 +340,18 @@ class DiaryRecording(
      * died between Stop and the wrap-up, so this is a fresh instance) - the caller reports
      * that as not saved. A failed reseal throws, as [EntryStore.OpenEntry.update] does.
      */
-    fun updateLast(f: (Entry) -> Entry): Boolean = updateLast(null, f)
-
-    /** [updateLast], only if the last entry is [id] (when given): never another entry's wrap-up. */
-    fun updateLast(id: String?, f: (Entry) -> Entry): Boolean {
+    fun updateLast(f: (Entry) -> Entry): Boolean {
         val entry = lastOpen ?: return false
-        if (id != null && entry.entry.id != id) return false
         entry.update(f)
         return true
     }
 
-    /** The entry [stop] most recently saved, as last written (null after a new [start] or a process restart). */
-    fun lastSaved(): Entry? = lastOpen?.entry
+    /**
+     * The entry [stop] most recently saved, still open for meta updates (null after a new
+     * [begin]/[start] or a process restart). The wrap-up keeps this handle, so its last write
+     * still lands on its own entry when a new recording has meanwhile been claimed.
+     */
+    fun lastSavedEntry(): EntryStore.OpenEntry? = lastOpen
 
     /**
      * Drops a bookmark (the record screen's Mark) at the current position: the audio written so

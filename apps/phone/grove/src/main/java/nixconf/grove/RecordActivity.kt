@@ -228,16 +228,21 @@ class RecordActivity : ComponentActivity() {
 
     // Never lets a failed reseal (storage full, a key problem) crash the activity - the
     // recording itself is already saved; only this last bit of metadata would be missing.
-    // True on success; false too when nothing was applied (the process died between Stop and
-    // here, so there is no last entry any more) - shown with the same "couldn't save" copy
-    // rather than pretending it saved.
-    private suspend fun tryUpdateLast(id: String, f: (Entry) -> Entry): Boolean = try {
-        withContext(Dispatchers.IO) { app.recording.updateLast(id, f) }.also { applied ->
-            if (!applied) DiaryLog.w("updateLast: no entry to update")
+    // True on success; false too when there is no [entry] to write to (the process died
+    // between Stop and here) - shown with the same "couldn't save" copy rather than
+    // pretending it saved.
+    private suspend fun tryUpdate(entry: EntryStore.OpenEntry?, f: (Entry) -> Entry): Boolean {
+        if (entry == null) {
+            DiaryLog.w("wrap-up: no entry to update")
+            return false
         }
-    } catch (e: Exception) {
-        DiaryLog.w("updateLast failed: ${e.javaClass.simpleName}")
-        false
+        return try {
+            withContext(Dispatchers.IO) { entry.update(f) }
+            true
+        } catch (e: Exception) {
+            DiaryLog.w("wrap-up update failed: ${e.javaClass.simpleName}")
+            false
+        }
     }
 
     /** The record screen's top line: "Grove" (or the lock and "Phone locked") and the mic route. */
@@ -421,7 +426,8 @@ class RecordActivity : ComponentActivity() {
     private fun WrapUpScreen(stage: Stage.WrapUp) {
         val scope = rememberCoroutineScope()
         val words by app.moodWords.words.collectAsState()
-        val saved = remember(stage.entryId) { app.recording.lastSaved()?.takeIf { it.id == stage.entryId } }
+        val handle = remember(stage.entryId) { app.recording.lastSavedEntry()?.takeIf { it.entry.id == stage.entryId } }
+        val saved = handle?.entry
         val recordedOn = saved?.recordedOn() ?: LocalDate.now()
         var choice by rememberSaveable(stage.entryId, stateSaver = WrapUpSaver) { mutableStateOf(WrapUp()) }
         var written by rememberSaveable(stage.entryId, stateSaver = WrapUpSaver) { mutableStateOf(WrapUp()) }
@@ -431,7 +437,7 @@ class RecordActivity : ComponentActivity() {
 
         suspend fun write(target: WrapUp): Boolean {
             if (!target.needsWrite(written, recordedOn)) return true
-            val ok = tryUpdateLast(stage.entryId) { target.applyTo(it, it.recordedOn()) }
+            val ok = tryUpdate(handle) { target.applyTo(it, it.recordedOn()) }
             if (ok) written = target
             return ok
         }
@@ -459,7 +465,12 @@ class RecordActivity : ComponentActivity() {
                 // Process scope: this runs as the activity stops and must outlive it.
                 app.scope.launch { if (write(target)) saveFailed = false }
             }
-            onDispose { flushWrapUp = null }
+            // Gone without Done (a tile tap started the next recording, a rotation): write what
+            // was chosen. Done and Discard clear flushWrapUp first, so they don't write twice.
+            onDispose {
+                flushWrapUp?.invoke()
+                flushWrapUp = null
+            }
         }
 
         val discardable = remember(stage.entryId) { canDiscard(stage.durationMs, app.sync.uploaded(stage.entryId)) }
