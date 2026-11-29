@@ -162,7 +162,7 @@ const KIND = { term: "term", punct: "punctuation", language: "language", halluci
 const SOURCE = { heuristic: "found by rules", "agent-diff": "found in what you sent" };
 const LOCAL = " · checked on your machines only";
 
-let round = [], at = 0, tally = null, fixing = null;
+let round = [], at = 0, tally = null, fixing = null, busy = false;
 
 async function api(path, body) {
   const opts = body === undefined ? {} :
@@ -278,10 +278,13 @@ function startFix(to) {
   $("teachMain").querySelector(".likely").focus();
 }
 
+// One answer in flight at a time: a double tap or a held key answers one card.
 async function send(body) {
+  if (busy) return false;
+  busy = true;
   try {
     await api("/api/answer", body);
-  } catch (err) { failed(err); return false; }
+  } catch (err) { failed(err); return false; } finally { busy = false; }
   return true;
 }
 
@@ -374,7 +377,7 @@ $("delete").onclick = async () => {
 };
 
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "INPUT" || $("card").hidden) return;
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "INPUT" || $("card").hidden) return;
   if (e.key === "Escape" && !$("teach").hidden) {
     $("teach").hidden = true;
     $("answers").hidden = false;

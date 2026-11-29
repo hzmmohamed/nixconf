@@ -40,11 +40,13 @@ import argparse
 import difflib
 import fcntl
 import hashlib
+import ipaddress
 import io
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -520,7 +522,9 @@ def record_answer(data_dir, body, now_ms):
     corrections.jsonl; ValueError (nothing written) when it is invalid."""
     if not isinstance(body, dict):
         raise ValueError("bad body")
-    s = _suspects(data_dir).get(body.get("suspect"))
+    if not isinstance(body.get("suspect"), str):
+        raise ValueError("bad suspect")
+    s = _suspects(data_dir).get(body["suspect"])
     if s is None:
         raise ValueError("no such suspect")
     answer = body.get("answer")
@@ -572,7 +576,9 @@ def why(s, tier):
 def _teach(s, repeats):
     if repeats >= 2:
         return "rule"
-    if TECHNICAL.search(s.get("suggestion") or s.get("text") or ""):
+    if s.get("kind") == "punct":
+        return "once"
+    if TECHNICAL.search((s.get("suggestion") or s.get("text") or "").strip(PUNCT)):
         return "word-public"
     return "word-private" if s.get("kind") == "term" else "once"
 
@@ -705,11 +711,25 @@ def set_tier(data_dir, draft, tier):
 
 
 def delete_draft(data_dir, draft):
-    """Delete a draft everywhere in the lab (its text, segments and audio);
-    its suspects and answers then refer to nothing and drop out."""
+    """Delete a draft everywhere in the lab: its dir (text, segments, audio),
+    a half-done upload of it, and its rows in suspects.jsonl and
+    corrections.jsonl (they carry fragments of its text)."""
     origin, ident, d = _draft_dir(data_dir, draft)
+    data_dir = Path(data_dir)
     with _draft_lock(origin, ident):
         shutil.rmtree(d)
+        shutil.rmtree(data_dir / "incoming" / origin / ident, ignore_errors=True)
+    key = f"{origin}/{ident}"
+    with open(data_dir / "suspects.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for name in ("suspects.jsonl", "corrections.jsonl"):
+            path = data_dir / name
+            if not path.exists():
+                continue
+            rows = [r for r in _jsonl(path.read_bytes()) if not (isinstance(r, dict) and r.get("draft") == key)]
+            tmp = path.with_suffix(".jsonl.tmp")
+            tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+            os.replace(tmp, path)
 
 
 def _streak(days, today):
@@ -824,6 +844,23 @@ def census_confirmed(data_dir, weeks=8, origin=None, tier=None, lang=None, now_m
 
 
 GAME_MAX = 64 * 1024
+
+
+def host_ok(host):
+    """Whether a request's Host header names this machine: an IP literal,
+    localhost, its own hostname, or a Tailscale MagicDNS name. Any other
+    name means a browser was pointed here by someone else's DNS (rebinding)."""
+    if not host:
+        return False
+    name = host.rsplit("]", 1)[0].lstrip("[") if host.startswith("[") else host.rsplit(":", 1)[0]
+    name = name.rstrip(".").lower()
+    if name in ("localhost", socket.gethostname().lower()) or name.endswith(".ts.net"):
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return False
 CLIP_PATH = re.compile(r"^/api/clip/([^/]+)/([^/]+)/(\d{1,6})$")
 
 
@@ -851,9 +888,19 @@ def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None):
             self.end_headers()
             self.wfile.write(data)
 
-        def route(self):
+        def refused(self):
+            """403 (and True) unless the peer is one of the user's devices and the
+            Host header names this machine."""
             if not peers.allowed(self.client_address[0]):
                 self.reply(403, {"error": "not one of your devices"})
+                return True
+            if not host_ok(self.headers.get("Host")):
+                self.reply(403, {"error": "unknown host name"})
+                return True
+            return False
+
+        def route(self):
+            if self.refused():
                 return None
             parts = self.path.split("?")[0].strip("/").split("/")
             if len(parts) != 4 or parts[0] != "inbox":
@@ -869,8 +916,7 @@ def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None):
             if self.path == "/health":
                 self.reply(200, {"ok": True})
                 return
-            if not peers.allowed(self.client_address[0]):
-                self.reply(403, {"error": "not one of your devices"})
+            if self.refused():
                 return
             url = urllib.parse.urlsplit(self.path)
             query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
@@ -948,8 +994,7 @@ def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None):
             self.reply(204)
 
         def api_post(self):
-            if not peers.allowed(self.client_address[0]):
-                self.reply(403, {"error": "not one of your devices"})
+            if self.refused():
                 return
             if self.path not in ("/api/mined", "/api/answer", "/api/tier", "/api/delete"):
                 self.reply(404, {"error": "no such route"})
@@ -962,6 +1007,14 @@ def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None):
                 self.reply(413, {"error": "too large"})
                 return
             if self.path != "/api/mined":
+                # The page's own fetches: JSON, and same-origin when a browser says where from.
+                origin = self.headers.get("Origin")
+                if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+                    self.reply(403, {"error": "cross-origin"})
+                    return
+                if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+                    self.reply(415, {"error": "application/json required"})
+                    return
                 self.game_post(self.rfile.read(int(length)))
                 return
             try:

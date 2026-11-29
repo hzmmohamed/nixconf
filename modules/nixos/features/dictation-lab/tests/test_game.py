@@ -95,6 +95,8 @@ class Cards(unittest.TestCase):
                {"suspect": self.mined["id"], "answer": "edit", "to": ""},
                {"suspect": self.mined["id"], "answer": "edit", "to": 7},
                {"suspect": self.mined["id"], "answer": "accept", "teaches": "x"},
+               {"suspect": [], "answer": "skip"},
+               {"suspect": {}, "answer": "skip"},
                "not an object"]
         for body in bad:
             with self.assertRaises(ValueError, msg=body):
@@ -128,6 +130,19 @@ class Cards(unittest.TestCase):
         self.assertEqual(cards[self.high["id"]]["app"], "kitty")
         self.assertFalse(cards[self.high["id"]]["why"].endswith("machines only"))  # work tier
         self.assertEqual(cards[self.low["id"]]["teach"], "once")
+
+    def test_teach_ignores_punctuation(self):
+        store(self.data, "d4", [" it is done here and the page loads well"])
+        punct = suspect(self.data, "hazel/d4", "done", source="agent-diff", kind="punct", score=0.3,
+                        suggestion="Done.")
+        word = suspect(self.data, "hazel/d4", "page", source="agent-diff", kind="other", score=0.9,
+                       suggestion="page.")
+        term = suspect(self.data, "hazel/d4", "loads", source="agent-diff", kind="term", score=0.9,
+                       suggestion="NixOS.")
+        cards = {c["id"]: c for c in lab.cards(self.data, n=50, now_ms=NOW)}
+        self.assertEqual(cards[punct["id"]]["teach"], "once")
+        self.assertEqual(cards[word["id"]]["teach"], "once")
+        self.assertEqual(cards[term["id"]]["teach"], "word-public")
 
     def test_context_is_cut_at_a_word(self):
         long = " ".join(f"w{i}" for i in range(60))
@@ -183,8 +198,19 @@ class Manage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lab.set_tier(self.data, draft, tier)
         self.assertEqual(lab.stats(self.data, NOW)["drafts"]["total"], 3)
+        kept = suspect(self.data, "butternut/b1", "butter nut", suggestion="butternut")
+        gone = suspect(self.data, "phone/p1", "hormonia", suggestion="harmonia")
+        lab.record_answer(self.data, {"suspect": gone["id"], "answer": "accept"}, NOW)
+        lab.record_answer(self.data, {"suspect": kept["id"], "answer": "right"}, NOW)
+        (Path(self.data) / "incoming/phone/p1").mkdir(parents=True)
         lab.delete_draft(self.data, "phone/p1")
         self.assertFalse((Path(self.data) / "drafts/phone/p1").exists())
+        self.assertFalse((Path(self.data) / "incoming/phone/p1").exists())
+        for name in ("suspects.jsonl", "corrections.jsonl"):
+            text = (Path(self.data) / name).read_text()
+            self.assertNotIn("phone/p1", text, name)
+            self.assertNotIn("hormonia", text, name)
+            self.assertIn("butternut/b1", text, name)
         self.assertEqual(lab.stats(self.data, NOW)["drafts"]["total"], 2)
         with self.assertRaises(ValueError):
             lab.delete_draft(self.data, "phone/p1")

@@ -340,9 +340,28 @@ class GameApi(unittest.TestCase):
             lab.make_suspect("hazel/d2", 0, " hormonia restarts", 1, 9, "term", "heuristic", 0.8, "harmonia")) + "\n")
         self.server = self.start(lab.PeerCheck(lambda ip: None, ME))
 
-    def post(self, path, obj, server=None):
+    def post(self, path, obj, server=None, headers=None):
         body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
-        return self.req("POST", path, body, server, {"Content-Length": str(len(body))})
+        return self.req("POST", path, body, server, {"Content-Length": str(len(body)),
+                                                     "Content-Type": "application/json", **(headers or {})})
+
+    def test_foreign_host_refused(self):
+        """DNS rebinding: a page on another site can't reach the lab through the user's browser."""
+        for host in ("evil.example", "evil.example:8181", "butternut.evil.example"):
+            self.assertEqual(self.req("GET", "/api/round", headers={"Host": host})[0], 403, host)
+            self.assertEqual(self.req("GET", "/", headers={"Host": host})[0], 403, host)
+        for host in ("127.0.0.1:8181", "localhost:8181", "butternut.tail1a2b3c.ts.net:8181", "100.64.0.5:8181",
+                     "[fd7a:115c::1]:8181", lab.socket.gethostname()):
+            self.assertEqual(self.req("GET", "/api/round", headers={"Host": host})[0], 200, host)
+        self.assertEqual(self.req("GET", "/health", headers={"Host": "evil.example"})[0], 200)
+
+    def test_game_post_needs_json_and_same_origin(self):
+        answer = {"suspect": self.sid, "answer": "skip"}
+        self.assertEqual(self.post("/api/answer", answer, headers={"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(self.post("/api/answer", answer, headers={"Origin": "http://evil.example"})[0], 403)
+        self.assertFalse((self.data / "corrections.jsonl").exists())
+        port = self.server.server_address[1]
+        self.assertEqual(self.post("/api/answer", answer, headers={"Origin": f"http://127.0.0.1:{port}"})[0], 200)
 
     def test_round_and_answer(self):
         status, body = self.req("GET", "/api/round")
@@ -357,6 +376,7 @@ class GameApi(unittest.TestCase):
 
     def test_bad_answer_400(self):
         self.assertEqual(self.post("/api/answer", b"{not json")[0], 400)
+        self.assertEqual(self.post("/api/answer", {"suspect": [], "answer": "skip"})[0], 400)
         self.assertEqual(self.post("/api/answer", {"suspect": "000000000000", "answer": "accept"})[0], 400)
         self.assertEqual(self.post("/api/tier", {"draft": "hazel/d2", "tier": "secret"})[0], 400)
         self.assertEqual(self.post("/api/nope", {})[0], 404)
