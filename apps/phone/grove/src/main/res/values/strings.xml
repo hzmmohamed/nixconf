@@ -14,67 +14,45 @@
     <string name="diary_nudge_weekly">Time for the weekly review</string>
     <string name="diary_nudge_record">Record</string>
     <string name="diary_nudge_later">Later</string>
-    <string name="diary_tile_label">Diary</string>
-    <string name="diary_record_widget_label">Diary</string>
-    <string name="diary_needs_mic_message">Grove needs the microphone to record</string>
+    <string name="diary_tile_label">Grove</string>
+    <string name="diary_record_widget_label">Record</string>
+    <string name="diary_needs_mic_message">Grove needs the microphone</string>
     <string name="diary_needs_mic_button">Allow microphone</string>
     <string name="diary_starting">Starting…</string>
     <string name="diary_stop">Stop</string>
-    <string name="diary_mood_title">How are you?</string>
-    <string name="diary_mood_skip">Skip</string>
-    <string name="diary_mood_save">Save</string>
+    <string name="diary_mood_title">How do you feel?</string>
     <string name="diary_about_title">About when?</string>
-    <string name="diary_about_now">Now</string>
     <string name="diary_about_today">Today</string>
     <string name="diary_about_yesterday">Yesterday</string>
     <string name="diary_about_pick_date">Pick a date</string>
-    <string name="diary_error_close">Close</string>
     <string name="diary_could_not_start_background">Could not start recording in the background</string>
-    <string name="diary_save_failed">Couldn\'t save the mood or date; the recording is kept</string>
+    <string name="diary_save_failed">Couldn’t save the mood. The recording is kept.</string>
 
     <!-- Diary: DiaryActivity (Task 8) - Home, Entry, Settings. -->
-    <string name="diary_app_title">Diary</string>
+    <string name="diary_app_title">Grove</string>
     <string name="diary_back">Back</string>
     <string name="diary_settings">Settings</string>
     <string name="diary_record_button">Record</string>
-    <string name="diary_write_instead">Write instead</string>
-    <string name="diary_typed_placeholder">Write an entry…</string>
+    <string name="diary_typed_placeholder">Write…</string>
     <string name="diary_save">Save</string>
-    <string name="diary_no_entries">No entries yet</string>
     <string name="diary_entry_interrupted">Interrupted</string>
     <string name="diary_entry_play">Play</string>
     <string name="diary_entry_pause">Pause</string>
-    <string name="diary_entry_about">About</string>
-    <string name="diary_entry_no_mood">No mood set</string>
-    <string name="diary_entry_edit_mood">Edit mood</string>
     <string name="diary_hide">Hide</string>
-    <string name="diary_unlock_title">Open your diary</string>
-    <string name="diary_key_lost_dismiss">Got it</string>
-    <string name="diary_about_label_now">About: recorded day</string>
-    <string name="diary_about_label_day">About: %1$s</string>
-    <string name="diary_about_label_range">About: %1$s – %2$s</string>
+    <string name="diary_unlock_title">Unlock to see your entries</string>
+    <string name="diary_key_lost_dismiss">Dismiss</string>
     <string name="diary_recovery_key_title">Recovery key</string>
-    <string name="diary_recovery_key_paste_label">Paste recovery key (PEM)</string>
-    <string name="diary_recovery_key_save">Save</string>
-    <string name="diary_recovery_key_remove">Remove</string>
-    <string name="diary_recovery_key_fingerprint">Fingerprint: %1$s</string>
     <string name="diary_nudge_daily_title">Daily reminder</string>
-    <string name="diary_nudge_daily_row">Remind me at %1$s</string>
     <string name="diary_nudge_weekly_title">Weekly review</string>
-    <string name="diary_nudge_weekly_row">%1$s at %2$s</string>
-    <string name="diary_nudge_change_time">Change time</string>
-    <string name="diary_notifications_off">Notifications are off for Grove</string>
     <string name="diary_notifications_enable">Turn on</string>
     <string name="diary_hidden_entries">Hidden entries</string>
     <string name="diary_unhide">Unhide</string>
     <string name="diary_no_hidden_entries">No hidden entries</string>
-    <string name="diary_export">Export sealed entries</string>
     <string name="diary_exporting">Exporting…</string>
     <string name="diary_export_share_title">Share diary export</string>
-    <string name="diary_export_failed">Export failed</string>
 
     <!-- Diary: Task 8 review round 1 - Locked/Failed states, action failures, remaining copy. -->
-    <string name="diary_locked_message">Unlock to see your diary</string>
+    <string name="diary_locked_message">Unlock to see your entries</string>
     <string name="diary_unlock_button">Unlock</string>
     <string name="diary_load_failed">Couldn\'t load your diary</string>
     <string name="diary_hide_failed">Couldn\'t hide the entry</string>
@@ -84,8 +62,6 @@
     <string name="diary_cancel">Cancel</string>
     <string name="diary_kind_spoken">Spoken</string>
     <string name="diary_kind_typed">Typed</string>
-    <string name="diary_mood_summary_scale">Mood: %1$d</string>
-    <string name="diary_mood_summary_scale_words">Mood: %1$d (%2$s)</string>
 
     <!-- Diary: Task 8 review round 2. -->
     <string name="diary_play_failed">Couldn\'t play this entry</string>
@@ -93,4 +69,156 @@
         <item quantity="one">%d entry can\'t be opened on this phone. Your recovery key can open it.</item>
         <item quantity="other">%d entries can\'t be opened on this phone. Your recovery key can open them.</item>
     </plurals>
+
+    <!-- Grove UI 2: the week strip as TalkBack reads it ("Thursday, 2 entries, mood 3 of 5"). -->
+    <plurals name="diary_week_entries">
+        <item quantity="one">%d entry</item>
+        <item quantity="other">%d entries</item>
+    </plurals>
+    <string name="diary_week_no_entries">no entries</string>
+    <string name="diary_week_mood">mood %1$d of %2$d</string>
+    <string name="diary_week_no_mood">no mood</string>
+    <!-- The mood scale's ends and each step as TalkBack reads it. -->
+    <string name="diary_mood_low">low</string>
+    <string name="diary_mood_high">good</string>
+    <string name="diary_mood_of">Mood %1$d of %2$d</string>
+
+    <!-- Grove UI 3: capture. The record screen (Record B Tape). -->
+    <string name="diary_phone_locked">Phone locked</string>
+    <string name="diary_mic_phone">Phone mic</string>
+    <string name="diary_mic_earbuds">Earbuds</string>
+    <string name="diary_mic_route">Microphone: %1$s</string>
+    <string name="diary_getting_mic">Getting the microphone</string>
+    <string name="diary_mark">Mark</string>
+    <string name="diary_marked">Marked</string>
+    <string name="diary_mark_description">Mark this moment</string>
+    <string name="diary_needs_mic_body">Unlock your phone, then allow it once. After that the tile and widget record straight away.</string>
+    <string name="diary_close">Close</string>
+    <string name="diary_try_again">Try again</string>
+    <string name="diary_error_start_title">Couldn’t start recording</string>
+    <string name="diary_error_start_body">Nothing was saved.</string>
+    <string name="diary_error_no_key_body">Set a screen lock or add a recovery key, then try again. Nothing was saved.</string>
+    <string name="diary_error_mic_body">Another app may be using the microphone. Nothing was saved.</string>
+    <string name="diary_error_background_body">Grove couldn’t get the microphone from the background. Nothing was saved.</string>
+    <string name="diary_error_stopped_title">Recording stopped</string>
+    <string name="diary_error_storage_body">The phone’s storage is full. The recording is saved up to here.</string>
+    <string name="diary_error_encoder_body">The audio encoder failed. The recording is saved up to here.</string>
+
+    <!-- The wrap-up (Wrap-up A). -->
+    <string name="diary_saved">Saved · %1$s</string>
+    <string name="diary_saved_caption">%1$s · %2$s · on this phone</string>
+    <string name="diary_optional">Optional</string>
+    <string name="diary_mood_add_word">Add</string>
+    <string name="diary_mood_new_word">New word</string>
+    <string name="diary_mood_add_word_done">Add word</string>
+    <string name="diary_done">Done</string>
+    <string name="diary_ok">OK</string>
+    <string name="diary_discard">Discard</string>
+    <string name="diary_discard_hint">Too short? Discard it: it hasn’t left this phone.</string>
+    <string name="diary_discard_failed">Couldn’t discard the recording.</string>
+
+    <!-- Tile, notification, widget. Content-free. -->
+    <string name="diary_tile_idle">Tap to record</string>
+    <string name="diary_tile_recording">Recording · tap to stop</string>
+    <string name="diary_widget_description">Record a diary entry in one tap; wider, it opens the diary too.</string>
+    <string name="diary_widget_diary">Diary</string>
+
+    <!-- Home's empty state (first run): where the tile and widget come from. -->
+    <string name="diary_empty_title">Your first entry is one tap away</string>
+    <string name="diary_empty_body">Record from here, the lock-screen tile or the widget. Talk in any language; nothing leaves this phone until you set up sync.</string>
+    <string name="diary_add_tile">Add the tile</string>
+    <string name="diary_add_widget">Add the widget</string>
+
+    <!-- Grove UI 4: reading. Home A Journal. -->
+    <string name="diary_write">Write</string>
+    <string name="diary_today">Today</string>
+    <string name="diary_yesterday">Yesterday</string>
+    <plurals name="diary_this_week">
+        <item quantity="one">This week · %d entry</item>
+        <item quantity="other">This week · %d entries</item>
+    </plurals>
+    <string name="diary_about_meta">about %1$s</string>
+    <string name="diary_locked_body">Recording works while locked.</string>
+    <string name="diary_load_failed_body">Recording and Write still work, and Settings → Export.</string>
+    <string name="diary_entry_hidden">Entry hidden</string>
+    <string name="diary_undo">Undo</string>
+
+    <!-- Entry B Docked player. -->
+    <string name="diary_entry_caption">%1$s · %2$s</string>
+    <string name="diary_entry_written">%1$s · written</string>
+    <string name="diary_more_options">More options</string>
+    <string name="diary_change_day">Change day</string>
+    <string name="diary_edit">Edit</string>
+    <string name="diary_edit_mood_title">How did you feel?</string>
+    <string name="diary_no_transcript">No transcript yet. Transcripts come from peacelily once sync is set up; the recording plays here now.</string>
+    <string name="diary_back_10">Back 10 seconds</string>
+    <string name="diary_forward_10">Forward 10 seconds</string>
+    <string name="diary_speed">Playback speed</string>
+    <string name="diary_position">Position</string>
+
+    <!-- Write. -->
+    <string name="diary_new_entry">New entry</string>
+    <string name="diary_discard_title">Discard this entry?</string>
+    <string name="diary_discard_body">What you wrote hasn’t been saved.</string>
+    <string name="diary_keep_writing">Keep writing</string>
+    <string name="diary_saved_typed">Saved</string>
+    <string name="diary_save_failed_typed">Couldn’t save the mood. The entry is kept.</string>
+    <plurals name="diary_saved_typed_caption">
+        <item quantity="one">%2$s · %3$s · %1$d word</item>
+        <item quantity="other">%2$s · %3$s · %1$d words</item>
+    </plurals>
+    <!-- Grove UI 5: Settings. Grouped rows. -->
+    <string name="diary_settings_reminders">Reminders</string>
+    <string name="diary_settings_capture">Capture</string>
+    <string name="diary_settings_privacy">Privacy</string>
+    <string name="diary_settings_sync">Sync</string>
+    <string name="diary_settings_data">Data</string>
+    <string name="diary_notifications_off">Notifications are off, so reminders can’t show.</string>
+    <string name="diary_mood_words">Mood words</string>
+    <string name="diary_mood_words_none">None: the wrap-up shows only the scale</string>
+    <string name="diary_recovery_key_set">Set · %1$s</string>
+    <string name="diary_recovery_key_not_set">Not set</string>
+    <string name="diary_hidden_none">None</string>
+    <plurals name="diary_hidden_count">
+        <item quantity="one">%d entry</item>
+        <item quantity="other">%d entries</item>
+    </plurals>
+    <string name="diary_sync_not_set_up">Not set up</string>
+    <string name="diary_sync_local">Entries stay on this phone</string>
+    <string name="diary_export">Export encrypted backup</string>
+    <string name="diary_export_hint">A zip only your recovery key opens</string>
+    <string name="diary_export_failed">Export failed. Tap to try again.</string>
+    <string name="diary_version">Grove %1$s · build %2$d</string>
+
+    <!-- Recovery key. -->
+    <string name="diary_recovery_key_body">The recovery key opens every entry if this phone is lost or reset. Keep it somewhere other than this phone.</string>
+    <string name="diary_recovery_key_none">New entries open only on this phone. If it’s lost, so are they.</string>
+    <string name="diary_fingerprint">Fingerprint</string>
+    <string name="diary_fingerprint_compare">Compare with %1$s on your computer.</string>
+    <string name="diary_recovery_key_paste">Paste from clipboard</string>
+    <string name="diary_recovery_key_replace">Replace from clipboard</string>
+    <string name="diary_recovery_key_remove">Remove key</string>
+    <string name="diary_recovery_key_how">Copy the public key (a PEM block) on your computer, then paste here. The clipboard is cleared after.</string>
+    <string name="diary_recovery_key_saved">Recovery key saved. Clipboard cleared.</string>
+    <string name="diary_recovery_key_remove_title">Remove the recovery key?</string>
+    <string name="diary_recovery_key_remove_body">Entries recorded after this open only on this phone. Entries already saved keep the key.</string>
+    <string name="diary_keep_it">Keep it</string>
+    <string name="diary_remove">Remove</string>
+    <string name="diary_recovery_key_error_empty">The clipboard is empty. Copy the public key on your computer first.</string>
+    <string name="diary_recovery_key_error_private">That’s the private key. Copy the public one instead; the clipboard is cleared.</string>
+    <string name="diary_recovery_key_error_not_public">That isn’t a public key. Copy the whole PEM block, then try again.</string>
+    <string name="diary_recovery_key_error_too_small">That key is too short: it needs RSA 3072 or larger.</string>
+
+    <!-- Mood words. -->
+    <string name="diary_mood_words_hint">Shown after Stop, in this order. Any language.</string>
+    <string name="diary_mood_words_empty">No words yet. Add one below.</string>
+    <string name="diary_mood_words_duplicate">That word is already in the list.</string>
+    <string name="diary_mood_word_remove">Remove %1$s</string>
+    <string name="diary_move_up">Move up</string>
+    <string name="diary_move_down">Move down</string>
+
+    <!-- Hidden entries. -->
+    <string name="diary_hidden_hint">Hidden entries are kept, just not listed. Unhide to bring one back.</string>
+    <string name="diary_no_hidden_body">Hide an entry from its menu to keep it off the list. It stays saved.</string>
+    <string name="diary_written">written</string>
 </resources>

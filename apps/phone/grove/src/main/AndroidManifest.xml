@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- BootReceiver re-arms the daily/weekly nudges after a reboot. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The unlock prompt (BiometricPrompt, biometric or screen lock) once the device key's
+         300 s window has passed: without it authenticate() throws SecurityException. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- Excluded from backup/transfer on every API level - see res/xml/data_extraction_rules.xml
          and res/xml/backup_rules.xml (BackupRulesTest). -->
@@ -19,7 +22,8 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Grove"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules">
 
@@ -45,8 +49,7 @@
             android:launchMode="singleTask"
             android:taskAffinity=""
             android:showWhenLocked="true"
-            android:turnScreenOn="true"
-            android:theme="@android:style/Theme.Material.NoActionBar">
+            android:turnScreenOn="true">
             <intent-filter>
                 <action android:name="nixconf.grove.RECORD" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -61,7 +64,7 @@
         <service
             android:name=".RecordTile"
             android:exported="true"
-            android:icon="@drawable/ic_stat_mic"
+            android:icon="@drawable/ic_mic"
             android:label="@string/diary_tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -71,7 +74,8 @@
 
         <receiver
             android:name=".RecordWidget"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/diary_record_widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

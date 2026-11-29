@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.MediaRecorder
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +81,7 @@ class DiaryService : Service() {
                 // actually seeing a Starting emission.
                 sawStarting = true
                 val earbuds = MicRoute.preferEarbuds(audioManager(), DiaryLog::i)
+                app.micInput.value = if (earbuds) MicInput.Earbuds else MicInput.Phone
                 app.recorder.source = if (earbuds) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
                 DiaryLog.i("mic source: ${if (earbuds) "VOICE_COMMUNICATION (earbuds)" else "VOICE_RECOGNITION"}")
                 app.scope.launch(Dispatchers.IO) { app.recording.start() }
@@ -101,40 +104,57 @@ class DiaryService : Service() {
                 RecState.Starting -> sawStarting = true
                 is RecState.Recording -> {
                     sawStarting = true
-                    getSystemService(NotificationManager::class.java).notify(ID, notification())
+                    getSystemService(NotificationManager::class.java).notify(ID, notification(state.startedAt))
                 }
                 is RecState.Saved, is RecState.Failed -> if (sawStarting) stopSelf()
                 RecState.Idle -> Unit
             }
+            // The widget shows Stop and a running clock while recording, Record otherwise.
+            RecordWidget.update(this@DiaryService, state)
         }
     }
 
     override fun onDestroy() {
         stateJob?.cancel()
         MicRoute.release(audioManager())
+        app.micInput.value = MicInput.Phone
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
 
     private fun audioManager() = getSystemService(AudioManager::class.java)
 
-    private fun notification(): Notification {
-        val stopIntent = Intent(this, DiaryService::class.java).setAction(ACTION_STOP)
-        val pending = PendingIntent.getService(this, 0, stopIntent, PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
+    // Fixed, content-free copy. While recording, the time since [startedAt] runs as a
+    // chronometer; the small icon sits on `error` (recording); a tap opens the record screen
+    // and Stop stops. Before the microphone is open there is no start time yet (no clock).
+    private fun notification(startedAt: Long? = null): Notification {
+        val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_mic)
+            .setColor(getColor(nixconf.core.R.color.paper_error))
             .setContentTitle(getString(R.string.diary_recording_notification))
+            .setContentIntent(RecordActivity.recordIntent(this, RecordActivity.SOURCE_NOTIFICATION))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(Notification.Action.Builder(null, getString(R.string.diary_stop_action), pending).build())
-            .build()
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, nixconf.core.R.drawable.ic_stop),
+                    getString(R.string.diary_stop_action),
+                    stopIntent(this),
+                ).build(),
+            )
+        if (startedAt != null) builder.setWhen(startedAt).setShowWhen(true).setUsesChronometer(true)
+        return builder.build()
     }
 
     companion object {
         private const val CHANNEL = "diary_recording"
         private const val ID = 2
         const val ACTION_STOP = "nixconf.grove.STOP"
+
+        /** Stops the recording in progress: the notification's Stop and the widget's stop square. */
+        fun stopIntent(context: Context): PendingIntent =
+            PendingIntent.getService(context, 0, Intent(context, DiaryService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
     }
 }
