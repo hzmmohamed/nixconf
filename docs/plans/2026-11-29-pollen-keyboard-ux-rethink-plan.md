@@ -43,8 +43,8 @@
 **Interfaces:**
 - Produces: `whereLabel`, `micLabel`, `keepOnLabel` (changed text); new `fun sessionSummary(language: String, engine: Engine?, micMode: MicMode, micInput: MicInput?, tier: String?): String`, `fun draftsLink(n: Int): String`, `fun draftRowAction(draft: Draft, busy: Boolean): String`, `fun peekAge(ms: Long): String`.
 
-- [ ] **Step 1: Change the existing tests** in `PanelTextTest.kt`: `where_label` expects `"On phone"` for `Where.PHONE`; `mic_label_names_the_headset_or_the_phone` expects `"Galaxy Buds"`, `"Wired headset"`, `"Phone mic"`, `"Phone mic"`, and `"Phone mic · kept"` for the pinned case; `keep_on_label` expects `"Keep on"` and `"✓ Keeps on"`.
-- [ ] **Step 2: Add tests**
+- [x] **Step 1: Change the existing tests** in `PanelTextTest.kt`: `where_label` expects `"On phone"` for `Where.PHONE`; `mic_label_names_the_headset_or_the_phone` expects `"Galaxy Buds"`, `"Wired headset"`, `"Phone mic"`, `"Phone mic"`, and `"Phone mic · kept"` for the pinned case; `keep_on_label` expects `"Keep on"` and `"✓ Keeps on"`.
+- [x] **Step 2: Add tests**
 
 ```kotlin
 @Test
@@ -77,10 +77,10 @@ fun peek_age_is_short() {
 
 `draft` is a test helper in a new `apps/phone/app/src/test/java/nixconf/phone/ime/Fixtures.kt`, reused by Task 2: `fun draft(id: String = "d1", text: String? = "invented text", createdMs: Long = 0, error: String? = null): Draft` with `dir = File("/tmp/$id")`, `status = DraftStatus.PENDING`, `language = "en"`, `engine = null`.
 
-- [ ] **Step 3: Run the tests to see them fail**: `nix run .#phone-app -- test` (butternut). Expected: compilation errors for the new functions, assertion failures for the changed labels.
-- [ ] **Step 4: Implement** in `PanelText.kt`: the three label changes; `sessionSummary` joins the non-null parts of `[language.uppercase(), engineLabel(engine), micLabel(micMode, micInput), tier?.let(::tierLabel)]` with `" · "`; `draftsLink(n) = "${draftsLabel(n)} ›"`; `draftRowAction` per the test; `peekAge` as `ageText` without " ago" (refactor `ageText` to call it).
-- [ ] **Step 5: Run the tests**: expected all `PanelTextTest` pass.
-- [ ] **Step 6: Commit** `Pollen: panel copy for layout B (On phone, mic names without emoji, Keep on, summary line)`.
+- [x] **Step 3: Run the tests to see them fail**: `nix run .#phone-app -- test` (butternut). Expected: compilation errors for the new functions, assertion failures for the changed labels.
+- [x] **Step 4: Implement** in `PanelText.kt`: the three label changes; `sessionSummary` joins the non-null parts of `[language.uppercase(), engineLabel(engine), micLabel(micMode, micInput), tier?.let(::tierLabel)]` with `" · "`; `draftsLink(n) = "${draftsLabel(n)} ›"`; `draftRowAction` per the test; `peekAge` as `ageText` without " ago" (refactor `ageText` to call it).
+- [x] **Step 5: Run the tests**: expected all `PanelTextTest` pass.
+- [x] **Step 6: Commit** `Pollen: panel copy for layout B (On phone, mic names without emoji, Keep on, summary line)`.
 
 ### Task 2: Per-state layout decisions (`PanelLayout.kt`)
 
