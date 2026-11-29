@@ -140,7 +140,8 @@
       # the firewall only admits 9292 on tailscale0 (see "Firewall" below).
       #
       # VRAM budget: RTX 5060 Ti 16 GB (docs/plans/2026-03-28-peacelily-ai-server-design.md).
-      # The embedding model stays resident (~0.5 GB); one chat model is swapped in.
+      # The resident group (embeddings, reranker, title model; ~5 GB) stays
+      # loaded; one chat model is swapped in.
       # Models OpenCode uses get --parallel 1 so one session owns the whole window
       # (concurrent requests queue instead of splitting the KV cache).
       services.llama-swap = {
