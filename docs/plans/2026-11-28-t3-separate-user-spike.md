@@ -607,9 +607,9 @@ the named check asserts it.
 |---|---|---|---|
 | 1 | Server as `t3`, loopback only, 0700 state, operator CLI via `t3ctl`, a CLI thread runs the provider as `t3` in a T3 worktree | `t3code-user` | done |
 | 2 | Agent as `agent-<p>` in the sandbox: identity, env scrub, filesystem fences, group-shared worktree and git both ways, exit codes, lifetime, caps, network, refusals, PTY terminal, end to end from a thread | `t3code-broker` | done |
-| 3 | **The deploy itself**: a machine running the owner-user T3 (today's butternut, with a registered project and a finished thread) switches to isolation mode with `switch-to-configuration`, the old user service stops, the new one starts, and switching back brings the owner's threads back | `t3code-host` (nixconf layer: base + general + agent-common/-host/-t3code + github + doas; `specialisation`) | **this PR** |
-| 4 | The runbook's commands work as written: `t3sh`, `t3-project-clone` (from a remote), registration oneshot, `agent-claude` with the **real** `claude` binary (`--version` inside the sandbox and via doas), `t3-pair` prints a pairing code, owner in the project groups, direnv allow + `agent-devshell` reports `loaded` for a project with an `.envrc` | `t3code-host` | **this PR** |
-| 5 | Reboot in isolation mode: units, registry, clones and threads survive | `t3code-host` | **this PR** |
+| 3 | **The deploy itself**: a machine running the owner-user T3 (today's butternut, with a registered project and a finished thread) switches to isolation mode with `switch-to-configuration`, the old user service stops, the new one starts, and switching back brings the owner's threads back | `t3code-host` (nixconf layer: base + general + agent-common/-host/-t3code + github + doas; `specialisation`) | done |
+| 4 | The runbook's commands work as written: `t3sh`, `t3-project-clone` (from a remote), registration oneshot, `agent-claude` with the **real** `claude` binary (`--version` inside the sandbox and via doas), `t3-pair` prints a pairing code, owner in the project groups, direnv allow + `agent-devshell` reports `loaded` for a project with an `.envrc` | `t3code-host` | done |
+| 5 | Reboot in isolation mode: units, registry, clones and threads survive | `t3code-host` | done |
 | 6 | Reliability: `systemctl restart t3code` with a run live cleans the run; `agent-broker.socket` restart; a run that outlives the broker hits `RuntimeMaxSec`; OOM in a project slice leaves `t3code` alive | `t3code-host` | next |
 | 7 | **GUI**: the web UI in a browser on the VM, driven over the Chrome DevTools protocol (not OCR): pair with the link `t3-pair` prints, see the projects, start a thread, see the agent's answer, open the thread terminal and see the agent user | `t3code-ui` | next |
 | 8 | **Desktop app**: `t3code-desktop` on Sway in the VM (remote-only, local environment off), paired over loopback with the same CDP driver, same flow as 7, Sway snapshot key fires | `t3code-ui` | next |
@@ -618,5 +618,8 @@ the named check asserts it.
 | 11 | Tailscale Serve by the root oneshot | — | manual on butternut (no tailnet in a VM) |
 | 12 | Agents push and open PRs with per-project credentials | — | open question 3 |
 
-Rows 3–5 land with this PR; 6–9 follow in the same file set; 10–12 are design work, listed so the
-switch is not called "complete" without a decision on each.
+Rows 3–5 landed with this PR (and found two bugs the module tests had missed: an instance entry
+without `driver` made T3 drop the whole settings file, and T3's title/branch-name generation runs
+`claude` in `/tmp/t3code-claude-*`, which the broker refused until it learned to route such
+scratch runs to the project the config dir names). 6–9 follow in the same file set; 10–12 are
+design work, listed so the switch is not called "complete" without a decision on each.
