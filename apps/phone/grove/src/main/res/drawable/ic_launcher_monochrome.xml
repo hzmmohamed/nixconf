@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Grove launcher icon, monochrome layer (themed icons; the launcher tints it): the
-     foreground's sprout in one colour. Placeholder, like the foreground. -->
+     foreground's three trees in one colour. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
@@ -8,5 +8,12 @@
     android:viewportHeight="108">
     <path
         android:fillColor="@android:color/black"
-        android:pathData="M38,76h32a2,2 0,0 1,0,4h-32a2,2 0,0 1,0,-4ZM52,48a2,2 0,0 1,4,0v29h-4ZM52,62C42,62 33,56 32,46C42,46 51,52 52,62ZM56,54C56,44 64,37 76,36C76,46 68,54 56,54Z" />
+        android:pathData="M32,75h44a2,2 0,0 1,2,2a2,2 0,0 1,-2,2h-44a2,2 0,0 1,-2,-2a2,2 0,0 1,2,-2ZM40,58a1.5,1.5 0,0 1,1.5,1.5v15a1.5,1.5 0,0 1,-1.5,1.5a1.5,1.5 0,0 1,-1.5,-1.5v-15a1.5,1.5 0,0 1,1.5,-1.5ZM68,60a1.5,1.5 0,0 1,1.5,1.5v13a1.5,1.5 0,0 1,-1.5,1.5a1.5,1.5 0,0 1,-1.5,-1.5v-13a1.5,1.5 0,0 1,1.5,-1.5ZM54,46a1.5,1.5 0,0 1,1.5,1.5v27a1.5,1.5 0,0 1,-1.5,1.5a1.5,1.5 0,0 1,-1.5,-1.5v-27a1.5,1.5 0,0 1,1.5,-1.5Z" />
+    <path
+        android:strokeColor="@android:color/black"
+        android:strokeWidth="3"
+        android:pathData="M33,55a7,7 0,1 1,14,0a7,7 0,1 1,-14,0ZM62,57.5a6,6 0,1 1,12,0a6,6 0,1 1,-12,0Z" />
+    <path
+        android:fillColor="@android:color/black"
+        android:pathData="M43,42a11,11 0,1 1,22,0a11,11 0,1 1,-22,0Z" />
 </vector>

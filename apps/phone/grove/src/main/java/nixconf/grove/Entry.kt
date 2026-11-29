@@ -1,6 +1,7 @@
 package nixconf.grove
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -66,6 +67,19 @@ data class Entry(
     val state: State = State.Recording,
     /** Removed from the normal list without deleting it. */
     val hidden: Boolean = false,
+    /**
+     * Bookmarks the user dropped while recording (the record screen's Mark), as offsets into
+     * the audio in ms, in the order they were made. Absent in entries written before marks
+     * existed (decodes as empty); a reader that predates them skips the field
+     * ([DiaryJson] ignores unknown keys).
+     */
+    val marks: List<Long> = emptyList(),
+    /**
+     * The recording's loudness for the Entry screen's waveform: up to [LevelSummary.ENTRY_BARS]
+     * values 0..100 spread evenly over the whole recording, written when it stops. Empty for a
+     * typed entry and for recordings made before levels existed or never stopped (killed).
+     */
+    val levels: List<Int> = emptyList(),
     val format: Int = 1,
 )
 
@@ -86,12 +100,15 @@ fun Entry.sortKey(): String {
     val date = when (val about = about) {
         is About.Day -> about.date
         is About.Range -> about.from
-        null -> Instant.ofEpochMilli(recordedAt).atZone(ZoneId.of(zone)).toLocalDate().toString()
+        null -> recordedOn().toString()
     }
     // recordedAt zero-padded to 19 digits (max digits in a positive Long) so string
     // comparison matches numeric comparison.
     return "$date|${recordedAt.toString().padStart(19, '0')}"
 }
+
+/** The local day [Entry.recordedAt] fell on, in the zone it was recorded in. */
+fun Entry.recordedOn(): LocalDate = Instant.ofEpochMilli(recordedAt).atZone(ZoneId.of(zone)).toLocalDate()
 
 /**
  * The recording's total length for display, or null when there is none to show: a typed

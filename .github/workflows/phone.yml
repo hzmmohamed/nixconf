@@ -49,7 +49,7 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('apps/phone/**/*.gradle.kts', 'apps/phone/gradle/libs.versions.toml') }}
           restore-keys: gradle-
-      - name: JVM tests (app, core, grove)
+      - name: JVM tests and lint (app, core, grove)
         run: nix run .#phone-app -- test
       # One artifact, a folder per module (app/, core/, grove/).
       - if: always()

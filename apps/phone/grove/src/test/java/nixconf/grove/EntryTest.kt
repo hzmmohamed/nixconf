@@ -1,8 +1,13 @@
 package nixconf.grove
 
+import kotlinx.serialization.Serializable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+/** The fields of [Entry] as a build before marks knew them (enough to decode). */
+@Serializable
+private data class EntryBeforeMarks(val id: String, val recordedAt: Long, val zone: String, val kind: Kind, val codec: Codec?)
 
 class EntryTest {
     @Test
@@ -87,5 +92,40 @@ class EntryTest {
         assertEquals(null, base.copy(state = State.Interrupted).totalDurationMs())
         assertEquals(null, base.copy(kind = Kind.typed, codec = null, state = State.Done).totalDurationMs())
         assertEquals(61_000L, base.copy(state = State.Done, durationMs = 61_000L).totalDurationMs())
+    }
+
+    @Test
+    fun marks_roundtrip() {
+        val entry = Entry(
+            id = "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            recordedAt = 1_700_000_000_000L,
+            zone = "Africa/Cairo",
+            kind = Kind.spoken,
+            codec = Codec.opus,
+            marks = listOf(1_000L, 64_250L),
+        )
+        val decoded = DiaryJson.decodeFromString(Entry.serializer(), DiaryJson.encodeToString(Entry.serializer(), entry))
+        assertEquals(listOf(1_000L, 64_250L), decoded.marks)
+    }
+
+    @Test
+    fun meta_without_marks_reads_as_none() {
+        // Written before marks existed.
+        val raw = """
+            {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","recordedAt":1700000000000,"zone":"Africa/Cairo",
+             "kind":"spoken","codec":"opus","durationMs":4000,"state":"Done"}
+        """.trimIndent()
+        assertEquals(emptyList<Long>(), DiaryJson.decodeFromString(Entry.serializer(), raw).marks)
+    }
+
+    @Test
+    fun reader_without_marks_skips_them() {
+        // A build that predates marks reads meta written by one that has them.
+        val json = DiaryJson.encodeToString(
+            Entry.serializer(),
+            Entry(id = "X", recordedAt = 1L, zone = "UTC", kind = Kind.spoken, codec = Codec.opus, marks = listOf(500L)),
+        )
+        val old = DiaryJson.decodeFromString(EntryBeforeMarks.serializer(), json)
+        assertEquals("X", old.id)
     }
 }

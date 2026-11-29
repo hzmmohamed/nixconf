@@ -155,7 +155,8 @@ calendar_today, schedule, key, lock, visibility_off, notifications,
 notifications_off, ios_share, headphones, smartphone, cloud, cloud_off,
 image, add, graphic_eq, chat, delete, warning, info, history,
 calendar_view_week, drag_indicator, list. Plus Grove's own glyph (the
-icon's three trees, one colour) for nudge notifications.
+icon's three trees, one colour) for nudge notifications: `ic_stat_grove`,
+in `:grove` next to the launcher layers (it is Grove's, not shared).
 
 ## 6. Palette and font generation
 
