@@ -10,17 +10,31 @@
   }: let
     user = config.preferences.user.name;
     home = config.users.users.${user}.home;
+    # JACK clients get PipeWire's libjack per program (what `pw-jack` does);
+    # services.pipewire.jack.enable put it on the global LD_LIBRARY_PATH and
+    # is deprecated since 26.11.
+    pwJack = pkg:
+      pkgs.symlinkJoin {
+        inherit (pkg) name meta;
+        paths = [pkg];
+        nativeBuildInputs = [pkgs.makeWrapper];
+        postBuild = ''
+          for f in $out/bin/*; do
+            wrapProgram "$f" --prefix LD_LIBRARY_PATH : ${config.services.pipewire.package.jack}/lib
+          done
+        '';
+      };
   in {
     options.preferences.music.enable =
       lib.mkEnableOption "the music production stack (Ardour, Audacity, Carla, plugins, yabridge)";
 
     config = lib.mkIf config.preferences.music.enable {
       environment.systemPackages = with pkgs; [
-        ardour
+        (pwJack ardour)
         audacity
-        carla
-        surge-xt
-        hydrogen
+        (pwJack carla)
+        (pwJack surge-xt)
+        (pwJack hydrogen)
         lsp-plugins
         x42-plugins
         dragonfly-reverb
