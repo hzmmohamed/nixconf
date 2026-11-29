@@ -575,3 +575,24 @@ questions 1–7): `services.*` for the reusable modules; `t3.json` commands stay
 `/var/lib/t3code` (5); hazel untouched (6); the broker is its own module (7). The egress proxy
 (research §2 layer 4) is still missing, so butternut's units run with `IPAddressAllow=any`. The
 cut-over steps and the known gaps are in `2026-11-29-t3-isolation-cutover.md`.
+
+## 8. Upstream status (pingdotgg/t3code, checked 2026-11-29)
+
+Nothing shipping or in flight gives T3 a native notion of Linux users for agent runs; the model
+stays "your machine, your agents" and the maintainers route the topic to Discussions.
+
+| Item | What | State |
+|---|---|---|
+| [#39407](https://github.com/pingdotgg/t3code/issues/39407) | Exactly this design, filed by another user: areas mapped to paths, `runAs` a Linux user per area, one-way MCP access rules between areas; their interim workaround is the same root wrapper + `sudo -u` + nftables idea, with the same breakage (attachments, worktrees under the 0700 `~/.t3`) | closed 2026-11-19 *not planned* as a bug, redirected to Discussions; not re-posted there |
+| [#12283](https://github.com/pingdotgg/t3code/discussions/12283) | Multi-user self-hosted environments with isolated execution contexts (OS users, workers or containers) | Ideas, 6 comments since 2026-09, no maintainer answer |
+| [#27974](https://github.com/pingdotgg/t3code/discussions/27974) | Several T3 Connect accounts per environment: identity only, explicitly *no* isolation ("we trust the box") | Ideas, 8 comments, the "smaller first step" the isolation threads defer to |
+| [#15350](https://github.com/pingdotgg/t3code/pull/15350) | **Docker sandboxes per thread** by the maintainer: agent, terminals and setup script run in a container; worktree, `~/.claude`, `~/.codex`, attachments mounted at host paths; image user = host uid/gid with passwordless sudo; T3's MCP port reversed in | open since 2026-10-03, 60 files, last update 2026-11-05. Isolation of *ports and dependencies between threads*, not of the agent from the owner: same uid, owner's provider homes mounted |
+| [#7841](https://github.com/pingdotgg/t3code/discussions/7841) | Docker Sandboxes (`sbx`, microVMs) as one-click SSH environments | Ideas, 11 comments, prototype branch by a Docker engineer, no maintainer reply |
+| [#43063](https://github.com/pingdotgg/t3code/pull/43063) | Teams: turn-scoped MCP tokens and a `--team-hub-only` mode splitting a `t3hub` control plane from an unprivileged `t3runner` OS user | closed 2026-11-25 (not merged) |
+| [#15882](https://github.com/pingdotgg/t3code/issues/15882), [#27880](https://github.com/pingdotgg/t3code/issues/27880) | "Full access fails when the server runs as root"; desktop app sets `no_new_privs`, so terminals cannot `sudo` | closed / open: T3 assumes one unprivileged user and no privilege changes underneath it |
+
+What to watch: a Discussions thread reviving #39407, movement on #15350 (if it merges, a
+*per-thread* container is the hook a user-switch could later ride on: the container user is
+chosen by the image), and any `runAs`/`user` field in `packages/contracts/src/settings.ts`.
+Until then the broker stays the only way, and its contract with T3 is the one `binaryPath` plus
+the cwd, which every T3 release so far has kept.

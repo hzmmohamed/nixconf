@@ -1,5 +1,10 @@
 # T3 isolation mode on butternut: cut-over runbook
 
+> Status 2026-11-29: **not switched on.** butternut is the only T3 server, so it
+> stays on the owner-user service until the VM suite (`checks.t3code-*`,
+> §8 of the design doc) proves the whole experience, GUI included. The
+> steps below are what the switch will take once it does.
+
 Design: `2026-11-28-t3-separate-user-spike.md`. Modules: `services.t3code`
 (`modules/nixos/features/t3code.nix`), `services.agent-broker`
 (`modules/nixos/features/agent-broker.nix`), wired from

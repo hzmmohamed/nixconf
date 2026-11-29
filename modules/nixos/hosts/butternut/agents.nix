@@ -37,15 +37,22 @@
 
     preferences.agents = {
       tailnetDomain = "tail1a9f7c.ts.net";
+      # Registered with T3 Code on start (skipped when not checked out).
+      projects = [
+        "${home}/work/tfc/repos/routelab-monorepo"
+        "${home}/work/tfc/repos/d_abm"
+        "${home}/nixconf"
+      ];
 
       # T3 isolation mode (docs/plans/2026-11-29-t3-isolation-cutover.md):
-      # the server runs as `t3`, each project's Claude as agent-<name> in a
+      # the server as `t3`, each project's Claude as agent-<name> in a
       # systemd sandbox, on `t3`'s own clones under /var/lib/t3code/projects.
-      # The owner's checkouts under ~ (0700) stay the owner's; agents never
-      # see them. Flip `enable` to false to return to the user service on
-      # ~/.t3 (the old state is kept there).
+      # OFF: butternut is the only T3 server and stays on the owner-user
+      # service until the VM suite (checks.t3code-*) covers the whole
+      # experience. The projects below are declared so the eval keeps
+      # exercising the wiring; `enable = true` is the switch.
       t3code.isolation = {
-        enable = true;
+        enable = false;
         projects = let
           # Agent commits carry the owner's identity (same as the owner's
           # git today); the Co-Authored-By trailer names the model.
@@ -77,14 +84,15 @@
       };
 
       # routelab's Android emulator as a T3 device (KVM, headless; T3 boots
-      # the AVDs from the repo's .android/avd). Stage 1 only: the emulator
-      # ran as the owner from the owner's checkout; in isolation mode the
-      # device hub would have to run as `t3` on `t3`'s clone (open item in
-      # the cut-over runbook). Off until then.
+      # the AVDs from the repo's .android/avd). The SDK comes from routelab's
+      # own mobile shell: `rl-dev-mobile -c t3-android-sdk` once
+      # (docs/plans/2026-11-17-t3-devices-routelab.md). Isolation mode
+      # ignores it (the device hub would have to run as `t3` on `t3`'s clone:
+      # a gap the VM suite has to close first).
       t3code.devices.android = let
         routelab = "${home}/work/tfc/repos/routelab-monorepo";
       in {
-        enable = false;
+        enable = true;
         avdHome = "${routelab}/.android/avd";
         userHome = "${routelab}/.android";
       };
