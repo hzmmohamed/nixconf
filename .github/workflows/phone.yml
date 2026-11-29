@@ -193,7 +193,7 @@ jobs:
   # grove-<version>.apk, marked latest, so the newest is always at
   # https://github.com/<repo>/releases/latest. The last 5 are kept.
   grove-release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     needs: test-and-build
     runs-on: ubuntu-latest
     concurrency:
