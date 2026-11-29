@@ -207,18 +207,25 @@ private fun showBiometricUnlock(activity: ComponentActivity, onSuccess: () -> Un
         .setTitle(activity.getString(R.string.diary_unlock_title))
         .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
         .build()
-    prompt.authenticate(
-        CancellationSignal(),
-        activity.mainExecutor,
-        object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onSuccess()
+    // A prompt that can't be shown (a missing permission, no screen lock set) is a failed
+    // unlock, never a crash: the Locked screen stays and its Unlock can be tried again.
+    try {
+        prompt.authenticate(
+            CancellationSignal(),
+            activity.mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onSuccess()
 
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                DiaryLog.w("biometric unlock error $errorCode")
-                onFailure()
-            }
-        },
-    )
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    DiaryLog.w("biometric unlock error $errorCode")
+                    onFailure()
+                }
+            },
+        )
+    } catch (e: RuntimeException) {
+        DiaryLog.w("biometric unlock could not start: ${e.javaClass.simpleName}")
+        onFailure()
+    }
 }
 
 /**
