@@ -20,9 +20,10 @@
       nix-direnv = {
         enable = true;
       };
-      # T3's worktrees of my own repos load their .envrc without a
-      # `direnv allow` per new checkout (routelab scripts/worktree-setup.sh).
-      settings.whitelist.prefix = ["/home/hfahmi/.t3/worktrees"];
+      # T3's routelab worktrees load their .envrc without a `direnv allow`
+      # per new checkout (routelab scripts/worktree-setup.sh). Kept to the one
+      # repo's folder, not all of ~/.t3.
+      settings.whitelist.prefix = ["/home/hfahmi/.t3/worktrees/routelab-monorepo"];
     };
 
     nix.settings = {
