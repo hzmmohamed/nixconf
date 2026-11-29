@@ -525,9 +525,13 @@
         cdp("type", "read the attachment")
         cdp("key", "Enter")
         # The thread's run (T3's title generation runs the fake too, from the agent's home).
-        f = machine.wait_until_succeeds(
-            as_user("agent-alpha", "grep -l '^attachment=/' $(grep -l '^pwd=/var/lib/t3code/' /var/lib/agents/alpha/fake-runs/*.log)"), timeout=180
-        ).split()[0]
+        try:
+            f = machine.wait_until_succeeds(
+                as_user("agent-alpha", "grep -l '^attachment=/' $(grep -l '^pwd=/var/lib/t3code/' /var/lib/agents/alpha/fake-runs/*.log)"), timeout=180
+            ).split()[0]
+        except Exception:
+            print(machine.succeed(as_user("agent-alpha", "tail -n 12 $(grep -l '^pwd=/var/lib/t3code/' /var/lib/agents/alpha/fake-runs/*.log) | cut -c1-600")))
+            raise
         rec = dict(l.partition("=")[::2] for l in machine.succeed(as_user("agent-alpha", f"cat {f}")).splitlines())
         assert rec["attachment"].startswith("/var/lib/t3code/.t3/userdata/attachments/") and rec["attachment-read"] == "ok", rec
         machine.succeed(as_user("agent-alpha", "rm /var/lib/agents/alpha/fake-mode"))

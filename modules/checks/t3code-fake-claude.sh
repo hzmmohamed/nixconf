@@ -33,6 +33,7 @@ case "$verb" in
     # The Agent SDK first sends a control_request (initialize) and only
     # streams the user message after the control_response.
     while IFS= read -r -t 60 line; do
+      printf 'stdin=%.400s\n' "$line" >> "$log"
       case "$line" in
         *'"type":"control_request"'*)
           rid=$(printf '%s' "$line" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
