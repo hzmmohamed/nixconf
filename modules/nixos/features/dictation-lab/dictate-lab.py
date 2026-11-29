@@ -40,17 +40,22 @@ import argparse
 import difflib
 import fcntl
 import hashlib
+import ipaddress
+import io
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime
+import wave
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -482,6 +487,286 @@ def print_census(c, top_pairs=None):
             print(f"  {n:>3}×  {text!r} → {suggestion!r}")
 
 
+# --- game: cards, answers -----------------------------------------------------
+# A card is an open suspect: never answered, or skipped more than SKIP_AGAIN_MS
+# ago. Answers go to corrections.jsonl, append-only; the last row per suspect
+# wins (a skip, then a fix; or two devices).
+ANSWERS = ("accept", "edit", "right", "skip")
+TEACHES = ("word-public", "word-private", "rule", "once", "none")
+SKIP_AGAIN_MS = 12 * 3_600_000
+CONTEXT = 80
+MAX_TO = 200
+TECHNICAL = re.compile(r"[a-z][A-Z]|\d|[-_./]")
+
+
+def answers(data_dir):
+    """{suspect id: its last answer row}."""
+    out = {}
+    for row in _rows(data_dir, "corrections.jsonl"):
+        if isinstance(row.get("suspect"), str):
+            out[row["suspect"]] = row
+    return out
+
+
+def _suspects(data_dir):
+    """{id: suspect}, first row per id."""
+    out = {}
+    for s in _rows(data_dir, "suspects.jsonl"):
+        if isinstance(s.get("id"), str):
+            out.setdefault(s["id"], s)
+    return out
+
+
+def record_answer(data_dir, body, now_ms):
+    """Validate a game answer {suspect, answer, to?, teaches?} and append it to
+    corrections.jsonl; ValueError (nothing written) when it is invalid."""
+    if not isinstance(body, dict):
+        raise ValueError("bad body")
+    if not isinstance(body.get("suspect"), str):
+        raise ValueError("bad suspect")
+    s = _suspects(data_dir).get(body["suspect"])
+    if s is None:
+        raise ValueError("no such suspect")
+    answer = body.get("answer")
+    if answer not in ANSWERS:
+        raise ValueError("bad answer")
+    if answer == "edit":
+        to = body.get("to")
+        if not isinstance(to, str) or not to.strip() or len(to) > MAX_TO:
+            raise ValueError("bad to")
+    elif answer == "accept":
+        to = s.get("suggestion") if s.get("suggestion") is not None else s.get("text")
+    else:
+        to = s.get("text")
+    fix = answer in ("accept", "edit")
+    teaches = body.get("teaches", "once" if fix else "none")
+    if teaches not in TEACHES or (not fix and teaches != "none"):
+        raise ValueError("bad teaches")
+    row = {"suspect": s["id"], "draft": s.get("draft"), "segment": s.get("segment"), "from": s.get("text"),
+           "to": to, "kind": s.get("kind"), "teaches": teaches, "source": s.get("source"), "answer": answer,
+           "ts": now_ms}
+    data_dir = Path(data_dir)
+    with open(data_dir / "suspects.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = data_dir / "corrections.jsonl"
+        torn = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
+        with open(path, "a") as f:
+            f.write(("\n" if torn else "") + json.dumps(row, ensure_ascii=False) + "\n")
+    return row
+
+
+def why(s, tier):
+    """One line on why a suspect was flagged (no model involved)."""
+    kind, source = s.get("kind"), s.get("source")
+    if source == "agent-diff":
+        line = "Case or punctuation changed when sent" if kind == "punct" else "You changed this before sending it"
+    elif kind == "term" and s.get("suggestion"):
+        line = "Close to a vocabulary word"
+    elif kind in ("term", "other"):
+        line = "Not in the dictionary, or low confidence"
+    elif kind == "hallucination":
+        line = "Possibly text over silence or a repeat"
+    elif kind == "language":
+        line = "Unexpected script for the language"
+    else:
+        line = "Case or punctuation changed when sent"
+    return line + (" \u00b7 checked on your machines only" if tier != "work" else "")
+
+
+def _teach(s, repeats):
+    if repeats >= 2:
+        return "rule"
+    if s.get("kind") == "punct":
+        return "once"
+    if TECHNICAL.search((s.get("suggestion") or s.get("text") or "").strip(PUNCT)):
+        return "word-public"
+    return "word-private" if s.get("kind") == "term" else "once"
+
+
+def _context(text, start, end):
+    before, after = text[max(0, start - CONTEXT):start], text[end:end + CONTEXT]
+    if start > CONTEXT:
+        before = before[before.find(" ") + 1:] if " " in before else ""
+    if end + CONTEXT < len(text):
+        after = after[:after.rfind(" ")] if " " in after else ""
+    return before.lstrip(), after.rstrip()
+
+
+def _span_text(meta, segments, segment):
+    if segment is None:
+        return meta.get("text") or ""
+    for i, seg in enumerate(segments):
+        if seg.get("i", i) == segment:
+            return seg.get("text") if isinstance(seg.get("text"), str) else ""
+    return None
+
+
+def open_cards(data_dir, now_ms):
+    """Every open card, in play order (see cards)."""
+    drafts = {key: (meta, segments) for key, meta, segments in iter_drafts(data_dir)}
+    suspects = _suspects(data_dir)
+    done = answers(data_dir)
+    counts = {}
+    for s in suspects.values():
+        if s.get("suggestion") is not None and s.get("kind") != "punct":
+            k = (s.get("text"), s.get("suggestion"))
+            counts[k] = counts.get(k, 0) + 1
+    out = []
+    for s in suspects.values():
+        a = done.get(s["id"])
+        if a and (a.get("answer") != "skip" or now_ms - (a.get("ts") or 0) < SKIP_AGAIN_MS):
+            continue
+        if s.get("draft") not in drafts:
+            continue
+        meta, segments = drafts[s["draft"]]
+        start, end = s.get("start"), s.get("end")
+        text = _span_text(meta, segments, s.get("segment"))
+        if not isinstance(start, int) or not isinstance(end, int) or text is None or text[start:end] != s.get("text"):
+            continue
+        repeats = counts.get((s.get("text"), s.get("suggestion")), 1) if s.get("suggestion") is not None else 1
+        before, after = _context(text, start, end)
+        origin, ident = s["draft"].split("/", 1)
+        tier = meta.get("tier") or "personal"
+        out.append({"id": s["id"], "draft": s["draft"], "segment": s.get("segment"), "start": start, "end": end,
+                    "text": s.get("text"), "suggestion": s.get("suggestion"), "kind": s.get("kind"),
+                    "source": s.get("source"), "score": s.get("score") or 0, "before": before, "after": after,
+                    "tier": tier, "app": meta.get("app"), "lang": meta.get("lang"),
+                    "created_ms": meta.get("created_ms"),
+                    "audio": s.get("segment") is not None
+                    and (Path(data_dir) / "drafts" / origin / ident / "audio.opus").exists(),
+                    "repeats": repeats, "why": why(s, tier), "teach": _teach(s, repeats),
+                    "_skipped": a is not None})
+
+    def order(c):
+        group = 1 if c["repeats"] >= 2 else 0 if c["source"] == "agent-diff" else 2
+        return (c["_skipped"], group, -c["score"])
+
+    out.sort(key=order)
+    for c in out:
+        del c["_skipped"]
+    return out
+
+
+def cards(data_dir, n=10, now_ms=None):
+    """Up to n open cards: agent-prompt edits, then repeated edits, then by
+    score; skipped ones after the never-seen ones. Cards whose draft is gone
+    or whose span no longer matches the stored text are left out."""
+    return open_cards(data_dir, now_ms if now_ms is not None else int(time.time() * 1000))[:n]
+
+
+# --- game: clips, tier, delete, stats -----------------------------------------
+CLIP_PAD_S = 0.3
+
+
+def _draft_dir(data_dir, draft):
+    m = DRAFT_KEY.match(draft) if isinstance(draft, str) else None
+    if not m or not valid(m.group(1), m.group(2)):
+        raise ValueError("bad draft")
+    d = Path(data_dir) / "drafts" / m.group(1) / m.group(2)
+    if not (d / "meta.json").exists():
+        raise ValueError("no such draft")
+    return m.group(1), m.group(2), d
+
+
+def clip_wav(data_dir, draft, segment, pad_s=CLIP_PAD_S):
+    """The audio of one segment (plus pad_s either side) as 16 kHz mono WAV;
+    ValueError if the draft, the segment or its audio is missing."""
+    _, _, d = _draft_dir(data_dir, draft)
+    _, segments = _stored(data_dir, draft)
+    seg = next((s for i, s in enumerate(segments) if s.get("i", i) == segment), None)
+    if seg is None or not isinstance(seg.get("start"), int) or not isinstance(seg.get("end"), int):
+        raise ValueError("no such segment")
+    if not (d / "audio.opus").exists():
+        raise ValueError("no audio")
+    with tempfile.TemporaryDirectory(prefix="dictate-lab-clip-") as tmp:
+        out = Path(tmp) / "all.wav"
+        subprocess.run(["opusdec", "--quiet", "--rate", str(RATE), str(d / "audio.opus"), str(out)],
+                       check=True, timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with wave.open(str(out)) as w:
+            rate, width, channels = w.getframerate(), w.getsampwidth(), w.getnchannels()
+            first = max(0, int((seg["start"] / RATE - pad_s) * rate))
+            last = min(w.getnframes(), int((seg["end"] / RATE + pad_s) * rate))
+            w.setpos(min(first, w.getnframes()))
+            frames = w.readframes(max(0, last - first))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(width)
+        w.setframerate(rate)
+        w.writeframes(frames)
+    return buf.getvalue()
+
+
+def set_tier(data_dir, draft, tier):
+    """Flip a stored draft's tier (the card's tier tag)."""
+    if tier not in ("work", "personal"):
+        raise ValueError("bad tier")
+    origin, ident, d = _draft_dir(data_dir, draft)
+    with _draft_lock(origin, ident):
+        meta = json.loads((d / "meta.json").read_text())
+        meta["tier"] = tier
+        tmp = d / "meta.json.tmp"
+        tmp.write_text(json.dumps(meta, ensure_ascii=False))
+        os.replace(tmp, d / "meta.json")
+
+
+def delete_draft(data_dir, draft):
+    """Delete a draft everywhere in the lab: its dir (text, segments, audio),
+    a half-done upload of it, and its rows in suspects.jsonl and
+    corrections.jsonl (they carry fragments of its text)."""
+    origin, ident, d = _draft_dir(data_dir, draft)
+    data_dir = Path(data_dir)
+    with _draft_lock(origin, ident):
+        shutil.rmtree(d)
+        shutil.rmtree(data_dir / "incoming" / origin / ident, ignore_errors=True)
+    key = f"{origin}/{ident}"
+    with open(data_dir / "suspects.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for name in ("suspects.jsonl", "corrections.jsonl"):
+            path = data_dir / name
+            if not path.exists():
+                continue
+            rows = [r for r in _jsonl(path.read_bytes()) if not (isinstance(r, dict) and r.get("draft") == key)]
+            tmp = path.with_suffix(".jsonl.tmp")
+            tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+            os.replace(tmp, path)
+
+
+def _streak(days, today):
+    n, day = 0, today if today in days else today - timedelta(days=1)
+    while day in days:
+        n += 1
+        day -= timedelta(days=1)
+    return n
+
+
+def stats(data_dir, now_ms):
+    """Counts for Pollen's lab card (no text): drafts by origin and tier,
+    suspects, open cards, fixes this week, the day streak."""
+    by_origin, by_tier, last = {}, {"personal": 0, "work": 0}, {}
+    keys = set()
+    for key, meta, _ in iter_drafts(data_dir):
+        keys.add(key)
+        origin = key.split("/", 1)[0]
+        by_origin[origin] = by_origin.get(origin, 0) + 1
+        by_tier["work" if meta.get("tier") == "work" else "personal"] += 1
+        received = meta.get("received_ms")
+        if isinstance(received, int) and received > (last.get(origin) or 0):
+            last[origin] = received
+    week = now_ms - 7 * 86_400_000
+    fixed = sum(1 for a in answers(data_dir).values()
+                if a.get("answer") in ("accept", "edit") and isinstance(a.get("ts"), int) and a["ts"] >= week)
+    days = {datetime.fromtimestamp(r["ts"] / 1000).date() for r in _rows(data_dir, "corrections.jsonl")
+            if r.get("answer") in ("accept", "edit", "right") and isinstance(r.get("ts"), int)}
+    return {"drafts": {"total": len(keys), "by_origin": by_origin, "by_tier": by_tier},
+            "last_received_ms": last,
+            "suspects": sum(1 for s in _suspects(data_dir).values() if s.get("draft") in keys),
+            "cards": len(open_cards(data_dir, now_ms)),
+            "fixed_week": fixed,
+            "streak_days": _streak(days, datetime.fromtimestamp(now_ms / 1000).date()),
+            "game_path": "/"}
+
+
 MINED_MAX = 16 * 1024 * 1024
 DRAFT_KEY = re.compile(r"^([^/]+)/([^/]+)$")
 
@@ -545,7 +830,43 @@ def mined_rows(data_dir, body, now_ms):
     return suspects, matches
 
 
-def make_server(data_dir, port, peers, host="0.0.0.0"):
+def census_confirmed(data_dir, weeks=8, origin=None, tier=None, lang=None, now_ms=None):
+    """census() plus "confirmed": the game's fixes (accept/edit, last answer
+    per suspect) by kind, within the same drafts."""
+    c = census(data_dir, weeks, origin, tier, lang, now_ms)
+    drafts = select(data_dir, weeks, origin, tier, lang, now_ms)
+    confirmed = {}
+    for a in answers(data_dir).values():
+        if a.get("answer") in ("accept", "edit") and a.get("draft") in drafts:
+            confirmed[a.get("kind")] = confirmed.get(a.get("kind"), 0) + 1
+    c["confirmed"] = confirmed
+    return c
+
+
+GAME_MAX = 64 * 1024
+
+
+def host_ok(host):
+    """Whether a request's Host header names this machine: an IP literal,
+    localhost, its own hostname, or a Tailscale MagicDNS name. Any other
+    name means a browser was pointed here by someone else's DNS (rebinding)."""
+    if not host:
+        return False
+    name = host.rsplit("]", 1)[0].lstrip("[") if host.startswith("[") else host.rsplit(":", 1)[0]
+    name = name.rstrip(".").lower()
+    if name in ("localhost", socket.gethostname().lower()) or name.endswith(".ts.net"):
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return False
+CLIP_PATH = re.compile(r"^/api/clip/([^/]+)/([^/]+)/(\d{1,6})$")
+
+
+def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None):
+    """The lab's HTTP server: the inbox, the API, and the game page (page,
+    with css in place of its /*PALETTE*/ marker)."""
     data_dir = Path(data_dir)
 
     class Handler(BaseHTTPRequestHandler):
@@ -556,16 +877,30 @@ def make_server(data_dir, port, peers, host="0.0.0.0"):
 
         def reply(self, code, body=None):
             data = json.dumps(body).encode() if body is not None else b""
+            self.send_bytes(code, data, "application/json" if data else None)
+
+        def send_bytes(self, code, data, ctype):
             self.send_response(code)
-            if data:
-                self.send_header("Content-Type", "application/json")
+            if ctype:
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
-        def route(self):
+        def refused(self):
+            """403 (and True) unless the peer is one of the user's devices and the
+            Host header names this machine."""
             if not peers.allowed(self.client_address[0]):
                 self.reply(403, {"error": "not one of your devices"})
+                return True
+            if not host_ok(self.headers.get("Host")):
+                self.reply(403, {"error": "unknown host name"})
+                return True
+            return False
+
+        def route(self):
+            if self.refused():
                 return None
             parts = self.path.split("?")[0].strip("/").split("/")
             if len(parts) != 4 or parts[0] != "inbox":
@@ -580,18 +915,47 @@ def make_server(data_dir, port, peers, host="0.0.0.0"):
         def do_GET(self):
             if self.path == "/health":
                 self.reply(200, {"ok": True})
-            elif self.path.startswith("/api/"):
-                if not peers.allowed(self.client_address[0]):
-                    self.reply(403, {"error": "not one of your devices"})
+                return
+            if self.refused():
+                return
+            url = urllib.parse.urlsplit(self.path)
+            query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            now = int(time.time() * 1000)
+            clip = CLIP_PATH.match(url.path)
+            if url.path == "/":
+                if page is None:
+                    self.reply(404, {"error": "no game page"})
                     return
-                url = urllib.parse.urlsplit(self.path)
-                since = urllib.parse.parse_qs(url.query).get("since", [""])[0]
-                if url.path != "/api/drafts":
-                    self.reply(404, {"error": "no such route"})
-                elif not re.fullmatch(r"\d{1,16}", since):
+                html = Path(page).read_text().replace("/*PALETTE*/", Path(css).read_text() if css else "")
+                self.send_bytes(200, html.encode(), "text/html; charset=utf-8")
+            elif url.path == "/api/drafts":
+                since = query.get("since", "")
+                if not re.fullmatch(r"\d{1,16}", since):
                     self.reply(400, {"error": "since=<ms> required"})
                 else:
                     self.reply(200, {"drafts": drafts_since(data_dir, int(since))})
+            elif url.path == "/api/round":
+                n = query.get("n", "10")
+                if not re.fullmatch(r"\d{1,2}", n) or not 1 <= int(n) <= 50:
+                    self.reply(400, {"error": "n=1..50"})
+                else:
+                    self.reply(200, {"cards": cards(data_dir, int(n), now)})
+            elif url.path == "/api/stats":
+                self.reply(200, stats(data_dir, now))
+            elif url.path == "/api/census":
+                weeks = query.get("weeks", "8")
+                if not re.fullmatch(r"\d{1,4}", weeks) or int(weeks) < 1:
+                    self.reply(400, {"error": "weeks=<n>"})
+                    return
+                self.reply(200, census_confirmed(data_dir, int(weeks), query.get("origin") or None,
+                                                 query.get("tier") or None, query.get("lang") or None, now))
+            elif clip:
+                try:
+                    wav = clip_wav(data_dir, f"{clip.group(1)}/{clip.group(2)}", int(clip.group(3)))
+                except (ValueError, OSError, subprocess.SubprocessError, EOFError, wave.Error):
+                    self.reply(404, {"error": "no audio for that segment"})
+                    return
+                self.send_bytes(200, wav, "audio/wav")
             else:
                 self.reply(404, {"error": "no such route"})
 
@@ -630,18 +994,28 @@ def make_server(data_dir, port, peers, host="0.0.0.0"):
             self.reply(204)
 
         def api_post(self):
-            if not peers.allowed(self.client_address[0]):
-                self.reply(403, {"error": "not one of your devices"})
+            if self.refused():
                 return
-            if self.path != "/api/mined":
+            if self.path not in ("/api/mined", "/api/answer", "/api/tier", "/api/delete"):
                 self.reply(404, {"error": "no such route"})
                 return
             length = self.headers.get("Content-Length")
             if length is None:
                 self.reply(411, {"error": "Content-Length required"})
                 return
-            if int(length) > MINED_MAX:
+            if int(length) > (MINED_MAX if self.path == "/api/mined" else GAME_MAX):
                 self.reply(413, {"error": "too large"})
+                return
+            if self.path != "/api/mined":
+                # The page's own fetches: JSON, and same-origin when a browser says where from.
+                origin = self.headers.get("Origin")
+                if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+                    self.reply(403, {"error": "cross-origin"})
+                    return
+                if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+                    self.reply(415, {"error": "application/json required"})
+                    return
+                self.game_post(self.rfile.read(int(length)))
                 return
             try:
                 suspects, matches = mined_rows(data_dir, json.loads(self.rfile.read(int(length)) or b"null"),
@@ -653,6 +1027,25 @@ def make_server(data_dir, port, peers, host="0.0.0.0"):
             append_unique(data_dir, "matches.jsonl", matches, key="draft")
             log(f"mined: {len(suspects)} suspects ({added} new), {len(matches)} matches")
             self.reply(200, {"added": added})
+
+        def game_post(self, raw):
+            try:
+                body = json.loads(raw or b"null")
+                if not isinstance(body, dict):
+                    raise ValueError("bad body")
+                if self.path == "/api/answer":
+                    row = record_answer(data_dir, body, int(time.time() * 1000))
+                    log(f"answer {row['suspect']} {row['answer']}")
+                elif self.path == "/api/tier":
+                    set_tier(data_dir, body.get("draft"), body.get("tier"))
+                    log(f"tier {body['draft']} {body['tier']}")
+                else:
+                    delete_draft(data_dir, body.get("draft"))
+                    log(f"deleted {body['draft']}")
+            except (ValueError, OSError) as err:
+                self.reply(400, {"error": str(err) if isinstance(err, ValueError) else type(err).__name__})
+                return
+            self.reply(200, {"ok": True})
 
         def do_POST(self):
             if self.path.startswith("/api/"):
@@ -930,6 +1323,8 @@ def main():
     s.add_argument("--data-dir", required=True, type=Path)
     s.add_argument("--port", type=int, default=8181)
     s.add_argument("--host", default="0.0.0.0")
+    s.add_argument("--page", type=Path, help="the game page (game.html)")
+    s.add_argument("--css", type=Path, help="palette stylesheet put in the page's /*PALETTE*/ marker")
     p = sub.add_parser("prune")
     p.add_argument("--data-dir", required=True, type=Path)
     p.add_argument("--audio-days", type=int, default=90)
@@ -958,7 +1353,7 @@ def main():
     if args.cmd == "serve":
         args.data_dir.mkdir(parents=True, exist_ok=True)
         server = make_server(args.data_dir, args.port, PeerCheck(tailscale_whois, tailscale_self_user()),
-                             host=args.host)
+                             host=args.host, page=args.page, css=args.css)
         log(f"serving on {args.host}:{args.port}, data in {args.data_dir}")
         server.serve_forever()
     elif args.cmd == "analyse":
