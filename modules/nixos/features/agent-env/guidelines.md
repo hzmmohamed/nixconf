@@ -1,7 +1,7 @@
 # Agent guidelines
 
-Shared by every coding agent on this machine (Claude Code, OpenCode). Yours
-to read, not to edit — it comes from the NixOS config.
+Shared by every coding agent here (Claude Code, OpenCode, Codex); from the
+NixOS config, so read it but don't edit it.
 
 ## Environment
 
@@ -41,19 +41,17 @@ already agreed to the pull.
 ## Network
 
 The session context or `agent-net` says whether the link is metered,
-unmetered, or offline. On metered, prefer work where the data already
-lives (`kubectl ... -o jsonpath=...`, `aws ... --query`/`--max-items`,
-`| head`, `wc -l` first) and avoid large pulls without a reason. On
-unmetered, relax. This is guidance, not a hard rule — when the network
-changed what you did, say so in one line, e.g. "skipped the 2.1 GB image
-pull: on the hotspot".
+unmetered, or offline. On metered, prefer work where the data already lives
+(`kubectl ... -o jsonpath=...`, `aws ... --query`/`--max-items`, `| head`,
+`wc -l` first) and avoid large pulls without a reason. On unmetered, relax.
+This is guidance, not a hard rule — when the network changed what you did,
+say so in one line, e.g. "skipped the 2.1 GB image pull: on the hotspot".
 
 ## Git
 
 The session context's `Git:` line (or `agent-git`) says where you are.
-Workflow: one thread = one branch = one worktree; a thread is done when
-its branch is merged. This overrides any default to "commit only when
-asked".
+Workflow: one thread = one branch = one worktree; a thread is done when its
+branch is merged. This overrides any default to "commit only when asked".
 
 - **Own worktree/branch**: commit as you go, with focused messages; never
   hand back with uncommitted work. To finish: run the repo's checks,
@@ -92,6 +90,8 @@ asked".
   `doas`, so give multi-line logic as a bash script.
 - Personal activity data (tracker events, check-ins, location) never
   goes to a commercial model, you included: open-weight models only.
+- New screens and redesigns start as mockups, not code: `ui-mockups`
+  skill. No UI code until the user picks a direction.
 
 ## Editing
 
