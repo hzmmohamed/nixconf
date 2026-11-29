@@ -135,8 +135,15 @@ in {
     # whose CLAUDE_CONFIG_DIR is not that project's). The driver-level
     # `claudeAgent` instance the policy pin recreates stays disabled: its
     # homePath would be the server user's ~/.claude, which has no login.
+    # (An instance entry without `driver` fails the schema and T3 drops the
+    # whole settings file: keep the driver on the disabled one.)
     settings.providerInstances =
-      {claudeAgent.enabled = false;}
+      {
+        claudeAgent = {
+          driver = "claudeAgent";
+          enabled = false;
+        };
+      }
       // lib.listToAttrs (map (n:
         lib.nameValuePair (isoInstance n) {
           driver = "claudeAgent";

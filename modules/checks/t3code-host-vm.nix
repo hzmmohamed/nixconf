@@ -121,7 +121,8 @@
             git -C "$tmp" add -A
             git -C "$tmp" commit -q -m init
             git -C "$tmp" push -q ${remotes}/alpha.git main
-            chmod -R a+rX ${remotes}
+            # Cloned by t3 over a path (a real remote is HTTPS): git's ownership check.
+            chown -R t3:t3 ${remotes}
           fi
           if [ ! -d ${ownerCheckout}/.git ]; then
             mkdir -p ${home}/projects
