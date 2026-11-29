@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -154,20 +155,22 @@ fun Panel(model: PanelModel, actions: PanelActions) {
                 // Not while recording: the mic would keep going behind another keyboard
                 // (unless kept on: that is what it is for).
                 // While finishing: queued until the text is typed (switching now would end the input).
-                TextButton(
+                // The glyph alone: the row has five controls to fit on a phone held upright.
+                TopButton(
                     onClick = actions.switchKeyboard,
                     enabled = state !is SessionState.Recording || state.background,
                     modifier = Modifier.semantics {
+                        contentDescription = "Switch keyboard"
                         if (model.switchQueued) stateDescription = "Switches once the text is typed"
                     },
                 ) {
-                    Text(if (model.switchQueued) "⌨ After typing" else "⌨ Keyboard")
+                    Text(if (model.switchQueued) "⌨ After typing" else "⌨", fontSize = if (model.switchQueued) 14.sp else 22.sp)
                 }
                 if (model.languages.size > 1) {
-                    TextButton(onClick = actions.language, enabled = !active) { Text(model.language.uppercase()) }
+                    TopButton(onClick = actions.language, enabled = !active) { Text(model.language.uppercase()) }
                 }
                 if (model.phoneModel) {
-                    TextButton(
+                    TopButton(
                         onClick = actions.where,
                         enabled = !active,
                         modifier = Modifier.semantics { stateDescription = whereDescription(model.where) },
@@ -179,10 +182,10 @@ fun Panel(model: PanelModel, actions: PanelActions) {
                 Spacer(Modifier.weight(1f))
                 when {
                     // Finishing: segments already have text; cancelling would throw it away.
-                    state is SessionState.Finishing -> TextButton(onClick = actions.stopWaiting) { Text("Stop waiting") }
-                    active -> TextButton(onClick = actions.cancel) { Text("Cancel") }
-                    !password && offered.isNotEmpty() -> TextButton(onClick = { showDrafts = !showDrafts }) {
-                        Text(if (draftsShown) "Back" else draftsLabel(offered.size))
+                    state is SessionState.Finishing -> TopButton(onClick = actions.stopWaiting) { Text("Stop waiting", maxLines = 1) }
+                    active -> TopButton(onClick = actions.cancel) { Text("Cancel", maxLines = 1) }
+                    !password && offered.isNotEmpty() -> TopButton(onClick = { showDrafts = !showDrafts }) {
+                        Text(if (draftsShown) "Back" else draftsLabel(offered.size), maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -237,6 +240,24 @@ private fun Main(model: PanelModel, actions: PanelActions, password: Boolean) {
     }
 }
 
+// A top-row button with half the usual side padding, so the row fits upright.
+@Composable
+private fun TopButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 8.dp),
+    ) {
+        content()
+    }
+}
+
 // Who may read this draft: Work (outlined in the accent, as the one ink
 // marks where input goes; Claude may analyse it) or Personal (plain, a lock;
 // only the user's machines). Tap flips it for this draft.
@@ -250,10 +271,10 @@ private fun TierChip(tier: String, enabled: Boolean, onClick: () -> Unit) {
         shape = RoundedCornerShape(50),
         color = colors.surfaceContainer,
         border = BorderStroke(if (work) 2.dp else 1.dp, if (work) colors.primary else colors.outlineVariant),
-        modifier = Modifier.padding(horizontal = 4.dp).semantics { contentDescription = tierAnnouncement(tier) },
+        modifier = Modifier.padding(horizontal = 2.dp).semantics { contentDescription = tierAnnouncement(tier) },
     ) {
         Row(
-            Modifier.heightIn(min = 32.dp).padding(horizontal = 10.dp),
+            Modifier.heightIn(min = 32.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!work) {
