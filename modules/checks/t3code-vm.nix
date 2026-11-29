@@ -215,6 +215,10 @@
           projects.alpha = {
             path = "/var/lib/t3code/projects/alpha";
             limits.memoryMax = "512M";
+            # The test's "forge" is a local bare repo: visible and trusted in
+            # the sandbox (a real remote is HTTPS with the agent's own login).
+            extraBinds = ["/var/lib/t3code/remotes/alpha.git"];
+            git.extraConfig = "[safe]\n\tdirectory = /var/lib/t3code/remotes/alpha.git";
           };
           projects.beta = {
             path = "/var/lib/t3code/projects/beta";
