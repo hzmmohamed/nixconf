@@ -1,9 +1,10 @@
 # T3 isolation mode on butternut: cut-over runbook
 
-> Status 2026-11-29: **not switched on.** butternut is the only T3 server, so it
-> stays on the owner-user service until the VM suite (`checks.t3code-*`,
-> §8 of the design doc) proves the whole experience, GUI included. The
-> steps below are what the switch will take once it does.
+> Status 2026-11-29: **not switched on yet.** butternut is the only T3 server.
+> The VM suite (`checks.t3code-user/-broker/-host/-ui/-desktop`, §9 of the
+> design doc) now covers the deploy, the runbook commands, the browser and
+> the desktop app; the switch is `preferences.agents.t3code.isolation.enable
+> = true` in `hosts/butternut/agents.nix`, then these steps.
 
 Design: `2026-11-28-t3-separate-user-spike.md`. Modules: `services.t3code`
 (`modules/nixos/features/t3code.nix`), `services.agent-broker`
@@ -28,6 +29,7 @@ Commands the switch installs (all for the owner, on butternut):
 | `agent-claude <name> [args…]` | Claude as that project's user, in its config dir (login) |
 | `t3-pair <label>` | pairing code/QR for the desktop app or a phone |
 | `t3-projects` | the server's registered projects (title, path) |
+| `agent-login <name> gh\|glab` | the project user's own forge login (pushes, PRs/MRs as itself) |
 
 ## 0. Before deploying
 
@@ -106,10 +108,19 @@ agent-login routelab-monorepo glab --hostname gitlab.com
 agent-login d_abm gh
 ```
 
+OpenCode: each project has its own `opencode serve` (`agent-<name>-opencode.service`,
+as the project user, `127.1.0.<n>:41xx`, password generated at boot) that T3
+attaches to as instance `OpenCode (<name>)`. Its model logins live in the project
+user's home: `doas -u agent-<name> env HOME=/var/lib/agents/<name> opencode auth login`.
+
+Android (routelab): `t3-android-sdk` from routelab's mobile shell now fills
+`/var/lib/t3code/android/sdk` (group-writable by you); the AVDs are read from
+`t3`'s clone. Restart the server afterwards: `doas systemctl try-restart t3code`.
+
 ## 5. Re-pair the clients
 
 ```bash
-t3-pair desktop     # scan/paste in the T3 desktop app: remove the old local environment first
+t3-pair desktop     # the app opens the pairing link: t3code-desktop "t3code://pair?pairingUrl=<url-encoded link>"
 t3-pair phone
 ```
 
@@ -145,8 +156,11 @@ state (`/var/lib/t3code`, `/var/lib/agents`) stays until removed by hand.
   not built; the units have `IPAddressAllow=any` so Claude reaches its API.
   Everything else of the sandbox applies (no owner home, no other project,
   0700 state dir hidden, read-only system, private /tmp, caps).
-- **OpenCode threads and Android devices** are off in this mode (stage 1
-  features): `allowedDrivers = ["claudeAgent"]`, `devices.android.enable = false`.
+- **OpenCode threads** run against the project's own server, which T3 did
+  not spawn: such threads have no T3 MCP tools (`delegate_task`,
+  `t3_thread_*`); Claude threads keep them. OpenCode 1.x only checks its
+  password on `/api/*`; the per-project loopback address keeps other
+  projects out once egress is no longer `any` (previous point).
 - **Claude hooks, skills, guidelines** are set up per project user at boot
   (`agent-claude-setup-<name>.service`), like the owner's `~/.claude`; the
   desktop notification hook has no session to notify in a system unit (ntfy
