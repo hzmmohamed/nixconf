@@ -49,6 +49,8 @@
       listenAddress = "127.0.0.1";
       port = 9090;
       retentionTime = "30d";
+      # Backstop for the 30 days (~1 GB at 15 s on peacelily).
+      extraFlags = ["--storage.tsdb.retention.size=2GB"];
       globalConfig.scrape_interval = "15s";
 
       exporters = {
@@ -56,7 +58,9 @@
           enable = true;
           listenAddress = "127.0.0.1";
           port = 9100;
-          enabledCollectors = ["systemd" "processes"];
+          # No "systemd" collector: the systemd exporter below has the unit
+          # state, and both together were 40% of peacelily's series.
+          enabledCollectors = ["processes"];
         };
         systemd = {
           enable = true;
@@ -79,6 +83,11 @@
           {
             job_name = "systemd";
             static_configs = [{targets = [(local exporters.systemd)];}];
+          }
+          {
+            # TSDB size, WAL and head series in Grafana.
+            job_name = "prometheus";
+            static_configs = [{targets = ["127.0.0.1:9090"];}];
           }
         ]
         ++ lib.optional hasNvidia {
