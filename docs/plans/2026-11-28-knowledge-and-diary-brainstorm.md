@@ -130,6 +130,157 @@ plus a screenshot for images (one-time manual permission for a sideloaded
 app); headless browser on butternut for public pages, with the risk that a
 logged-in automated session gets the account flagged. To test in a spike.
 
+### B, second conversation (2026-11-28)
+
+**What a save is for (user said).** It varies by what was saved: an
+upcoming event (a play, a screening) goes to the calendar; a past event
+that was missed is saved too; social commentary is to read; a podcast is
+to listen to later; a photo or painting is kept. The "why" is often an
+intended *action*, and the kind of thing decides where it ends up.
+
+**Zotero (user said).** Not precious about it. Bloated (a Firefox
+wrapper), search by name only, rarely indexes contents, links are manual
+and only visible on the entry they're attached to, no graph; v7 is mostly
+a new look; the useful bits are plugins (often Chinese-only UI). Over the
+years it has given little value.
+
+Proposals (not agreed): this system is the centre, not Zotero; Zotero at
+most a later export for citations when writing (or dropped). Saves carry a
+*kind* (event, read, listen, watch, image, …) that picks a default
+destination, e.g. an event's date and place go to the calendar from the
+tray. Pollen gets an Android share target (it has none today: only the
+launcher and the IME) as the first capture path; the accessibility reader
+only for when a share yields a bare link. attn's `media.consumed` (§5.10)
+can mark items consumed automatically.
+
+**Missed events (user said).** Mostly saved to catch the next one, though
+often a miss is just a miss. The graph naturally needs venues, artists
+and the like.
+
+**Grow the schema by use (user said).** Don't design every type up front;
+let types (venues in Cairo, …) and features surface as real cases come up,
+and build a thing only when a real case makes it useful. The graph evolves
+over time.
+
+Proposals (not agreed): start with a handful of types (item, question,
+project, highlight) and make adding a type or a link kind a cheap,
+everyday act, not a schema migration; the local model may *suggest* a new
+type from repeated "why" notes but never creates one silently.
+
+**Where the tray is sorted (user said).** Unsure, to be found in
+practice; start on the phone, the most mobile device.
+
+**Anytype (user asked).** Wants to know what it offers before choosing:
+integration points (can a custom app or inbox view sit on it?), how it
+stores data, lock-in, openness, privacy.
+
+Findings (checked on hazel, offline, from the nixpkgs build
+`anytype-0.53.1` in the store; items marked *memory* are unverified):
+- **Local API**: the desktop app's Go helper (`anytypeHelper`, from
+  anytype-heart) serves REST on `localhost:31009`: `/v1/spaces`,
+  `…/objects`, `…/types`, `…/properties` (+ tags), `…/lists/{id}/views`,
+  `…/templates`, `/v1/search`; API keys through `/v1/auth/challenges` →
+  `/v1/auth/api_keys` (a code shown in the app). So a custom tray/inbox can
+  create and query typed objects. Strings mention MCP (official MCP server:
+  *memory*). It runs only while the desktop app is running and unlocked;
+  the Android app has no such API. A headless CLI/server exists (*memory*).
+- **Storage**: SQLite through `anystore` (badger code still present);
+  objects are logs of signed changes synced by any-sync, encrypted with
+  keys from the 12-word recovery phrase (*memory*). Sync via Anytype's
+  nodes, a self-hosted any-sync network, or local-only/LAN (*memory*).
+  Local store at rest: object data encrypted, but the object store and
+  full-text index are plaintext (see the research doc).
+- **License**: "Any Source Available License 1.0": source-available, not
+  OSI open source (nixpkgs builds it from source). any-sync is MIT
+  (*memory*).
+- `~/.config/anytype` on hazel holds only Electron caches: no account set
+  up yet.
+
+Full research (docs, forum reports, build-our-own options):
+`2026-11-28-knowledge-system-research.md`.
+
+Implications (proposals, not agreed): typed objects with user-made types
+and relations match "schema grows by use"; the tray/inbox would be our own
+UI over the API, Anytype's UI for browsing the graph; phone capture can't
+write into Anytype on the phone, so Pollen queues and a desktop/server
+instance ingests; key custody clashes with attn §3.3 if the unlocked app
+runs as the user on an agent host (butternut); lock-in is bounded if our
+own append-only capture log (attn-style) stays the source of truth and
+Anytype is a view built from it.
+
+**Direction (user said).** Build our own, boldly: don't conform to tools
+that are almost aligned; chase the ideal version with diligent engineering
+rather than short-term pragmatism. Effect throughout (as in routelab),
+layered so the same core runs in memory (tests) or on disk. Learn from or
+partly adopt others (Karakeep's platform fetching, Anytype's model,
+codemix's graph). A graph CRDT as the source of truth; other forms (graph
+for retrieval, search) derived and synchronised from it.
+
+**Core approach: B, chosen (user said).** Our own graph CRDT where the
+event log is the CRDT: signed, encrypted, content-addressed events
+(item, why, link, type…) whose projection is order-independent; graph,
+search and chat index are projections (in memory or on disk). Considered
+and not chosen: A, a Loro/Automerge document with our graph on top; C,
+Effect's `eventlog` with graph rules in conflict handlers. Prior art:
+routelab's `graph-eventstore`. The user pointed at
+[front-depiction/Effect-CRDTs](https://github.com/front-depiction/Effect-CRDTs)
+(MIT, early, 15 commits, 6 stars): Effect state-based CRDTs (G/PN
+counters, G/2P/OR sets, LWW/MV registers, LWW map), Schema-based
+persistence, property tests for commutativity, associativity,
+idempotence; no graph CRDT, no network protocol. Candidate primitives
+for B's merge rules (or a model to follow).
+
+**Memgraph (user said).** The name was Memgraph, an open-source graph
+database on GitHub; the transcription garbled it and the agent searched
+the web for the wrong word. (Research note: Memgraph runs as a server,
+not embedded.)
+
+**The knowledge system as context for agents (user said).** Saying a
+known thing while dictating to an agent (T3 Code via Pollen) should: be
+transcribed correctly, be linked to its object in the knowledge system,
+and reach the model with its relevant metadata or a link to where the
+knowledge system's API serves it, so the model reads it fast instead of
+guessing with web searches (hit or miss, wasted tokens, possible
+misunderstanding). Integration points:
+1. The dictation vocabulary (training lab / Pollen profile) is fed from
+   the knowledge system's objects.
+2. Linking in the prompt: a hook or pre-processing step, or inside
+   Pollen, that links words matching the personal dictionary to objects.
+3. Explicit triggers: a spoken cue ("this is from my knowledge system"),
+   or a button pressed before and after the word while recording; the
+   transcript between the two timestamps is searched and hyperlinked.
+Richer coding sessions are the payoff.
+
+**Field sensitivity (agreed).** Every field of an object is marked
+shareable or private. Shareable (may reach commercial coding agents):
+public facts such as name, URL, description, type, links to other public
+objects. Private (open-weight local models only): "why" notes,
+reflections and anything derived from them, unless the user marks a
+specific one shareable. The agent-facing lookup serves shareable fields
+only.
+
+**Sub-projects and order (agreed).** Designed one at a time:
+1. Core: event log as graph CRDT, merge rules, types that grow by use,
+   field sensitivity, projections (graph, search), encrypted sync,
+   in-memory for tests.
+2. Capture and tray in Pollen: share target, "why" prompt, daily tray,
+   sort by kind.
+3. Agent context: vocabulary from objects, prompt linking, button cue,
+   agent lookup service (shareable fields only).
+4. Fetch and enrichment: posts and pages, captions, summaries, link
+   suggestions from "why" notes confirmed in the tray.
+5. Questions, inboxes, reflections, chat (local models).
+
+**Core: whole graph on the phone (user said).** Pollen holds a full
+replica: browse and search offline, "fits this?" at save time.
+Proposals (not agreed): merge rules and projection implemented twice
+(Effect TS, Kotlin) and held equal by a shared conformance suite (golden
+event sets → expected graph, plus generated shuffles), rather than
+embedding a JS runtime in Pollen; the phone keeps text, metadata and
+thumbnails, media stays on desktops/server and is fetched on demand.
+
+**Core design** (sub-project 1): `2026-11-28-knowledge-core-design.md`.
+
 ## Open (next to explore)
 
 - A: capture flow and interface on phone and desktop; what "ask the diary"
