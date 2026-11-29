@@ -31,6 +31,15 @@ creation_rules:
     key_groups:
     - age:
       - *primary
+  # BEGIN diary-brain peacelily (scripts/diary-brain-key.sh; design §11.6)
+  # The host's SSH host key and the offline diary-vault key ONLY: never the
+  # primary key (it lives in the owner's home on agent hosts).
+  - path_regex: secrets/peacelily/diary-brain\.yaml$
+    key_groups:
+    - age:
+      - age1tc6zj2rjk76s9rys955qp8x8dx6gkevwhlcsgqppe68u5a79m39s58x29j # peacelily host key
+      - age1h9t3gmyvm94d7h8xnp2d3egxk289gk6q4gszzq7lpzge0unaseqsqwnwne # diary-vault (KeePassXC)
+  # END diary-brain peacelily
   - path_regex: secrets/.*\.yaml$
     key_groups:
     - age:
