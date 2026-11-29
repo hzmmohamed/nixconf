@@ -51,7 +51,7 @@ class LabUploaderTest {
         settle()
         repeat(3) { server.enqueue(MockResponse().setResponseCode(204)) }
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))
-        assertEquals(1, uploader.uploadAll(lab))
+        assertEquals(UploadResult(sent = 1, rejected = 0, unreachable = false), uploader.uploadAll(lab))
         val reqs = List(4) { server.takeRequest() }
         assertEquals(
             listOf(
@@ -74,7 +74,7 @@ class LabUploaderTest {
         settle()
         repeat(3) { server.enqueue(MockResponse().setResponseCode(204)) }
         server.enqueue(MockResponse().setResponseCode(500))
-        assertEquals(0, uploader.uploadAll(lab))
+        assertEquals(UploadResult(sent = 0, rejected = 0, unreachable = true), uploader.uploadAll(lab))
         assertEquals(4, server.requestCount)
         assertNull(drafts.load(a.id)!!.uploadedMs)
         assertNull(drafts.load(b.id)!!.uploadedMs)
@@ -85,14 +85,14 @@ class LabUploaderTest {
         val d = delivered()
         settle()
         server.shutdown()
-        assertEquals(0, uploader.uploadAll(lab))
+        assertEquals(UploadResult(sent = 0, rejected = 0, unreachable = true), uploader.uploadAll(lab))
         assertNull(drafts.load(d.id)!!.uploadedMs)
     }
 
     @Test
     fun a_fresh_delivery_waits_for_the_undo_window() = runBlocking {
         delivered()
-        assertEquals(0, uploader.uploadAll(lab))
+        assertEquals(UploadResult(0, 0, false), uploader.uploadAll(lab))
         assertEquals(0, server.requestCount)
     }
 
@@ -126,7 +126,7 @@ class LabUploaderTest {
                 else -> MockResponse().setResponseCode(204)
             }
         }
-        assertEquals(1, uploader.uploadAll(lab))
+        assertEquals(UploadResult(sent = 1, rejected = 1, unreachable = false), uploader.uploadAll(lab))
         assertNull(drafts.load(bad.id)!!.uploadedMs)
         assertEquals(now, drafts.load(good.id)!!.uploadedMs)
     }
@@ -134,7 +134,29 @@ class LabUploaderTest {
     @Test
     fun nothing_to_upload_makes_no_requests() = runBlocking {
         drafts.create("en") // pending
-        assertEquals(0, uploader.uploadAll(lab))
+        assertEquals(UploadResult(0, 0, false), uploader.uploadAll(lab))
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun sent_then_unreachable_reports_both() = runBlocking {
+        delivered("first")
+        now += 1000
+        delivered("second")
+        settle()
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(204)) }
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertEquals(UploadResult(sent = 1, rejected = 0, unreachable = true), uploader.uploadAll(lab))
+    }
+
+    @Test
+    fun every_draft_rejected_is_reported() = runBlocking {
+        delivered()
+        settle()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(422)
+        }
+        assertEquals(UploadResult(sent = 0, rejected = 1, unreachable = false), uploader.uploadAll(lab))
     }
 }
