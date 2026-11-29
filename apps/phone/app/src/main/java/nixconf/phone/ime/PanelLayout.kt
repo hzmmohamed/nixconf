@@ -70,9 +70,15 @@ fun headline(
     field == FieldKind.PASSWORD -> Headline.NoDictation
     state is SessionState.Done -> Headline.Typed(state.text)
     state is SessionState.Kept -> Headline.Kept(keptText(state.reason), state.draft.text)
-    else -> offered.filter { it.id !in dismissed }.maxByOrNull { it.createdMs }
-        ?.let { Headline.Peek(it) } ?: Headline.Status(idleText(field, incognito))
+    else -> peeked(offered, dismissed)?.let { Headline.Peek(it) } ?: Headline.Status(idleText(field, incognito))
 }
+
+/**
+ * The draft the idle panel offers: the newest of [offered] not hidden with
+ * Not now, whatever order they arrive in; null when all are dismissed.
+ */
+fun peeked(offered: List<Draft>, dismissed: Set<String>): Draft? =
+    offered.filter { it.id !in dismissed }.maxByOrNull { it.createdMs }
 
 /** Below the flanks: drafts to tap through, the sessionSummary line, or nothing. */
 enum class ThirdRow { CHIPS, SUMMARY, EMPTY }

@@ -1,5 +1,6 @@
 package nixconf.phone.ime
 
+import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
@@ -144,6 +146,10 @@ class PanelActions(
 // landscape screen.
 private val PANEL_HEIGHT = 260.dp
 
+// Landscape's left column (status and mic): fixed, so the mic sits at the
+// same x in every state; the flanks keep their 110 dp slots inside it.
+private val LANDSCAPE_LEFT = 440.dp
+
 // Line 2 of the status row while idle without a profile (no other notice set).
 private const val NO_PROFILE = "No profile: connect to the tailnet; retries when the keyboard opens"
 
@@ -180,10 +186,51 @@ fun Panel(model: PanelModel, actions: PanelActions) {
     Haptics(state)
 
     val height = min(PANEL_HEIGHT, (LocalConfiguration.current.screenHeightDp * 0.55f).dp)
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().height(height).padding(horizontal = 12.dp, vertical = 4.dp)) {
             if (draftsShown) {
                 DraftsView(offered, model.retrying, model.dismissed, actions, close = { showDrafts = false }, Modifier.weight(1f))
+            } else if (landscape) {
+                // Two columns in about 226 dp (40 + weight + 48): status and mic
+                // at the left; the settings and, while idle, the newest draft in
+                // the right half a phone-width layout would leave empty.
+                Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusRow(
+                        headline = head,
+                        announced = announcement(state, model.field, model.incognito),
+                        level = if (state is SessionState.Recording) model.level else null,
+                        notice = notice,
+                        busy = keptBusy || (head is Headline.Peek && head.draft.id in model.retrying),
+                        drafts = if (active) 0 else offered.size,
+                        actions = actions,
+                        openDrafts = { showDrafts = true },
+                        modifier = Modifier.width(LANDSCAPE_LEFT),
+                        height = 40.dp,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    when (thirdRow(state, noDictation)) {
+                        ThirdRow.CHIPS -> SettingsStrip(model, actions, Modifier.weight(1f))
+                        ThirdRow.SUMMARY -> SessionSummary(model, state, actions, Modifier.weight(1f))
+                        ThirdRow.EMPTY -> Unit
+                    }
+                }
+                Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    MicRow(
+                        state,
+                        noDictation,
+                        flanks(state, keptBusy),
+                        model.switchQueued,
+                        actions,
+                        Modifier.width(LANDSCAPE_LEFT).fillMaxHeight(),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    // The same draft the status row peeks at, with room to read it.
+                    val newest = if (state is SessionState.Idle && !noDictation) peeked(offered, model.dismissed) else null
+                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                        newest?.let { NewestDraft(it, it.id in model.retrying, actions) }
+                    }
+                }
             } else {
                 StatusRow(
                     headline = head,
@@ -233,6 +280,8 @@ private fun StatusRow(
     drafts: Int,
     actions: PanelActions,
     openDrafts: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 44.dp,
 ) {
     val colors = MaterialTheme.colorScheme
     val peek = (headline as? Headline.Peek)?.draft
@@ -259,7 +308,7 @@ private fun StatusRow(
         headline is Headline.Kept -> headline.text ?: if (busy) "Transcribing…" else null
         else -> null
     }
-    Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().height(height), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
                 line1,
@@ -301,6 +350,39 @@ private fun StatusRow(
             TextButton(onClick = openDrafts, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text(draftsLink(drafts), maxLines = 1, softWrap = false)
             }
+        }
+    }
+}
+
+// Landscape's right half while idle: the newest draft, two lines of it,
+// and its action (Insert, or Transcribe when it has no text yet).
+@Composable
+private fun NewestDraft(draft: Draft, busy: Boolean, actions: PanelActions) {
+    val colors = MaterialTheme.colorScheme
+    val now = remember(draft.id) { System.currentTimeMillis() }
+    val text = draft.text
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "Newest draft · ${peekAge(now - draft.createdMs)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            text ?: "Not transcribed",
+            style = MaterialTheme.typography.bodyMedium.merge(CONTENT_DIRECTION),
+            textAlign = TextAlign.Start,
+            color = if (text != null) colors.onSurface else colors.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        TextButton(
+            onClick = { if (text != null) actions.insert(draft) else actions.retry(draft) },
+            enabled = !busy,
+            contentPadding = PaddingValues(horizontal = 8.dp),
+        ) {
+            Text(draftRowAction(draft, busy), maxLines = 1)
         }
     }
 }
@@ -437,9 +519,9 @@ private fun MicButton(state: SessionState, onClick: () -> Unit) {
 // Row 3 while no session runs: the session's settings as one kind of chip,
 // scrolling sideways rather than wrapping or clipping.
 @Composable
-private fun SettingsStrip(model: PanelModel, actions: PanelActions) {
+private fun SettingsStrip(model: PanelModel, actions: PanelActions, modifier: Modifier = Modifier) {
     Row(
-        Modifier.fillMaxWidth().height(40.dp).horizontalScroll(rememberScrollState()),
+        modifier.fillMaxWidth().height(40.dp).horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -521,7 +603,7 @@ private fun LockGlyph(color: Color) {
 // phone"), read as one line, not four disabled buttons. The mic part stays a
 // button while recording: it switches the mic then.
 @Composable
-private fun SessionSummary(model: PanelModel, state: SessionState, actions: PanelActions) {
+private fun SessionSummary(model: PanelModel, state: SessionState, actions: PanelActions, modifier: Modifier = Modifier) {
     val engine = when (state) {
         is SessionState.Recording -> state.engine
         is SessionState.Finishing -> state.engine
@@ -534,7 +616,7 @@ private fun SessionSummary(model: PanelModel, state: SessionState, actions: Pane
     val summary = sessionSummary(model.language, engine, model.micMode, model.micInput, model.tier)
     val style = MaterialTheme.typography.bodySmall
     val color = MaterialTheme.colorScheme.onSurfaceVariant
-    Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             before,
             style = style,
@@ -579,8 +661,9 @@ private fun KeyRow(
     keysEnabled: Boolean,
     enterLabel: String,
     actions: PanelActions,
+    modifier: Modifier = Modifier,
 ) {
-    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(
             onClick = actions.switchKeyboard,
             enabled = switchEnabled,
@@ -692,12 +775,12 @@ private fun DraftsView(
     modifier: Modifier = Modifier,
 ) {
     // The peek's draft: the newest not dismissed.
-    val peeked = offered.filter { it.id !in dismissed }.maxByOrNull { it.createdMs }
+    val peek = peeked(offered, dismissed)
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Drafts · ${offered.size}", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
             Spacer(Modifier.weight(1f))
-            peeked?.let { draft ->
+            peek?.let { draft ->
                 TextButton(
                     onClick = { actions.notNow(draft) },
                     contentPadding = PaddingValues(horizontal = 8.dp),

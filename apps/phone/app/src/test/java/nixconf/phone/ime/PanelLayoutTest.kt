@@ -28,6 +28,13 @@ class PanelLayoutTest {
         assertEquals(Headline.Peek(old), headline(SessionState.Idle, FieldKind.TEXT, false, listOf(old, new), setOf("b")))
         assertEquals(Headline.Status("Tap to dictate"), headline(SessionState.Idle, FieldKind.TEXT, false, listOf(old, new), setOf("a", "b")))
     }
+    @Test fun peeked_is_the_newest_not_dismissed() {
+        val old = draft(id = "a", text = "an older note", createdMs = 1)
+        val new = draft(id = "b", text = "a newer note", createdMs = 2)
+        assertEquals(new, peeked(listOf(old, new), emptySet()))
+        assertEquals(old, peeked(listOf(new, old), setOf("b")))
+        assertEquals(null, peeked(listOf(old, new), setOf("a", "b")))
+    }
     @Test fun headline_untranscribed_draft_still_peeks() {
         val d = draft(id = "a", text = null)
         assertEquals(Headline.Peek(d), headline(SessionState.Idle, FieldKind.TEXT, false, listOf(d), emptySet()))
