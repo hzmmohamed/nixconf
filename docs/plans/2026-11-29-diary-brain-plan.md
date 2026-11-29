@@ -105,3 +105,20 @@ scripts/diary-brain-key.sh               the user's key ritual (sops, vault)
   script of the text is a poor signal.
 - **Corrections** (D6) are not built: the schema keeps sentences per run
   with times, which is what time-overlap re-attachment needs.
+
+## Grove client (D0b′, phone side; 2026-11-29)
+
+- `apps/phone/grove/src/main/java/nixconf/grove/sync/`: signing
+  (`Signing.kt`), the calls (`BrainClient.kt`, `Transport.kt`), the queue's
+  pure rules (`UploadQueue.kt`), one pass (`SyncEngine.kt`), the transcript
+  cache (`Transcripts.kt`), pairing (`Pairing.kt`), the Android glue
+  (`BrainSync.kt`, `SyncWorker.kt`: WorkManager, network constraint, 30 s
+  doubling to 1 h, a kick when a VPN (Tailscale) comes up;
+  `DeviceSigningKey.kt`). Re-wrap: `EntryStore.addRecipients`.
+- Tests: JVM tests per piece against `FakeBrain`; `BrainE2ETest` against
+  the real server, run by `apps/phone/grove/tools/brain-dev.sh e2e`, which
+  starts `modules/packages/diary-brain/dev/dev_brain.py`: a throwaway
+  loopback brain with a fake transcriber, outside the installed package, so
+  the NixOS service can't run it.
+- Pairing UI: waits for a pick from `design/grove-sync/grove-sync.html`.
+
