@@ -27,7 +27,30 @@
     # Stays on 26.05's b9190 (2026-05-16): it already has MTP (#22673), and
     # unstable's 1.0.0 is built against CUDA 13.5 and is past the MTP + --fit
     # crash range (#24117, b9503+). See docs/plans/2026-11-29-local-ai-on-nixos.md.
-    llama-cpp-cuda = pkgsCuda.llama-cpp;
+    #
+    # Rebuilt (on peacelily, buildOnTarget) instead of substituted:
+    #   - CPU: with GGML_NATIVE off and SOURCE_DATE_EPOCH set (every Nix
+    #     build), ggml turns off every x86 extension, so the CPU backend ran
+    #     baseline SSE: the 0.6B embedder prefilled ~120 tok/s on 6 cores.
+    #     That path also computes the 35B's experts that --fit leaves in RAM.
+    #     Turned on here: what the Core Ultra 5 245K (Arrow Lake) has, i.e.
+    #     AVX2/FMA/F16C/BMI2 and AVX-VNNI, no AVX-512. Won't run on CPUs
+    #     without them; ai-server is peacelily-only.
+    #   - CUDA: sm_120 only (the RTX 5060 Ti; ggml's own Blackwell default
+    #     is 120a-real) instead of all nine capabilities, to keep the build
+    #     short. Only this derivation: pkgsCuda keeps the default
+    #     capabilities, so torch, CTranslate2 etc. still substitute.
+    llama-cpp-cuda = pkgsCuda.llama-cpp.overrideAttrs (old: {
+      cmakeFlags =
+        map (
+          f:
+            if lib.hasPrefix "-DCMAKE_CUDA_ARCHITECTURES:" f
+            then lib.cmakeFeature "CMAKE_CUDA_ARCHITECTURES" "120a-real"
+            else f
+        )
+        old.cmakeFlags
+        ++ map (isa: lib.cmakeBool "GGML_${isa}" true) ["AVX" "AVX2" "FMA" "F16C" "BMI2" "AVX_VNNI"];
+    });
     llama-server = lib.getExe' llama-cpp-cuda "llama-server";
 
     # Pure Go, no CUDA: unstable's 268 vs 26.05's 224 (Prometheus /metrics,
@@ -64,6 +87,17 @@
       "--ctx-checkpoints ${toString checkpoints}"
     ];
     chatFlags = chatFlagsWith 1024 8;
+
+    # Resident models kept off the GPU, so the swapped chat model gets all of
+    # it (35B-A3B: ~21 t/s beside the GPU residents, 99-131 t/s alone).
+    # Hiding the GPU (not just --gpu-layers 0) also skips the CUDA context
+    # (128 MiB) and the large-batch offload. Measured on peacelily
+    # 2026-11-29, SSE-only build: 20-50 ms per short query, ~120 tok/s bulk
+    # at 6 threads; the AVX build above should be several times faster.
+    onCpu = {
+      ttl = 0;
+      env = ["CUDA_VISIBLE_DEVICES="];
+    };
 
     # Kept loaded beside whichever chat model is swapped in (~5 GB together):
     # embeddings + reranker for Qdrant search, and the title/summary model so
@@ -150,8 +184,9 @@
       # the firewall only admits 9292 on tailscale0 (see "Firewall" below).
       #
       # VRAM budget: RTX 5060 Ti 16 GB (docs/plans/2026-03-28-peacelily-ai-server-design.md).
-      # The resident group (embeddings, reranker, title model; ~5 GB of VRAM)
-      # stays loaded; one chat model is swapped in.
+      # The resident group stays loaded: the title model on the GPU (~3.6 GB),
+      # embeddings and reranker on the CPU (onCpu); one chat model is swapped
+      # in.
       # Models OpenCode uses get --parallel 1 so one session owns the whole window
       # (concurrent requests queue instead of splitting the KV cache).
       services.llama-swap = {
@@ -257,9 +292,8 @@
             # incl. Egyptian on the card. Last-token pooling (also the GGUF's
             # default). Changing the embedder means re-embedding: switch before
             # any Qdrant collection is filled. Each input must fit one ubatch
-            # (1024 tokens: chunk diary text below that). The compute buffer
-            # scales with the ubatch: measured on peacelily 2026-11-29, 16k ctx /
-            # 8192 ubatch took 7.5 GB, this (4k, 1024, q8_0 KV) 1.6 GB.
+            # (1024 tokens: chunk diary text below that). On the CPU (onCpu),
+            # ~1.8 GB of RAM; on the GPU this sizing took 1.6 GB of VRAM.
             "qwen3-embedding:0.6b" =
               mkModel 8015 [
                 "-hf Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
@@ -269,16 +303,13 @@
                 "--parallel 2"
                 "--batch-size 1024"
                 "--ubatch-size 1024"
-                "--gpu-layers 99"
-                "--flash-attn on"
-                "--cache-type-k q8_0"
-                "--cache-type-v q8_0"
+                "--threads 6"
               ]
-              // {ttl = 0;};
+              // onCpu;
             # /v1/rerank for search results. ggml-org's conversion carries the
             # rank pooling, classifier labels and rerank template; --reranking
             # implies --embeddings. Query + document must fit one ubatch (1024
-            # tokens). Sized like the embedder: ~1.6 GB.
+            # tokens). Sized like the embedder, also on the CPU.
             "qwen3-reranker:0.6b" =
               mkModel 8016 [
                 "-hf ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF"
@@ -287,12 +318,9 @@
                 "--parallel 2"
                 "--batch-size 1024"
                 "--ubatch-size 1024"
-                "--gpu-layers 99"
-                "--flash-attn on"
-                "--cache-type-k q8_0"
-                "--cache-type-v q8_0"
+                "--threads 6"
               ]
-              // {ttl = 0;};
+              // onCpu;
           };
 
           groups = {
