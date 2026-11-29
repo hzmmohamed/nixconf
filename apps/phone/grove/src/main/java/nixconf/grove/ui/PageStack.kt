@@ -12,8 +12,9 @@ sealed interface Page {
     data object Hidden : Page
     data object RecoveryKey : Page
     data object MoodWords : Page
+    data object Sync : Page
 
-    /** One string: "home", "entry:<id>", "write", "settings", "hidden", "recovery-key", "mood-words". */
+    /** One string: "home", "entry:<id>", "write", "settings", "hidden", "recovery-key", "mood-words", "sync". */
     fun encode(): String = when (this) {
         Home -> "home"
         is Entry -> "entry:$id"
@@ -22,6 +23,7 @@ sealed interface Page {
         Hidden -> "hidden"
         RecoveryKey -> "recovery-key"
         MoodWords -> "mood-words"
+        Sync -> "sync"
     }
 
     companion object {
@@ -34,6 +36,7 @@ sealed interface Page {
             s == "hidden" -> Hidden
             s == "recovery-key" -> RecoveryKey
             s == "mood-words" -> MoodWords
+            s == "sync" -> Sync
             else -> null
         }
     }

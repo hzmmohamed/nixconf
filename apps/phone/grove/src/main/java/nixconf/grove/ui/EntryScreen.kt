@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -52,17 +54,22 @@ import androidx.lifecycle.Lifecycle
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nixconf.core.R as CoreR
 import nixconf.core.ui.Banner
 import nixconf.core.ui.Border
+import nixconf.core.ui.DangerButton
 import nixconf.core.ui.GroveTheme
 import nixconf.core.ui.InkButton
+import nixconf.core.ui.InlineConfirm
 import nixconf.core.ui.MenuItem
 import nixconf.core.ui.MoodMark
 import nixconf.core.ui.MoodSteps
 import nixconf.core.ui.NavIcon
+import nixconf.core.ui.PaperButton
 import nixconf.core.ui.PlayerBar
 import nixconf.core.ui.PlayerLabels
 import nixconf.core.ui.Radius
@@ -71,6 +78,7 @@ import nixconf.core.ui.Space
 import nixconf.core.ui.StatusBlock
 import nixconf.core.ui.Tone
 import nixconf.core.ui.TopBar
+import nixconf.core.ui.TranscriptLine
 import nixconf.core.ui.Waveform
 import nixconf.grove.About
 import nixconf.grove.Entry
@@ -86,6 +94,9 @@ import nixconf.grove.WrapUp
 import nixconf.grove.applyEdit
 import nixconf.grove.needsUnlock
 import nixconf.grove.recordedOn
+import nixconf.grove.sync.Sentence
+import nixconf.grove.sync.Transcript
+import nixconf.grove.sync.playingSentence
 import nixconf.grove.totalDurationMs
 import nixconf.grove.withDay
 import nixconf.grove.wrapUpOf
@@ -96,9 +107,9 @@ private const val WAVE_BARS = 48
 /**
  * Entry B Docked player (design system §7): the weekday date with "21:12 · 3:24" in the top
  * bar, Change day and Hide in its overflow; the meta chips (mood, about, Edit), which Edit
- * turns into the wrap-up's mood and "About when?" in a card; then, for a recording, the whole
- * entry's waveform and "No transcript yet…" over the docked player (D1 puts the transcript
- * here); for a typed entry, its text in the reading size.
+ * turns into the wrap-up's mood and "About when?" in a card; then, for a recording, its
+ * transcript from diary-brain following the docked player, or before there is one the whole
+ * entry's waveform and "No transcript yet…"; for a typed entry, its text in the reading size.
  */
 @Composable
 internal fun EntryScreen(
@@ -118,8 +129,12 @@ internal fun EntryScreen(
     // reopen the audio file and restart playback from scratch on every edit mid-listen.
     var entrySnapshot by remember { mutableStateOf<Entry?>(null) }
     var player by remember { mutableStateOf<OpusPlayer?>(null) }
+    // The transcript diary-brain sent back, opened from its sealed cache (protocol §6.2);
+    // decrypted, so dropped with the entry when the screen stops.
+    var transcript by remember { mutableStateOf<Transcript?>(null) }
     var actionFailed by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val syncView by app.sync.view.collectAsState()
 
     LaunchedEffect(id, globalReload) {
         val result = loadEntry(app, id)
@@ -129,6 +144,18 @@ internal fun EntryScreen(
             readEntry = result.readEntry
             entrySnapshot = result.readEntry.entry
             player = OpusPlayer(result.readEntry)
+        }
+    }
+
+    // Loaded, and again whenever a sync pass ends (a transcript may have just come in).
+    LaunchedEffect(id, loadState, syncView.lastSyncedAt) {
+        if (loadState !is EntryLoadState.Loaded || transcript != null) return@LaunchedEffect
+        transcript = withContext(Dispatchers.IO) {
+            try {
+                app.sync.transcript(id, app.keys.privateKey())
+            } catch (e: Exception) {
+                null // locked again: the entry itself asks for the unlock
+            }
         }
     }
 
@@ -143,6 +170,7 @@ internal fun EntryScreen(
         player = null
         readEntry = null
         entrySnapshot = null
+        transcript = null
         loadState = EntryLoadState.Loading
     })
 
@@ -215,6 +243,25 @@ internal fun EntryScreen(
         }
     }
 
+    // Delete everywhere (§7): hidden here at once, then the purge request in the background;
+    // the entry goes from this phone when the owner confirms it on the brain (or at once if it
+    // never left).
+    var confirmingDelete by rememberSaveable { mutableStateOf(false) }
+    val deleteFailedMessage = stringResource(R.string.diary_delete_failed)
+    fun deleteEverywhere() {
+        confirmingDelete = false
+        scope.launch {
+            val ok = diaryIo(onRequestUnlock, { actionFailed = deleteFailedMessage }) {
+                app.store.setHidden(id, true, app.keys.privateKey())
+            }
+            if (ok != null) {
+                player?.pause()
+                app.deleteEverywhere(id)
+                onHidden()
+            }
+        }
+    }
+
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val today = LocalDate.now()
@@ -223,12 +270,14 @@ internal fun EntryScreen(
     val time = GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale)
     val total = entry.totalDurationMs()
     val spoken = entry.codec != null
-    val subtitle = when {
+    val caption = when {
         !spoken -> stringResource(R.string.diary_entry_written, time)
         total != null -> stringResource(R.string.diary_entry_caption, time, GroveFormat.duration(total))
         entry.state == State.Interrupted -> stringResource(R.string.diary_entry_caption, time, stringResource(R.string.diary_entry_interrupted))
         else -> time
     }
+    val onBrain = syncView.paired && app.sync.uploaded(id)
+    val subtitle = if (onBrain) stringResource(R.string.diary_entry_synced, caption) else caption
     var changingDay by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
 
@@ -244,7 +293,12 @@ internal fun EntryScreen(
                 overflow = listOf(
                     MenuItem(stringResource(R.string.diary_change_day), CoreR.drawable.ic_calendar_today) { changingDay = true },
                     MenuItem(stringResource(R.string.diary_hide), CoreR.drawable.ic_visibility_off) { hide() },
-                ),
+                ) + if (syncView.paired) {
+                    // Only when paired: unpaired, nothing is elsewhere (Discard covers a fresh one).
+                    listOf(MenuItem(stringResource(R.string.diary_delete_everywhere), CoreR.drawable.ic_delete, destructive = true) { confirmingDelete = true })
+                } else {
+                    emptyList()
+                },
                 overflowLabel = stringResource(R.string.diary_more_options),
             )
         },
@@ -255,6 +309,21 @@ internal fun EntryScreen(
     ) {
         actionFailed?.let {
             Banner(it, Tone.Error, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.m))
+        }
+        if (confirmingDelete && syncView.paired) {
+            InlineConfirm(
+                stringResource(R.string.diary_delete_everywhere_title),
+                Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.m),
+                body = if (onBrain) {
+                    stringResource(R.string.diary_delete_everywhere_body_sent, syncView.pairing?.label.orEmpty())
+                } else {
+                    stringResource(R.string.diary_delete_everywhere_body_local)
+                },
+                tone = Tone.Error,
+            ) {
+                PaperButton(stringResource(R.string.diary_keep_it), onClick = { confirmingDelete = false })
+                DangerButton(stringResource(R.string.diary_delete), onClick = ::deleteEverywhere)
+            }
         }
         val motion = GroveTheme.motion
         AnimatedContent(
@@ -274,8 +343,21 @@ internal fun EntryScreen(
                 MetaChips(entry, today, onEdit = { editing = true })
             }
         }
-        if (spoken) {
-            WaveBody(entry, played = positionMs.toFloat() / (player?.durationMs ?: 0L).coerceAtLeast(1L))
+        val sentences = transcript?.sentences.orEmpty()
+        if (spoken && sentences.isNotEmpty()) {
+            TranscriptBody(sentences, positionMs, isPlaying) { ms ->
+                player?.seekTo(ms)
+                player?.play()
+            }
+        } else if (spoken) {
+            val label = syncView.pairing?.label.orEmpty()
+            val waveCaption = when (SyncText.noTranscript(syncView, onBrain, app.sync.transcriptStatus(id))) {
+                SyncText.NoTranscript.NotSetUp -> stringResource(R.string.diary_no_transcript)
+                SyncText.NoTranscript.NotSent -> stringResource(R.string.diary_no_transcript_not_sent, label)
+                SyncText.NoTranscript.Transcribing -> stringResource(R.string.diary_no_transcript_transcribing, label)
+                SyncText.NoTranscript.Failed -> stringResource(R.string.diary_no_transcript_failed, label)
+            }
+            WaveBody(entry, played = positionMs.toFloat() / (player?.durationMs ?: 0L).coerceAtLeast(1L), caption = waveCaption)
         } else {
             Text(
                 entry.text.orEmpty(),
@@ -397,12 +479,41 @@ private fun EditCard(app: GroveServices, entry: Entry, today: LocalDate, onDone:
 }
 
 /**
- * Before transcripts (D1): the whole entry's waveform, played part in ink, and the caption
- * saying where transcripts will come from. An entry without stored levels (recorded before
- * they existed, or never stopped) gets the flat line.
+ * The transcript (Entry B, design system §5 `TranscriptLine`): one line per sentence with its
+ * start time; the one being heard sits on the tint plate and is kept in view while playing.
+ * Tapping a sentence plays from its start. Each sentence keeps its own direction (Arabic
+ * right, English left), whatever the UI language.
  */
 @Composable
-private fun WaveBody(entry: Entry, played: Float) {
+private fun TranscriptBody(sentences: List<Sentence>, positionMs: Long, isPlaying: Boolean, onPlayFrom: (Long) -> Unit) {
+    val current = if (isPlaying || positionMs > 0) playingSentence(sentences, positionMs) else -1
+    val follow = remember { BringIntoViewRequester() }
+    LaunchedEffect(current, isPlaying) {
+        if (isPlaying && current >= 0) follow.bringIntoView()
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(start = Space.gutter - Space.s, end = Space.gutter - Space.s, bottom = Space.m),
+        verticalArrangement = Arrangement.spacedBy(Space.xxs),
+    ) {
+        sentences.forEachIndexed { i, s ->
+            TranscriptLine(
+                time = GroveFormat.duration(s.startMs),
+                text = s.text.trim(),
+                playing = i == current,
+                onClick = { onPlayFrom(s.startMs) },
+                modifier = if (i == current) Modifier.bringIntoViewRequester(follow) else Modifier,
+            )
+        }
+    }
+}
+
+/**
+ * Before a transcript: the whole entry's waveform, played part in ink, and [caption] saying
+ * where the transcript will come from (or that it is on its way). An entry without stored
+ * levels (recorded before they existed, or never stopped) gets the flat line.
+ */
+@Composable
+private fun WaveBody(entry: Entry, played: Float, caption: String) {
     val bars = remember(entry.levels) {
         if (entry.levels.isEmpty()) List(WAVE_BARS) { 0f } else LevelSummary.fit(entry.levels.map { it / 100f }, WAVE_BARS)
     }
@@ -413,7 +524,7 @@ private fun WaveBody(entry: Entry, played: Float) {
     ) {
         Waveform(bars, Modifier.widthIn(max = 328.dp).fillMaxWidth().height(96.dp), played = played)
         Text(
-            stringResource(R.string.diary_no_transcript),
+            caption,
             Modifier.widthIn(max = 280.dp),
             style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
             color = MaterialTheme.colorScheme.onSurfaceVariant,

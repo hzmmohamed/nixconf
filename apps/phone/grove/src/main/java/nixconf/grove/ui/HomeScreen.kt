@@ -80,6 +80,8 @@ internal fun HomeScreen(
     onWrite: () -> Unit,
     onSettings: () -> Unit,
     onUnlock: () -> Unit,
+    syncWaiting: Boolean = false,
+    onSync: () -> Unit = {},
 ) {
     val zone = remember { ZoneId.systemDefault() }
     val today = LocalDate.now(zone)
@@ -96,8 +98,13 @@ internal fun HomeScreen(
             TopBar(
                 stringResource(R.string.diary_app_title),
                 large = true,
-                // Always reachable, whatever homeState is: Settings -> Export needs no key.
-                actions = listOf(TopBarAction(CoreR.drawable.ic_tune, stringResource(R.string.diary_settings), onClick = onSettings)),
+                // Always reachable, whatever homeState is: Settings -> Export needs no key. The
+                // cloud only while entries wait for an unreachable brain (design: "only when
+                // something waits"); it opens Sync.
+                actions = listOfNotNull(
+                    if (syncWaiting) TopBarAction(CoreR.drawable.ic_cloud, stringResource(R.string.diary_sync_waiting_glyph), dot = true, onClick = onSync) else null,
+                    TopBarAction(CoreR.drawable.ic_tune, stringResource(R.string.diary_settings), onClick = onSettings),
+                ),
             )
         },
         bottomBar = { RecordWriteBar(onRecord, onWrite) },

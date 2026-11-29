@@ -30,6 +30,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,7 +68,7 @@ import nixconf.grove.needsUnlock
  * The diary's own home: unlock (Keystore-backed device key, biometric/device-credential),
  * and a small back stack of pages ([PageStack]): Home (HomeScreen.kt), one entry
  * (EntryScreen.kt), Write (WriteScreen.kt), and Settings (SettingsScreen.kt) with its
- * sub-pages Recovery key, Mood words and Hidden entries. Its own
+ * sub-pages Recovery key, Mood words, Hidden entries and Sync. Its own
  * launcher entry (manifest) - separate from [RecordActivity] (capture, which never needs
  * unlock).
  *
@@ -304,6 +305,21 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
 
     LaunchedEffect(reloadToken) { homeState = loadEntries(app) }
 
+    // Unlocked (the list opened): entries sealed before pairing get the brain recipient now,
+    // while the device key's unlock window is open (protocol §5.1). Quiet, in the background.
+    LaunchedEffect(homeState) {
+        if (homeState is HomeLoadState.Loaded) {
+            withContext(Dispatchers.IO) {
+                try {
+                    app.sync.backfill(app.keys.privateKey())
+                } catch (e: Exception) {
+                    DiaryLog.w("backfill skipped: ${e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+    val syncView by app.sync.view.collectAsState()
+
     // Leaving the screen drops every decrypted entry (the list; EntryScreen drops its own);
     // coming back reloads - silently within the key's 300 s auth window, Locked (with its
     // Unlock button) after it.
@@ -356,6 +372,8 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                     onWrite = { open(Page.Write) },
                     onSettings = { open(Page.Settings) },
                     onUnlock = ::requestUnlock,
+                    syncWaiting = SyncText.homeGlyph(syncView),
+                    onSync = { open(Page.Sync) },
                 )
                 is Page.Entry -> EntryScreen(
                     app = app,
@@ -384,6 +402,7 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                 )
                 Page.RecoveryKey -> RecoveryKeyScreen(app, onBack = ::back)
                 Page.MoodWords -> MoodWordsScreen(app, onBack = ::back)
+                Page.Sync -> SyncScreen(app, onBack = ::back)
             }
         }
     }

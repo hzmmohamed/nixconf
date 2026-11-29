@@ -1,6 +1,6 @@
 """Sealed entry files on disk, exactly as uploaded: <root>/<entry_id>/{meta,audio}.pdy.
 
-The phone's layout, so apps/phone/tools/diary_recover.py reads the brain's store
+The phone's layout, so apps/phone/grove/tools/diary_recover.py reads the brain's store
 too. Files are ciphertext; they are still written 0600 inside a 0700 tree.
 """
 

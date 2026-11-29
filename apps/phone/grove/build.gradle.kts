@@ -1,8 +1,8 @@
 import java.util.Properties
 
-// Grove: the voice diary (nixconf.grove), split out of Pollen. Local-first: no network
-// access at all (no INTERNET permission); entries are sealed on the phone (EntryCipher) and
-// leave it only as ciphertext (Export, later an upload through sync/Sync.kt).
+// Grove: the voice diary (nixconf.grove), split out of Pollen. Local-first: capture and reading
+// never need a network; entries are sealed on the phone (EntryCipher) and leave it only as
+// ciphertext (Export, or the upload to diary-brain over the tailnet in sync/, once paired).
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -94,6 +94,7 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
+    implementation(libs.work.runtime)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

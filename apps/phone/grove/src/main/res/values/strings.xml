@@ -39,6 +39,12 @@
     <string name="diary_entry_play">Play</string>
     <string name="diary_entry_pause">Pause</string>
     <string name="diary_hide">Hide</string>
+    <string name="diary_delete_everywhere">Delete everywhere…</string>
+    <string name="diary_delete_everywhere_title">Delete this entry everywhere?</string>
+    <string name="diary_delete_everywhere_body_sent">It’s hidden here at once. Grove asks %1$s to delete its copy; once you confirm there (doas diary-brain purge confirm), it’s deleted on this phone too. This can’t be undone.</string>
+    <string name="diary_delete_everywhere_body_local">It hasn’t left this phone yet, so it’s deleted here now. This can’t be undone.</string>
+    <string name="diary_delete">Delete</string>
+    <string name="diary_delete_failed">Couldn’t delete this entry.</string>
     <string name="diary_unlock_title">Unlock to see your entries</string>
     <string name="diary_key_lost_dismiss">Dismiss</string>
     <string name="diary_recovery_key_title">Recovery key</string>
@@ -151,6 +157,10 @@
     <string name="diary_edit">Edit</string>
     <string name="diary_edit_mood_title">How did you feel?</string>
     <string name="diary_no_transcript">No transcript yet. Transcripts come from peacelily once sync is set up; the recording plays here now.</string>
+    <string name="diary_no_transcript_not_sent">No transcript yet. It comes from %1$s once this entry is sent; the recording plays here now.</string>
+    <string name="diary_no_transcript_transcribing">No transcript yet. %1$s is transcribing it; the recording plays here now.</string>
+    <string name="diary_no_transcript_failed">No transcript: %1$s couldn’t transcribe this one. The recording plays here.</string>
+    <string name="diary_entry_synced">%1$s · synced</string>
     <string name="diary_back_10">Back 10 seconds</string>
     <string name="diary_forward_10">Forward 10 seconds</string>
     <string name="diary_speed">Playback speed</string>
@@ -185,6 +195,68 @@
     </plurals>
     <string name="diary_sync_not_set_up">Not set up</string>
     <string name="diary_sync_local">Entries stay on this phone</string>
+    <!-- Sync with diary-brain (sync/): the Settings row, the Sync screen, Home's glyph. %1$s is
+         the brain's name ("peacelily"). Offline is normal: only "waiting · offline" is a warning. -->
+    <string name="diary_sync_up_to_date">Up to date</string>
+    <string name="diary_sync_sending">Sending…</string>
+    <plurals name="diary_sync_waiting">
+        <item quantity="one">%d waiting</item>
+        <item quantity="other">%d waiting</item>
+    </plurals>
+    <string name="diary_sync_offline_since">Offline since %1$s</string>
+    <string name="diary_sync_ended">No longer paired with this phone</string>
+    <string name="diary_sync_row_line">%1$s · %2$s</string>
+    <string name="diary_sync_waiting_to_send">Waiting to send</string>
+    <string name="diary_sync_nothing">Nothing</string>
+    <plurals name="diary_sync_entries_size">
+        <item quantity="one">%1$d entry · %2$s</item>
+        <item quantity="other">%1$d entries · %2$s</item>
+    </plurals>
+    <string name="diary_sync_last_synced">Last synced</string>
+    <string name="diary_sync_never">Never</string>
+    <string name="diary_sync_when">%1$s %2$s</string>
+    <string name="diary_sync_transcribed">Transcribed</string>
+    <string name="diary_sync_of">%1$d of %2$d</string>
+    <string name="diary_sync_route">Route</string>
+    <string name="diary_sync_route_tailscale">Tailscale, direct</string>
+    <string name="diary_sync_address">Address</string>
+    <string name="diary_sync_brain_fingerprint">Brain fingerprint</string>
+    <string name="diary_sync_this_phone">This phone</string>
+    <string name="diary_sync_for_unlock">Waiting for unlock</string>
+    <string name="diary_sync_not_accepted">Not accepted</string>
+    <string name="diary_sync_body_waiting">Entries are sealed on this phone before they leave. They send by themselves when %1$s is back; nothing to do.</string>
+    <string name="diary_sync_body_up_to_date">Entries are sealed on this phone before they leave. New ones send by themselves.</string>
+    <string name="diary_sync_body_unlock">Entries recorded before pairing are sent once you next open the diary.</string>
+    <string name="diary_sync_body_ended">%1$s no longer accepts this phone. Entries stay here; pair again to send new ones.</string>
+    <!-- Pairing (design/grove-sync direction A): the Sync card walks through the steps. -->
+    <string name="diary_sync_address_help">Your brain’s Tailscale address. Grove only talks to it over HTTPS on the tailnet.</string>
+    <string name="diary_sync_pair_body">Entries are sealed on this phone before they leave. The brain gets its own key to them and sends transcripts back; Grove works the same without it.</string>
+    <string name="diary_sync_connect">Connect</string>
+    <string name="diary_sync_connecting">Connecting…</string>
+    <string name="diary_sync_error_unreachable">Couldn’t reach that address. Is Tailscale on, and the address right?</string>
+    <string name="diary_sync_error_not_a_brain">That isn’t a diary-brain Grove can trust (its key doesn’t match its fingerprint).</string>
+    <string name="diary_sync_error_bad_address">That isn’t an address Grove can use: a host and port, nothing after.</string>
+    <string name="diary_sync_error_busy">The brain has too many phones waiting for approval. Approve or reject them there, then try again.</string>
+    <string name="diary_sync_error_failed">Pairing didn’t work. Try again.</string>
+    <string name="diary_sync_waiting_approval">Waiting for approval</string>
+    <string name="diary_sync_not_approved">Not approved</string>
+    <string name="diary_sync_code">Code</string>
+    <string name="diary_sync_run_on">On %1$s, run:</string>
+    <string name="diary_sync_copy_command">Copy the command</string>
+    <string name="diary_sync_check_match">It shows these; check they match:</string>
+    <string name="diary_sync_checking">Checking every few seconds</string>
+    <string name="diary_sync_expired">The code ran out (10 minutes). Ask for a new one.</string>
+    <string name="diary_sync_rejected">%1$s turned this code down. Ask for a new one if that was a mistake.</string>
+    <string name="diary_sync_new_code">New code</string>
+    <string name="diary_sync_pair_again">Pair again</string>
+    <string name="diary_sync_forget">Forget %1$s</string>
+    <string name="diary_sync_forget_title">Forget %1$s?</string>
+    <string name="diary_sync_forget_body">Grove stops syncing. Entries stay on this phone and their copies stay on %1$s; to drop this phone there too, run doas diary-brain devices revoke.</string>
+    <string name="diary_sync_forget_confirm">Forget</string>
+    <string name="diary_sync_try_now">Try now</string>
+    <string name="diary_sync_details">Details</string>
+    <string name="diary_sync_hide_details">Hide details</string>
+    <string name="diary_sync_waiting_glyph">Entries waiting to send</string>
     <string name="diary_export">Export encrypted backup</string>
     <string name="diary_export_hint">A zip only your recovery key opens</string>
     <string name="diary_export_failed">Export failed. Tap to try again.</string>

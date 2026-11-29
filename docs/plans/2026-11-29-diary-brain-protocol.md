@@ -1,7 +1,9 @@
 # diary-brain sync protocol, v1
 
 Status: **spec for the Grove upload client**, 2026-11-29. Server:
-`modules/packages/diary-brain/` (implemented). Design: voice-diary design
+`modules/packages/diary-brain/` (implemented); client: Grove's
+`apps/phone/grove/src/main/java/nixconf/grove/sync/` (implemented, pairing UI
+pending its design pick, `design/grove-sync/`). Design: voice-diary design
 §11. Words in capitals (MUST, SHOULD, MAY) mean what RFC 2119 says.
 
 The phone (Grove) pushes its already-sealed entry files straight to
@@ -74,7 +76,11 @@ On `clock_skew` the response carries `server_time`; Grove SHOULD retry once
 with its timestamps offset by the difference (and remember the offset for the
 session), and show "phone clock is off" if it persists.
 
-Example (test vector, from `tests/test_auth.py::test_vector`):
+Cross-language vectors (a throwaway P-256 key, five requests with their
+canonical strings, body hashes and one signature from each side) are in
+`apps/phone/grove/src/test/resources/diary/sig-vectors.json`, checked by
+Grove's `SigningTest` and by the server's `tests/test_auth.py` (a symlink
+there). Example (from `tests/test_auth.py::test_vector`):
 
 ```
 DIARY-SIG-1
@@ -117,7 +123,9 @@ sees on their phone.
    ```
    Re-sending the same key while the request is pending returns the same
    request. At most 4 requests are pending at once (`429 rate_limited`);
-   each expires after 10 minutes. `name` is at most 64 characters.
+   each expires after 10 minutes. `name` is at most 64 characters. A key
+   that is already enrolled gets `409 already_enrolled`: Grove treats that as
+   approved (an approval whose answer it lost).
 3. **Show the code.** Grove shows: "On peacelily run
    `doas diary-brain enrol approve K7QF-2M9X`", the brain fingerprint and
    its own `device_id`.
@@ -223,7 +231,12 @@ A typed entry has no audio: upload meta only.
   retry a 4xx except `401 clock_skew` (once, §3) and `429`.
 - `410 purged`: stop uploading that entry for good (§7).
 - `422` codes are bugs or a missing re-wrap: keep the entry queued, show a
-  count in Settings, don't loop.
+  count in Settings, don't loop. Grove applies the same to `409 not_prefix`,
+  `413` and `400 bad_request`: a 4xx is remembered for those exact bytes
+  (SHA-256) and the file is tried again only once it changes (a re-wrap, a
+  new meta).
+- A lost answer is harmless: Grove re-sends the same bytes with the same
+  `rev` and gets `unchanged`.
 
 ## 6. Reading back
 
@@ -320,6 +333,7 @@ re-run.
 | 401 | `clock_skew` | timestamp off by more than 300 s; body has `server_time` |
 | 401 | `replay` | nonce already used |
 | 404 | `not_found` / `hidden` | nothing there / entry hidden |
+| 409 | `already_enrolled` | §4.2: this key is enrolled already |
 | 409 | `rev_conflict`, `stale_rev`, `not_prefix` | §5.2, §5.3 |
 | 410 | `purged` | §7 |
 | 413 | `too_large` | over `max_meta_bytes` / `max_audio_bytes` |

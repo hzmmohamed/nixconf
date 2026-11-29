@@ -1,1 +1,1 @@
-../../../../apps/phone/tools/diary_recover.py
+../../../../apps/phone/grove/tools/diary_recover.py

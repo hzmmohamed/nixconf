@@ -586,7 +586,7 @@ coordinator of this work), open to correction. Protocol detail:
   host-agnostic, so butternut could run it. With the direct path the brain
   no longer reuses attn's frame library, which was the reason for §5.2's
   choice; what it reuses is the PDY1 reader in
-  `apps/phone/tools/diary_recover.py`, which is here.
+  `apps/phone/grove/tools/diary_recover.py`, which is here.
 - **Python, not Bun + Effect** (§3.6): faster-whisper and CTranslate2 are
   Python and already in the CUDA package set, `cryptography` reads PDY1, and
   the recovery tool's decrypt code is Python. Stdlib `http.server`, no web

@@ -72,4 +72,16 @@ class BackupRulesTest {
             hasExclude(fullBackup, "full-backup-content", "sharedpref", "diary.xml"),
         )
     }
+
+    @Test
+    fun sync_state_excluded_everywhere() {
+        // files/diary-sync/: the pairing (which names this install's signing key) and the
+        // upload queue. Restored onto another phone it would claim a key that isn't there.
+        val extraction = parse("src/main/res/xml/data_extraction_rules.xml")
+        for (section in listOf("cloud-backup", "device-transfer")) {
+            assertTrue("$section must exclude files/diary-sync/", hasExclude(extraction, section, "file", "diary-sync/"))
+        }
+        val fullBackup = parse("src/main/res/xml/backup_rules.xml")
+        assertTrue("full-backup-content must exclude files/diary-sync/", hasExclude(fullBackup, "full-backup-content", "file", "diary-sync/"))
+    }
 }
