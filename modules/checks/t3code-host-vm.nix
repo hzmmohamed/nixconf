@@ -191,9 +191,16 @@
                 out.setdefault(k, v)
             return out
 
-        def owner_projects():
-            tok = machine.succeed(owner(f"T3CODE_HOME={HOME}/.t3 ${t3code}/bin/t3 auth session issue --scope orchestration:read --ttl 2m --token-only")).strip()
-            return machine.succeed(owner(f"curl -fsS -H 'Authorization: Bearer {tok}' http://127.0.0.1:3773/api/projects"))
+        def wait_owner_project(path, tries=45):
+            # The server answers 503 while it still boots.
+            for _ in range(tries):
+                status, out = machine.execute(owner(f"T3CODE_HOME={HOME}/.t3 ${t3code}/bin/t3 auth session issue --scope orchestration:read --ttl 2m --token-only"))
+                if status == 0:
+                    status, out = machine.execute(owner(f"curl -fsS -H 'Authorization: Bearer {out.strip()}' http://127.0.0.1:3773/api/projects"))
+                    if status == 0 and path in out:
+                        return
+                machine.sleep(2)
+            raise Exception(f"the owner's project {path} is not listed: {out}")
 
         def wait_thread_run(home, user, timeout=180):
             f = machine.wait_until_succeeds(
@@ -211,13 +218,7 @@
         assert "t3code.service" not in machine.succeed("systemctl list-units --no-legend --all 't3code*.service' || true") or \
             machine.succeed("systemctl is-active t3code.service || true").strip() != "active", "system t3code must be down in stage0"
         machine.wait_until_succeeds(owner_systemctl("is-active t3code-projects.service || " + owner_systemctl("show -p Result --value t3code-projects.service") + " | grep -q success"), timeout=120)
-        machine.wait_until_succeeds(owner(f"T3CODE_HOME={HOME}/.t3 ${t3code}/bin/t3 auth session list"), timeout=120)
-        for _ in range(30):
-            if f"{HOME}/projects/alpha" in owner_projects():
-                break
-            machine.sleep(2)
-        else:
-            raise Exception("stage0: the owner's checkout was not registered: " + owner_projects())
+        wait_owner_project(f"{HOME}/projects/alpha")
         machine.succeed(owner(f"T3CODE_HOME={HOME}/.t3 ${t3code}/bin/t3 thread start --provider claudeAgent --model claude-sonnet-5 --worktree main {HOME}/projects/alpha hello"))
         rec = kv(wait_thread_run(HOME, USER))
         assert rec["user"] == USER, rec
@@ -293,8 +294,7 @@
         machine.succeed(f"{STAGE0} test 2>&1 | tail -n 20")
         machine.wait_until_fails("systemctl is-active t3code.service", timeout=60)
         machine.wait_until_succeeds(owner_systemctl("is-active t3code.service"), timeout=120)
-        machine.wait_until_succeeds(owner(f"T3CODE_HOME={HOME}/.t3 ${t3code}/bin/t3 auth session list"), timeout=120)
-        assert f"{HOME}/projects/alpha" in owner_projects(), owner_projects()
+        wait_owner_project(f"{HOME}/projects/alpha")
       '';
     };
 
