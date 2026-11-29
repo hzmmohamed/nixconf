@@ -14,23 +14,21 @@
     <string name="diary_nudge_weekly">Time for the weekly review</string>
     <string name="diary_nudge_record">Record</string>
     <string name="diary_nudge_later">Later</string>
-    <string name="diary_tile_label">Diary</string>
-    <string name="diary_record_widget_label">Diary</string>
-    <string name="diary_needs_mic_message">Grove needs the microphone to record</string>
+    <string name="diary_tile_label">Grove</string>
+    <string name="diary_record_widget_label">Record</string>
+    <string name="diary_needs_mic_message">Grove needs the microphone</string>
     <string name="diary_needs_mic_button">Allow microphone</string>
     <string name="diary_starting">Starting…</string>
     <string name="diary_stop">Stop</string>
-    <string name="diary_mood_title">How are you?</string>
-    <string name="diary_mood_skip">Skip</string>
+    <string name="diary_mood_title">How do you feel?</string>
     <string name="diary_mood_save">Save</string>
     <string name="diary_about_title">About when?</string>
     <string name="diary_about_now">Now</string>
     <string name="diary_about_today">Today</string>
     <string name="diary_about_yesterday">Yesterday</string>
     <string name="diary_about_pick_date">Pick a date</string>
-    <string name="diary_error_close">Close</string>
     <string name="diary_could_not_start_background">Could not start recording in the background</string>
-    <string name="diary_save_failed">Couldn\'t save the mood or date; the recording is kept</string>
+    <string name="diary_save_failed">Couldn’t save the mood. The recording is kept.</string>
 
     <!-- Diary: DiaryActivity (Task 8) - Home, Entry, Settings. -->
     <string name="diary_app_title">Diary</string>
@@ -40,7 +38,6 @@
     <string name="diary_write_instead">Write instead</string>
     <string name="diary_typed_placeholder">Write an entry…</string>
     <string name="diary_save">Save</string>
-    <string name="diary_no_entries">No entries yet</string>
     <string name="diary_entry_interrupted">Interrupted</string>
     <string name="diary_entry_play">Play</string>
     <string name="diary_entry_pause">Pause</string>
@@ -106,4 +103,50 @@
     <string name="diary_mood_low">low</string>
     <string name="diary_mood_high">good</string>
     <string name="diary_mood_of">Mood %1$d of %2$d</string>
+
+    <!-- Grove UI 3: capture. The record screen (Record B Tape). -->
+    <string name="diary_phone_locked">Phone locked</string>
+    <string name="diary_mic_phone">Phone mic</string>
+    <string name="diary_mic_earbuds">Earbuds</string>
+    <string name="diary_mic_route">Microphone: %1$s</string>
+    <string name="diary_getting_mic">Getting the microphone</string>
+    <string name="diary_mark">Mark</string>
+    <string name="diary_marked">Marked</string>
+    <string name="diary_mark_description">Mark this moment</string>
+    <string name="diary_needs_mic_body">Unlock your phone, then allow it once. After that the tile and widget record straight away.</string>
+    <string name="diary_close">Close</string>
+    <string name="diary_try_again">Try again</string>
+    <string name="diary_error_start_title">Couldn’t start recording</string>
+    <string name="diary_error_start_body">Nothing was saved.</string>
+    <string name="diary_error_no_key_body">Set a screen lock or add a recovery key, then try again. Nothing was saved.</string>
+    <string name="diary_error_mic_body">Another app may be using the microphone. Nothing was saved.</string>
+    <string name="diary_error_background_body">Grove couldn’t get the microphone from the background. Nothing was saved.</string>
+    <string name="diary_error_stopped_title">Recording stopped</string>
+    <string name="diary_error_storage_body">The phone’s storage is full. The recording is saved up to here.</string>
+    <string name="diary_error_encoder_body">The audio encoder failed. The recording is saved up to here.</string>
+
+    <!-- The wrap-up (Wrap-up A). -->
+    <string name="diary_saved">Saved · %1$s</string>
+    <string name="diary_saved_caption">%1$s · %2$s · on this phone</string>
+    <string name="diary_optional">Optional</string>
+    <string name="diary_mood_add_word">Add</string>
+    <string name="diary_mood_new_word">New word</string>
+    <string name="diary_mood_add_word_done">Add word</string>
+    <string name="diary_done">Done</string>
+    <string name="diary_ok">OK</string>
+    <string name="diary_discard">Discard</string>
+    <string name="diary_discard_hint">Too short? Discard it: it hasn’t left this phone.</string>
+    <string name="diary_discard_failed">Couldn’t discard the recording.</string>
+
+    <!-- Tile, notification, widget. Content-free. -->
+    <string name="diary_tile_idle">Tap to record</string>
+    <string name="diary_tile_recording">Recording · tap to stop</string>
+    <string name="diary_widget_description">Record a diary entry in one tap; wider, it opens the diary too.</string>
+    <string name="diary_widget_diary">Diary</string>
+
+    <!-- Home's empty state (first run): where the tile and widget come from. -->
+    <string name="diary_empty_title">Your first entry is one tap away</string>
+    <string name="diary_empty_body">Record from here, the lock-screen tile or the widget. Talk in any language; nothing leaves this phone until you set up sync.</string>
+    <string name="diary_add_tile">Add the tile</string>
+    <string name="diary_add_widget">Add the widget</string>
 </resources>

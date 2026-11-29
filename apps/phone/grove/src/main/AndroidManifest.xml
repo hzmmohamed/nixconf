@@ -61,7 +61,7 @@
         <service
             android:name=".RecordTile"
             android:exported="true"
-            android:icon="@drawable/ic_stat_mic"
+            android:icon="@drawable/ic_mic"
             android:label="@string/diary_tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -71,7 +71,8 @@
 
         <receiver
             android:name=".RecordWidget"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/diary_record_widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

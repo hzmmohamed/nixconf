@@ -164,6 +164,25 @@ class EntryStore(
         }
     }
 
+    /**
+     * Deletes entry [id] for good: its directory (meta, audio, any leftover .tmp) goes, then
+     * [root] is fsynced so the removal survives a crash. Needs no key. It doesn't judge
+     * *whether* the entry may go (the caller's [canDiscard]); it refuses only the entry being
+     * recorded ([activeId]) and an [id] that isn't a plain entry name. False when there was no
+     * such entry; a delete that fails partway throws.
+     */
+    fun discard(id: String): Boolean {
+        require(id.isNotEmpty() && '/' !in id && id != "." && id != "..") { "not an entry id" }
+        check(id != activeId) { "entry $id is still recording" }
+        val dir = File(root, id)
+        if (!dir.isDirectory) return false
+        synchronized(metaLock) {
+            if (!dir.deleteRecursively()) throw IOException("cannot delete $dir")
+        }
+        fsyncDir(root)
+        return true
+    }
+
     /** Re-seals [entry] into [dir]/meta.pdy with a fresh key: write .tmp, fsync, rename, fsync dir. Public keys only. */
     private fun writeMeta(dir: File, entry: Entry) {
         synchronized(metaLock) {

@@ -6,6 +6,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import nixconf.core.audio.Recorder
 import nixconf.grove.sync.Sync
@@ -21,6 +22,9 @@ import nixconf.grove.sync.Sync
  * is the seam a later upload (to peacelily over Tailscale) plugs into; today it is
  * [Sync.Offline].
  */
+/** The microphone a recording uses: the phone's own, or earbuds ([MicRoute.preferEarbuds]). */
+enum class MicInput { Phone, Earbuds }
+
 class GroveServices private constructor(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -37,6 +41,12 @@ class GroveServices private constructor(context: Context) {
 
     /** Where sealed entries go besides this phone: nowhere yet. */
     val sync: Sync = Sync.Offline
+
+    /** The words the wrap-up offers (D3). */
+    val moodWords = MoodWords(context)
+
+    /** Which microphone the recording in progress uses; set by [DiaryService], shown on the record screen. */
+    val micInput = MutableStateFlow(MicInput.Phone)
 
     init {
         // RSA-3072 Keystore generation takes real time (seconds): done once here, off the main
@@ -55,6 +65,12 @@ class GroveServices private constructor(context: Context) {
         entriesChanged()
     }
 
+    /**
+     * The wrap-up's Discard (D4): deletes the entry just saved, if it is short and has never
+     * left this phone. True if it went. Storage I/O: call it off the main thread.
+     */
+    fun discardLast(): Boolean = recording.discardLast(sync::uploaded).also { if (it) entriesChanged() }
+
     /** Tells [sync] the sealed entries may have changed (a recording or a typed entry saved; app start). */
     fun entriesChanged() {
         scope.launch(Dispatchers.IO) { sync.entriesChanged(store) }
@@ -66,5 +82,8 @@ class GroveServices private constructor(context: Context) {
         fun of(context: Context): GroveServices = instance ?: synchronized(this) {
             instance ?: GroveServices(context.applicationContext).also { instance = it }
         }
+
+        /** The instance if this process already made one; null means nothing can be recording. */
+        fun ifRunning(): GroveServices? = instance
     }
 }

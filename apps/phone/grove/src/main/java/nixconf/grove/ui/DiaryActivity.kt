@@ -1,10 +1,14 @@
 package nixconf.grove.ui
 
 import android.Manifest
+import android.app.StatusBarManager
 import android.app.TimePickerDialog
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
@@ -86,10 +90,13 @@ import nixconf.grove.EntryStore
 import nixconf.grove.Kind
 import nixconf.grove.Listed
 import nixconf.grove.Mood
+import nixconf.grove.WrapUp
 import nixconf.grove.NudgeSettings
 import nixconf.grove.Nudges
 import nixconf.grove.OpusPlayer
 import nixconf.grove.RecordActivity
+import nixconf.grove.RecordTile
+import nixconf.grove.RecordWidget
 import nixconf.grove.RecoveryKey
 import nixconf.grove.State
 import nixconf.grove.exportSealed
@@ -109,6 +116,7 @@ import nixconf.core.ui.MetaSegment
 import nixconf.core.ui.MoodSteps
 import nixconf.core.ui.PaperButton
 import nixconf.core.ui.QuietButton
+import nixconf.core.ui.StatusBlock
 import nixconf.core.ui.applyPaperStyle
 import nixconf.core.ui.paperEditTextStyle
 
@@ -483,13 +491,48 @@ private fun HomeScreen(
                     )
                 }
                 if (sorted.isEmpty()) {
-                    Text(stringResource(R.string.diary_no_entries), Modifier.padding(16.dp))
+                    FirstRun(Modifier.padding(top = 32.dp))
                 } else {
                     LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
                         items(sorted, key = { it.id }) { entry -> EntryListRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Home with no entries yet (first run): where else recording starts, with the system's own
+ * "add" prompts for the Quick Settings tile (API 33+) and the widget (when the launcher can
+ * pin one). These asks live here, not on the record screen, which only ever asks for the
+ * microphone. Phase 4 redraws Home around it.
+ */
+@Composable
+private fun FirstRun(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val tileLabel = stringResource(R.string.diary_tile_label)
+    val widgets = remember { AppWidgetManager.getInstance(context).takeIf { it.isRequestPinAppWidgetSupported } }
+    StatusBlock(
+        icon = CoreR.drawable.ic_mic,
+        title = stringResource(R.string.diary_empty_title),
+        body = stringResource(R.string.diary_empty_body),
+        modifier = modifier,
+    ) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            PaperButton(stringResource(R.string.diary_add_tile), icon = CoreR.drawable.ic_add, onClick = {
+                context.getSystemService(StatusBarManager::class.java).requestAddTileService(
+                    ComponentName(context, RecordTile::class.java),
+                    tileLabel,
+                    Icon.createWithResource(context, CoreR.drawable.ic_mic),
+                    context.mainExecutor,
+                ) { }
+            })
+        }
+        if (widgets != null) {
+            QuietButton(stringResource(R.string.diary_add_widget), onClick = {
+                widgets.requestPinAppWidget(ComponentName(context, RecordWidget::class.java), null, null)
+            })
         }
     }
 }
@@ -659,7 +702,7 @@ private fun EntryScreen(
         }
 
         val updateFailedMessage = stringResource(R.string.diary_update_failed)
-        MoodSection(entry, onSave = { mood -> applyUpdate(updateFailedMessage) { it.copy(mood = mood) } })
+        MoodSection(app, entry, onSave = { mood -> applyUpdate(updateFailedMessage) { it.copy(mood = mood) } })
 
         Text(stringResource(R.string.diary_entry_about), style = MaterialTheme.typography.titleSmall)
         Text(aboutLabel(entry.about))
@@ -686,16 +729,20 @@ private fun EntryScreen(
 }
 
 @Composable
-private fun MoodSection(entry: Entry, onSave: (Mood?) -> Unit) {
+private fun MoodSection(app: GroveServices, entry: Entry, onSave: (Mood?) -> Unit) {
     var editing by remember { mutableStateOf(false) }
     if (editing) {
-        MoodPicker(
-            onSkip = { editing = false },
-            onSave = { choice ->
-                onSave(choice.toMood())
+        // Phase 4 turns this into the inline wrap-up card; until then the same mood parts.
+        val words by app.moodWords.words.collectAsState()
+        var choice by remember(entry.id) { mutableStateOf(WrapUp(scale = entry.mood?.scale, words = entry.mood?.words.orEmpty())) }
+        MoodAndWords(choice, words, onChange = { choice = it }, onAddWord = app.moodWords::add)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuietButton(stringResource(R.string.diary_cancel), onClick = { editing = false })
+            InkButton(stringResource(R.string.diary_mood_save), onClick = {
+                onSave(choice.mood())
                 editing = false
-            },
-        )
+            })
+        }
     } else {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val words = entry.mood?.words.orEmpty().joinToString()

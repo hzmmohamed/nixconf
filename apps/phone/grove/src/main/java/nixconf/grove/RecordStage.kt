@@ -4,15 +4,16 @@ package nixconf.grove
 // test rather than an instrumented/Robolectric one - this is exactly the part that silently
 // regressed once already (R27): a *stale* Saved/Failed, replayed to a fresh collector from
 // whatever the *previous* recording in this process left behind, used to be read as if it
-// belonged to the launch currently on screen, jumping straight to the old entry's mood picker
+// belonged to the launch currently on screen, jumping straight to the old entry's wrap-up
 // (or its error) and never getting back to showing the new recording in progress.
 
 /** What the record screen shows, after the (fixed) permission check. */
 sealed interface Stage {
     data object Recording : Stage
-    data class Mood(val entryId: String) : Stage
-    data class About(val entryId: String) : Stage
-    data class Error(val message: String) : Stage
+
+    /** After Stop: "Saved · m:ss", mood, words and day on one sheet (Wrap-up A). */
+    data class WrapUp(val entryId: String, val durationMs: Long) : Stage
+    data class Error(val reason: FailReason) : Stage
 }
 
 /**
@@ -35,7 +36,7 @@ data class Seen(val started: Boolean = false, val entryId: String? = null)
  *   [RecState.Starting] clears any previously-seen id (a new attempt, even one that follows a
  *   previous attempt - from the same launch, re-claimed after a [RecState.Failed] - that got
  *   as far as naming an entry).
- * - [RecState.Saved]: moves to [Stage.Mood] when its id matches [Seen.entryId] - i.e. the entry
+ * - [RecState.Saved]: moves to [Stage.WrapUp] when its id matches [Seen.entryId] - i.e. the entry
  *   *this launch* itself saw reach [RecState.Recording] - or, when this launch saw
  *   [RecState.Starting] but never actually recorded an entry id ([Seen.started] true,
  *   [Seen.entryId] still null): `StateFlow` conflation can skip straight from a fresh
@@ -46,9 +47,9 @@ data class Seen(val started: Boolean = false, val entryId: String? = null)
  *   [RecState.Saved] arriving once this launch is known to have started something is
  *   unambiguously that attempt's, id or no id ever actually observed. Otherwise (nothing seen
  *   at all - a stale value from before this launch did anything, or a different id entirely)
- *   [current] is kept unchanged: the stage must not jump to a mood picker for an entry this
- *   launch never made. If [current] is already [Stage.Mood] or [Stage.About] for that same
- *   entry (a rotation re-deriving from the unchanged Saved), [current] is kept.
+ *   [current] is kept unchanged: the stage must not jump to a wrap-up for an entry this
+ *   launch never made. If [current] is already [Stage.WrapUp] for that same entry (a rotation
+ *   re-deriving from the unchanged Saved), [current] is kept.
  * - [RecState.Failed]: moves to [Stage.Error] as long as this launch saw at least
  *   [RecState.Starting] (a failure can happen before an entry even gets an id) - never for a
  *   stale [RecState.Failed] left over from before this launch did anything. An existing
@@ -62,18 +63,38 @@ fun nextStage(current: Stage, seenThisLaunch: Seen, state: RecState): Pair<Stage
         val belongsToThisLaunch = seenThisLaunch.entryId == state.entryId ||
             (seenThisLaunch.started && seenThisLaunch.entryId == null)
         // Already past Recording for this very entry (a rotation re-derives from the same
-        // Saved): keep the step the user reached instead of snapping About back to Mood.
-        val alreadyWrappingUp = (current is Stage.Mood && current.entryId == state.entryId) ||
-            (current is Stage.About && current.entryId == state.entryId)
+        // Saved): keep the wrap-up as it is.
+        val alreadyWrappingUp = current is Stage.WrapUp && current.entryId == state.entryId
         when {
             !belongsToThisLaunch -> current to seenThisLaunch
             alreadyWrappingUp -> current to seenThisLaunch.copy(entryId = state.entryId)
-            else -> Stage.Mood(state.entryId) to seenThisLaunch.copy(entryId = state.entryId)
+            else -> Stage.WrapUp(state.entryId, state.durationMs) to seenThisLaunch.copy(entryId = state.entryId)
         }
     }
     is RecState.Failed -> when {
         !seenThisLaunch.started -> current to seenThisLaunch
         current is Stage.Error -> current to seenThisLaunch // same attempt, re-delivered
-        else -> Stage.Error(state.message) to seenThisLaunch
+        else -> Stage.Error(state.reason) to seenThisLaunch
     }
+}
+
+// rememberSaveable keeps the stage as two plain strings (no Parcelable): a kind tag and the
+// one payload each variant needs. Kept here, next to [Stage], so a round trip is a JVM test.
+private const val KIND_RECORDING = "recording"
+private const val KIND_WRAP_UP = "wrapUp"
+private const val KIND_ERROR = "error"
+
+fun Stage.encode(): Pair<String, String?> = when (this) {
+    Stage.Recording -> KIND_RECORDING to null
+    is Stage.WrapUp -> KIND_WRAP_UP to "$entryId/$durationMs" // a ULID never holds '/'
+    is Stage.Error -> KIND_ERROR to reason.name
+}
+
+/** The inverse of [encode]; anything it can't read is [Stage.Recording] (the safe start). */
+fun decodeStage(kind: String, payload: String?): Stage = when (kind) {
+    KIND_WRAP_UP -> payload?.split('/')?.takeIf { it.size == 2 }?.let { (id, ms) ->
+        ms.toLongOrNull()?.let { Stage.WrapUp(id, it) }
+    } ?: Stage.Recording
+    KIND_ERROR -> Stage.Error(FailReason.entries.firstOrNull { it.name == payload } ?: FailReason.Start)
+    else -> Stage.Recording
 }
