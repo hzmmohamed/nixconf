@@ -183,6 +183,9 @@
 
       systemd.tmpfiles.rules = [
         "d ${baseDir} 0711 ${cfg.user} ${cfg.group} -"
+        # Before any unit that mounts over it (the broker's sandboxes bind a
+        # tmpfs there): systemd would otherwise create the mount point as root.
+        "d ${stateDir} 0700 ${cfg.user} ${cfg.group} -"
         "d ${baseDir}/worktrees 0755 ${cfg.user} ${cfg.group} -"
         "L+ ${cfg.home}/.gitconfig - - - - ${gitconfig}"
       ];
