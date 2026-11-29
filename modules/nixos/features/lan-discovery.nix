@@ -30,11 +30,13 @@
       services.avahi = {
         enable = true;
         nssmdns4 = true;
-        allowInterfaces = cfg.interfaces;
         openFirewall = false;
-        publish = {
-          enable = true;
-          addresses = true;
+        settings = {
+          server.allow-interfaces = cfg.interfaces;
+          publish = {
+            disable-publishing = false;
+            publish-addresses = true;
+          };
         };
       };
 
