@@ -105,7 +105,7 @@
       ++ p.extraProperties;
 
     registry = {
-      inherit (cfg) envAllow commandPrefix;
+      inherit (cfg) envAllow commandPrefix scratchCwdPrefixes;
       systemdRun = "${pkgs.systemd}/bin/systemd-run";
       systemctl = "${pkgs.systemd}/bin/systemctl";
       projects =
@@ -297,6 +297,16 @@
         type = lib.types.listOf lib.types.str;
         default = [];
         description = "Caller variables forwarded to every project, beyond the broker's base allow-list.";
+      };
+      scratchCwdPrefixes = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = ["/tmp/t3code-claude-"];
+        description = ''
+          cwd prefixes outside every project that are still served: T3 runs
+          its text generation (titles, branch names) in such a scratch dir.
+          The run goes to the project whose Claude config dir the request
+          names, from that user's home.
+        '';
       };
       projects = lib.mkOption {
         type = lib.types.attrsOf (lib.types.submodule projectModule);

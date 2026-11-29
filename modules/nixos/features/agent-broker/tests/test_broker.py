@@ -26,7 +26,10 @@ class BrokerPolicy(unittest.TestCase):
         self.fake.write_text("#!/bin/sh\n")
         self.other = root / "other"
         self.other.write_text("#!/bin/sh\n")
+        self.scratch = root / "tmp" / "t3code-claude-title-abc"
+        self.scratch.mkdir(parents=True)
         self.registry = {
+            "scratchCwdPrefixes": [str(root / "tmp" / "t3code-claude-")],
             "envAllow": ["GLOBAL_OK"],
             "commandPrefix": ["/prefix"],
             "projects": {
@@ -86,6 +89,20 @@ class BrokerPolicy(unittest.TestCase):
         (self.alpha / "escape").symlink_to(out)
         with self.assertRaises(broker.Refused):  # a symlink inside the project pointing out
             broker.resolve_project(self.registry, str(self.alpha / "escape"))
+
+    def test_scratch_cwd_goes_to_the_project_the_config_dir_names(self):
+        name, project, workdir = broker.resolve_request(
+            self.registry, str(self.scratch), {"CLAUDE_CONFIG_DIR": "/var/lib/agents/alpha/claude"}
+        )
+        self.assertEqual((name, workdir), ("alpha", "/var/lib/agents/alpha"))
+        self.assertEqual(project["user"], "agent-alpha")
+        # A project cwd keeps its cwd and ignores the config dir for selection.
+        self.assertEqual(broker.resolve_request(self.registry, str(self.beta), {})[::2], ("beta", str(self.beta)))
+        for env in ({}, {"CLAUDE_CONFIG_DIR": "/var/lib/agents/nobody/claude"}, {"CLAUDE_CONFIG_DIR": "/var/lib/agents/beta/claude"}):
+            with self.assertRaises(broker.Refused, msg=repr(env)):
+                broker.resolve_request(self.registry, str(self.scratch), env)
+        with self.assertRaises(broker.Refused):  # not a scratch prefix
+            broker.resolve_request(self.registry, str(Path(self.tmp.name) / "elsewhere"), {"CLAUDE_CONFIG_DIR": "/var/lib/agents/alpha/claude"})
 
     def test_argv_must_start_with_an_allowed_command(self):
         project = self.registry["projects"]["alpha"]

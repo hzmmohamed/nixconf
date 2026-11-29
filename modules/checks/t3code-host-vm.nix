@@ -263,7 +263,7 @@
         # agent-devshell calls a shell "cached" when nix-direnv left a
         # .direnv/flake-profile-* link in the main checkout; the fixture's
         # .envrc is plain shell, so stand that link in (no nix build in the VM).
-        machine.succeed(owner("doas -u agent-alpha env -i PATH=/run/current-system/sw/bin sh -c 'cd /var/lib/t3code/projects/alpha && mkdir -p .direnv && ln -sfn /run/current-system .direnv/flake-profile-test'"))
+        machine.succeed(owner("doas -u agent-alpha env -i PATH=/run/current-system/sw/bin sh -c 'cd /var/lib/t3code/projects/alpha && mkdir -p .direnv && ln -sfn /run/current-system .direnv/flake-profile-test && touch .direnv/flake-profile-test.rc'"))
 
         # ---- a thread in isolation mode: agent user, dev shell loaded, T3 worktree.
         machine.succeed(owner("t3ctl thread start --provider claude-alpha --model claude-sonnet-5 --worktree main /var/lib/t3code/projects/alpha hello"))
@@ -367,8 +367,14 @@
         print(cdp("eval", "[...document.querySelectorAll('button,[role=button]')].map(e => (e.getAttribute('aria-label') || e.title || e.textContent).trim()).filter(t => /terminal/i.test(t))"))
         cdp("click", "[...document.querySelectorAll('button,[role=button]')].find(e => /terminal/i.test(e.getAttribute('aria-label') || e.title || e.textContent))")
         machine.sleep(2)
+        print(cdp("eval", "[...document.querySelectorAll('button,[role=button]')].map(e => (e.getAttribute('aria-label') || e.title || e.textContent).trim()).filter(t => /terminal/i.test(t))"))
+        cdp("screenshot", "/tmp/ui-4-drawer.png")
+        machine.copy_from_vm("/tmp/ui-4-drawer.png", "")
         if not machine.execute("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service")[0] == 0:
             cdp("click", "[...document.querySelectorAll('button,[role=button]')].find(e => /new terminal/i.test(e.getAttribute('aria-label') || e.title || e.textContent))")
+            machine.sleep(3)
+            print(cdp("text")[-1500:])
+            print(machine.succeed("journalctl -u t3code -u 'agent-broker@*' --since -20s --no-pager | tail -n 30"))
         machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
         machine.wait_until_succeeds("pgrep -u agent-alpha -x bash", timeout=30)
         cdp("screenshot", "/tmp/ui-4-terminal.png")

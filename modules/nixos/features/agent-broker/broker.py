@@ -103,6 +103,38 @@ def resolve_project(registry: dict, cwd: str) -> tuple[str, dict]:
     return matches[0]
 
 
+def resolve_scratch(registry: dict, cwd: str, env) -> tuple[str, dict, str]:
+    """T3 runs its text generation (thread titles, branch names) with the
+    provider in a scratch directory under /tmp, outside every project. When
+    the real cwd starts with one of `scratchCwdPrefixes` and the request's
+    CLAUDE_CONFIG_DIR names exactly one project, that project's user runs it
+    from its own home (the scratch dir is the caller's, 0700). The config dir
+    only selects the project; it grants nothing the project did not have."""
+    prefixes = registry.get("scratchCwdPrefixes", [])
+    if not isinstance(cwd, str) or not cwd.startswith("/"):
+        raise Refused("cwd must be an absolute path")
+    real = os.path.realpath(cwd)
+    if not any(real.startswith(p) for p in prefixes):
+        raise Refused(f"cwd is in no registered project: {real}")
+    config_dir = env.get("CLAUDE_CONFIG_DIR") if isinstance(env, dict) else None
+    matches = [(n, p) for n, p in registry["projects"].items() if config_dir and p.get("claudeConfigDir") == config_dir]
+    if len(matches) != 1:
+        raise Refused(f"scratch cwd {real}: CLAUDE_CONFIG_DIR names no single project")
+    name, project = matches[0]
+    return name, project, project["home"]
+
+
+def resolve_request(registry: dict, cwd, env) -> tuple[str, dict, str]:
+    """(project name, project, working directory) for a request."""
+    try:
+        name, project = resolve_project(registry, cwd)
+        return name, project, cwd
+    except Refused as e:
+        if "no registered project" not in str(e):
+            raise
+        return resolve_scratch(registry, cwd, env)
+
+
 def validate_argv(project: dict, argv) -> list[str]:
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise Refused("argv must be a non-empty list of strings")
@@ -212,8 +244,7 @@ def _stop_unit(systemctl: str, unit: str) -> None:
 def serve(conn: socket.socket, registry: dict) -> int:
     request, fds = _read_request(conn)
     try:
-        cwd = request.get("cwd")
-        name, project = resolve_project(registry, cwd)
+        name, project, cwd = resolve_request(registry, request.get("cwd"), request.get("env", {}))
         argv = validate_argv(project, request.get("argv"))
         env = filter_env(registry, project, request.get("env", {}))
         pty = bool(request.get("pty", False))
