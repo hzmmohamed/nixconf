@@ -144,6 +144,11 @@ state (`/var/lib/t3code`, `/var/lib/agents`) stays until removed by hand.
   merged into the owner's `~/.claude`, not into the agent users' config
   dirs: no desktop notifications from agent runs yet; the plugins and
   MCP servers baked into the Claude wrapper still apply.
+- **Terminal fallback**: T3 tries the configured terminal shell first and,
+  if that spawn fails, falls back to `$SHELL`, `/bin/sh`… as `t3`. Both knobs
+  point at the brokered shell, so a thread terminal is the project user's
+  shell; a broker outage would make the next terminal a `t3` shell. Check
+  with `id -un` in a new terminal after a broker change.
 - **`/tmp` is private** to each run: an `html_preview` of a `/tmp` path
   fails; artifacts belong under the worktree.
 - **`t3.json` commands and setup scripts** still run as `t3` after

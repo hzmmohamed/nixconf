@@ -232,6 +232,9 @@
         # The owner's old user service must be gone, or the system one could not bind.
         machine.wait_until_fails(owner_systemctl("is-active t3code.service"), timeout=60)
         assert machine.succeed("systemctl show -p User --value t3code.service").strip() == "t3"
+        # Thread terminals go through the broker: both the 0.1.9 and the 0.1.13+ knob.
+        env = machine.succeed("systemctl show -p Environment --value t3code.service")
+        assert "SHELL=/nix/store/" in env and "T3CODE_TERMINAL_SHELL=/nix/store/" in env and env.count("t3-terminal-shell") >= 2, env
         machine.wait_until_succeeds(owner("t3ctl auth session list"), timeout=120)
         # Registration ran and skipped the not-yet-cloned project.
         machine.wait_until_succeeds("journalctl -u t3code-register-projects.service | grep -q 'not cloned yet'", timeout=60)
