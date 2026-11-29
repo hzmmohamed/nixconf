@@ -110,7 +110,7 @@ data class PanelModel(
     // (while recording: the one Android routed to; else the one Auto would use).
     val micMode: MicMode = MicMode.AUTO,
     val micInput: MicInput? = null,
-    // Drafts hidden from the status row's offer with Not now (until a new one appears).
+    // Drafts hidden from the status row's offer with Not now (until a new one arrives).
     val dismissed: Set<String> = emptySet(),
 )
 
@@ -137,8 +137,9 @@ class PanelActions(
     val enter: () -> Unit,
     val flipTier: () -> Unit = {},
     val micInput: () -> Unit = {},
-    // Hides a draft from the status row's offer, without discarding it.
-    val notNow: (Draft) -> Unit = {},
+    // Hides the drafts offered now from the status row, without discarding
+    // them, until a draft with a new id arrives.
+    val notNow: (List<Draft>) -> Unit = {},
 )
 
 // Close to a system keyboard's height, so neither the host app nor the mic
@@ -208,6 +209,7 @@ fun Panel(model: PanelModel, actions: PanelActions) {
                         notice = notice,
                         busy = statusBusy,
                         drafts = draftCount,
+                        incognito = model.incognito,
                         actions = actions,
                         openDrafts = { showDrafts = true },
                         modifier = Modifier.width(LANDSCAPE_LEFT),
@@ -244,6 +246,7 @@ fun Panel(model: PanelModel, actions: PanelActions) {
                     notice = notice,
                     busy = statusBusy,
                     drafts = draftCount,
+                    incognito = model.incognito,
                     actions = actions,
                     openDrafts = { showDrafts = true },
                 )
@@ -282,6 +285,7 @@ private fun StatusRow(
     notice: Notice?,
     busy: Boolean,
     drafts: Int,
+    incognito: Boolean,
     actions: PanelActions,
     openDrafts: () -> Unit,
     modifier: Modifier = Modifier,
@@ -300,15 +304,19 @@ private fun StatusRow(
     // The live region says the state, never the ticking timer.
     val described = when (headline) {
         is Headline.Typed -> "Typed: ${headline.text}"
-        is Headline.Peek -> "Draft from ${ageText(now - headline.draft.createdMs)}: ${headline.draft.text ?: "not transcribed"}"
+        is Headline.Peek ->
+            "Draft from ${ageText(now - headline.draft.createdMs)}: ${headline.draft.text ?: "not transcribed"}" +
+                if (incognito) ", incognito, no draft kept" else ""
         Headline.NoDictation -> idleText(FieldKind.PASSWORD, false)
         else -> announced
     }
-    val meter = notice == null && level != null
+    // While recording the meter outranks an info notice ("Copied"); an error still shows.
+    val meter = level != null && notice?.error != true
     val line2 = when {
-        notice != null -> notice.text
         meter -> null
-        headline is Headline.Peek -> "Draft · ${peekAge(now - headline.draft.createdMs)}"
+        notice != null -> notice.text
+        // The incognito hint stays in view under the peek.
+        headline is Headline.Peek -> "Draft · ${peekAge(now - headline.draft.createdMs)}" + if (incognito) " · incognito" else ""
         headline is Headline.Kept -> headline.text ?: if (busy) "Transcribing…" else null
         else -> null
     }
@@ -766,9 +774,9 @@ private fun EnterKey(enabled: Boolean, label: String, onEnter: () -> Unit) {
     }
 }
 
-// Rows 1–3 while the drafts are open: a header with Not now (hides the one
-// the peek shows, without discarding it) and Close, then the list. Inserting
-// or transcribing a draft closes it (N13).
+// Rows 1–3 while the drafts are open: a header with Not now (quiets the
+// whole offer, without discarding a draft, until a new one arrives) and
+// Close, then the list. Inserting or transcribing a draft closes it (N13).
 @Composable
 private fun DraftsView(
     offered: List<Draft>,
@@ -778,18 +786,17 @@ private fun DraftsView(
     close: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // The peek's draft: the newest not dismissed.
-    val peek = peeked(offered, dismissed)
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Drafts · ${offered.size}", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
             Spacer(Modifier.weight(1f))
-            peek?.let { draft ->
+            // Only while something is still offered.
+            if (offered.any { it.id !in dismissed }) {
                 TextButton(
-                    onClick = { actions.notNow(draft) },
+                    onClick = { actions.notNow(offered) },
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier.semantics {
-                        contentDescription = "Not now: hide this draft from the offer until a new one"
+                        contentDescription = "Not now: stop offering these drafts until a new one arrives"
                     },
                 ) {
                     Text("Not now", maxLines = 1)

@@ -44,7 +44,7 @@ sealed interface Headline {
     /** Kept: the reason, and the draft's text if it has one. */
     data class Kept(val line: String, val text: String?) : Headline
 
-    /** Idle with a pending, not dismissed draft. */
+    /** Idle in a text field with a pending, not dismissed draft. */
     data class Peek(val draft: Draft) : Headline
 
     /** A field that gets no dictation at all (password; not while recording or finishing). */
@@ -55,7 +55,8 @@ sealed interface Headline {
  * The headline for [state]; [elapsedMs] is the recording clock (0 outside
  * tests, since this function has no clock of its own). [offered] is the
  * panel's pending drafts, newest first; a password field shows [Headline.NoDictation]
- * unless a background recording or a finishing transcription is still live.
+ * unless a background recording or a finishing transcription is still live,
+ * and a number field keeps its hint rather than peek at a draft.
  */
 fun headline(
     state: SessionState,
@@ -70,6 +71,8 @@ fun headline(
     field == FieldKind.PASSWORD -> Headline.NoDictation
     state is SessionState.Done -> Headline.Typed(state.text)
     state is SessionState.Kept -> Headline.Kept(keptText(state.reason), state.draft.text)
+    // The hint (dictated words may not fit) matters more here than a draft.
+    field == FieldKind.NUMERIC -> Headline.Status(idleText(field, incognito))
     else -> peeked(offered, dismissed)?.let { Headline.Peek(it) } ?: Headline.Status(idleText(field, incognito))
 }
 

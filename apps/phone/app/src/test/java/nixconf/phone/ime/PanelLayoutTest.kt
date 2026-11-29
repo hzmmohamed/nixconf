@@ -50,6 +50,14 @@ class PanelLayoutTest {
         // The incognito idle line still shows (no draft kept there).
         assertEquals(Headline.Status("Tap to dictate · incognito, no draft kept"), headline(SessionState.Idle, FieldKind.TEXT, true, emptyList(), emptySet()))
     }
+    @Test fun headline_numeric_field_keeps_its_hint_over_a_pending_draft() {
+        // The hint says dictated words may not fit: the peek must not hide it.
+        assertEquals(Headline.Status("Number field: dictated words may not fit"), headline(SessionState.Idle, FieldKind.NUMERIC, false, listOf(draft()), emptySet()))
+    }
+    @Test fun headline_incognito_text_field_still_peeks() {
+        val d = draft(id = "a", text = "an invented note")
+        assertEquals(Headline.Peek(d), headline(SessionState.Idle, FieldKind.TEXT, true, listOf(d), emptySet()))
+    }
     @Test fun headline_recording_shows_elapsed_time() {
         assertEquals(
             Headline.Status("0:05 · on phone"),
