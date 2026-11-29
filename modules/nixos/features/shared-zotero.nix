@@ -19,6 +19,9 @@
 
     config = {
       environment.systemPackages = [pkgs.zotero];
+      # Zotero 10 runs on Firefox ESR 140, marked insecure (EOL 2026-10-13) in
+      # 26.11; no newer Zotero in nixpkgs yet. Drop when zotero moves on.
+      nixpkgs.config.permittedInsecurePackages = ["firefox-esr-140-bin-unwrapped-140.17.0esr"];
 
       # When sharing is enabled, wire up syncthing folders and secrets
       services.syncthing.settings.folders = lib.mkIf config.preferences.zotero.sharing {

@@ -216,13 +216,8 @@
         };
       };
 
-      # Give llama-server child processes a writable cache for HF model downloads
-      systemd.services.llama-swap = {
-        environment = {
-          XDG_CACHE_HOME = "/var/cache/llama.cpp";
-        };
-        serviceConfig.CacheDirectory = "llama.cpp";
-      };
+      # HF model downloads: the 26.11 module gives llama-swap CacheDirectory
+      # (/var/cache/llama-swap) with XDG_CACHE_HOME/LLAMA_CACHE under it.
 
       # Wyoming servers bind 0.0.0.0 for Home Assistant / satellites on the
       # tailnet; the firewall admits their ports on tailscale0 only.

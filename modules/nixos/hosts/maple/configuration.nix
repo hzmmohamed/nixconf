@@ -73,10 +73,10 @@
         HandleLidSwitchDocked = "ignore";
       };
 
-      journald.extraConfig = ''
-        SystemMaxUse=1G
-        MaxRetentionSec=1month
-      '';
+      journald.settings.Journal = {
+        SystemMaxUse = "1G";
+        MaxRetentionSec = "1month";
+      };
     };
 
     # Never sleep, whatever asks for it.

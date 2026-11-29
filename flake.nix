@@ -1,9 +1,6 @@
 {
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
-    # Single packages/modules newer than 26.05 ships (features/immich.nix: Immich
-    # 3.x). Not followed by anything; drop when no feature needs it.
-    nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
 
     flake-parts.url = "github:hercules-ci/flake-parts";
     import-tree.url = "github:vic/import-tree";
@@ -24,7 +21,10 @@
     wrapper-modules.url = "github:BirdeeHub/nix-wrapper-modules";
 
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      # No release-26.11 branch yet: master is still the 26.11 line
+      # (release.json), pinned by rev because master moves to 27.05 soon.
+      # Switch to release-26.11 once it exists.
+      url = "github:nix-community/home-manager/5f5abf5eb8de62d954232f3797b5bf4505656b91";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 

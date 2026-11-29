@@ -111,10 +111,10 @@
       optimise.automatic = true;
     };
 
-    services.journald.extraConfig = ''
-      SystemMaxUse=1G
-      MaxRetentionSec=1month
-    '';
+    services.journald.settings.Journal = {
+      SystemMaxUse = "1G";
+      MaxRetentionSec = "1month";
+    };
 
     time.timeZone = "Africa/Cairo";
 

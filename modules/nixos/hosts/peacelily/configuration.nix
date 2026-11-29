@@ -61,10 +61,10 @@
     # the first CUDA call, nvidia-smi answers instantly).
     hardware.nvidia.nvidiaPersistenced = true;
 
-    services.journald.extraConfig = ''
-      SystemMaxUse=1G
-      MaxRetentionSec=1month
-    '';
+    services.journald.settings.Journal = {
+      SystemMaxUse = "1G";
+      MaxRetentionSec = "1month";
+    };
 
     # Never sleep, whatever asks for it.
     systemd.targets = {

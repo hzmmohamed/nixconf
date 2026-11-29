@@ -1,5 +1,5 @@
 # immich-vm: a NixOS VM running features/immich.nix with no Tailscale. Proves
-# nixpkgs-unstable's Immich 3.x (module + package) comes up on 26.05's
+# Immich 3.x (module + package) comes up on the release branch's
 # Postgres/VectorChord (DB migrations run on first start), listens on
 # loopback only, applies the declarative settings (read back over the API),
 # has no serve unit without Tailscale, and survives a server restart. Builds Immich + ML + Postgres: run it on butternut.
