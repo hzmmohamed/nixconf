@@ -39,7 +39,7 @@ config. Hosts compose both.
 | `theme.nix` | `flake.palettes`, `flake.fonts`, `flake.color`, `flake.theme`, `flake.catppuccin`, `flake.catppuccinMocha` | Palettes (Catppuccin Latte/Mocha `{light,dark}` consumed via `preferences.theme.palette`; legacy Gruvbox `theme` for the niri wrappers) and fonts. |
 | `flake-parts.nix` | systems (x86_64-linux), options | Declares mergeable flake options (`wrapperModules`, `diskoConfigurations`). |
 | `devshell.nix` | `perSystem.devShells.default`, treefmt | devenv shell (`nix develop --impure`) with nix tooling, sops, age, just, claude-code; alejandra + deadnix git hooks. |
-| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); palette contrast contract; butternut's phone profile against the app's `Profile.kt`. |
+| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile`, `phone-design` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); palette contrast contract; butternut's phone profile against the app's `Profile.kt`; Grove's generated palette/fonts equal a fresh `phone-design` render and its ink keeps its contrast. |
 | `checks/immich-vm.nix` | `perSystem.checks.immich-vm`, `immich-butternut-config` | NixOS VM test of the `immich` feature (Immich 3.x up on 26.05's Postgres/VectorChord, loopback only, settings read back over the API, no serve unit without Tailscale, survives a restart; builds Immich, run on butternut); eval check of butternut's pilot wiring. |
 | `dictation-models.nix` | `flake.dictationModels` | `pkgs -> { parakeet; parakeetArchive; whisperSmall; sileroVadOnnx; }`: dictation model pins shared by the laptops and the phone profile (`dictation.nix` still carries identical copies until it is rewired). |
 | `dictation-vocabulary.nix` | `flake.dictationVocabulary` | Fleet vocabulary for the Whisper prompt (phone profile; desktop clients later). |
@@ -282,6 +282,15 @@ profile URL is built in from flake data (`-PprofileUrl` → `BuildConfig.PROFILE
 Pollen's release APK to `/var/lib/phone-profile/app/` and writes `app.json`,
 which Pollen's in-app update reads (Grove has none yet). The release key lives in
 `~/.config/phone-app/` (never in git).
+
+Grove's look (`docs/plans/2026-11-29-grove-design-system.md`) comes from the repo:
+`nix run .#phone-design` (`modules/packages/phone-design.{nix,py}`) renders
+`core/src/main/res/values{,-night}/palette.xml` (`paper_*` roles from
+`palettes.catppuccin`, Grove's green ink) and copies IBM Plex Sans Arabic/Mono
+from nixpkgs into `core/src/main/res/font/`; the files are checked in (Gradle
+stays Nix-free) and `checks.phone-design` keeps them equal to a fresh render.
+`:core`'s `GroveTheme` reads them; Material Symbols icons are vendored by
+`core/tools/material-symbols.py`.
 
 ### `scripts/` — deployment automation
 
