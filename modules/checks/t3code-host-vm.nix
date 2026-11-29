@@ -248,7 +248,8 @@
         # agent-claude: the (fake) Claude as the project user, in its config dir.
         out = machine.succeed(owner("agent-claude alpha --version"))
         assert "fake-claude" in out, out
-        rec = kv(machine.succeed(owner("agent-claude alpha record >/dev/null; cat \"$(ls -t /var/lib/agents/alpha/fake-runs/*.log | head -1)\"")))
+        machine.succeed(owner("agent-claude alpha record >/dev/null"))
+        rec = kv(machine.succeed(as_user("agent-alpha", "cat /var/lib/agents/alpha/fake-runs/*.log")))
         assert rec["user"] == "agent-alpha" and rec["CLAUDE_CONFIG_DIR"] == "/var/lib/agents/alpha/claude", rec
         # The real claude binary starts inside the sandbox (libraries, HOME, config dir).
         out = machine.succeed(as_user("t3", "cd /var/lib/t3code/projects/alpha && agent-brokered ${realClaude}/bin/claude --version 2>&1"))
@@ -358,8 +359,12 @@
         cdp("screenshot", "/tmp/ui-3-turn.png")
         print(cdp("text")[:3000])
 
-        # A thread terminal is a shell as the project user.
-        cdp("click", "[...document.querySelectorAll('button')].find(e => /terminal/i.test(e.getAttribute('aria-label') || e.title || e.textContent))")
+        # A thread terminal is a shell as the project user: open the drawer, then a new terminal.
+        print(cdp("eval", "[...document.querySelectorAll('button,[role=button]')].map(e => (e.getAttribute('aria-label') || e.title || e.textContent).trim()).filter(t => /terminal/i.test(t))"))
+        cdp("click", "[...document.querySelectorAll('button,[role=button]')].find(e => /terminal/i.test(e.getAttribute('aria-label') || e.title || e.textContent))")
+        machine.sleep(2)
+        if not machine.execute("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service")[0] == 0:
+            cdp("click", "[...document.querySelectorAll('button,[role=button]')].find(e => /new terminal/i.test(e.getAttribute('aria-label') || e.title || e.textContent))")
         machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
         machine.wait_until_succeeds("pgrep -u agent-alpha -x bash", timeout=30)
         cdp("screenshot", "/tmp/ui-4-terminal.png")
