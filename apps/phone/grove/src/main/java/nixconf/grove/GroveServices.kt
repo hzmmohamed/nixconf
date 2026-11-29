@@ -67,7 +67,7 @@ class GroveServices private constructor(context: Context) {
         // happened to construct GroveServices first.
         scope.launch(Dispatchers.IO) { Nudges.rearm(context) }
         scope.launch {
-            recording.state.collect { if (it is RecState.Saved) entriesChanged() }
+            recording.state.collect { if (it is RecState.Saved || it is RecState.Discarded) entriesChanged() }
         }
         entriesChanged()
     }

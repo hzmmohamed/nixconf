@@ -414,6 +414,57 @@ class DiaryRecordingTest {
     }
 
     @Test
+    fun cancel_deletes_the_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.cancel()
+
+        assertEquals(RecState.Discarded(id), rec.state.value)
+        assertFalse(audio.running)
+        assertTrue(store.list(device.private).isEmpty())
+        assertFalse(rec.updateLast { it }) // nothing left for a wrap-up to write to
+    }
+
+    @Test
+    fun cancel_during_starting_deletes_once_recording() {
+        val store = newStore()
+        val rec = DiaryRecording(store, FakeAudioSource(), { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        assertTrue(rec.begin())
+        rec.cancel() // queued like a Stop
+        rec.start()
+
+        assertTrue(rec.state.value is RecState.Discarded)
+        assertTrue(store.list(device.private).isEmpty())
+    }
+
+    @Test
+    fun cancel_is_a_no_op_when_nothing_records_and_does_not_leak_into_the_next_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.cancel() // Idle: nothing to cancel
+        assertEquals(RecState.Idle, rec.state.value)
+
+        rec.start()
+        rec.cancel()
+        assertTrue(rec.state.value is RecState.Discarded)
+
+        assertTrue(rec.begin()) // the next recording is saved as usual
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+        assertTrue(rec.state.value is RecState.Saved)
+        assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
     fun flush_failure_on_recorder_thread_closes_encoder() {
         val store = newStore()
         // 1st appendAudio (header + frame-0: calls 1-3, at the 2 s flush) succeeds; the

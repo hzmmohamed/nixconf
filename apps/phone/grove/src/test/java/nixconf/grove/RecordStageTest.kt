@@ -1,6 +1,8 @@
 package nixconf.grove
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecordStageTest {
@@ -57,6 +59,18 @@ class RecordStageTest {
         val (stage, seen) = nextStage(Stage.Error(FailReason.Start), afterAFailure, RecState.Starting)
         assertEquals(Stage.Recording, stage)
         assertEquals(Seen(started = true, entryId = null), seen)
+    }
+
+    @Test
+    fun discarded_closes_only_its_own_launch() {
+        assertTrue(cancelledThisLaunch(Seen(started = true, entryId = "id-1"), RecState.Discarded("id-1")))
+        assertTrue(cancelledThisLaunch(Seen(started = true, entryId = null), RecState.Discarded("id-1")))
+        assertFalse(cancelledThisLaunch(Seen(), RecState.Discarded("old-id"))) // stale, from before
+        assertFalse(cancelledThisLaunch(Seen(started = true, entryId = "id-2"), RecState.Discarded("id-1")))
+        assertFalse(cancelledThisLaunch(Seen(started = true, entryId = "id-1"), RecState.Saved("id-1", 4000)))
+        // The stage itself never moves on a Discarded.
+        val seen = Seen(started = true, entryId = "id-1")
+        assertEquals(Stage.Recording to seen, nextStage(Stage.Recording, seen, RecState.Discarded("id-1")))
     }
 
     @Test

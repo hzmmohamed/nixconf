@@ -20,6 +20,10 @@
     <string name="diary_needs_mic_button">Allow microphone</string>
     <string name="diary_starting">Starting…</string>
     <string name="diary_stop">Stop</string>
+    <string name="diary_cancel_recording">Cancel recording</string>
+    <string name="diary_cancel_recording_title">Discard this recording?</string>
+    <string name="diary_cancel_recording_body">It stops now and nothing of it is kept.</string>
+    <string name="diary_keep_recording">Keep recording</string>
     <string name="diary_mood_title">How do you feel?</string>
     <string name="diary_about_title">About when?</string>
     <string name="diary_about_today">Today</string>

@@ -17,6 +17,9 @@ sealed interface RecState {
     data object Starting : RecState
     data class Recording(val entryId: String, val startedAt: Long, val level: Float) : RecState
     data class Saved(val entryId: String, val durationMs: Long) : RecState
+
+    /** Stopped by [DiaryRecording.cancel]: the entry is deleted, nothing of it kept. */
+    data class Discarded(val entryId: String) : RecState
     data class Failed(val entryId: String?, val message: String, val reason: FailReason = FailReason.Start) : RecState
 }
 
@@ -130,6 +133,13 @@ class DiaryRecording(
     private var stopping = false
 
     /**
+     * Set by [cancel]: the [stop] it triggers deletes the entry instead of saving it. Reset with
+     * [pendingStop] on a fresh claim, not when [start] opens the entry, so a Cancel tapped while
+     * still Starting holds.
+     */
+    private var discardOnStop = false
+
+    /**
      * Atomically claims the right to start one new entry: Idle/Saved/Failed -> [RecState.Starting].
      * False (no state change) if a recording is already Starting or Recording - the caller must
      * not then also run [start] itself for this attempt.
@@ -151,6 +161,7 @@ class DiaryRecording(
         if (mutableState.value is RecState.Starting || mutableState.value is RecState.Recording) return@synchronized false
         lastOpen = null
         pendingStop = false
+        discardOnStop = false
         claimStarted = false
         mutableState.value = RecState.Starting
         true
@@ -188,6 +199,7 @@ class DiaryRecording(
                 else -> {
                     lastOpen = null
                     pendingStop = false
+                    discardOnStop = false
                     claimStarted = true
                     mutableState.value = RecState.Starting
                     true
@@ -329,11 +341,34 @@ class DiaryRecording(
             entry.finish(durationMs, synchronized(lock) { levels.bars() })
             synchronized(lock) { open = null; activeEncoder = null }
             enc.close()
+            if (synchronized(lock) { discardOnStop } && discardCancelled(entry.entry.id)) return
             lastOpen = entry
             mutableState.value = RecState.Saved(entry.entry.id, durationMs)
         } catch (e: IOException) {
             fail(entry, FailReason.Storage)
         }
+    }
+
+    /**
+     * The record screen's Cancel: stops as [stop] does, then deletes the entry, so nothing of
+     * it is kept ([RecState.Discarded]). Tapped while still Starting it is queued, as a Stop is.
+     * If the delete fails the entry is saved after all ([RecState.Saved]), never left half-gone.
+     * Storage I/O: call it off the main thread.
+     */
+    fun cancel() {
+        synchronized(lock) {
+            if (!mutableState.value.isLive()) return
+            discardOnStop = true
+        }
+        stop()
+    }
+
+    // [stop]'s last step for a [cancel]: true once [id] is deleted and reported Discarded.
+    private fun discardCancelled(id: String): Boolean = try {
+        store.discard(id).also { if (it) mutableState.value = RecState.Discarded(id) }
+    } catch (e: Exception) {
+        DiaryLog.w("entry $id: cancel could not delete it, kept: ${e.javaClass.simpleName}")
+        false
     }
 
     /**
