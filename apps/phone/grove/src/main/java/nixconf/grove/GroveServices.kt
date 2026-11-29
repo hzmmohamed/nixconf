@@ -100,6 +100,17 @@ class GroveServices private constructor(context: Context) {
         }
     }
 
+    /** Unhide of an entry [BrainSync.deletePending] for: withdraws the delete request on the next pass. */
+    fun keepEntry(id: String) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                sync.requestPurge(id, false)
+            } catch (e: Exception) {
+                DiaryLog.w("keep entry failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
     /** Tells [sync] the sealed entries may have changed (a recording or a typed entry saved; app start). */
     fun entriesChanged() {
         scope.launch(Dispatchers.IO) { sync.entriesChanged(store) }

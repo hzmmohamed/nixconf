@@ -59,6 +59,9 @@ data class EntrySync(
 ) {
     val onBrain: Boolean get() = brainMeta != null || brainAudio != null
 
+    /** Delete everywhere asked and not yet done: Hidden entries marks it, and Unhide calls it off. */
+    val deletePending: Boolean get() = purgeWanted == true && !purged
+
     fun rejected(file: String, sha: String): Boolean = rejected.any { it.file == file && it.sha256 == sha }
 }
 
