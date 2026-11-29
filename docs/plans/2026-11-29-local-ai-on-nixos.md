@@ -32,6 +32,9 @@ Go, no CUDA), and changes the model set: Qwen3.6-35B-A3B with its MTP head,
 Qwen3-Embedding and Qwen3-Reranker, and a resident group so title calls
 stop evicting the chat model. It also fixes two latent bugs: llama-swap was
 ignoring `ttl`, and LibreChat was writing to Mongo's `test` database.
+A stacked branch (`llama-cpp-1.1`) then takes llama.cpp 1.1.0 on 26.05's
+own CUDA 12.9, built on peacelily for sm_120 only (see "Applied in the
+`llama-cpp-1.1` branch").
 
 The newer stack (llama.cpp 1.0/1.1, newer Whisper, a ≥615 driver for vLLM)
 is blocked by one thing: the NVIDIA driver. Unstable's CUDA packages are
@@ -358,8 +361,17 @@ read at the tag; `--help` checked locally). The ones with traps:
 **MTP regressions to know about.**
 - **MTP + `--fit` crash.** [#24117](https://github.com/ggml-org/llama.cpp/issues/24117)
   was reported on b9503 ("after recent changes"; workaround `--fit off`)
-  and closed on 2026-06-09. Its resolution was not read. b9190 predates
-  the reported range.
+  and closed on 2026-06-09 by its reporter: "fixed at least as of version
+  9554". The fix PR it names (#24321) was closed unmerged. b9190 predates
+  the reported range. The crash came back in another form:
+  [#28172](https://github.com/ggml-org/llama.cpp/issues/28172) (build
+  10741, 2026-09-01, CUDA, Qwen3.6-35B-A3B-MTP among others) says fit
+  leaves no VRAM for the MTP context once the model is offloaded to the
+  CPU, so loading crashes. That build already fits the MTP context as an
+  extra model (#27496), and the issue was closed as stale with no fix.
+  The fit commits between it and v1.1.0 (#31569, #31185, #21231) don't
+  touch that path. So for an offloaded MTP model, 1.1.0 is **not known to
+  be fixed**; the `llama-cpp-1.1` branch places the 35B by hand.
 - **Qwen3.8-27B OOM.** Native MTP reserving a separate CUDA compute arena
   OOMs on Qwen3.8-27B with b10194
   ([#27282](https://github.com/ggml-org/llama.cpp/issues/27282)), closed
@@ -511,32 +523,43 @@ One stale comment remains: the VRAM-budget comment above
 stays resident (~0.5 GB)". It is harmless and can be fixed with the next
 edit.
 
+## Applied in the `llama-cpp-1.1` branch (stacked on this one)
+
+**llama.cpp b9190 → 1.1.0, on 26.05's CUDA 12.9.**
+- *Packaging:* nixpkgs master's expression (`e67be87`, #593663) is vendored
+  as `modules/packages/_llama-cpp/package.nix` (the `_` keeps import-tree
+  off it) and called with `pkgsCuda.callPackage`. That brings master's
+  src and npm hashes, the `cuda_nvml_dev` input and the current web-UI
+  `npmRoot` (`ui/lib/ui` at 1.1.0) with it, instead of re-deriving them
+  in an `overrideAttrs` of 26.05's b9190 expression. Two changes: 26.05
+  names `cudaPackages.cccl` `cuda_cccl`, and the nixpkgs `updateScript` is
+  dropped. Both fetches (src, npm deps) were prefetched locally.
+- *sm_120 only:* an `overrideAttrs` on this one derivation swaps
+  `-DCMAKE_CUDA_ARCHITECTURES` from the nine default capabilities to
+  `120a-real` (RTX 5060 Ti; upstream's own Blackwell default, and what a
+  plain `120` becomes in ggml's CMake). `pkgsCuda`'s capabilities stay
+  default, so torch, CTranslate2 and onnxruntime still substitute from
+  cache.nixos-cuda.org. Checked with `nix derivation show`.
+- *Where it builds:* `buildOnTarget = true` for peacelily in
+  `hosts-registry.nix`, so `deploy` builds its closure there. This is
+  only safe after the first bring-up deploy of `local-ai-research` (#27), which gives
+  peacelily the cache.nixos-cuda.org substituter (`features/nix.nix`):
+  before that, a target build compiles torch etc. from source.
+- *Flags:* every llama-server flag `ai-server.nix` uses exists at v1.1.0
+  with the same meaning (`common/arg.cpp`). `--no-webui` is now an alias
+  of `--no-ui`, and `--reasoning off` still sets `enable_thinking=false`.
+- *MTP + `--fit` (see "MTP regressions"):* `qwen3.6:35b-a3b` now sets
+  `--gpu-layers 99 --n-cpu-moe 36`. An explicit `--n-cpu-moe` makes fit
+  abort ("tensor_buft_overrides already set by user") and keeps MTP on.
+  36 of 40 layers' experts on the CPU is an estimate, about 7 GB on the
+  GPU beside the residents, Whisper and Kokoro. Tune it on peacelily.
+  Bring-up check 8 uses the same placement.
+- *Gains taken:* `jais3:7b` (port 8017, `IFM/Jais-3-7B-GGUF:Q4_K_M`,
+  5.59 GB, 32K, `--fit` places it; also in LibreChat's list).
+  `qwen3.5:9b-coding` keeps `--reasoning off`, with a comment that #20837
+  is fixed (#32271) so thinking can be retried there.
+
 ## Deliberately not applied (yet)
-
-**llama.cpp 1.0.0 / 1.1.0.**
-- *Gains:*
-  - The #20837 fix (1.1.0 only), after which `qwen3.5:9b-coding` could go
-    back to thinking on.
-  - K2 Horizon for Jais-3 (#29535).
-  - FP8 KV cache, a host-memory MoE expert cache, SSRF/CORS hardening and
-    `/v1/audio/speech`
-    ([v1.0.0](https://github.com/ggml-org/llama.cpp/releases/tag/v1.0.0)).
-- *Why not:* unstable's 1.0.0 is a cache.nixos-cuda.org hit (local), but
-  it is built with CUDA 13.5, and the lock's driver is 595.71.05 (the
-  R595 PTX-version crash class above). It is also past the MTP + `--fit`
-  regression range (#24117, from b9503; status at 1.0.0 unverified). 1.1.0
-  is master-only, so no cache can be assumed.
-- *Next step:* move to 26.11 (driver 620.73.04, llama-cpp 1.0.0, CUDA
-  13.5, hydra jobset `channel-26.11`). Then take 1.1.0 when it reaches
-  nixos-26.11 or unstable. Check with:
-
-  ```bash
-  nix eval --raw github:NixOS/nixpkgs/nixos-unstable#llama-cpp.version
-  ```
-
-  Then run MTP with `--fit` on and off before trusting it. Overriding
-  26.05's expression to a newer `src` costs a local CUDA build and hits
-  the `cuda_nvml_dev` and `npmRoot` traps above.
 
 **llama-swap v277 overlay.**
 - *Why not:* the fix only matters for Basic-auth `apiKeys` in a browser.
@@ -650,20 +673,11 @@ fix during the move:
     card's thinking preset is `temp 1.0, top_p 0.95, top_k 20,
     presence 0`
     ([card](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/raw/main/README.md)).
-- **Jais-3-7B:** blocked on llama.cpp ≥ 1.0.0. Once that is available:
-
-  ```nix
-  # PROPOSAL: not applied. Needs llama.cpp >= v1.0.0 (K2 Horizon, #29535).
-  "jais3:7b" = mkModel 8017 ([
-      "-hf IFM/Jais-3-7B-GGUF:Q4_K_M"   # 5.59 GB; the card suggests Q8_0 (9.57 GB)
-      "--ctx-size 32768"
-      "--temp 0.7"                       # card: Arabic; send reasoning_effort "high"
-    ]
-    ++ chatFlags);
-  ```
-
-  This follows the
-  [card](https://huggingface.co/IFM/Jais-3-7B-GGUF/raw/main/README.md):
+- **Jais-3-7B:** added in the `llama-cpp-1.1` branch as `jais3:7b`
+  (Q4_K_M, 5.59 GB; the card suggests Q8_0, 9.57 GB). The entry takes no
+  `--temp`: the card suggests 0.7 and `reasoning_effort "high"` for
+  Arabic, which clients can send per request. Per the
+  [card](https://huggingface.co/IFM/Jais-3-7B-GGUF/raw/main/README.md),
   "with `--jinja`, llama.cpp detects the K2 Horizon template".
 
 **ik_llama.cpp via NUR.** Its edge is MoE offload speed, which is the
@@ -796,6 +810,8 @@ draft acceptance on Qwen3.6 at `--spec-draft-n-max 3`; expect it to be
 somewhat lower at 2. The exact field names in `.timings` and in the log
 lines were not verified for b9190, so grep broadly. If the log shows
 "failed to fit params", something set `-ngl` or `--n-cpu-moe` by mistake.
+On the `llama-cpp-1.1` branch the 35B sets both on purpose, so that
+warning is expected for it alone.
 
 Check 8, the MTP on/off comparison, runs the cached GGUF by hand with llama-swap
 stopped. The residents are therefore not loaded, so compare the two runs
@@ -816,6 +832,7 @@ run() {
   llama-server -m "$gguf" --port 8099 --ctx-size 65536 --parallel 1 \
     --batch-size 2048 --ubatch-size 512 --threads 12 --jinja --flash-attn on \
     --cache-type-k q8_0 --cache-type-v q8_0 --no-webui \
+    --gpu-layers 99 --n-cpu-moe 36 \
     --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0 "$@" >"/tmp/mtp-$label.log" 2>&1 &
   local pid=$!
   for _ in $(seq 300); do curl -sf localhost:8099/health >/dev/null && break; sleep 2; done

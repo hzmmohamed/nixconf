@@ -24,10 +24,25 @@
       };
     };
 
-    # Stays on 26.05's b9190 (2026-05-16): it already has MTP (#22673), and
-    # unstable's 1.0.0 is built against CUDA 13.5 and is past the MTP + --fit
-    # crash range (#24117, b9503+). See docs/plans/2026-11-29-local-ai-on-nixos.md.
-    llama-cpp-cuda = pkgsCuda.llama-cpp;
+    # llama.cpp 1.1.0 from nixpkgs master's expression (vendored in
+    # packages/_llama-cpp), built with 26.05's CUDA 12.9: unstable's 1.0.0 is
+    # built against CUDA 13.5 (unverified with driver 595) and lacks the
+    # Qwen3.5 tool-call fix (#20837). See docs/plans/2026-11-29-local-ai-on-nixos.md.
+    # Not in cache.nixos-cuda.org either way, so it builds on peacelily
+    # (hosts-registry `buildOnTarget`) for sm_120 only (RTX 5060 Ti; upstream's
+    # own Blackwell default is 120a-real) instead of all nine capabilities.
+    # Only this derivation: pkgsCuda keeps the default capabilities so torch,
+    # CTranslate2 etc. still substitute.
+    llama-cpp-cuda = (pkgsCuda.callPackage ../../packages/_llama-cpp/package.nix {}).overrideAttrs (old: {
+      cmakeFlags =
+        map (
+          f:
+            if lib.hasPrefix "-DCMAKE_CUDA_ARCHITECTURES:" f
+            then lib.cmakeFeature "CMAKE_CUDA_ARCHITECTURES" "120a-real"
+            else f
+        )
+        old.cmakeFlags;
+    });
     llama-server = lib.getExe' llama-cpp-cuda "llama-server";
 
     # Pure Go, no CUDA: unstable's 268 vs 26.05's 224 (Prometheus /metrics,
@@ -47,7 +62,7 @@
     };
 
     # Shared by the chat/coding models: tool calling needs the Jinja chat
-    # template (default on llama.cpp 9190; explicit so a version bump can't
+    # template (default on llama.cpp; explicit so a version bump can't
     # silently drop it). q8_0 KV halves the cache vs f16 at negligible quality cost.
     chatFlags = [
       "--jinja"
@@ -164,9 +179,10 @@
             # placement when -ngl or --n-cpu-moe is set) fits them around the
             # resident group, Whisper and Kokoro, offloading if VRAM runs short.
             #
-            # OpenCode `qwen-coder`. 9B Q4 (~6.5 GB) + 64k q8_0 KV. Thinking off:
-            # on llama.cpp b9190, Qwen3.5 tool calls made inside the thinking
-            # block are dropped (#20837, fixed in 1.1.0 by #32271).
+            # OpenCode `qwen-coder`. 9B Q4 (~6.5 GB) + 64k q8_0 KV. Thinking off
+            # because b9190 dropped Qwen3.5 tool calls made inside the thinking
+            # block (#20837). 1.1.0 fixes that (#32271): `--reasoning on` is
+            # worth retrying here.
             "qwen3.5:9b-coding" = mkModel 8010 ([
                 "-hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL"
                 "--alias qwen3.5:9b-coding"
@@ -204,7 +220,12 @@
             # Verified 73.4 vs 70.0, Terminal-Bench 2.0 51.5 vs 40.5 (model card).
             # The -MTP- repo carries the MTP head (the plain GGUF has none);
             # draft-mtp is single-slot and replaces ngram-simple. ~22.9 GB of
-            # weights: --fit keeps MoE experts on the CPU around the 64k context.
+            # weights, so MoE experts stay on the CPU. Placed by hand, not by
+            # --fit: fit + MTP with CPU offload still crashes after #24117's fix
+            # (#28172, closed stale, nothing in 1.1.0), and --n-cpu-moe turns
+            # fit off. Experts of the first 36 of 40 layers on the CPU leaves
+            # ~7 GB on the GPU beside the resident group, Whisper and Kokoro;
+            # lower it while `nvidia-smi` shows headroom with everything loaded.
             # If MTP is slower with experts on the CPU, drop the two --spec flags.
             # Sampling: the card's thinking / precise-coding preset.
             "qwen3.6:35b-a3b" = mkModel 8013 ([
@@ -215,6 +236,8 @@
                 "--batch-size 2048"
                 "--ubatch-size 512"
                 "--threads 12"
+                "--gpu-layers 99"
+                "--n-cpu-moe 36"
                 "--spec-type draft-mtp"
                 "--spec-draft-n-max 2"
                 "--temp 0.6"
@@ -223,6 +246,16 @@
                 "--min-p 0"
               ]
               ++ lib.remove "--spec-type ngram-simple" chatFlags);
+            # Jais-3 7B (Arabic/English, `k2-horizon` architecture: needs
+            # llama.cpp #29535, in 1.1.0). Q4_K_M is 5.59 GB; --fit places it.
+            "jais3:7b" = mkModel 8017 ([
+                "-hf IFM/Jais-3-7B-GGUF:Q4_K_M"
+                "--ctx-size 32768"
+                "--batch-size 2048"
+                "--ubatch-size 2048"
+                "--threads 1"
+              ]
+              ++ chatFlags);
             # Resident (see residentModels): ttl 0 overrides globalTTL.
             # OpenCode `qwen-small` (titles, summaries) and LibreChat titles.
             # Q4_K_M (2.7 GB) instead of Q8_0 to keep the resident set small.
@@ -474,6 +507,7 @@
                     "qwen3.5:9b"
                     "qwen3.5:9b-nothinker"
                     "qwen3.6:35b-a3b"
+                    "jais3:7b"
                     "qwen3.5:4b"
                   ];
                 };
