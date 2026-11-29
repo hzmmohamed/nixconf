@@ -3,6 +3,7 @@
     python3 dev/dev_brain.py serve --dir DIR [--port 8765]
     python3 dev/dev_brain.py approve CODE --dir DIR      # what `doas diary-brain enrol approve` does
     python3 dev/dev_brain.py purge ENTRY_ID --dir DIR    # what `doas diary-brain purge confirm` does
+    python3 dev/dev_brain.py revoke DEVICE_ID --dir DIR  # what `doas diary-brain devices revoke` does
     python3 dev/dev_brain.py status --dir DIR
 
 What makes it a dev server, and why it can't become the real one:
@@ -151,7 +152,7 @@ def serve(d: Path, port: int) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["serve", "approve", "purge", "status"])
+    p.add_argument("cmd", choices=["serve", "approve", "purge", "revoke", "status"])
     p.add_argument("arg", nargs="?")
     p.add_argument("--dir", required=True, type=Path)
     p.add_argument("--port", type=int, default=8765)
@@ -165,6 +166,8 @@ def main(argv=None) -> int:
         print(json.dumps(admin.call(sock, "enrol-approve", code=a.arg)))
     elif a.cmd == "purge":
         print(json.dumps(admin.call(sock, "purge", entry_id=a.arg)))
+    elif a.cmd == "revoke":
+        print(json.dumps(admin.call(sock, "revoke", device_id=a.arg)))
     else:
         print(json.dumps(admin.call(sock, "status"), indent=2))
     return 0
