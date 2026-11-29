@@ -216,9 +216,9 @@ Recording's `Headline.Status` line is `recordingText(elapsedMs, state)`; since `
 **Interfaces:**
 - Consumes: Task 4 composables.
 
-- [ ] **Step 1: Branch on orientation** (`LocalConfiguration.current.orientation == ORIENTATION_LANDSCAPE`): row 1 = `StatusRow` (max width 440 dp) and, to its right, the third-row content (`SettingsStrip`/`SessionSummary`); row 2 = `MicRow` in a 440 dp box at the left and, at the right, the newest offered draft (text 2 lines + `Insert`) when idle and one exists, else empty; row 3 = `KeyRow`. Heights 40 + weight + 48 inside the 226 dp (55 % of 411).
+- [x] **Step 1: Branch on orientation** (`LocalConfiguration.current.orientation == ORIENTATION_LANDSCAPE`): row 1 = `StatusRow` (max width 440 dp) and, to its right, the third-row content (`SettingsStrip`/`SessionSummary`); row 2 = `MicRow` in a 440 dp box at the left and, at the right, the newest offered draft (text 2 lines + `Insert`) when idle and one exists, else empty; row 3 = `KeyRow`. Heights 40 + weight + 48 inside the 226 dp (55 % of 411).
 - [ ] **Step 2: Check on the device in landscape** (idle, recording, drafts open). Expected: no overlap, the mic in the same place in every state, the list shows three rows.
-- [ ] **Step 3: Commit** `Pollen: landscape panel: settings and the newest draft fill the right half`.
+- [x] **Step 3: Commit** `Pollen: landscape panel: settings and the newest draft fill the right half`.
 
 ### Task 6: Docs and hand-back
 
