@@ -243,31 +243,40 @@
             # incl. Egyptian on the card. Last-token pooling (also the GGUF's
             # default). Changing the embedder means re-embedding: switch before
             # any Qdrant collection is filled. Each input must fit one ubatch
-            # (4096 tokens); 8k context over 2 slots keeps the KV ~1 GB, not ~2.
+            # (1024 tokens: chunk diary text below that). The compute buffer
+            # scales with the ubatch: measured on peacelily 2026-11-29, 16k ctx /
+            # 8192 ubatch took 7.5 GB, this (4k, 1024, q8_0 KV) 1.6 GB.
             "qwen3-embedding:0.6b" =
               mkModel 8015 [
                 "-hf Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
                 "--embeddings"
                 "--pooling last"
-                "--ctx-size 8192"
+                "--ctx-size 4096"
                 "--parallel 2"
-                "--batch-size 4096"
-                "--ubatch-size 4096"
+                "--batch-size 1024"
+                "--ubatch-size 1024"
                 "--gpu-layers 99"
+                "--flash-attn on"
+                "--cache-type-k q8_0"
+                "--cache-type-v q8_0"
               ]
               // {ttl = 0;};
             # /v1/rerank for search results. ggml-org's conversion carries the
             # rank pooling, classifier labels and rerank template; --reranking
-            # implies --embeddings. Query + document must fit one ubatch.
+            # implies --embeddings. Query + document must fit one ubatch (1024
+            # tokens). Sized like the embedder: ~1.6 GB.
             "qwen3-reranker:0.6b" =
               mkModel 8016 [
                 "-hf ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF"
                 "--reranking"
-                "--ctx-size 8192"
+                "--ctx-size 4096"
                 "--parallel 2"
-                "--batch-size 4096"
-                "--ubatch-size 4096"
+                "--batch-size 1024"
+                "--ubatch-size 1024"
                 "--gpu-layers 99"
+                "--flash-attn on"
+                "--cache-type-k q8_0"
+                "--cache-type-v q8_0"
               ]
               // {ttl = 0;};
           };
@@ -285,6 +294,10 @@
 
       # Give llama-server child processes a writable cache for HF model downloads
       systemd.services.llama-swap = {
+        # The startup preload fetches models with -hf: without the network
+        # up, every resident model failed to start at boot (2026-11-29).
+        wants = ["network-online.target"];
+        after = ["network-online.target"];
         environment = {
           XDG_CACHE_HOME = "/var/cache/llama.cpp";
         };
