@@ -27,6 +27,7 @@ Commands the switch installs (all for the owner, on butternut):
 | `t3-project-clone <name>` | clone a configured project as `t3` and register it |
 | `agent-claude <name> [args…]` | Claude as that project's user, in its config dir (login) |
 | `t3-pair <label>` | pairing code/QR for the desktop app or a phone |
+| `t3-projects` | the server's registered projects (title, path) |
 
 ## 0. Before deploying
 
@@ -65,7 +66,7 @@ t3sh gh auth status
 t3-project-clone nixconf
 t3-project-clone routelab-monorepo
 t3-project-clone d_abm
-t3ctl project list
+t3-projects
 ```
 
 Each clone lands in its pre-created `t3:proj-<name>` directory (setgid, group

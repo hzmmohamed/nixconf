@@ -1,0 +1,370 @@
+# VM test of the nixconf layer: the deploy of T3 isolation mode on a host
+# that runs the owner-user T3 today (docs/plans/2026-11-28-t3-separate-user-spike.md §9,
+# rows 3-5), with the modules butternut composes (base, general, doas,
+# agent-common, agent-host, agent-t3code, github).
+#
+#   nix build --no-link -L .#checks.x86_64-linux.t3code-host
+#
+# The base configuration is isolation mode; `specialisation.stage0` is
+# today's setup. The script boots, switches to stage0 (the owner's user
+# service, a registered checkout, a finished thread), then switches to
+# isolation mode the way `deploy … switch` would, runs the runbook's
+# commands, reboots into isolation mode, and switches back to stage0 to see
+# the owner's threads again.
+#
+# The provider is the fake from t3code-vm.nix, installed as the owner's HM
+# `claude` (so stage0's claude-devshell and isolation mode's claude-brokered
+# both reach it); the real `claude` binary is only run with --version.
+{
+  inputs,
+  self,
+  ...
+}: {
+  perSystem = {pkgs, ...}: let
+    inherit (pkgs) lib;
+    system = pkgs.stdenv.hostPlatform.system;
+    t3code = inputs.llm-agents.packages.${system}.t3code.override {providerPackages = [];};
+    realClaude = inputs.claude-code.packages.${system}.claude-code;
+
+    fakeClaude = pkgs.runCommand "fake-claude-pkg" {meta.mainProgram = "claude";} ''
+      mkdir -p $out/bin
+      cp ${pkgs.writeShellScript "fake-claude" (builtins.readFile ./t3code-fake-claude.sh)} $out/bin/claude
+    '';
+
+    remotes = "/srv/remotes";
+
+    # `t3-cdp`: drives a page over the DevTools protocol (modules/checks/t3code-cdp.py).
+    t3cdp = pkgs.writeShellApplication {
+      name = "t3-cdp";
+      runtimeInputs = [(pkgs.python3.withPackages (ps: [ps.websockets]))];
+      text = ''exec python3 ${./t3code-cdp.py} "$@"'';
+    };
+
+    node = {
+      config,
+      lib,
+      ...
+    }: let
+      user = config.preferences.user.name;
+      home = config.users.users.${user}.home;
+      ownerCheckout = "${home}/projects/alpha";
+    in {
+      imports = [
+        self.nixosModules.base
+        self.nixosModules.general
+        self.nixosModules.doas
+        self.nixosModules.agent-common
+        self.nixosModules.agent-host
+        self.nixosModules.agent-t3code
+        self.nixosModules.github
+        # agent-common declares sops secrets (inert here: no key, nothing enabled).
+        inputs.sops-nix.nixosModules.sops
+      ];
+
+      networking.hostName = "t3host";
+      virtualisation.memorySize = lib.mkDefault 3072;
+      virtualisation.diskSize = 8192;
+      virtualisation.cores = 2;
+      environment.systemPackages = [pkgs.curl pkgs.jq pkgs.git pkgs.util-linux pkgs.acl];
+
+      users.users.${user} = {
+        hashedPassword = lib.mkForce null;
+        initialPassword = "test";
+      };
+      # The owner's `claude` is the fake: stage0's claude-devshell and isolation
+      # mode's claude-brokered both run it.
+      home-manager.users.${user}.programs.claude-code.package = lib.mkForce fakeClaude;
+      # Tests: doas without passwords (t3ctl, t3sh, agent-claude).
+      services.t3code.operatorsNoPass = true;
+
+      preferences.agents = {
+        t3code.package = t3code;
+        # stage0: the owner's checkout, registered on start.
+        projects = [ownerCheckout];
+        t3code.isolation = {
+          enable = true;
+          projects.alpha = {
+            remote = "${remotes}/alpha.git";
+            broker = {
+              # The real binary, for the --version run inside the sandbox.
+              allowedCommands = ["${realClaude}/bin/claude"];
+              limits.memoryMax = "512M";
+            };
+          };
+        };
+      };
+
+      specialisation.stage0.configuration = {
+        preferences.agents.t3code.isolation.enable = lib.mkForce false;
+      };
+
+      # Fixtures: a bare remote, the owner's checkout of it (with an .envrc).
+      systemd.services.t3code-test-fixtures = {
+        wantedBy = ["multi-user.target"];
+        before = ["home-manager-${user}.service" "t3code.service"];
+        after = ["systemd-tmpfiles-setup.service"];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        path = [pkgs.git pkgs.coreutils];
+        script = ''
+          if [ ! -d ${remotes}/alpha.git ]; then
+            mkdir -p ${remotes}
+            git init -q --bare -b main ${remotes}/alpha.git
+            tmp=$(mktemp -d)
+            git -C "$tmp" init -q -b main
+            git -C "$tmp" config user.name fixture
+            git -C "$tmp" config user.email fixture@localhost
+            echo "# alpha" > "$tmp/README.md"
+            echo 'export ALPHA_SHELL=1' > "$tmp/.envrc"
+            git -C "$tmp" add -A
+            git -C "$tmp" commit -q -m init
+            git -C "$tmp" push -q ${remotes}/alpha.git main
+            chmod -R a+rX ${remotes}
+          fi
+          if [ ! -d ${ownerCheckout}/.git ]; then
+            mkdir -p ${home}/projects
+            git clone -q ${remotes}/alpha.git ${ownerCheckout}
+            chown -R ${user}:users ${home}/projects
+          fi
+        '';
+      };
+    };
+
+    # A headless Chromium as the owner with the DevTools port open: the web UI
+    # exactly as a browser renders it, driven with t3-cdp from the test script.
+    browserNode = {config, ...}: let
+      user = config.preferences.user.name;
+    in {
+      virtualisation.memorySize = 4096;
+      environment.systemPackages = [t3cdp];
+      systemd.services.t3code-test-browser = {
+        wantedBy = ["multi-user.target"];
+        after = ["t3code.service"];
+        serviceConfig = {
+          User = user;
+          RuntimeDirectory = "t3code-test-browser";
+          ExecStart = lib.concatStringsSep " " [
+            (lib.getExe pkgs.chromium)
+            "--headless=new --remote-debugging-port=9222 --no-sandbox --disable-gpu --disable-dev-shm-usage"
+            "--window-size=1400,1000 --user-data-dir=/run/t3code-test-browser/profile about:blank"
+          ];
+          Restart = "on-failure";
+        };
+      };
+    };
+  in {
+    checks.t3code-host = pkgs.testers.runNixOSTest {
+      name = "t3code-host";
+      # The nix feature sets nixpkgs.config (allowUnfree); the test framework's
+      # read-only pkgs would refuse that.
+      node.pkgsReadOnly = false;
+      nodes.machine = node;
+      testScript = {nodes, ...}: let
+        user = nodes.machine.preferences.user.name;
+        home = nodes.machine.users.users.${user}.home;
+      in ''
+        import json
+
+        USER = "${user}"
+        HOME = "${home}"
+        STAGE0 = "/run/booted-system/specialisation/stage0/bin/switch-to-configuration"
+        ISO = "/run/booted-system/bin/switch-to-configuration"
+
+        def as_user(user, cmd):
+            # A login shell: the owner's per-user profile (t3, t3ctl…) is on PATH.
+            return f"runuser -u {user} -- sh -lc {json.dumps(cmd)}"
+
+        def owner(cmd):
+            return as_user(USER, cmd)
+
+        def owner_systemctl(args):
+            # The owner's user manager (lingering: agent-host).
+            return f"systemctl --user -M {USER}@ {args}"
+
+        def kv(text):
+            out = {}
+            for line in text.splitlines():
+                k, _, v = line.partition("=")
+                out.setdefault(k, v)
+            return out
+
+        def owner_projects():
+            tok = machine.succeed(owner(f"T3CODE_HOME={HOME}/.t3 t3 auth session issue --scope orchestration:read --ttl 2m --token-only")).strip()
+            return machine.succeed(owner(f"curl -fsS -H 'Authorization: Bearer {tok}' http://127.0.0.1:3773/api/projects"))
+
+        def wait_thread_run(home, user, timeout=180):
+            f = machine.wait_until_succeeds(
+                as_user(user, f"grep -l '^pwd=.*/worktrees/' {home}/fake-runs/*.log"), timeout=timeout
+            ).split()[0]
+            return machine.succeed(as_user(user, f"cat {f}"))
+
+        machine.wait_for_unit("multi-user.target")
+        machine.wait_for_unit("t3code-test-fixtures.service")
+
+        # ---- stage0: today's butternut. The owner's user service, its checkout, a thread.
+        machine.succeed(f"{STAGE0} test 2>&1 | tail -n 20")
+        machine.wait_until_succeeds(owner_systemctl("is-active t3code.service"), timeout=120)
+        machine.wait_for_open_port(3773)
+        assert "t3code.service" not in machine.succeed("systemctl list-units --no-legend --all 't3code*.service' || true") or \
+            machine.succeed("systemctl is-active t3code.service || true").strip() != "active", "system t3code must be down in stage0"
+        machine.wait_until_succeeds(owner_systemctl("is-active t3code-projects.service || " + owner_systemctl("show -p Result --value t3code-projects.service") + " | grep -q success"), timeout=120)
+        machine.wait_until_succeeds(owner(f"T3CODE_HOME={HOME}/.t3 t3 auth session list"), timeout=120)
+        for _ in range(30):
+            if f"{HOME}/projects/alpha" in owner_projects():
+                break
+            machine.sleep(2)
+        else:
+            raise Exception("stage0: the owner's checkout was not registered: " + owner_projects())
+        machine.succeed(owner(f"T3CODE_HOME={HOME}/.t3 t3 thread start --provider claudeAgent --model claude-sonnet-5 --worktree main {HOME}/projects/alpha hello"))
+        rec = kv(wait_thread_run(HOME, USER))
+        assert rec["user"] == USER, rec
+        assert rec["pwd"].startswith(f"{HOME}/.t3/worktrees/alpha/"), rec["pwd"]
+
+        # ---- the deploy: switch to isolation mode.
+        out = machine.succeed(f"{ISO} test 2>&1 | tail -n 40")
+        print(out)
+        machine.wait_for_unit("t3code.service")
+        machine.wait_for_unit("agent-broker.socket")
+        machine.wait_for_open_port(3773)
+        # The owner's old user service must be gone, or the system one could not bind.
+        machine.wait_until_fails(owner_systemctl("is-active t3code.service"), timeout=60)
+        assert machine.succeed("systemctl show -p User --value t3code.service").strip() == "t3"
+        machine.wait_until_succeeds(owner("t3ctl auth session list"), timeout=120)
+        # Registration ran and skipped the not-yet-cloned project.
+        machine.wait_until_succeeds("journalctl -u t3code-register-projects.service | grep -q 'not cloned yet'", timeout=60)
+
+        # ---- runbook §2-4 as the owner.
+        machine.succeed(owner("t3sh id -un | grep -qx t3"))
+        machine.succeed(owner("t3-project-clone alpha 2>&1"))
+        assert machine.succeed("stat -c %U:%G /var/lib/t3code/projects/alpha").strip() == "t3:proj-alpha"
+        machine.succeed(owner("t3-projects | grep -q /var/lib/t3code/projects/alpha"))
+        machine.succeed(owner("t3-project-clone alpha 2>&1 | grep -q 'already a clone'"))
+        # The owner is in the project group and reads the clone from the desktop side.
+        machine.succeed(owner("id -nG | tr ' ' '\\n' | grep -qx proj-alpha"))
+        machine.succeed(owner("cat /var/lib/t3code/projects/alpha/README.md"))
+        # agent-claude: the (fake) Claude as the project user, in its config dir.
+        out = machine.succeed(owner("agent-claude alpha --version"))
+        assert "fake-claude" in out, out
+        rec = kv(machine.succeed(owner("agent-claude alpha record >/dev/null; cat \"$(ls -t /var/lib/agents/alpha/fake-runs/*.log | head -1)\"")))
+        assert rec["user"] == "agent-alpha" and rec["CLAUDE_CONFIG_DIR"] == "/var/lib/agents/alpha/claude", rec
+        # The real claude binary starts inside the sandbox (libraries, HOME, config dir).
+        out = machine.succeed(as_user("t3", "cd /var/lib/t3code/projects/alpha && agent-brokered ${realClaude}/bin/claude --version 2>&1"))
+        assert "Claude Code" in out or out.strip()[0].isdigit(), out
+        # Pairing code for the desktop app / phone.
+        out = machine.succeed(owner("t3-pair test-device 2>&1"))
+        assert "Token:" in out or "pair" in out.lower(), out
+        # Dev shell: allow the clone's .envrc as the agent user (runbook §4).
+        for cmd in ("direnv allow /var/lib/t3code/projects/alpha", "direnv exec /var/lib/t3code/projects/alpha true"):
+            machine.succeed(owner(f"doas -u agent-alpha env -i HOME=/var/lib/agents/alpha PATH=/run/current-system/sw/bin DIRENV_CONFIG=/etc/direnv {cmd}"))
+
+        # ---- a thread in isolation mode: agent user, dev shell loaded, T3 worktree.
+        machine.succeed(owner("t3ctl thread start --provider claude-alpha --model claude-sonnet-5 --worktree main /var/lib/t3code/projects/alpha hello"))
+        rec = kv(wait_thread_run("/var/lib/agents/alpha", "agent-alpha"))
+        assert rec["user"] == "agent-alpha", rec
+        assert rec["pwd"].startswith("/var/lib/t3code/.t3/worktrees/alpha/"), rec["pwd"]
+        assert rec["CLAUDE_CONFIG_DIR"] == "/var/lib/agents/alpha/claude", rec
+        assert rec.get("AGENT_DEVSHELL") == "loaded" and rec.get("ALPHA_SHELL") == "1", {k: rec.get(k) for k in ("AGENT_DEVSHELL", "ALPHA_SHELL")}
+        assert "SSH_AUTH_SOCK" not in rec and "GH_TOKEN" not in rec, rec
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+        # The owner's own T3 state was not touched by the switch.
+        machine.succeed(owner(f"test -d {HOME}/.t3/userdata && ls {HOME}/.t3/worktrees/alpha | grep -q ."))
+
+        # ---- reboot: isolation mode is the boot default; everything is still there.
+        machine.shutdown()
+        machine.start()
+        machine.wait_for_unit("t3code.service")
+        machine.wait_for_unit("agent-broker.socket")
+        machine.wait_until_succeeds(owner("t3-projects | grep -q /var/lib/t3code/projects/alpha"), timeout=120)
+        machine.succeed("test -d /var/lib/agents/alpha/fake-runs")
+        machine.wait_until_fails(owner_systemctl("is-active t3code.service"), timeout=60)
+
+        # ---- rollback: back to stage0, the owner's threads reappear.
+        machine.succeed(f"{STAGE0} test 2>&1 | tail -n 20")
+        machine.wait_until_fails("systemctl is-active t3code.service", timeout=60)
+        machine.wait_until_succeeds(owner_systemctl("is-active t3code.service"), timeout=120)
+        machine.wait_until_succeeds(owner(f"T3CODE_HOME={HOME}/.t3 t3 auth session list"), timeout=120)
+        assert f"{HOME}/projects/alpha" in owner_projects(), owner_projects()
+      '';
+    };
+
+    # Row 7 of the proof table: the web UI in a real browser. Pair with the
+    # token `t3-pair` mints, see the project, start a thread from the
+    # composer, see it run as the project user, open a thread terminal.
+    checks.t3code-ui = pkgs.testers.runNixOSTest {
+      name = "t3code-ui";
+      node.pkgsReadOnly = false;
+      nodes.machine = {
+        imports = [node browserNode];
+      };
+      testScript = {nodes, ...}: let
+        user = nodes.machine.preferences.user.name;
+      in ''
+        import json
+        import re
+
+        USER = "${user}"
+
+        def as_user(user, cmd):
+            # A login shell: the owner's per-user profile (t3, t3ctl…) is on PATH.
+            return f"runuser -u {user} -- sh -lc {json.dumps(cmd)}"
+
+        def owner(cmd):
+            return as_user(USER, cmd)
+
+        def cdp(*args):
+            return machine.succeed(owner("t3-cdp " + " ".join(json.dumps(a) for a in args)))
+
+        def js_wait(expr, timeout=60):
+            return cdp("wait", expr, str(timeout))
+
+        machine.wait_for_unit("t3code.service")
+        machine.wait_for_unit("agent-broker.socket")
+        machine.wait_for_unit("t3code-test-browser.service")
+        machine.wait_for_open_port(3773)
+        machine.wait_for_open_port(9222)
+        machine.wait_until_succeeds(owner("t3ctl auth session list"), timeout=120)
+        machine.succeed(owner("t3-project-clone alpha 2>&1"))
+
+        # Pair the browser with the token the owner would scan/paste.
+        out = machine.succeed(owner("t3ctl pair --label browser --ttl 10m 2>&1"))
+        m = re.search(r"Token:\s*(\S+)", out)
+        assert m, out
+        cdp("goto", f"http://127.0.0.1:3773/pair#token={m.group(1)}")
+        js_wait("!location.pathname.startsWith('/pair') && document.body.innerText.length > 0", 90)
+        cdp("screenshot", "/tmp/ui-1-paired.png")
+        js_wait("document.body.innerText.includes('alpha')", 60)
+        # The token is gone from the URL; the session is a cookie.
+        assert "token=" not in cdp("eval", "location.href")
+
+        # Open the project and start a thread from the composer.
+        cdp("click", "[...document.querySelectorAll('a, button')].find(e => e.textContent.trim() === 'alpha')")
+        js_wait("!!document.querySelector('[data-testid=\"composer-editor\"]')", 60)
+        cdp("click", "document.querySelector('[data-testid=\"composer-editor\"]')")
+        cdp("type", "probe from the browser")
+        cdp("key", "Enter")
+        cdp("screenshot", "/tmp/ui-2-sent.png")
+        # The run reached the fake as the project user, in a T3 worktree or the clone.
+        f = machine.wait_until_succeeds(
+            as_user("agent-alpha", "grep -l '^pwd=/var/lib/t3code/' /var/lib/agents/alpha/fake-runs/*.log"), timeout=180
+        ).split()[0]
+        rec = dict(l.partition("=")[::2] for l in machine.succeed(as_user("agent-alpha", f"cat {f}")).splitlines())
+        assert rec["user"] == "agent-alpha" and rec["CLAUDE_CONFIG_DIR"] == "/var/lib/agents/alpha/claude", rec
+        # The UI left the thread view with our prompt in it.
+        js_wait("document.body.innerText.includes('probe from the browser')", 60)
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+        cdp("screenshot", "/tmp/ui-3-turn.png")
+        print(cdp("text")[:3000])
+
+        # A thread terminal is a shell as the project user.
+        cdp("click", "[...document.querySelectorAll('button')].find(e => /terminal/i.test(e.getAttribute('aria-label') || e.title || e.textContent))")
+        machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+        machine.wait_until_succeeds("pgrep -u agent-alpha -x bash", timeout=30)
+        cdp("screenshot", "/tmp/ui-4-terminal.png")
+        for shot in ("ui-1-paired", "ui-2-sent", "ui-3-turn", "ui-4-terminal"):
+            machine.copy_from_vm(f"/tmp/{shot}.png", "")
+      '';
+    };
+  };
+}

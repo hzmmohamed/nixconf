@@ -30,10 +30,11 @@
   t3sh = "/run/current-system/sw/bin/t3sh";
   projectPath = name: "${projectsRoot}/${name}";
 
-  # `t3-pair <label>`: pairing link/QR on the tailnet HTTPS name, minted by
-  # the server user.
+  # `t3-pair <label>`: pairing link/QR, minted by the server user; on the
+  # tailnet HTTPS name when there is a tailnet.
   t3Pair = pkgs.writeShellScriptBin "t3-pair" ''
-    exec ${t3ctl} pair --tailscale --tailscale-serve-port 443 --label "''${1:-device}" "''${@:2}"
+    exec ${t3ctl} pair ${lib.optionalString (agents.tailnetDomain != null) "--tailscale --tailscale-serve-port 443"} \
+      --label "''${1:-device}" "''${@:2}"
   '';
 
   # `t3-project-clone <name>`: the server user's clone of a configured
@@ -96,12 +97,25 @@
     '';
   };
 
+  # `t3-projects`: the server's project rows (the CLI has `project add` only).
+  t3Projects = pkgs.writeShellApplication {
+    name = "t3-projects";
+    runtimeInputs = [pkgs.curl pkgs.jq];
+    text = ''
+      tok=$(${t3ctl} auth session issue --scope orchestration:read --ttl 2m --token-only)
+      curl -fsS -H "Authorization: Bearer $tok" "http://127.0.0.1:${toString cfg.port}/api/projects" \
+        | jq -r '(.projects // .)[] | "\(.title // .name // "-")\t\(.workspaceRoot // .path // .cwd // "-")"'
+    '';
+  };
+
   registerProjects = pkgs.writeShellApplication {
     name = "t3code-register-projects";
     runtimeInputs = [pkgs.coreutils];
     text = ''
       sleep 5
-      for p in ${lib.escapeShellArgs (map projectPath isoNames)}; do
+      # An array, so a single project doesn't trip shellcheck SC2043.
+      projects=(${lib.escapeShellArgs (map projectPath isoNames)})
+      for p in "''${projects[@]}"; do
         if [ ! -e "$p/.git" ]; then
           echo "t3code-register-projects: skipping $p (not cloned yet: t3-project-clone $(basename "$p"))"
           continue
@@ -179,12 +193,14 @@ in {
     [config.services.t3code.group]
     ++ map (n: broker.projects.${n}.group) isoNames;
 
-  # Owner → project user, for `agent-claude` (login, inspection).
+  # Owner → project user, for `agent-claude` (login, inspection); same
+  # password policy as the owner → t3 rule.
   security.doas.extraRules =
     map (n: {
       users = [user];
       runAs = broker.projects.${n}.user;
-      persist = true;
+      persist = !config.services.t3code.operatorsNoPass;
+      noPass = config.services.t3code.operatorsNoPass;
       keepEnv = false;
     })
     isoNames;
@@ -207,7 +223,7 @@ in {
   };
 
   environment.systemPackages =
-    [t3Pair projectClone agentClaude]
+    [t3Pair t3Projects projectClone agentClaude]
     ++ lib.optional (agents.tailnetDomain != null && remoteT3Hosts != {}) t3Link;
 
   # The owner's T3: the desktop app stays (agent-t3code's desktop branch;
@@ -217,10 +233,8 @@ in {
   # would be nixpkgs' old t3code.
   home-manager.users.${user}.programs.t3code.package = null;
 
-  assertions = [
-    {
-      assertion = agents.projects == [];
-      message = "preferences.agents.projects is ignored in T3 isolation mode on ${hostName}: move the entries to preferences.agents.t3code.isolation.projects";
-    }
-  ];
+  # preferences.agents.projects (the owner's checkouts) is ignored in this
+  # mode: the projects are the clones above. Both can stay declared, so a
+  # host flips between the modes with one line.
+  warnings = lib.optional (agents.projects != []) "preferences.agents.projects is ignored in T3 isolation mode on ${hostName}; the projects are isolation.projects";
 }
