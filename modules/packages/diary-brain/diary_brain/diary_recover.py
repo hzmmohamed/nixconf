@@ -1,0 +1,1 @@
+../../../../apps/phone/tools/diary_recover.py

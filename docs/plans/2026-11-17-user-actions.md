@@ -773,6 +773,49 @@ Temp files are shredded on exit either way.
 script a few sections up, "Phone: Nixconf dictation keyboard" → butternut
 step - skip if `~/.config/phone-app/signing.properties` already exists.)
 
+## Diary brain (peacelily): keys, deploy, pairing
+
+Server side of the voice diary (design §11, `features/diary-brain.nix`).
+Grove's upload client is a later task; this gets the brain ready for it.
+
+1. **Keys** (once peacelily is back on the tailnet; your shell is fish, so run
+   it with `bash`):
+
+   ```fish
+   bash scripts/diary-brain-key.sh
+   ```
+
+   It reads peacelily's SSH host key, generates a **diary-vault age key**
+   (attach its private file to a KeePassXC entry "Diary vault age key" when
+   asked), adds a `.sops.yaml` rule encrypting `secrets/peacelily/diary-brain.yaml`
+   to those two keys only (not your primary key: it sits in your home on agent
+   hosts), then generates the brain's RSA-3072 key and the database key straight
+   into that file and `git add`s both. It prints the brain's fingerprint; Grove
+   shows the same one when pairing. Commit the two files.
+
+2. **Deploy**: `just deploy peacelily`. The model (Whisper large-v3-turbo,
+   1.6 GB) is fetched by the build, not at run time. Check:
+
+   ```fish
+   ssh -p 7654 peacelily 'systemctl status diary-brain diary-brain-tailscale-serve --no-pager | head -20; doas diary-brain status'
+   ```
+
+   If `diary-brain` dies with SIGSYS or a CUDA error right at the first job,
+   the systemd hardening is the suspect (untested on the GPU): tell Claude
+   with `journalctl -u diary-brain -b | tail -30` (it logs no diary content).
+
+3. **Pair Grove** (once the upload client exists): Grove shows a code, then on
+   peacelily `doas diary-brain enrol approve K7QF-2M9X`; check that the device
+   id and brain fingerprint it prints match what Grove shows, answer `y`.
+   `doas diary-brain devices` / `devices revoke <id>` manage phones.
+
+4. Optional, only if the phone ever gets the `tag:phone` tag: the tailnet
+   policy has a new `tag:phone → tag:gpu tcp:8443` grant
+   (`docs/tailscale-policy.hujson`); apply it with the usual OpenTofu plan/apply.
+   Untagged (today) it already reaches peacelily.
+
+Purges, re-runs with a new model and the rest: `doas diary-brain --help`.
+
 ## Phone hotspot (wildflower): direct tailnet path, untrusted profile
 
 Design: `docs/plans/2026-11-22-hotspot-mode-design.md`. The tailnet policy now

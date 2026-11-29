@@ -4,6 +4,11 @@ Status: **approved by the user, 2026-11-28**. Shaped in
 `2026-11-28-knowledge-and-diary-brainstorm.md` §A. "Decided" = the user's choice in that
 conversation; "my call" = Claude's, open to correction.
 
+Amended **2026-11-29** (§11): sync goes direct to diary-brain over
+Tailscale for now, replacing D0b's attn frames and S3; diary-brain lives in
+nixconf, in Python. Where §5.2, §5.14, §5.15 and §6 D0b disagree with §11,
+§11 wins until the S3 path comes back.
+
 ## 1. Intent
 
 A diary kept mostly by voice, in mixed Egyptian Arabic and English, that
@@ -544,3 +549,150 @@ Nothing blocking. Builder-check questions and their answers: deletion
 (§5.16, user), keys and enrolment before peacelily (§5.15, my call),
 the attn check-in overlap (§5.17, user), where the Kotlin writer lives
 and Opus frames (§5.2, my call).
+
+## 11. Amendment 2026-11-29: direct sync to diary-brain over Tailscale
+
+"Decided" = the user's choice (2026-11-29); "my call" = Claude's (the
+coordinator of this work), open to correction. Protocol detail:
+`2026-11-29-diary-brain-protocol.md`; build plan:
+`2026-11-29-diary-brain-plan.md`.
+
+### 11.1 What changes
+
+- **Decided: sync goes direct over Tailscale first.** Grove (the diary,
+  split out of Pollen as `nixconf.grove`) pushes its already-sealed entry
+  files straight to diary-brain on peacelily. This replaces D0b for now:
+  no re-sealing into attn's `tracker-lib` frames, no S3 prefix, no Alchemy
+  stack, no `diary device enrol` in attn. The diary stays local-first: the
+  phone works fully offline and sync only adds.
+- **Decided: the brain is one more entry recipient.** Every file key is
+  also wrapped to an RSA-3072 brain key (OAEP SHA-256, MGF1-SHA-256, as the
+  recovery key), recipient id `brain:<fp>`. This replaces §5.15's age
+  identity: PDY1 wraps keys with RSA-OAEP, so the brain's key is RSA too.
+- **What S3 adds later**: an off-site, Object-Lock copy that outlives both
+  the phone and peacelily (§4's reason for approach A still holds). It comes
+  back as a second sink, either Grove uploading the same sealed files to
+  `diary/<device_id>/…` or diary-brain mirroring its store there, plus the
+  purge role of §5.16. Until then the off-site copy is the user's own
+  (Export, the recovery key) and losing peacelily loses only derived data:
+  the phone still has every entry, sealed to the recovery key.
+
+### 11.2 Where and in what (my call)
+
+- **diary-brain lives in nixconf**, not in the private attn repo:
+  `modules/packages/diary-brain/` (code only; nixconf is public, so never
+  data, keys or real fixtures), the NixOS feature
+  `modules/nixos/features/diary-brain.nix`, enabled on peacelily and
+  host-agnostic, so butternut could run it. With the direct path the brain
+  no longer reuses attn's frame library, which was the reason for §5.2's
+  choice; what it reuses is the PDY1 reader in
+  `apps/phone/tools/diary_recover.py`, which is here.
+- **Python, not Bun + Effect** (§3.6): faster-whisper and CTranslate2 are
+  Python and already in the CUDA package set, `cryptography` reads PDY1, and
+  the recovery tool's decrypt code is Python. Stdlib `http.server`, no web
+  framework.
+- **Separation from attn-brain stays**: own process, system user
+  `diary-brain`, database, keys and device registry.
+
+### 11.3 Enrolment and auth (my call)
+
+- Each Grove install has a P-256 signing key in AndroidKeyStore (not
+  auth-bound, so background uploads work); `device_id` is its fingerprint.
+  Every request is signed (`DIARY-SIG-1`: method, raw target, timestamp,
+  nonce, device, body SHA-256), with a 300 s clock window and nonces
+  remembered for 600 s. Nothing answers on Tailscale identity alone; the
+  tailnet and TLS from `tailscale serve` are the outer layers.
+- **Pairing**: Grove asks to enrol (`POST /v1/enrol`, signed with the new
+  key) and shows a short code; the owner runs
+  `doas diary-brain enrol approve <code>` on the brain host, which shows the
+  device and the brain fingerprint before approving. Chosen over a QR code
+  (no camera dependency in Grove, no bearer secret on screen) and over a
+  pasted public key (nothing long to copy). Approval needs root on the host.
+- Admin commands (enrol, devices, runs, purge) go over a Unix socket only
+  root and `diary-brain` can open; the owner's Unix user can't.
+- Revocation: `doas diary-brain devices revoke <device_id>`.
+
+### 11.4 Format: PDY1 stays, no bump for upload (my call)
+
+- PDY1's header already holds any number of recipients, so the brain is
+  one more wrapped key. Adding it to entries recorded before pairing is a
+  **re-wrap**: unwrap with the device key, add the brain's wrapped key,
+  keep nonce prefix and frames byte-identical (no re-encryption, no nonce
+  reuse). A bump would mean re-encrypting every existing audio file.
+- §8's "bind the entry id into the AAD": every PDY1 file has its own random
+  key, so frames can't be moved between entries; what remains is swapping a
+  whole file between entries, which needs an enrolled device key. The brain
+  checks that meta's `id` equals the URL's id, and audio only ever grows
+  (same key and nonce prefix, old frames a byte prefix of the new). That is
+  enough while files travel over TLS from enrolled devices. **PDY2** (entry
+  id and header hash in the AAD) belongs with the S3 path, where storage is
+  less trusted; the brain dispatches on the magic, so it can read both.
+- §8's device-key alias is a phone concern: the brain never reads device
+  recipients.
+
+### 11.5 Protocol in brief
+
+- `GET /v1/brain` (brain key, fingerprint) → pairing (above).
+- `PUT /v1/entries/{id}/audio`, `PUT /v1/entries/{id}/meta?rev=N`: the
+  sealed files as written, entry-id-addressed. Idempotent by SHA-256;
+  meta replaces older revs (it is re-sealed on every edit), audio may only
+  grow. Every upload is validated by decrypting it in memory.
+- `GET /v1/entries?since=seq`: change feed with upload and transcript state.
+  `GET /v1/entries/{id}/transcript`: the active run's transcript, with
+  ETag. Grove caches it sealed (`transcript.pdy`, role 3).
+- Hide is a meta edit (the brain drops derived rows). Purge: Grove only
+  requests it; the owner confirms on the host, and the id is refused
+  afterwards (`410`).
+
+### 11.6 Storage at rest (my call)
+
+- Sealed files exactly as uploaded:
+  `/var/lib/diary-brain/entries/<id>/{meta,audio}.pdy` (0600, user
+  `diary-brain`), the same layout as the phone, so `diary_recover.py` works
+  on the brain's store too.
+- Everything derived (device registry, entry index, job queue, runs,
+  transcripts) in **SQLCipher** (`brain.db`, AES-256 pages with HMAC, raw
+  key from sops). Not DuckDB, as §5.1 drew: DuckDB 1.5 writes encrypted
+  files only with the httpfs extension loaded (OpenSSL), which nixpkgs
+  doesn't link in and the sandboxed service can't download; its mbedtls
+  fallback is read-only. SQLCipher suits a job queue's small transactions
+  and has FTS5 for D3. Analytics can still attach a DuckDB later.
+- Decrypted audio and text exist only in the service's memory: Opus
+  packets are rebuilt into an in-memory Ogg stream and decoded by PyAV;
+  nothing is written to a temp file. Logs carry route names, status codes,
+  sizes, job ids and timings, never entry ids or content.
+- Keys: the brain's RSA key and the database key in
+  `secrets/peacelily/diary-brain.yaml`, encrypted to **peacelily's SSH host
+  key and an offline diary-vault age key only, never the primary key**
+  (it sits in the owner's home on agent hosts, §3.3). sops-nix installs
+  them root-owned → `diary-brain`, 0400.
+- The service has no network beyond loopback (`IPAddressDeny=any`): the
+  Whisper model is pinned in the Nix store, not downloaded at runtime.
+
+### 11.7 Transcription and the GPU (my call)
+
+- faster-whisper large-v3-turbo (CTranslate2, int8_float16 on CUDA, pinned
+  from Hugging Face), `word_timestamps`, VAD, `multilingual` (per-segment
+  language), no conditioning on previous text (fewer loops). Words are cut
+  into sentences at sentence punctuation (Latin and Arabic), pauses
+  ≥ 0.8 s or 30 s; each sentence's language is detected on its own audio
+  (≥ 1 s; shorter ones take the segment's).
+- One worker, one job at a time, the model **loaded on demand and unloaded
+  after 5 idle minutes**: ~1.5 GB of VRAM only while there is work, beside
+  llama-swap (the Wyoming turbo server makes the same bet). A CUDA
+  out-of-memory error is retried with backoff like any other failure.
+- Jobs live in the database (survive restarts; a job left `running` by a
+  crash goes back to `queued`), keyed by entry, run and audio hash. Each
+  transcript row carries `run_id` and `model_id` (§5.13). Re-run:
+  `diary-brain rerun --model <name>`; models are Nix-pinned
+  (`services.diary-brain.models`).
+
+### 11.8 Milestones, revised
+
+- **D0b′ (this)**: diary-brain with upload, pairing, storage, transcripts
+  and the change feed (server, this amendment), then Grove's upload client,
+  pairing screen and transcript cache (the phone task, against the protocol
+  spec).
+- **D1** as before, minus "pull/verify" (the phone pushes): Entry screen
+  with follow-along playback, timeline.
+- **S3** (later): the off-site sink of §11.1 and the purge role.
