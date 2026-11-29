@@ -24,7 +24,7 @@ usage: phone-app build [--release | --alpha] [--force] [pollen | grove | all] [-
              next to the real apps), signed with ~/.config/phone-app/alpha.jks if present
              (one key for both), else the debug key → …/apk/alpha/<app|grove>-alpha.apk
              (what CI builds)
-  test       JVM unit tests of every module (testDebugUnitTest: app, core, grove)
+  test       JVM unit tests and Android lint of every module (app, core, grove)
   install    adb install -r the release APK (else the debug one) to the phone on USB
   publish    copy Pollen's release APK to $state/app/ and point app.json at it
              (Pollen's in-app update picks it up; no redeploy). Grove has no
@@ -182,8 +182,10 @@ case "$cmd" in
     ;;
   test)
     guard
-    # --continue: one module's failures don't hide another's results.
-    run_gradle --continue :app:testDebugUnitTest :core:testDebugUnitTest :grove:testDebugUnitTest
+    # --continue: one module's failures don't hide another's results. Lint errors fail the run:
+    # a missing permission there was a crash on the phone (Grove's unlock prompt).
+    run_gradle --continue :app:testDebugUnitTest :core:testDebugUnitTest :grove:testDebugUnitTest \
+      :app:lintDebug :core:lintDebug :grove:lintDebug
     ;;
   install)
     [ "$which" != all ] || die "install one app at a time: pollen or grove"
