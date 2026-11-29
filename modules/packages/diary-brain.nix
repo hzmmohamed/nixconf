@@ -13,16 +13,17 @@
 #   packages.diary-brain, checks.diary-brain   the CPU build.
 #
 # The PDY1 reader is apps/phone/grove/tools/diary_recover.py and the tests use the
-# phone's golden fixture: both are symlinks in the source tree, replaced by
-# copies here.
+# phone's golden fixture and signing vectors: all symlinks in the source tree,
+# replaced by copies here.
 {lib, ...}: let
   source = pkgs:
     pkgs.runCommand "diary-brain-src" {} ''
       cp -r ${./diary-brain} $out
       chmod -R u+w $out
-      rm $out/diary_brain/diary_recover.py $out/tests/golden
+      rm $out/diary_brain/diary_recover.py $out/tests/golden $out/tests/sig-vectors.json
       cp ${../../apps/phone/grove/tools/diary_recover.py} $out/diary_brain/diary_recover.py
       cp -r ${../../apps/phone/grove/src/test/resources/diary/golden} $out/tests/golden
+      cp ${../../apps/phone/grove/src/test/resources/diary/sig-vectors.json} $out/tests/sig-vectors.json
     '';
 
   package = {

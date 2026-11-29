@@ -23,4 +23,16 @@ class ManifestTest {
     fun declares_use_biometric_for_the_unlock_prompt() {
         assertTrue(permissions().contains("android.permission.USE_BIOMETRIC"))
     }
+
+    @Test
+    fun network_only_for_sync() {
+        // INTERNET is for diary-brain (sync/), ACCESS_NETWORK_STATE for SyncWorker's constraint.
+        // Nothing else that reaches out (no location, contacts, accounts).
+        val p = permissions()
+        assertTrue(p.contains("android.permission.INTERNET"))
+        assertTrue(p.contains("android.permission.ACCESS_NETWORK_STATE"))
+        for (never in listOf("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "READ_CONTACTS", "GET_ACCOUNTS")) {
+            assertTrue(never, !p.contains("android.permission.$never"))
+        }
+    }
 }

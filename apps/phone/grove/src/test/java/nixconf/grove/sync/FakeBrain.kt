@@ -1,0 +1,219 @@
+package nixconf.grove.sync
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import nixconf.grove.RecoveryKey
+
+/** A software P-256 device key, as the tests' stand-in for AndroidKeyStore. */
+fun testSigner(): DeviceSigner {
+    val kp = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.genKeyPair()
+    return JcaSigner(kp.private, kp.public.encoded)
+}
+
+/**
+ * An in-memory diary-brain for the JVM tests: the protocol's answers (§4-§7) without the
+ * crypto checks of the real one (it doesn't open files; tests/test_http.py covers that), but it
+ * does verify every signature, body hash and nonce, so the client's signing is exercised on
+ * every call. [offline] makes the next calls fail like an unreachable host; [fail5xx] like a
+ * failing brain; [reject] answers a 422 code for an entry's file.
+ */
+class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.genKeyPair()) : Transport {
+    val fingerprint: String = RecoveryKey.fingerprint(brainKeys.public)
+    val recipientId = "brain:" + fingerprint.replace(" ", "")
+
+    var now = 1_795_000_000_000L
+    var offline = 0
+    var fail5xx = 0
+    val reject = HashMap<Pair<String, String>, String>()
+
+    val devices = HashMap<String, ByteArray>() // device id -> SPKI
+    val pending = HashMap<String, Pair<ByteArray, String>>() // device id -> (SPKI, code)
+    var rejected = HashSet<String>()
+
+    class Stored(var bytes: ByteArray, var rev: Long? = null)
+
+    val meta = HashMap<String, Stored>()
+    val audio = HashMap<String, Stored>()
+    val hidden = HashMap<String, Boolean>()
+    val purgeRequested = HashSet<String>()
+    val purged = HashSet<String>()
+    val seqs = HashMap<String, Long>()
+    val transcripts = HashMap<String, Pair<String, Int>>() // id -> (json, rev)
+    private var seq = 0L
+    private val nonces = HashSet<String>()
+
+    val calls = ArrayList<String>()
+
+    fun approve(deviceId: String) {
+        devices[deviceId] = pending.remove(deviceId)!!.first
+    }
+
+    fun bump(id: String) {
+        seqs[id] = ++seq
+    }
+
+    fun finishTranscript(id: String, text: String = "Synthetic tone one.") {
+        val rev = (transcripts[id]?.second ?: 0) + 1
+        transcripts[id] = """{"entry_id":"$id","run_id":"RUN1","model_id":"fake/model","audio_sha256":"${DiarySig.sha256Hex(audio[id]!!.bytes)}","created_at":$now,"duration_ms":3400,"language":"en","sentences":[{"index":0,"start_ms":0,"end_ms":1200,"text":"$text","language":"en","language_prob":0.9,"confidence":0.8,"words":[]},{"index":1,"start_ms":2000,"end_ms":3400,"text":"نغمة تجريبية","language":"ar","language_prob":0.9,"confidence":0.8,"words":[]}]}""" to rev
+        bump(id)
+    }
+
+    private fun etag(id: String) = transcripts[id]?.let { "\"RUN1.${it.second}\"" }
+
+    private fun json(status: Int, body: String, headers: Map<String, String> = emptyMap()) = HttpResponse(status, headers, body.toByteArray())
+
+    private fun error(status: Int, code: String, extra: String = "") = json(status, """{"error":"$code","detail":""$extra}""")
+
+    override fun exchange(request: HttpRequest): HttpResponse {
+        calls += "${request.method} ${request.target.substringBefore('?').replace(Regex("[0-9A-Z]{26}"), "{id}")}"
+        if (offline > 0) {
+            offline--
+            throw IOException("unreachable")
+        }
+        if (fail5xx > 0) {
+            fail5xx--
+            return error(503, "internal")
+        }
+        val body = request.body?.let { b -> ByteArrayOutputStream().also { b.writeTo(it) }.toByteArray() } ?: ByteArray(0)
+        val path = request.target.substringBefore('?')
+        val query = request.target.substringAfter('?', "").split('&').filter { it.isNotEmpty() }.associate { it.substringBefore('=') to it.substringAfter('=') }
+        if (request.method == "GET" && path == "/v1/brain") {
+            val pem = RecoveryKey.toPem(brainKeys.public).replace("\n", "\\n")
+            return json(200, """{"api":1,"recipient_id":"$recipientId","fingerprint":"$fingerprint","public_key_pem":"$pem","max_meta_bytes":1048576,"max_audio_bytes":268435456}""")
+        }
+        val device = request.headers[DiarySig.H_DEVICE] ?: return error(401, "bad_signature")
+        if (request.method == "POST" && path == "/v1/enrol") {
+            val spki = Base64.getDecoder().decode(Regex("\"public_key\":\"([^\"]+)\"").find(String(body))!!.groupValues[1])
+            check(DiarySig.deviceId(spki) == device)
+            checkSignature(request, body, spki)?.let { return it }
+            if (device in devices) return error(409, "already_enrolled")
+            val code = pending[device]?.second ?: "K7QF-2M9X"
+            pending[device] = spki to code
+            return json(202, """{"request_id":"R1","device_id":"$device","code":"$code","expires_at":${now + 600_000}}""")
+        }
+        if (path == "/v1/enrol/status") {
+            val spki = devices[device] ?: pending[device]?.first
+                ?: return json(200, """{"status":"${if (device in rejected) "rejected" else "unknown"}"}""")
+            checkSignature(request, body, spki)?.let { return it }
+            return json(200, """{"status":"${if (device in devices) "approved" else "pending"}"}""")
+        }
+        val spki = devices[device] ?: return error(401, "unknown_device")
+        checkSignature(request, body, spki)?.let { return it }
+        val m = Regex("/v1/entries/([0-9A-Z]{26})(/[a-z-]+)?").matchEntire(path)
+        val id = m?.groupValues?.get(1)
+        val sub = m?.groupValues?.get(2).orEmpty()
+        return when {
+            request.method == "GET" && path == "/v1/device" -> json(200, """{"device_id":"$device","name":"Test","enrolled_at":1}""")
+            request.method == "GET" && path == "/v1/entries" -> feed(query["since"]!!.toLong(), query["limit"]!!.toInt())
+            id != null && id in purged -> error(410, "purged")
+            request.method == "PUT" && sub == "/audio" -> putAudio(id!!, body)
+            request.method == "PUT" && sub == "/meta" -> putMeta(id!!, query["rev"]!!.toLong(), body)
+            request.method == "GET" && sub == "/transcript" -> {
+                val t = transcripts[id] ?: return error(404, "not_found")
+                if (hidden[id] == true) return error(404, "hidden")
+                if (request.headers["If-None-Match"] == etag(id!!)) return HttpResponse(304, mapOf("etag" to etag(id)!!), ByteArray(0))
+                json(200, t.first, mapOf("etag" to etag(id)!!))
+            }
+            sub == "/purge-request" -> {
+                if (id !in meta && id !in audio) return error(404, "not_found")
+                if (request.method == "POST") purgeRequested += id!! else purgeRequested -= id!!
+                bump(id)
+                json(if (request.method == "POST") 202 else 200, """{"entry_id":"$id","purge_requested":${request.method == "POST"}}""")
+            }
+            else -> error(404, "not_found")
+        }
+    }
+
+    /** The owner's `purge confirm`: the entry goes, a tombstone stays. */
+    fun purge(id: String) {
+        meta.remove(id)
+        audio.remove(id)
+        transcripts.remove(id)
+        purgeRequested.remove(id)
+        purged += id
+        bump(id)
+    }
+
+    private fun checkSignature(request: HttpRequest, body: ByteArray, spki: ByteArray): HttpResponse? {
+        val h = request.headers
+        val ts = h[DiarySig.H_TIMESTAMP]?.toLongOrNull() ?: return error(401, "bad_signature")
+        val nonce = h[DiarySig.H_NONCE] ?: return error(401, "bad_signature")
+        val content = h[DiarySig.H_CONTENT] ?: return error(401, "bad_signature")
+        if (kotlin.math.abs(now - ts) > 300_000) return error(401, "clock_skew", ""","server_time":$now""")
+        val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(spki))
+        val canonical = DiarySig.canonical(request.method, request.target, ts, nonce, h[DiarySig.H_DEVICE]!!, content)
+        val ok = Signature.getInstance("SHA256withECDSA").run {
+            initVerify(key)
+            update(canonical)
+            verify(Base64.getUrlDecoder().decode(h[DiarySig.H_SIGNATURE]!!))
+        }
+        if (!ok) return error(401, "bad_signature")
+        if (!nonces.add(nonce)) return error(401, "replay")
+        if (DiarySig.sha256Hex(body) != content) return error(400, "hash_mismatch")
+        return null
+    }
+
+    private fun putAudio(id: String, body: ByteArray): HttpResponse {
+        reject[id to "audio"]?.let { return error(422, it) }
+        val sha = DiarySig.sha256Hex(body)
+        val old = audio[id]
+        val result = when {
+            old == null -> "stored"
+            old.bytes.contentEquals(body) -> "unchanged"
+            body.size > old.bytes.size && body.copyOf(old.bytes.size).contentEquals(old.bytes) -> "stored"
+            else -> return error(409, "not_prefix")
+        }
+        if (result == "stored") {
+            audio[id] = Stored(body)
+            bump(id)
+        }
+        return json(200, """{"entry_id":"$id","file":"audio","result":"$result","sha256":"$sha","size":${body.size}}""")
+    }
+
+    private fun putMeta(id: String, rev: Long, body: ByteArray): HttpResponse {
+        reject[id to "meta"]?.let { return error(422, it) }
+        val sha = DiarySig.sha256Hex(body)
+        val old = meta[id]
+        val result = when {
+            old == null || old.rev!! < rev -> "stored"
+            old.rev == rev && old.bytes.contentEquals(body) -> "unchanged"
+            old.rev == rev -> return error(409, "rev_conflict", ""","stored_rev":${old.rev}""")
+            else -> return error(409, "stale_rev", ""","stored_rev":${old.rev}""")
+        }
+        if (result == "stored") {
+            meta[id] = Stored(body, rev)
+            hidden[id] = String(body).contains("HIDDEN")
+            bump(id)
+        }
+        return json(200, """{"entry_id":"$id","file":"meta","result":"$result","sha256":"$sha","rev":$rev,"size":${body.size}}""")
+    }
+
+    private fun feed(since: Long, limit: Int): HttpResponse {
+        val rows = seqs.filter { it.value > since }.entries.sortedBy { it.value }
+        val page = rows.take(limit)
+        val items = page.joinToString(",") { (id, s) ->
+            if (id in purged) {
+                """{"entry_id":"$id","seq":$s,"meta":null,"audio":null,"hidden":false,"purge_requested":false,"purged":true,"transcript":null}"""
+            } else {
+                val mt = meta[id]?.let { """{"sha256":"${DiarySig.sha256Hex(it.bytes)}","rev":${it.rev},"size":${it.bytes.size}}""" } ?: "null"
+                val au = audio[id]?.let { """{"sha256":"${DiarySig.sha256Hex(it.bytes)}","size":${it.bytes.size}}""" } ?: "null"
+                val status = when {
+                    hidden[id] == true -> "hidden"
+                    id in transcripts -> "done"
+                    else -> "queued"
+                }
+                val tag = if (status == "done") "\"${etag(id)!!.replace("\"", "\\\"")}\"" else "null"
+                """{"entry_id":"$id","seq":$s,"meta":$mt,"audio":$au,"hidden":${hidden[id] == true},"purge_requested":${id in purgeRequested},"purged":false,"transcript":{"status":"$status","run_id":null,"model_id":null,"etag":$tag,"updated_at":null}}"""
+            }
+        }
+        val next = page.lastOrNull()?.value ?: since
+        return json(200, """{"entries":[$items],"next":$next,"more":${rows.size > page.size}}""")
+    }
+}

@@ -9,7 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import nixconf.core.audio.Recorder
-import nixconf.grove.sync.Sync
+import nixconf.grove.sync.BrainSync
 
 /**
  * What Grove's entry points share (one process, one instance): the device key, the entry
@@ -18,9 +18,9 @@ import nixconf.grove.sync.Sync
  * tile is the one the activity shows. Everything runs on [scope] (main thread, lives as long
  * as the process).
  *
- * Local-first: nothing here talks to a network (the app has no INTERNET permission). [sync]
- * is the seam a later upload (to peacelily over Tailscale) plugs into; today it is
- * [Sync.Offline].
+ * Local-first: capture and reading never touch the network. [sync] sends sealed entries to
+ * diary-brain over the tailnet once paired (Settings → Sync) and brings transcripts back; until
+ * then it does nothing.
  */
 /** The microphone a recording uses: the phone's own, or earbuds ([MicRoute.preferEarbuds]). */
 enum class MicInput { Phone, Earbuds }
@@ -29,7 +29,14 @@ class GroveServices private constructor(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val keys = DeviceKeys(context)
-    val store = EntryStore(File(context.filesDir, "diary"), { keys.publicRecipients() }, System::currentTimeMillis, openOaep = OAEP_DEVICE)
+    private val diaryRoot = File(context.filesDir, "diary")
+
+    // The brain joins the recipients once paired (protocol §5.1); publicRecipients() still
+    // decides alone whether there is anything this phone can seal to (NoRecipients).
+    val store: EntryStore = EntryStore(diaryRoot, { keys.publicRecipients() + sync.brainRecipients() }, System::currentTimeMillis, openOaep = OAEP_DEVICE)
+
+    /** Sync with diary-brain: off until paired. Transcripts are sealed to this phone's own keys only. */
+    val sync = BrainSync(context, store, diaryRoot, ownRecipients = { keys.publicRecipients() })
     val recorder = Recorder()
     val recording = DiaryRecording(
         store = store,
@@ -38,9 +45,6 @@ class GroveServices private constructor(context: Context) {
         zone = { ZoneId.systemDefault().id },
         now = System::currentTimeMillis,
     )
-
-    /** Where sealed entries go besides this phone: nowhere yet. */
-    val sync: Sync = Sync.Offline
 
     /** The words the wrap-up offers (D3). */
     val moodWords = MoodWords(context)
@@ -69,7 +73,11 @@ class GroveServices private constructor(context: Context) {
         scope.launch {
             recording.state.collect { if (it is RecState.Saved) entriesChanged() }
         }
-        entriesChanged()
+        // App start: transcripts that came in while closed, anything left unsent.
+        scope.launch(Dispatchers.IO) {
+            sync.refresh()
+            sync.kickNow()
+        }
     }
 
     /**
