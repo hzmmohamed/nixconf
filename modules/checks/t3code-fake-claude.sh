@@ -41,7 +41,8 @@ case "$verb" in
       case "$line" in
         *'"type":"control_request"'*)
           rid=$(printf '%s' "$line" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
-          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$rid"
+          # One reply shape for every request (initialize, mcp_set_servers, …): the fields T3 reads.
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"output_style":"default","errors":{},"servers":{},"models":[],"agents":[],"account":{}}}}\n' "$rid"
           ;;
         *'"type":"user"'*) break ;;
       esac
