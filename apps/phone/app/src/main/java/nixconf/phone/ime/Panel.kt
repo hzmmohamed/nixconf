@@ -174,7 +174,8 @@ fun Panel(model: PanelModel, actions: PanelActions) {
     // A password field shows only that it gets no dictation: no notice, no hint.
     val notice = when {
         head is Headline.NoDictation -> null
-        else -> model.notice ?: if (model.noProfile && !active) Notice(NO_PROFILE) else null
+        // Only idle: after a session, line 2 belongs to its result (the kept text, "Transcribing…").
+        else -> model.notice ?: if (model.noProfile && state is SessionState.Idle) Notice(NO_PROFILE) else null
     }
     Haptics(state)
 
