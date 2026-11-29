@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Diary recovery key: private half into KeePassXC, public half into Pollen.
+# Diary recovery key: private half into KeePassXC, public half into Grove.
 #
 # The phone's own device key lives only in its Keystore (lost if the screen
 # lock is removed or the Keystore invalidates it). This offline RSA-3072 key
 # is the second recipient every diary entry is sealed to (design doc §5.15),
-# so entries stay readable through apps/phone/tools/diary_recover.py even
-# if the device key is gone. Run it with: bash apps/phone/tools/diary-recovery-key.sh
+# so entries stay readable through apps/phone/grove/tools/diary_recover.py even
+# if the device key is gone. Run it with: bash apps/phone/grove/tools/diary-recovery-key.sh
 set -euo pipefail
 
 d=$(mktemp -d)
@@ -19,5 +19,5 @@ read -r
 
 fingerprint=$(nx openssl pkey -pubin -in "$d/diary-recovery.pub.pem" -outform DER | sha256sum | cut -c1-16)
 echo "Fingerprint: $fingerprint"
-echo "Public key (paste into Pollen -> Diary -> Settings -> Recovery key):"
+echo "Public key (paste into Grove -> Settings -> Recovery key):"
 cat "$d/diary-recovery.pub.pem"

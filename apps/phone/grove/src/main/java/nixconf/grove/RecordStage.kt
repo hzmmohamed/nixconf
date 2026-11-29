@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 // RecordActivity's UI stage machine, kept as plain (Android-free) code so it is a JVM unit
 // test rather than an instrumented/Robolectric one - this is exactly the part that silently

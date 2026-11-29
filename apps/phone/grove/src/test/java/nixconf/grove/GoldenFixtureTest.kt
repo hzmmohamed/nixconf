@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -13,7 +13,7 @@ import java.util.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Test
 
-// Golden fixture for the offline Python recovery tool (apps/phone/tools/diary_recover.py):
+// Golden fixture for the offline Python recovery tool (apps/phone/grove/tools/diary_recover.py):
 // a real entry written through EntryStore (Task 3), so its bytes are exactly what the
 // phone produces, then opened here with the *recovery* recipient to prove the on-disk
 // format documented in EntryCipher.kt is what the Python tool must parse.

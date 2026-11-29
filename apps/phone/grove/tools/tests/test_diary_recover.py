@@ -1,7 +1,7 @@
 """Tests for diary_recover.py against the committed golden fixture.
 
 Run from the repo root with:
-    nx --py cryptography -- -m unittest discover -s apps/phone/tools/tests
+    nx --py cryptography -- -m unittest discover -s apps/phone/grove/tools/tests
 """
 
 import json
@@ -22,7 +22,7 @@ sys.path.insert(0, str(TOOLS_DIR))
 
 import diary_recover  # noqa: E402
 
-GOLDEN = TOOLS_DIR.parent / "app" / "src" / "test" / "resources" / "diary" / "golden"
+GOLDEN = TOOLS_DIR.parent / "src" / "test" / "resources" / "diary" / "golden"
 RECOVERY_KEY = GOLDEN / "recovery_test_key.pem"
 
 

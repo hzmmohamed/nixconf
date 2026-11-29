@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import java.time.DayOfWeek
 import java.time.Instant

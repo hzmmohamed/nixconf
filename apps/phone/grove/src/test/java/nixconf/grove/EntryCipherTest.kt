@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream

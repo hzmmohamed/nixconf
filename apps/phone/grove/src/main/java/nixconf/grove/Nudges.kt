@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import android.Manifest
 import android.app.AlarmManager
@@ -17,8 +17,7 @@ import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeParseException
 import java.time.temporal.TemporalAdjusters
-import nixconf.phone.R
-import nixconf.phone.diary.ui.DiaryActivity
+import nixconf.grove.ui.DiaryActivity
 
 /**
  * The user's nudge choices (Settings screen). Defaults are the implementer's call - the user
@@ -175,8 +174,8 @@ object Nudges {
     const val KIND_DAILY = "daily"
     const val KIND_WEEKLY = "weekly"
 
-    const val ACTION_FIRE = "nixconf.phone.diary.NUDGE_FIRE"
-    const val ACTION_LATER = "nixconf.phone.diary.NUDGE_LATER"
+    const val ACTION_FIRE = "nixconf.grove.NUDGE_FIRE"
+    const val ACTION_LATER = "nixconf.grove.NUDGE_LATER"
     const val EXTRA_KIND = "kind"
 
     private val LOCK = Any()
@@ -257,7 +256,7 @@ object Nudges {
     }
 
     /**
-     * App start (every process that creates [nixconf.phone.AppServices] - the keyboard, a
+     * App start (every process that creates [GroveServices] - the widget, a
      * tile, …, not just [DiaryActivity]), boot, and a timezone/clock change: re-arms each kind
      * from its *persisted* `nextAt`/`snoozeUntil` via [rearmPlan], rather than recomputing
      * blindly - that would cancel an outstanding "Later" snooze, or skip today's nudge if this
@@ -403,14 +402,14 @@ object Nudges {
     // matching data URI is also what lets cancelAlarm's freshly-built Intent find the exact
     // PendingIntent armAlarm registered.
     private fun firePendingIntent(context: Context, kind: String, requestCode: Int): PendingIntent {
-        val intent = Intent(ACTION_FIRE, Uri.parse("pollen://diary/nudge/fire?kind=$kind"), context, NudgeReceiver::class.java)
+        val intent = Intent(ACTION_FIRE, Uri.parse("grove://nudge/fire?kind=$kind"), context, NudgeReceiver::class.java)
             .putExtra(EXTRA_KIND, kind)
         return PendingIntent.getBroadcast(context, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     private fun laterPendingIntent(context: Context, kind: String): PendingIntent {
         val requestCode = if (kind == KIND_DAILY) REQUEST_LATER_DAILY else REQUEST_LATER_WEEKLY
-        val intent = Intent(ACTION_LATER, Uri.parse("pollen://diary/nudge/later?kind=$kind"), context, NudgeReceiver::class.java)
+        val intent = Intent(ACTION_LATER, Uri.parse("grove://nudge/later?kind=$kind"), context, NudgeReceiver::class.java)
             .putExtra(EXTRA_KIND, kind)
         return PendingIntent.getBroadcast(context, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }

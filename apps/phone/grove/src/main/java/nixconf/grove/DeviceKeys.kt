@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import android.app.KeyguardManager
 import android.content.Context
@@ -24,7 +24,7 @@ import javax.crypto.Cipher
 // waits on auth (constraints.md: "Capture never depends on unlock"). The recovery key is the
 // user's own backup: its public half lives in SharedPreferences (pasted in, see
 // RecoveryKey.parsePem), its private half never touches this phone -
-// apps/phone/tools/diary_recover.py is the only thing that ever uses it.
+// apps/phone/grove/tools/diary_recover.py is the only thing that ever uses it.
 //
 // R24: privateKey() never generates or rotates - it returns the current alias's key, or
 // throws. Rotation happens two other ways: ensureGenerated() (called from publicRecipients()
@@ -34,10 +34,10 @@ import javax.crypto.Cipher
 // and warmUp()) and checks whether the *current* key - if it was ever actually generated - is
 // still usable at all (it may be present but KeyPermanentlyInvalidatedException-unusable, which
 // ensureGenerated()'s own containsAlias check can't see), persisting a rotation if not.
-// warmUp() exists purely so AppServices (Task 7) can run that work once, off the main thread,
+// warmUp() exists purely so GroveServices (Task 7) can run that work once, off the main thread,
 // at app start, rather than status() (read on the main thread, e.g. a UI banner) ever having to.
 //
-// AppServices (Task 7) holds the single DeviceKeys for the process; this class assumes that
+// GroveServices (Task 7) holds the single DeviceKeys for the process; this class assumes that
 // (one Keystore, one SharedPreferences file) but the alias/version/probe state is still kept
 // process-wide (companion LOCK + probed) in case more than one instance is ever constructed,
 // so two instances can't both generate the same alias or both decide to rotate.
@@ -77,7 +77,7 @@ data class Banner(val message: String, val showDismiss: Boolean)
  * Pure decision for DiaryActivity's single key-status banner (Task 8 review: previously two
  * separate banners could both say "key is gone", and the dismiss button on one of them didn't
  * actually make it disappear). [status] is [DeviceKeys.status] (cheap, main-thread safe);
- * [causeStatus] is [keyStatusOf] applied to whatever a [nixconf.phone.diary.Listed.cause] the
+ * [causeStatus] is [keyStatusOf] applied to whatever a [nixconf.grove.Listed.cause] the
  * most recent listing surfaced (null if listing hasn't yet surfaced anything, or nothing
  * failed). [dismissed] is whether the user already tapped "Got it" for the current
  * DeviceKeyLost episode (remembered by the caller for the life of the process - see
@@ -244,7 +244,7 @@ object RecoveryKey {
 
 /**
  * The device's own Keystore key (generation, export, auth-gated private access) plus the
- * recovery key preference. Thin by design: no UI here (BiometricPrompt is Task 8). AppServices
+ * recovery key preference. Thin by design: no UI here (BiometricPrompt is Task 8). GroveServices
  * (Task 7) constructs and holds a single instance for the process; [LOCK]/[probed] are kept
  * process-wide regardless, so that invariant being violated can't cause two instances to both
  * generate the same alias or both decide to rotate.
@@ -448,7 +448,7 @@ class DeviceKeys(context: Context) {
 
     /**
      * Proactively probes the device key's health and generates it if it's missing - the same
-     * work [publicRecipients] does, exposed on its own so a caller (AppServices, Task 7) can
+     * work [publicRecipients] does, exposed on its own so a caller (GroveServices, Task 7) can
      * run it once from a background coroutine at app start. RSA-3072 Keystore generation takes
      * real time (seconds) and this also takes [LOCK]; call it off the main thread. Doing this
      * eagerly means [publicRecipients] - on the capture path, which can't choose its thread -

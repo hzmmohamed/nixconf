@@ -1,4 +1,4 @@
-package nixconf.phone.diary.ui
+package nixconf.grove.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,8 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import nixconf.phone.R
-import nixconf.phone.diary.Mood
+import nixconf.grove.R
+import nixconf.grove.Mood
 
 // The mood tap, after Stop: a 1-5 scale and a handful of words, both
 // skippable. Kept separate from the Entry/Mood model (Task 1) so the UI

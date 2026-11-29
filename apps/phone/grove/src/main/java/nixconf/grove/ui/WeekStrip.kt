@@ -1,4 +1,4 @@
-package nixconf.phone.diary.ui
+package nixconf.grove.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,7 +11,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import nixconf.phone.diary.Entry
+import nixconf.grove.Entry
 
 /**
  * One day of the week strip: [scale] is the mean (rounded half up) of that day's recorded

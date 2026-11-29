@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -13,8 +13,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.flow.MutableStateFlow
-import nixconf.phone.audio.PcmSink
-import nixconf.phone.session.AudioSource
+import nixconf.core.audio.PcmSink
+import nixconf.core.audio.AudioSource
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

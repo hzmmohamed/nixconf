@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,8 +12,7 @@ import android.media.MediaRecorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import nixconf.phone.AppServices
-import nixconf.phone.R
+import nixconf.core.audio.MicRoute
 
 /**
  * Foreground microphone service for one diary entry: starts the recording (off the main
@@ -25,19 +24,19 @@ import nixconf.phone.R
  * terminal value, left over from a previous entry, for this one finishing before [start]
  * has even run (R26 fix). Started only while [RecordActivity] is itself in the foreground -
  * that is what gets it past Android 14's background-start limit for microphone services
- * (the failure [nixconf.phone.ime.KeepOnService] already has to handle for the keyboard's
- * own Keep On) - but eligibility can still be lost between the activity starting this
+ * (the failure Pollen's KeepOnService already has to handle for the keyboard's own Keep
+ * On) - but eligibility can still be lost between the activity starting this
  * service and [startForeground] actually running, so that call is guarded the same way.
  */
 class DiaryService : Service() {
-    private lateinit var app: AppServices
+    private lateinit var app: GroveServices
     private var stateJob: Job? = null
 
     override fun onBind(intent: Intent?) = null
 
     override fun onCreate() {
         super.onCreate()
-        app = AppServices.of(this)
+        app = GroveServices.of(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.diary_channel_name), NotificationManager.IMPORTANCE_LOW),
         )
@@ -46,12 +45,12 @@ class DiaryService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                val current = app.diaryRecording.state.value
+                val current = app.recording.state.value
                 if (current is RecState.Starting || current is RecState.Recording) {
                     // The recorder thread's own stop()/join()/fsync/RSA meta rewrite: never on
                     // the main thread (ANR risk) - the state flow (observed below) drives the
                     // UI and the eventual stopSelf(), not this call returning.
-                    app.scope.launch(Dispatchers.IO) { app.diaryRecording.stop() }
+                    app.scope.launch(Dispatchers.IO) { app.recording.stop() }
                 } else {
                     // Nothing running for this (or any) attempt - a stray/duplicate Stop (e.g.
                     // a notification tapped after the recording already ended) - sawStarting
@@ -68,7 +67,7 @@ class DiaryService : Service() {
                     // foreground between starting this service and this call running):
                     // report it through the same state RecordActivity already watches,
                     // rather than crash.
-                    app.diaryRecording.failToStart(getString(R.string.diary_could_not_start_background))
+                    app.recording.failToStart(getString(R.string.diary_could_not_start_background))
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -79,10 +78,10 @@ class DiaryService : Service() {
                 // Starting) if it is slow to subscribe - sawStarting must not depend on ever
                 // actually seeing a Starting emission.
                 sawStarting = true
-                val earbuds = MicRoute.preferEarbuds(audioManager())
-                app.diaryRecorder.source = if (earbuds) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+                val earbuds = MicRoute.preferEarbuds(audioManager(), DiaryLog::i)
+                app.recorder.source = if (earbuds) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
                 DiaryLog.i("mic source: ${if (earbuds) "VOICE_COMMUNICATION (earbuds)" else "VOICE_RECOGNITION"}")
-                app.scope.launch(Dispatchers.IO) { app.diaryRecording.start() }
+                app.scope.launch(Dispatchers.IO) { app.recording.start() }
             }
         }
         if (stateJob == null) stateJob = observeState()
@@ -97,7 +96,7 @@ class DiaryService : Service() {
     private var sawStarting = false
 
     private fun observeState(): Job = app.scope.launch {
-        app.diaryRecording.state.collect { state ->
+        app.recording.state.collect { state ->
             when (state) {
                 RecState.Starting -> sawStarting = true
                 is RecState.Recording -> {
@@ -136,6 +135,6 @@ class DiaryService : Service() {
     companion object {
         private const val CHANNEL = "diary_recording"
         private const val ID = 2
-        const val ACTION_STOP = "nixconf.phone.diary.STOP"
+        const val ACTION_STOP = "nixconf.grove.STOP"
     }
 }

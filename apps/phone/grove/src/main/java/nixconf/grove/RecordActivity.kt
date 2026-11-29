@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import android.Manifest
 import android.app.DatePickerDialog
@@ -43,11 +43,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import nixconf.phone.AppServices
-import nixconf.phone.R
-import nixconf.phone.diary.ui.MoodPicker
-import nixconf.phone.diary.ui.toMood
-import nixconf.phone.ui.NixconfTheme
+import nixconf.grove.ui.MoodPicker
+import nixconf.grove.ui.toMood
+import nixconf.core.ui.NixconfTheme
 
 // Stage's data classes hold only strings, but aren't Parcelable/Serializable, so they can't go
 // into rememberSaveable directly (round 3 fix: before this, stage was a plain remember(), which
@@ -90,7 +88,7 @@ private fun decodeStage(kind: String, payload: String?): Stage = when (kind) {
  * recreating the Activity itself.
  */
 class RecordActivity : ComponentActivity() {
-    private lateinit var app: AppServices
+    private lateinit var app: GroveServices
     private var micGranted by mutableStateOf(false)
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { micGranted = it }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -105,7 +103,7 @@ class RecordActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
-        app = AppServices.of(this)
+        app = GroveServices.of(this)
         micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         // Asked once, here: on the lock screen the system dialog may not actually show (it
         // needs the device unlocked), in which case NeedsMicScreen's own button is the retry
@@ -143,8 +141,8 @@ class RecordActivity : ComponentActivity() {
             NeedsMicScreen { askMic.launch(Manifest.permission.RECORD_AUDIO) }
             return
         }
-        val recState by app.diaryRecording.state.collectAsState()
-        val level by app.diaryRecorder.level.collectAsState()
+        val recState by app.recording.state.collectAsState()
+        val level by app.recorder.level.collectAsState()
         val launchId = launchToken
         val scope = rememberCoroutineScope()
 
@@ -179,12 +177,12 @@ class RecordActivity : ComponentActivity() {
                 // tap landing on an already-live activity, not a fresh one) - RecordActivity
                 // must not then also start a second service for it; the UI below still shows
                 // whatever is actually happening, via the state read right after this call.
-                if (app.diaryRecording.begin()) startForegroundService(Intent(this@RecordActivity, DiaryService::class.java))
+                if (app.recording.begin()) startForegroundService(Intent(this@RecordActivity, DiaryService::class.java))
             }
             // Always primed from the *current* value, not the recState captured above - begin()
             // may have just moved it synchronously (Idle/stale-terminal -> Starting), which the
             // snapshot taken before this effect started wouldn't reflect yet.
-            val (nextS, nextSeen) = nextStage(stage, Seen(seenStarted, seenEntryId), app.diaryRecording.state.value)
+            val (nextS, nextSeen) = nextStage(stage, Seen(seenStarted, seenEntryId), app.recording.state.value)
             setStage(nextS)
             seenStarted = nextSeen.started
             seenEntryId = nextSeen.entryId
@@ -231,7 +229,7 @@ class RecordActivity : ComponentActivity() {
     // process died between Stop and this tap, so there is no last entry any more) - shown
     // with the same "couldn't save" copy rather than pretending it saved.
     private suspend fun tryUpdateLast(f: (Entry) -> Entry): Boolean = try {
-        withContext(Dispatchers.IO) { app.diaryRecording.updateLast(f) }.also { applied ->
+        withContext(Dispatchers.IO) { app.recording.updateLast(f) }.also { applied ->
             if (!applied) DiaryLog.w("updateLast: no entry to update")
         }
     } catch (e: Exception) {
@@ -319,7 +317,7 @@ class RecordActivity : ComponentActivity() {
     }
 
     companion object {
-        const val ACTION_RECORD = "nixconf.phone.diary.RECORD"
+        const val ACTION_RECORD = "nixconf.grove.RECORD"
         const val EXTRA_SOURCE = "source"
         const val SOURCE_TILE = "tile"
         const val SOURCE_WIDGET = "widget"
@@ -344,7 +342,7 @@ class RecordActivity : ComponentActivity() {
         }
 
         fun intentFor(context: Context, source: String): Intent =
-            Intent(ACTION_RECORD, Uri.parse("pollen://diary/record?source=$source"), context, RecordActivity::class.java)
+            Intent(ACTION_RECORD, Uri.parse("grove://record?source=$source"), context, RecordActivity::class.java)
                 .putExtra(EXTRA_SOURCE, source)
 
         /**

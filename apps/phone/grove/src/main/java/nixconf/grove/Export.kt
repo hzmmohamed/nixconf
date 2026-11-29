@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import java.io.File
 import java.io.OutputStream
@@ -18,7 +18,7 @@ private val SEALED_NAMES = listOf("meta.pdy", "audio.pdy")
  * exist - a typed entry has no audio.pdy), stored without compression (ciphertext doesn't
  * compress, and compressing it would cost CPU for nothing). `meta.pdy.tmp` (a leftover from an
  * interrupted rewrite) and anything else under an entry's directory is left out:
- * apps/phone/tools/diary_recover.py (Task 4) only ever reads the two names above.
+ * apps/phone/grove/tools/diary_recover.py (Task 4) only ever reads the two names above.
  */
 fun exportSealed(root: File, out: OutputStream) {
     val zip = ZipOutputStream(out)

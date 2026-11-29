@@ -1,7 +1,7 @@
-package nixconf.phone.diary
+package nixconf.grove
 
-import nixconf.phone.diary.ui.MoodChoice
-import nixconf.phone.diary.ui.toMood
+import nixconf.grove.ui.MoodChoice
+import nixconf.grove.ui.toMood
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

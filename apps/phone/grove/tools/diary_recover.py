@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""diary_recover.py - offline recovery for Pollen's sealed diary entries.
+"""diary_recover.py - offline recovery for Grove's sealed diary entries.
 
 Usage:
     python3 diary_recover.py --key recovery.pem --out DIR ENTRY_DIR...
-    (or: nx --py cryptography -- apps/phone/tools/diary_recover.py ...)
+    (or: nx --py cryptography -- apps/phone/grove/tools/diary_recover.py ...)
 
 Each ENTRY_DIR is one entry directory as written by EntryStore.kt
 (<id>/meta.pdy or meta.pdy.tmp, and <id>/audio.pdy if it has audio - see

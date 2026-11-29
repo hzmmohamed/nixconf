@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -6,8 +6,8 @@ import java.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import nixconf.phone.audio.PcmSink
-import nixconf.phone.session.AudioSource
+import nixconf.core.audio.PcmSink
+import nixconf.core.audio.AudioSource
 
 /** Recording state as the diary UI sees it. */
 sealed interface RecState {

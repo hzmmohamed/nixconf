@@ -1,10 +1,9 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.widget.RemoteViews
-import nixconf.phone.R
 
 /** One-button home screen widget: tap opens [RecordActivity] (source "widget"). */
 class RecordWidget : AppWidgetProvider() {

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher icon colours, light: Catppuccin Latte roles from
+     palettes.catppuccin.light in modules/theme.nix, green stepped to 3:1 on the surface
+     (static: an APK can't read the palette; keep in sync by hand). One ink on paper. -->
+<resources>
+    <color name="icon_paper">#eff1f5</color> <!-- surface -->
+    <color name="icon_ink">#3b9628</color> <!-- green -->
+    <color name="icon_line">#4c4f69</color> <!-- fg -->
+</resources>

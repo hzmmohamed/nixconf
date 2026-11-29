@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import android.app.PendingIntent
 import android.content.Intent
@@ -8,8 +8,6 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import nixconf.phone.AppServices
-import nixconf.phone.R
 
 /**
  * Quick Settings tile: tap opens [RecordActivity] (source "tile"), collapsing the panel first -
@@ -21,9 +19,9 @@ class RecordTile : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
-        val app = AppServices.of(this)
+        val app = GroveServices.of(this)
         job = app.scope.launch {
-            app.diaryRecording.state.collect { recState ->
+            app.recording.state.collect { recState ->
                 qsTile?.apply {
                     icon = Icon.createWithResource(this@RecordTile, R.drawable.ic_stat_mic)
                     label = getString(R.string.diary_tile_label)

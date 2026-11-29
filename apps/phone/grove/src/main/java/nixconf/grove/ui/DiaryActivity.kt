@@ -1,4 +1,4 @@
-package nixconf.phone.diary.ui
+package nixconf.grove.ui
 
 import android.Manifest
 import android.app.TimePickerDialog
@@ -80,49 +80,50 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import nixconf.phone.AppServices
-import nixconf.phone.R
-import nixconf.phone.diary.About
-import nixconf.phone.diary.Banner
-import nixconf.phone.diary.Codec
-import nixconf.phone.diary.DiaryLog
-import nixconf.phone.diary.Entry
-import nixconf.phone.diary.EntryStore
-import nixconf.phone.diary.Kind
-import nixconf.phone.diary.Listed
-import nixconf.phone.diary.Mood
-import nixconf.phone.diary.NudgeSettings
-import nixconf.phone.diary.Nudges
-import nixconf.phone.diary.OpusPlayer
-import nixconf.phone.diary.RecordActivity
-import nixconf.phone.diary.RecoveryKey
-import nixconf.phone.diary.State
-import nixconf.phone.diary.exportSealed
-import nixconf.phone.diary.keyBanner
-import nixconf.phone.diary.keyStatusOf
-import nixconf.phone.diary.needsUnlock
-import nixconf.phone.diary.sortKey
-import nixconf.phone.diary.totalDurationMs
-import nixconf.phone.diary.unreadableCount
-import nixconf.phone.ui.NixconfTheme
+import nixconf.grove.GroveServices
+import nixconf.grove.R
+import nixconf.grove.About
+import nixconf.grove.Banner
+import nixconf.grove.Codec
+import nixconf.grove.DiaryLog
+import nixconf.grove.Entry
+import nixconf.grove.EntryStore
+import nixconf.grove.Kind
+import nixconf.grove.Listed
+import nixconf.grove.Mood
+import nixconf.grove.NudgeSettings
+import nixconf.grove.Nudges
+import nixconf.grove.OpusPlayer
+import nixconf.grove.RecordActivity
+import nixconf.grove.RecoveryKey
+import nixconf.grove.State
+import nixconf.grove.exportSealed
+import nixconf.grove.keyBanner
+import nixconf.grove.keyStatusOf
+import nixconf.grove.needsUnlock
+import nixconf.grove.sortKey
+import nixconf.grove.totalDurationMs
+import nixconf.grove.unreadableCount
+import nixconf.core.DiaryField
+import nixconf.core.ui.NixconfTheme
 
 /**
  * The diary's own home: unlock (Keystore-backed device key, biometric/device-credential),
  * the key status banner ([keyBanner], Task 6 copy), the week strip, Record/Write-instead, the
  * entry list, one entry's playback/mood/about/hide, and Settings (recovery key, hidden
  * entries, export). Its own launcher entry (manifest) - separate from [RecordActivity]
- * (capture, which never needs unlock) and the keyboard's own app screen.
+ * (capture, which never needs unlock).
  *
  * All Keystore/crypto/IO work (listing, opening an entry, (un)hiding, export) runs on
- * [Dispatchers.IO]; [AppServices.diaryKeys] / [AppServices.diaryStore] are the shared Task 6/7
+ * [Dispatchers.IO]; [GroveServices.keys] / [GroveServices.store] are the shared Task 6/7
  * instances, never re-created here. [Root] is the *only* place that shows the biometric
  * prompt (R: "exactly one prompt owner") - every screen that needs unlock asks for it through
  * a callback instead of showing its own.
  */
 class DiaryActivity : ComponentActivity() {
-    private lateinit var app: AppServices
+    private lateinit var app: GroveServices
 
-    // Read by SettingsScreen (Task 9): whether a "Notifications are off for Pollen" row needs
+    // Read by SettingsScreen (Task 9): whether a "Notifications are off for Grove" row needs
     // showing. Never requested automatically on app start - only this button asks.
     var notifyGranted by mutableStateOf(true)
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { notifyGranted = it }
@@ -132,7 +133,7 @@ class DiaryActivity : ComponentActivity() {
         // Decrypted entries on screen: no screenshots, and Recents shows a blank card rather
         // than the last list/entry. (What is loaded is also dropped in onStop - see Root.)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        app = AppServices.of(this)
+        app = GroveServices.of(this)
         notifyGranted = notificationsGranted(this)
         setContent { NixconfTheme { Root(app, this) } }
     }
@@ -186,8 +187,8 @@ private fun decodeScreen(kind: String, payload: String?): Screen = when (kind) {
 
 /**
  * What [loadEntries] found. Never lets an exception escape to its caller (review C: a
- * [nixconf.phone.diary.KeyUnavailable] - e.g. the device key alias is simply missing because
- * [nixconf.phone.diary.DeviceKeys.warmUp] hasn't finished yet - used to be rethrown straight
+ * [nixconf.grove.KeyUnavailable] - e.g. the device key alias is simply missing because
+ * [nixconf.grove.DeviceKeys.warmUp] hasn't finished yet - used to be rethrown straight
  * out of a `LaunchedEffect`, crashing on every open): [Locked] is "ask for unlock", [Failed]
  * is any other failure, shown as a short message with the rest of Home (Settings -> Export,
  * which needs no key) still reachable.
@@ -204,14 +205,14 @@ private sealed interface HomeLoadState {
  * [EntryStore.list], after unwrapping the private key. Never throws: every failure - whether
  * [needsUnlock] or not - becomes a [HomeLoadState], the caller never has to catch anything.
  */
-private suspend fun loadEntries(app: AppServices): HomeLoadState = withContext(Dispatchers.IO) {
+private suspend fun loadEntries(app: GroveServices): HomeLoadState = withContext(Dispatchers.IO) {
     try {
         val privateKey = try {
-            app.diaryKeys.privateKey()
+            app.keys.privateKey()
         } catch (e: Exception) {
             return@withContext if (needsUnlock(e)) HomeLoadState.Locked(e) else HomeLoadState.Failed(e)
         }
-        val listed = app.diaryStore.list(privateKey)
+        val listed = app.store.list(privateKey)
         val lockedCause = listed.firstOrNull { needsUnlock(it.cause) }?.cause
         if (lockedCause != null) HomeLoadState.Locked(lockedCause) else HomeLoadState.Loaded(listed)
     } catch (e: Exception) {
@@ -227,15 +228,15 @@ private sealed interface EntryLoadState {
     data class Failed(val cause: Throwable) : EntryLoadState
 }
 
-private suspend fun loadEntry(app: AppServices, id: String): EntryLoadState = withContext(Dispatchers.IO) {
+private suspend fun loadEntry(app: GroveServices, id: String): EntryLoadState = withContext(Dispatchers.IO) {
     try {
         val privateKey = try {
-            app.diaryKeys.privateKey()
+            app.keys.privateKey()
         } catch (e: Exception) {
             return@withContext if (needsUnlock(e)) EntryLoadState.Locked(e) else EntryLoadState.Failed(e)
         }
         try {
-            EntryLoadState.Loaded(app.diaryStore.openForRead(id, privateKey))
+            EntryLoadState.Loaded(app.store.openForRead(id, privateKey))
         } catch (e: Exception) {
             if (needsUnlock(e)) EntryLoadState.Locked(e) else EntryLoadState.Failed(e)
         }
@@ -313,7 +314,7 @@ private fun OnStopAndRestart(lifecycle: Lifecycle, onStop: () -> Unit, onRestart
 }
 
 @Composable
-private fun Root(app: AppServices, activity: DiaryActivity) {
+private fun Root(app: GroveServices, activity: DiaryActivity) {
     var screenKind by rememberSaveable { mutableStateOf(SCREEN_HOME) }
     var screenPayload by rememberSaveable { mutableStateOf<String?>(null) }
     val screen = decodeScreen(screenKind, screenPayload)
@@ -351,17 +352,17 @@ private fun Root(app: AppServices, activity: DiaryActivity) {
     }
 
     val listed = (homeState as? HomeLoadState.Loaded)?.listed.orEmpty()
-    val recoverySet = app.diaryKeys.recoveryPem != null
+    val recoverySet = app.keys.recoveryPem != null
     val causeStatus = (listed.firstNotNullOfOrNull { it.cause } ?: (homeState as? HomeLoadState.Locked)?.cause)
         ?.let { keyStatusOf(it, recoverySet) }
-    val banner = keyBanner(app.diaryKeys.status(), causeStatus, keyLostDismissed)
+    val banner = keyBanner(app.keys.status(), causeStatus, keyLostDismissed)
 
     Surface(Modifier.fillMaxSize()) {
         when (val s = screen) {
             Screen.Home -> HomeScreen(
                 homeState = homeState,
                 banner = banner,
-                onDismissKeyLost = { app.diaryKeys.dismissKeyLost(); keyLostDismissed = true; reload() },
+                onDismissKeyLost = { app.keys.dismissKeyLost(); keyLostDismissed = true; reload() },
                 onOpenEntry = { navigate(Screen.EntryDetail(it)) },
                 onRecord = { activity.startActivity(RecordActivity.intentFor(activity, RecordActivity.SOURCE_APP)) },
                 onSettings = { navigate(Screen.Settings) },
@@ -531,7 +532,7 @@ private fun EntryStatusScreen(onBack: () -> Unit, content: @Composable () -> Uni
 
 @Composable
 private fun EntryScreen(
-    app: AppServices,
+    app: GroveServices,
     lifecycle: Lifecycle,
     id: String,
     globalReload: Int,
@@ -667,7 +668,7 @@ private fun EntryScreen(
         OutlinedButton(onClick = {
             scope.launch {
                 val ok = diaryIo(onRequestUnlock, { actionFailed = hideFailedMessage }) {
-                    app.diaryStore.setHidden(id, true, app.diaryKeys.privateKey())
+                    app.store.setHidden(id, true, app.keys.privateKey())
                 }
                 if (ok != null) onBack()
             }
@@ -704,7 +705,7 @@ private fun MoodSection(entry: Entry, onSave: (Mood?) -> Unit) {
 
 @Composable
 private fun SettingsScreen(
-    app: AppServices,
+    app: GroveServices,
     notifyGranted: Boolean,
     onRequestNotifications: () -> Unit,
     onBack: () -> Unit,
@@ -728,7 +729,7 @@ private fun SettingsScreen(
         if (fp != null) {
             Text(stringResource(R.string.diary_recovery_key_fingerprint, fp))
             OutlinedButton(onClick = {
-                app.diaryKeys.recoveryPem = null
+                app.keys.recoveryPem = null
                 recoveryFingerprint = null
             }) { Text(stringResource(R.string.diary_recovery_key_remove)) }
         } else {
@@ -741,7 +742,7 @@ private fun SettingsScreen(
             recoveryError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = {
                 try {
-                    app.diaryKeys.recoveryPem = pemInput
+                    app.keys.recoveryPem = pemInput
                     recoveryFingerprint = currentRecoveryFingerprint(app)
                     pemInput = ""
                 } catch (e: IllegalArgumentException) {
@@ -831,8 +832,8 @@ private fun pickTime(context: Context, current: LocalTime, onPicked: (LocalTime)
     TimePickerDialog(context, { _, hour, minute -> onPicked(LocalTime.of(hour, minute)) }, current.hour, current.minute, true).show()
 }
 
-private fun currentRecoveryFingerprint(app: AppServices): String? =
-    app.diaryKeys.recoveryPem?.let { pem -> RecoveryKey.parsePem(pem).getOrNull()?.let(RecoveryKey::fingerprint) }
+private fun currentRecoveryFingerprint(app: GroveServices): String? =
+    app.keys.recoveryPem?.let { pem -> RecoveryKey.parsePem(pem).getOrNull()?.let(RecoveryKey::fingerprint) }
 
 private val EXPORT_FILE_STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")
 
@@ -860,7 +861,7 @@ private fun shareExport(context: Context, uri: Uri) {
 
 @Composable
 private fun HiddenScreen(
-    app: AppServices,
+    app: GroveServices,
     listed: List<Listed>,
     onBack: () -> Unit,
     onReload: () -> Unit,
@@ -888,7 +889,7 @@ private fun HiddenScreen(
                         TextButton(onClick = {
                             scope.launch {
                                 val ok = diaryIo(onRequestUnlock, { actionFailed = unhideFailedMessage }) {
-                                    app.diaryStore.setHidden(entry.id, false, app.diaryKeys.privateKey())
+                                    app.store.setHidden(entry.id, false, app.keys.privateKey())
                                 }
                                 if (ok != null) onReload()
                             }
@@ -901,7 +902,7 @@ private fun HiddenScreen(
 }
 
 @Composable
-private fun TypedEntryScreen(app: AppServices, onDone: () -> Unit, onCancel: () -> Unit) {
+private fun TypedEntryScreen(app: GroveServices, onDone: () -> Unit, onCancel: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var saveFailed by remember { mutableStateOf(false) }
@@ -927,12 +928,15 @@ private fun TypedEntryScreen(app: AppServices, onDone: () -> Unit, onCancel: () 
                             // codec is cleared right back out before finish(). active = false:
                             // this must never steal EntryStore.activeId from a real recording
                             // that might be in progress at the same time (review fix).
-                            val open = app.diaryStore.create(Kind.typed, Codec.pcm_s16le, ZoneId.systemDefault().id, active = false)
+                            val open = app.store.create(Kind.typed, Codec.pcm_s16le, ZoneId.systemDefault().id, active = false)
                             open.update { it.copy(codec = null, text = toSave) }
                             open.finish(0)
                         }
                         saving = false
-                        if (done != null) onDone()
+                        if (done != null) {
+                            app.entriesChanged()
+                            onDone()
+                        }
                     }
                 },
             ) { Text(stringResource(R.string.diary_save)) }
@@ -944,10 +948,11 @@ private fun TypedEntryScreen(app: AppServices, onDone: () -> Unit, onCancel: () 
 /**
  * The typed entry's field: a platform EditText, since Compose's text fields can't set
  * [EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING]. That flag is what keeps the entry out of
- * keyboards' learning (Gboard and the like) and, together with this being Pollen's own
- * package, what makes Pollen's own keyboard refuse dictation here (ime/Fields.kt,
- * [nixconf.phone.ime.diaryFieldDisablesDrafts]): dictating would write a plaintext WAV draft
- * to files/drafts and send the audio to the server. Record a voice entry instead.
+ * keyboards' learning (Gboard and the like). That flag plus [DiaryField.NO_DICTATION] in
+ * privateImeOptions, in one of [DiaryField.PACKAGES], is what makes Pollen's keyboard refuse
+ * dictation here (Pollen's ime/Fields.kt, diaryFieldDisablesDrafts): dictating would write a
+ * plaintext WAV draft to Pollen's files/drafts and send the audio to the server. Record a
+ * voice entry instead.
  */
 @Composable
 private fun DiaryTextField(onTextChange: (String) -> Unit, modifier: Modifier = Modifier) {
@@ -959,6 +964,7 @@ private fun DiaryTextField(onTextChange: (String) -> Unit, modifier: Modifier = 
             EditText(context).apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                privateImeOptions = DiaryField.NO_DICTATION
                 hint = context.getString(R.string.diary_typed_placeholder)
                 minLines = 4
                 gravity = Gravity.TOP or Gravity.START

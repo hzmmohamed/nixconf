@@ -1,4 +1,4 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import android.util.Log
 
@@ -10,7 +10,7 @@ import android.util.Log
  * every class, not just this one). Ids and sizes only, per constraints.md - never entry content.
  */
 internal object DiaryLog {
-    var sink: (priority: Int, msg: String) -> Unit = { priority, msg -> Log.println(priority, "PollenDiary", msg) }
+    var sink: (priority: Int, msg: String) -> Unit = { priority, msg -> Log.println(priority, "Grove", msg) }
 
     fun i(msg: String) = sink(Log.INFO, msg)
 

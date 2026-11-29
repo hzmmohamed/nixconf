@@ -1,8 +1,8 @@
-package nixconf.phone.diary
+package nixconf.grove
 
 import java.time.LocalDate
 import java.time.ZoneId
-import nixconf.phone.diary.ui.weekStrip
+import nixconf.grove.ui.weekStrip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
