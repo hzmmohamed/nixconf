@@ -3,7 +3,10 @@
 2026-11-29. Design: five layout directions for the dictation keyboard's
 panel, a critique of the panel on this branch (`pollen-keyboard-ux-rethink`,
 after "top row fits a phone held upright"), and a recommendation.
-**Chosen by the user 2026-11-29: B (States) with D's draft peek.** The
+**Chosen by the user 2026-11-29: B (States) with D's draft peek.**
+**Implemented 2026-11-29 on `pollen-keyboard-layout-b`** (`ime/PanelLayout.kt`
+holds the per-state decisions, `ime/Panel.kt` the rows; the device checks
+of the plan's Task 4 step 8 and Task 5 step 2 are pending). The
 implementation plan is `2026-11-29-pollen-keyboard-ux-rethink-plan.md`;
 it moves the peek into the status row (see §4) and settles §7's questions:
 mic centred (no handedness setting yet), the tier chip keeps its word and

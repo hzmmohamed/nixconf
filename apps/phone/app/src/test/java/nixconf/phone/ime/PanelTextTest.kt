@@ -26,18 +26,18 @@ class PanelTextTest {
     @Test
     fun where_label() {
         assertEquals("Auto", whereLabel(Where.AUTO))
-        assertEquals("Phone", whereLabel(Where.PHONE))
+        assertEquals("On phone", whereLabel(Where.PHONE))
     }
 
     @Test
     fun mic_label_names_the_headset_or_the_phone() {
         val buds = MicInput(7, MicKind.BLUETOOTH, "Galaxy Buds")
-        assertEquals("🎧 Galaxy Buds", micLabel(MicMode.AUTO, buds))
-        assertEquals("🎧 Wired headset", micLabel(MicMode.AUTO, MicInput(9, MicKind.WIRED, "")))
-        assertEquals("🎤 Phone mic", micLabel(MicMode.AUTO, MicInput(1, MicKind.PHONE, "Pixel 8")))
-        assertEquals("🎤 Phone mic", micLabel(MicMode.AUTO, null))
+        assertEquals("Galaxy Buds", micLabel(MicMode.AUTO, buds))
+        assertEquals("Wired headset", micLabel(MicMode.AUTO, MicInput(9, MicKind.WIRED, "")))
+        assertEquals("Phone mic", micLabel(MicMode.AUTO, MicInput(1, MicKind.PHONE, "Pixel 8")))
+        assertEquals("Phone mic", micLabel(MicMode.AUTO, null))
         // Pinned: the phone whatever is connected.
-        assertEquals("📌 Phone mic", micLabel(MicMode.PHONE, buds))
+        assertEquals("Phone mic · kept", micLabel(MicMode.PHONE, buds))
     }
 
     @Test
@@ -75,8 +75,6 @@ class PanelTextTest {
         assertEquals("Stopped waiting: saved as draft", keptText(DictationSession.STOPPED_WAITING))
         assertEquals("Saved as draft: odd", keptText("odd"))
     }
-
-    private val butternut = Engine.Remote("http://butternut:8178")
 
     @Test
     fun finishing_says_stopped_until_a_server_answers_then_counts_segments() {
@@ -162,8 +160,8 @@ class PanelTextTest {
 
     @Test
     fun keep_on_label() {
-        assertEquals("Keep recording in background", keepOnLabel(false))
-        assertEquals("✓ Keeps recording in background", keepOnLabel(true))
+        assertEquals("Keep on", keepOnLabel(false))
+        assertEquals("✓ Keeps on", keepOnLabel(true))
     }
 
     @Test
@@ -173,5 +171,32 @@ class PanelTextTest {
         assertEquals("Personal", tierLabel("bogus"))
         assertEquals("Tier: Work. Double-tap to make this draft Personal", tierAnnouncement(TIER_WORK))
         assertEquals("Tier: Personal. Double-tap to make this draft Work", tierAnnouncement(TIER_PERSONAL))
+    }
+
+    @Test
+    fun session_summary_reads_the_four_settings() {
+        val buds = MicInput(7, MicKind.BLUETOOTH, "Galaxy Buds")
+        assertEquals("EN · butternut · Galaxy Buds · Personal", sessionSummary("en", butternut, MicMode.AUTO, buds, TIER_PERSONAL))
+        assertEquals("AR · finding server… · Phone mic · kept · Work", sessionSummary("ar", null, MicMode.PHONE, buds, TIER_WORK))
+        // No tier (incognito): three parts.
+        assertEquals("EN · on phone · Phone mic", sessionSummary("en", Engine.Local, MicMode.AUTO, null, null))
+    }
+
+    @Test
+    fun drafts_link_and_row_action() {
+        assertEquals("1 draft ›", draftsLink(1))
+        assertEquals("2 drafts ›", draftsLink(2))
+        val withText = draft(text = "Deploy butternut after the kernel update")
+        assertEquals("Insert", draftRowAction(withText, busy = false))
+        assertEquals("Transcribe", draftRowAction(withText.copy(text = null), busy = false))
+        assertEquals("Transcribing…", draftRowAction(withText.copy(text = null), busy = true))
+    }
+
+    @Test
+    fun peek_age_is_short() {
+        assertEquals("just now", peekAge(30_000))
+        assertEquals("5 min", peekAge(5 * 60_000L))
+        assertEquals("3 h", peekAge(3 * 3_600_000L))
+        assertEquals("2 d", peekAge(49 * 3_600_000L))
     }
 }

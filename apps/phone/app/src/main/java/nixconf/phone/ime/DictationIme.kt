@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import nixconf.phone.AppServices
 import nixconf.phone.audio.autoPick
@@ -84,6 +86,7 @@ class DictationIme :
     // Keyboard tapped while finishing: switch once the text is typed.
     private var switchQueued by mutableStateOf(false)
     private var retrying by mutableStateOf(emptySet<String>())
+    private var dismissed by mutableStateOf(emptySet<String>())
     private var stateJob: Job? = null
 
     private val tokens = InputTokens()
@@ -122,6 +125,14 @@ class DictationIme :
                 val micInputs by app.micInputs.inputs.collectAsState()
                 val routed by app.recorder.routed.collectAsState()
                 val languages = profile?.languages.orEmpty()
+                // "Copied" and other info notices fade after 3 s; an error stays until the next action.
+                val shown = notice
+                LaunchedEffect(shown) {
+                    if (shown?.error == false) {
+                        delay(NOTICE_MS)
+                        if (notice == shown) notice = null
+                    }
+                }
                 NixconfTheme {
                     Panel(
                         PanelModel(
@@ -146,6 +157,7 @@ class DictationIme :
                             phoneModel = profile?.localModel != null,
                             micMode = micMode,
                             micInput = routed ?: autoPick(micInputs),
+                            dismissed = dismissed,
                         ),
                         PanelActions(
                             mic = ::onMic,
@@ -164,6 +176,7 @@ class DictationIme :
                             enter = ::onEnter,
                             flipTier = { tierOverride = flipped(tier) },
                             micInput = { app.setMic(app.mic.value.next()) },
+                            notNow = { drafts -> dismissed = dismissed + drafts.map { it.id } },
                         ),
                     )
                 }
@@ -364,3 +377,6 @@ class DictationIme :
         }
     }
 }
+
+// How long an info notice ("Copied") stays on the status row.
+private const val NOTICE_MS = 3_000L
