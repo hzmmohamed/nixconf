@@ -193,6 +193,14 @@ fun keyStatusFrom(lost: Boolean, deviceKeyReady: Boolean, deviceSecure: Boolean,
     else -> KeyStatus.NoKeys
 }
 
+/**
+ * Why [RecoveryKey.parsePem] turned a paste down, so the Settings screen can say it in its own
+ * fixed words ([reason]); [message] stays the short English text the logs and tests read.
+ */
+class RecoveryKeyRejected(val reason: Reason, message: String) : IllegalArgumentException(message) {
+    enum class Reason { PrivateKey, NotPublicKey, TooSmall }
+}
+
 /** Parses and fingerprints a recovery key's *public* half, pasted in as PEM. */
 object RecoveryKey {
     /**
@@ -205,23 +213,23 @@ object RecoveryKey {
      */
     fun parsePem(text: String): Result<PublicKey> {
         if (text.contains("PRIVATE KEY-----")) {
-            return Result.failure(IllegalArgumentException("this is a private key; paste the public one"))
+            return Result.failure(RecoveryKeyRejected(RecoveryKeyRejected.Reason.PrivateKey, "this is a private key; paste the public one"))
         }
         val match = PUBLIC_KEY_BLOCK.find(text)
-            ?: return Result.failure(IllegalArgumentException("not a public key (PEM)"))
+            ?: return Result.failure(RecoveryKeyRejected(RecoveryKeyRejected.Reason.NotPublicKey, "not a public key (PEM)"))
         val der = try {
             Base64.getDecoder().decode(match.groupValues[1].filterNot { it.isWhitespace() })
         } catch (e: IllegalArgumentException) {
-            return Result.failure(IllegalArgumentException("not a public key (PEM)"))
+            return Result.failure(RecoveryKeyRejected(RecoveryKeyRejected.Reason.NotPublicKey, "not a public key (PEM)"))
         }
         val key = try {
             KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(der))
         } catch (e: Exception) {
-            return Result.failure(IllegalArgumentException("not a public key (PEM)"))
+            return Result.failure(RecoveryKeyRejected(RecoveryKeyRejected.Reason.NotPublicKey, "not a public key (PEM)"))
         }
-        val rsa = key as? RSAPublicKey ?: return Result.failure(IllegalArgumentException("not a public key (PEM)"))
+        val rsa = key as? RSAPublicKey ?: return Result.failure(RecoveryKeyRejected(RecoveryKeyRejected.Reason.NotPublicKey, "not a public key (PEM)"))
         if (rsa.modulus.bitLength() < RSA_KEY_SIZE) {
-            return Result.failure(IllegalArgumentException("needs RSA 3072 or larger"))
+            return Result.failure(RecoveryKeyRejected(RecoveryKeyRejected.Reason.TooSmall, "needs RSA 3072 or larger"))
         }
         return Result.success(key)
     }

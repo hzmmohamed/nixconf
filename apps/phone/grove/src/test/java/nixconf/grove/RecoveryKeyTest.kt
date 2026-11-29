@@ -62,6 +62,7 @@ class RecoveryKeyTest {
         val result = RecoveryKey.parsePem(publicPem(rsa2048.public))
         assertTrue(result.isFailure)
         assertEquals("needs RSA 3072 or larger", result.exceptionOrNull()?.message)
+        assertEquals(RecoveryKeyRejected.Reason.TooSmall, (result.exceptionOrNull() as RecoveryKeyRejected).reason)
     }
 
     @Test
@@ -69,6 +70,7 @@ class RecoveryKeyTest {
         val result = RecoveryKey.parsePem(privatePem(rsa3072.private))
         assertTrue(result.isFailure)
         assertEquals("this is a private key; paste the public one", result.exceptionOrNull()?.message)
+        assertEquals(RecoveryKeyRejected.Reason.PrivateKey, (result.exceptionOrNull() as RecoveryKeyRejected).reason)
     }
 
     @Test
@@ -76,6 +78,7 @@ class RecoveryKeyTest {
         val result = RecoveryKey.parsePem("not even remotely a PEM file")
         assertTrue(result.isFailure)
         assertEquals("not a public key (PEM)", result.exceptionOrNull()?.message)
+        assertEquals(RecoveryKeyRejected.Reason.NotPublicKey, (result.exceptionOrNull() as RecoveryKeyRejected).reason)
     }
 
     @Test
