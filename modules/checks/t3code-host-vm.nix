@@ -56,6 +56,7 @@
         self.nixosModules.agent-common
         self.nixosModules.agent-host
         self.nixosModules.agent-t3code
+        self.nixosModules.agent-opencode
         self.nixosModules.github
         # agent-common declares sops secrets (inert here: no key, nothing enabled).
         inputs.sops-nix.nixosModules.sops
@@ -79,6 +80,9 @@
 
       preferences.agents = {
         t3code.package = t3code;
+        # Row 10: the device hub as the server user (no emulator in the VM:
+        # the environment and groups are what is asserted).
+        t3code.devices.android.enable = true;
         # stage0: the owner's checkout, registered on start.
         projects = [ownerCheckout];
         t3code.isolation = {
@@ -265,6 +269,26 @@
         # agent-login exists and refuses nonsense (the real login needs a forge).
         status, out = machine.execute(owner("agent-login alpha nope 2>&1"))
         assert status == 2 and "usage" in out, (status, out)
+        # Row 10: OpenCode per project, as the project user, password-protected, attached by URL.
+        machine.wait_for_unit("agent-alpha-opencode.service")
+        assert machine.succeed("systemctl show -p User --value agent-alpha-opencode.service").strip() == "agent-alpha"
+        machine.wait_for_open_port(4100)
+        pw = machine.succeed(as_user("t3", "cat /var/lib/agents/alpha/opencode-password")).strip()
+        assert len(pw) > 16, pw
+        machine.succeed(f"curl -fsS -u opencode:{pw} http://127.0.0.1:4100/global/health || curl -fsS -u opencode:{pw} http://127.0.0.1:4100/api/info")
+        status, _ = machine.execute("curl -fsS http://127.0.0.1:4100/global/health")
+        assert status != 0, "the OpenCode server must refuse unauthenticated calls"
+        machine.succeed(as_user("t3", "jq -e '.providerInstances[\"opencode-alpha\"].config.serverUrl == \"http://127.0.0.1:4100\"' /var/lib/t3code/.t3/userdata/settings.json"))
+        # Row 10: the Android device hub runs as the server user.
+        env = machine.succeed("systemctl show -p Environment --value t3code.service")
+        assert "ANDROID_HOME=/var/lib/t3code/android/sdk" in env, env
+        machine.succeed("id -nG t3 | tr ' ' '\n' | grep -qx kvm")
+        # Row 9: a dev server the agent starts is reachable by the server user (the preview browser runs as t3).
+        machine.succeed("systemd-run --unit=t3-stand-in-serve --uid=t3 --working-directory=/var/lib/t3code/projects/alpha -- fake-brokered serve 8077")
+        machine.wait_until_succeeds(as_user("t3", "curl -fsS http://127.0.0.1:8077/ >/dev/null"), timeout=60)
+        machine.succeed("pgrep -u agent-alpha -f http.server")
+        machine.succeed("systemctl stop t3-stand-in-serve.service")
+        machine.wait_until_fails("pgrep -u agent-alpha -f http.server", timeout=30)
         # Pairing code for the desktop app / phone.
         out = machine.succeed(owner("t3-pair test-device 2>&1"))
         assert "Token:" in out or "pair" in out.lower(), out

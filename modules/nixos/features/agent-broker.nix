@@ -121,6 +121,18 @@
     };
     registryFile = pkgs.writeText "agent-broker-projects.json" (builtins.toJSON registry);
 
+    # systemd-run --property strings → serviceConfig (repeated keys become
+    # lists); RuntimeMaxSec is a backstop for runs, not for services.
+    propertiesToServiceConfig = props:
+      lib.foldl (acc: s: let
+        k = lib.head (lib.splitString "=" s);
+        v = lib.removePrefix "${k}=" s;
+      in
+        if k == "RuntimeMaxSec"
+        then acc
+        else acc // {${k} = (acc.${k} or []) ++ [v];}) {}
+      props;
+
     agentGitconfig = p:
       pkgs.writeText "agent-${p.name}-gitconfig" ''
         # Managed by services.agent-broker: the clone and worktrees are owned
@@ -312,6 +324,34 @@
         type = lib.types.attrsOf (lib.types.submodule projectModule);
         default = {};
       };
+      services = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.submodule {
+          options = {
+            project = lib.mkOption {
+              type = lib.types.str;
+              description = "The project (services.agent-broker.projects.<name>) whose user and sandbox this service runs with.";
+            };
+            command = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              description = "argv; the first element is an absolute path. Runs in the project's clone.";
+            };
+            environment = lib.mkOption {
+              type = lib.types.attrsOf lib.types.str;
+              default = {};
+            };
+            description = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+            };
+          };
+        });
+        default = {};
+        description = ''
+          Long-running processes as a project's user in the same sandbox as
+          its runs (e.g. an `opencode serve` per project): systemd service
+          `agent-<name>` in the project's slice, started at boot.
+        '';
+      };
       wrapperPackage = lib.mkOption {
         type = lib.types.package;
         default = wrappers;
@@ -350,21 +390,55 @@
           MaxConnections = 256;
         };
       };
-      systemd.services."agent-broker@" = {
-        description = "agent broker connection %i";
-        # Restart-triggers: the registry is read per connection, nothing to restart.
-        serviceConfig = {
-          ExecStart = lib.getExe broker;
-          StandardInput = "socket";
-          StandardOutput = "journal";
-          StandardError = "journal";
-          Environment = ["AGENT_BROKER_REGISTRY=/etc/agent-broker/projects.json"];
-          # systemd-run talks to the manager; the unit itself runs as the target user.
-          KillMode = "process";
-          TimeoutStopSec = 60;
-        };
-        path = [pkgs.systemd];
-      };
+
+      systemd.services =
+        {
+          "agent-broker@" = {
+            description = "agent broker connection %i";
+            # Restart-triggers: the registry is read per connection, nothing to restart.
+            serviceConfig = {
+              ExecStart = lib.getExe broker;
+              StandardInput = "socket";
+              StandardOutput = "journal";
+              StandardError = "journal";
+              Environment = ["AGENT_BROKER_REGISTRY=/etc/agent-broker/projects.json"];
+              # systemd-run talks to the manager; the unit itself runs as the target user.
+              KillMode = "process";
+              TimeoutStopSec = 60;
+            };
+            path = [pkgs.systemd];
+          };
+        }
+        // lib.mapAttrs' (name: svc: let
+          p = cfg.projects.${svc.project};
+        in
+          lib.nameValuePair "agent-${name}" {
+            description =
+              if svc.description != ""
+              then svc.description
+              else "${name} for project ${svc.project} (as ${p.user})";
+            wantedBy = ["multi-user.target"];
+            after = ["systemd-tmpfiles-setup.service" "network.target"];
+            environment =
+              {
+                HOME = p.home;
+                PATH = lib.makeBinPath (p.packages ++ cfg.packages) + ":/run/current-system/sw/bin";
+              }
+              // p.env
+              // svc.environment;
+            serviceConfig =
+              propertiesToServiceConfig (sandboxProperties p)
+              // {
+                User = p.user;
+                Group = p.group;
+                Slice = "agents-${p.name}.slice";
+                WorkingDirectory = p.path;
+                ExecStart = lib.escapeShellArgs svc.command;
+                Restart = "on-failure";
+                RestartSec = 5;
+              };
+          })
+        cfg.services;
 
       users.users = lib.mapAttrs' (_: p:
         lib.nameValuePair p.user {

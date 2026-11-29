@@ -86,11 +86,13 @@
       # routelab's Android emulator as a T3 device (KVM, headless; T3 boots
       # the AVDs from the repo's .android/avd). The SDK comes from routelab's
       # own mobile shell: `rl-dev-mobile -c t3-android-sdk` once
-      # (docs/plans/2026-11-17-t3-devices-routelab.md). Isolation mode
-      # ignores it (the device hub would have to run as `t3` on `t3`'s clone:
-      # a gap the VM suite has to close first).
+      # (docs/plans/2026-11-17-t3-devices-routelab.md). In isolation mode
+      # the device hub runs as `t3` on `t3`'s clone.
       t3code.devices.android = let
-        routelab = "${home}/work/tfc/repos/routelab-monorepo";
+        routelab =
+          if config.preferences.agents.t3code.isolation.enable
+          then "/var/lib/t3code/projects/routelab-monorepo"
+          else "${home}/work/tfc/repos/routelab-monorepo";
       in {
         enable = true;
         avdHome = "${routelab}/.android/avd";

@@ -19,7 +19,10 @@
   projectsRoot,
   isoNames,
   isoInstance,
+  isoOpencode,
+  opencodePort,
   hmClaude,
+  android,
   serverPolicy,
   browserLink,
   t3Link,
@@ -145,7 +148,9 @@
 
   # Per project, as its user: the managed hooks/allow rules merged into
   # <config dir>/settings.json and the guidelines import line in CLAUDE.md
-  # (what the owner's ~/.claude gets from home-manager).
+  # (what the owner's ~/.claude gets from home-manager); the OpenCode
+  # server password (0640, the project group: t3 reads it for its settings).
+  opencodePasswordFile = n: "${broker.projects.${n}.home}/opencode-password";
   claudeSetup = n: let
     p = broker.projects.${n};
   in
@@ -159,8 +164,22 @@
         ln -sfn ${skillsDir} ${p.claudeConfigDir}/skills
         claude-settings-merge ${lib.removePrefix "${p.home}/" p.claudeConfigDir}
         agent-guidelines-import ${lib.removePrefix "${p.home}/" p.claudeConfigDir}
+        ${lib.optionalString (lib.elem n isoOpencode) ''
+          if [ ! -s ${opencodePasswordFile n} ]; then
+            (umask 027; head -c 24 /dev/urandom | base64 | tr -d '/+=' > ${opencodePasswordFile n})
+          fi
+        ''}
       '';
     };
+
+  # `opencode serve` as the project user: password from its file (2.x reads
+  # OPENCODE_PASSWORD, 1.x OPENCODE_SERVER_PASSWORD), loopback only.
+  opencodeServe = n:
+    pkgs.writeShellScript "opencode-serve-${n}" ''
+      pw=$(cat ${opencodePasswordFile n})
+      export OPENCODE_PASSWORD="$pw" OPENCODE_SERVER_PASSWORD="$pw"
+      exec ${lib.getExe agents.opencode.package} serve --hostname 127.0.0.1 --port ${toString (opencodePort n)}
+    '';
 
   registerProjects = pkgs.writeShellApplication {
     name = "t3code-register-projects";
@@ -205,7 +224,25 @@ in {
           displayName = "Claude (${n})";
           config.homePath = broker.projects.${n}.claudeConfigDir;
         })
-      isoNames);
+      isoNames)
+      // lib.listToAttrs (map (n:
+        lib.nameValuePair "opencode-${n}" {
+          driver = "opencode";
+          enabled = true;
+          displayName = "OpenCode (${n})";
+          config.serverUrl = "http://127.0.0.1:${toString (opencodePort n)}";
+        })
+      isoOpencode);
+    # OpenCode server passwords are generated at boot, not known to Nix.
+    extraSettingsScript =
+      lib.concatMapStrings (n: ''
+        if [ -r ${opencodePasswordFile n} ]; then
+          jq --arg pw "$(cat ${opencodePasswordFile n})" \
+            '.providerInstances["opencode-${n}"].config.serverPassword = $pw' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+        fi
+      '')
+      isoOpencode;
+    extraGroups = lib.optional android.enable "kvm";
     environment =
       {
         # Thread terminals as the project user. 0.1.9 takes the shell from
@@ -216,10 +253,18 @@ in {
         # transcribe.cpp's libggml-vulkan dlopens libvulkan.so.1.
         LD_LIBRARY_PATH = "${pkgs.vulkan-loader}/lib";
       }
-      // lib.optionalAttrs config.programs.direnv.enable {DIRENV_CONFIG = "/etc/direnv";};
+      // lib.optionalAttrs config.programs.direnv.enable {DIRENV_CONFIG = "/etc/direnv";}
+      # The device hub (Android emulators) runs as the server user: SDK under
+      # its home (`t3-android-sdk` fills it), AVDs where the host says.
+      // lib.optionalAttrs android.enable ({
+          ANDROID_HOME = android.sdk;
+          EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS = android.emulatorArgs;
+        }
+        // lib.optionalAttrs (android.avdHome != null) {ANDROID_AVD_HOME = android.avdHome;}
+        // lib.optionalAttrs (android.userHome != null) {ANDROID_USER_HOME = android.userHome;});
     # tailscale/systemd come from the system profile; gh/glab are the
     # server's own logins (PR panel, fetches of private clones).
-    path = [pkgs.gh pkgs.glab];
+    path = [pkgs.gh pkgs.glab] ++ lib.optionals android.enable [pkgs.nodejs pkgs.ffmpeg-full];
     gitconfig = ''
       [credential "https://gitlab.com"]
       	helper = !${lib.getExe pkgs.glab} auth git-credential
@@ -237,6 +282,16 @@ in {
     # state belongs to the agent user's home).
     commandPrefix = [(lib.getExe agents.devshellWrapper)];
     packages = with pkgs; [coreutils git bashInteractive direnv python3 jq ripgrep gh glab];
+    # T3's device launchers and tokens live under its 0700 state dir.
+    stateDirBinds = lib.mkIf android.enable ["attachments" "browser-artifacts" "device"];
+    # (needs agent-opencode imported: preferences.agents.opencode.package)
+    services = lib.listToAttrs (map (n:
+      lib.nameValuePair "${n}-opencode" {
+        project = n;
+        command = [(toString (opencodeServe n))];
+        description = "OpenCode server for project ${n}";
+      })
+    isoOpencode);
     projects = lib.listToAttrs (map (n:
       lib.nameValuePair n (lib.mkMerge [
         {

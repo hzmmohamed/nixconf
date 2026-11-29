@@ -74,6 +74,11 @@
         )
       else personalInstance.instanceId;
     hmClaude = config.home-manager.users.${user}.programs.claude-code.finalPackage;
+    isoOpencode = lib.filter (n: iso.projects.${n}.opencode.enable) isoNames;
+    opencodePort = n:
+      if iso.projects.${n}.opencode ? port && iso.projects.${n}.opencode.port != null
+      then iso.projects.${n}.opencode.port
+      else 4100 + lib.lists.findFirstIndex (x: x == n) 0 isoNames;
 
     # One claudeAgent instance per Claude subscription (agent-common).
     claudeInstances = lib.mapAttrs' (_: a: lib.nameValuePair a.instanceId a) agents.claudeAccounts;
@@ -142,7 +147,7 @@
           # Labs: server-to-server links (`t3-link`). Must be on at both ends.
           linkedEnvironmentsEnabled = setting true false;
         }
-        // lib.optionalAttrs (android.enable && !iso.enable) {
+        // lib.optionalAttrs android.enable {
           enableDeviceSupport = setting true false;
           # Environment-wide default (project-scoped in T3, but project ids
           # are random UUIDs): agents may drive the emulator.
@@ -155,10 +160,12 @@
           providers =
             if iso.enable
             then {
-              # OpenCode and devices stay stage 1 (the owner's HM service and
-              # ~/.t3): not in this mode yet. The one pinned binary is the
-              # broker wrapper; the broker decides the project from cwd.
-              allowedDrivers = ["claudeAgent"];
+              # Claude: the one pinned binary is the broker wrapper; the
+              # broker decides the project from cwd. OpenCode: one external
+              # server per project (instance `opencode-<n>`, serverUrl); a
+              # pin on the opencode driver would force serverUrl back to ""
+              # (T3's managedProviders PIN_BYPASS_FIELDS), so none.
+              allowedDrivers = ["claudeAgent"] ++ lib.optional (isoOpencode != []) "opencode";
               instances.claudeAgent = {
                 locked = true;
                 binaryPath = "${broker.wrapperPackage}/bin/claude-brokered";
@@ -452,7 +459,11 @@
           mv -T "$new" "$target"
         fi
         echo "t3-android-sdk: $target -> $sdk"
-        systemctl --user try-restart t3code.service
+        ${
+          if iso.enable
+          then ''echo "t3-android-sdk: restart the server to pick it up: doas systemctl try-restart t3code.service"''
+          else "systemctl --user try-restart t3code.service"
+        }
       '';
     };
   in {
@@ -524,8 +535,12 @@
         enable = lib.mkEnableOption "T3 device support with this host's Android emulator (KVM)";
         sdk = lib.mkOption {
           type = lib.types.str;
-          default = "${home}/.local/share/t3-android/sdk";
-          description = "ANDROID_HOME for the server; `t3-android-sdk` fills it from a project's dev shell.";
+          default =
+            if iso.enable
+            then "${serverHome}/android/sdk"
+            else "${home}/.local/share/t3-android/sdk";
+          defaultText = lib.literalExpression ''"''${home}/.local/share/t3-android/sdk", or "''${services.t3code.home}/android/sdk" in isolation mode'';
+          description = "ANDROID_HOME for the server; `t3-android-sdk` fills it from a project's dev shell (writable by the owner: the server user's group).";
         };
         avdHome = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
@@ -601,6 +616,18 @@
                 example = lib.literalExpression ''{ limits.memoryMax = "8G"; git.name = "Alice (agent)"; }'';
                 description = "Merged into services.agent-broker.projects.${name} (path and network defaults are set here).";
               };
+              opencode = {
+                enable = lib.mkOption {
+                  type = lib.types.bool;
+                  default = true;
+                  description = "An `opencode serve` as this project's user (T3 instance `opencode-${name}`, attached by URL; such a session has no T3 MCP tools: T3 only injects them into servers it spawns).";
+                };
+                port = lib.mkOption {
+                  type = lib.types.nullOr lib.types.port;
+                  default = null;
+                  description = "Loopback port of this project's OpenCode server (null: 4100 + its index in the sorted project names).";
+                };
+              };
             };
           }));
           default = {};
@@ -626,7 +653,7 @@
       })
 
       (lib.mkIf (cfg.server.enable && iso.enable) (import ./agent-t3code/_isolation.nix {
-        inherit config lib pkgs cfg iso agents user hostName broker serverHome projectsRoot isoNames isoInstance hmClaude serverPolicy browserLink t3Link remoteT3Hosts;
+        inherit config lib pkgs cfg iso agents user hostName broker serverHome projectsRoot isoNames isoInstance isoOpencode opencodePort hmClaude serverPolicy browserLink t3Link remoteT3Hosts android;
       }))
 
       (lib.mkIf (cfg.server.enable && !iso.enable) {

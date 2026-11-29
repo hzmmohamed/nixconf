@@ -127,6 +127,11 @@
         default = {};
         description = "Keys deep-merged into <home>/.t3/userdata/settings.json before each start (T3 keeps rewriting the file; a store symlink would break that).";
       };
+      extraSettingsScript = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+        description = "Shell run as the server user after the static settings merge, before each start; `$f` is settings.json, jq is on PATH (for values that are not known at build time, e.g. generated passwords).";
+      };
       environment = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         default = {};
@@ -204,6 +209,7 @@
             cp ${settingsFile} "$f.tmp"
           fi
           mv "$f.tmp" "$f"
+          ${cfg.extraSettingsScript}
         '';
       };
 

@@ -10,7 +10,7 @@ p() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "$n=ok"; else echo "$n=fai
 # $HOME/fake-mode (written by the test) overrides it: how T3-started runs behave.
 verb=""
 for a in "$@"; do
-  case "$a" in --version|record|exit|cat|sleep|probe|hog|push) verb=$a; break ;; esac
+  case "$a" in --version|record|exit|cat|sleep|probe|hog|push|attach|serve) verb=$a; break ;; esac
 done
 if [ -z "$verb" ] && [ -r "$HOME/fake-mode" ]; then
   set -- $(cat "$HOME/fake-mode")
@@ -23,8 +23,22 @@ case "$verb" in
   exit) exit "$2" ;;
   cat) exec cat ;;
   sleep) record; exec sleep "$2" ;;
-  # Past the slice's MemoryMax: tail buffers everything it reads.
-  hog) head -c "${2:-800M}" /dev/zero | tail -c 1 ;;
+  # Past the slice's MemoryMax: tail -c N keeps the last N bytes in memory.
+  hog) head -c "${2:-800M}" /dev/zero | tail -c "${2:-800M}" > /dev/null ;;
+  # T3 streams the user message on stdin (stream-json); attachments arrive as
+  # "[Attached <type> "<name>" is saved at: <path>]" lines. Read the file.
+  attach)
+    record
+    log=$(ls -t "$HOME/fake-runs"/*.log | head -1)
+    while IFS= read -r -t 60 line; do
+      case "$line" in *'"type":"user"'*) break ;; esac
+    done
+    path=$(printf '%s' "$line" | grep -o 'is saved at: [^]]*' | head -1 | sed 's/^is saved at: //')
+    echo "attachment=$path" >> "$log"
+    if [ -n "$path" ] && cat "$path" > /dev/null; then echo "attachment-read=ok" >> "$log"; else echo "attachment-read=fail" >> "$log"; fi
+    ;;
+  # A dev server the agent started, for previews (loopback, this user).
+  serve) record; exec python3 -m http.server "${2:-8077}" --bind 127.0.0.1 --directory "$HOME" ;;
   # The agent pushes its branch to the project's remote (its own credentials in reality).
   push) record; git commit --allow-empty -q -m "agent push" && git push -q origin "HEAD:refs/heads/agent-${2:-branch}" && echo pushed ;;
   probe)
