@@ -112,7 +112,7 @@ fun thirdRow(state: SessionState, noDictation: Boolean): ThirdRow
 fun offered(pending: List<Draft>): List<Draft>
 ```
 
-- [ ] **Step 1: Write the tests** in `PanelLayoutTest.kt` (use `Fixtures.draft`):
+- [x] **Step 1: Write the tests** in `PanelLayoutTest.kt` (use `Fixtures.draft`):
 
 ```kotlin
 @Test fun idle_has_no_flanks() = assertEquals(Flank.NONE to Flank.NONE, flanks(SessionState.Idle, false))
@@ -168,10 +168,10 @@ fun offered(pending: List<Draft>): List<Draft>
 
 Recording's `Headline.Status` line is `recordingText(elapsedMs, state)`; since `headline` has no clock, Recording returns `Headline.Status(recordingText(0, state))`'s *shape* only: give `headline` an `elapsedMs: Long = 0` parameter and test `Headline.Status("0:05 · on phone")` with `elapsedMs = 5_000` and `SessionState.Recording(Engine.Local, 0)`.
 
-- [ ] **Step 2: Run the tests**: expected compilation failure (`PanelLayout.kt` missing).
-- [ ] **Step 3: Implement `PanelLayout.kt`** per the signatures. `headline` rules in order: `field == PASSWORD` (or `noDictation`) → `NoDictation`; Recording/Finishing → `Status(recordingText/finishingText)`; Done → `Typed`; Kept → `Kept(keptText(reason), draft.text)`; Idle with `offered.firstOrNull { it.id !in dismissed }` → `Peek`; else `Status(idleText(field, incognito))`. `thirdRow`: `noDictation` → `EMPTY`; active → `SUMMARY`; else `CHIPS`. `offered` is the filter and sort that `Panel()` does today. Move the `Kept` branch of `Status()` (`NO_SPEECH`, `UNDONE`) into `flanks`.
-- [ ] **Step 4: Run the tests**: expected `PanelLayoutTest` passes.
-- [ ] **Step 5: Commit** `Pollen: per-state panel layout decisions as pure functions (PanelLayout.kt)`.
+- [x] **Step 2: Run the tests**: expected compilation failure (`PanelLayout.kt` missing).
+- [x] **Step 3: Implement `PanelLayout.kt`** per the signatures. `headline` rules in order: `field == PASSWORD` (or `noDictation`) → `NoDictation`; Recording/Finishing → `Status(recordingText/finishingText)`; Done → `Typed`; Kept → `Kept(keptText(reason), draft.text)`; Idle with `offered.firstOrNull { it.id !in dismissed }` → `Peek`; else `Status(idleText(field, incognito))`. `thirdRow`: `noDictation` → `EMPTY`; active → `SUMMARY`; else `CHIPS`. `offered` is the filter and sort that `Panel()` does today. Move the `Kept` branch of `Status()` (`NO_SPEECH`, `UNDONE`) into `flanks`.
+- [x] **Step 4: Run the tests**: expected `PanelLayoutTest` passes.
+- [x] **Step 5: Commit** `Pollen: per-state panel layout decisions as pure functions (PanelLayout.kt)`.
 
 ### Task 3: Dismissed drafts and list closing (`DictationIme.kt`, `PanelModel`)
 
