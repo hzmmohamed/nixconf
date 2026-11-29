@@ -172,7 +172,12 @@
       # safeStorage, which the app's connection catalog needs).
       launcher = pkgs.writeShellScript "t3code-desktop-paired" ''
         export PATH=/etc/profiles/per-user/${user}/bin:/run/current-system/sw/bin:$PATH
-        eval "$(printf ''' | /run/wrappers/bin/gnome-keyring-daemon --unlock --components=secrets)"
+        # An unencrypted default keyring, so no prompter dialog blocks the app.
+        mkdir -p "$HOME/.local/share/keyrings"
+        printf 'Default_keyring' > "$HOME/.local/share/keyrings/default"
+        printf '[keyring]\ndisplay-name=Default keyring\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' \
+          > "$HOME/.local/share/keyrings/Default_keyring.keyring"
+        eval "$(/run/wrappers/bin/gnome-keyring-daemon --start --components=secrets)"
         export GNOME_KEYRING_CONTROL
         until tok=$(t3ctl pair --label desktop --ttl 10m 2>/dev/null | sed -n 's/^Token: *//p') && [ -n "$tok" ]; do sleep 2; done
         url="http://127.0.0.1:3773/pair#token=$tok"
