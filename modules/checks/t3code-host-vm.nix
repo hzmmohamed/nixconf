@@ -360,13 +360,15 @@
         # Row 10: OpenCode per project, as the project user, password-protected, attached by URL.
         machine.wait_for_unit("agent-alpha-opencode.service")
         assert machine.succeed("systemctl show -p User --value agent-alpha-opencode.service").strip() == "agent-alpha"
-        machine.wait_for_open_port(4100)
+        machine.wait_for_open_port(4100, "127.1.0.1")
         pw = machine.succeed(as_user("t3", "cat /var/lib/agents/alpha/opencode-password")).strip()
         assert len(pw) > 16, pw
-        machine.succeed(f"curl -fsS -u opencode:{pw} http://127.0.0.1:4100/global/health || curl -fsS -u opencode:{pw} http://127.0.0.1:4100/api/info")
-        status, _ = machine.execute("curl -fsS http://127.0.0.1:4100/global/health")
-        assert status != 0, "the OpenCode server must refuse unauthenticated calls"
-        machine.succeed(as_user("t3", "jq -e '.providerInstances[\"opencode-alpha\"].config.serverUrl == \"http://127.0.0.1:4100\"' /var/lib/t3code/.t3/userdata/settings.json"))
+        machine.succeed(f"curl -fsS -u opencode:{pw} http://127.1.0.1:4100/api/info")
+        # OpenCode 1.x checks the password on /api/* only; the legacy API is open to
+        # anyone who can reach the address, hence one loopback address per project.
+        status, _ = machine.execute("curl -fsS http://127.1.0.1:4100/api/info")
+        assert status != 0, "the OpenCode server must refuse an unauthenticated /api/info"
+        machine.succeed(as_user("t3", "jq -e '.providerInstances[\"opencode-alpha\"].config.serverUrl == \"http://127.1.0.1:4100\"' /var/lib/t3code/.t3/userdata/settings.json"))
         # Row 10: the Android device hub runs as the server user.
         env = machine.succeed("systemctl show -p Environment --value t3code.service")
         assert "ANDROID_HOME=/var/lib/t3code/android/sdk" in env, env

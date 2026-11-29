@@ -79,6 +79,10 @@
       if iso.projects.${n}.opencode ? port && iso.projects.${n}.opencode.port != null
       then iso.projects.${n}.opencode.port
       else 4100 + lib.lists.findFirstIndex (x: x == n) 0 isoNames;
+    # Each project's OpenCode server on its own loopback address: OpenCode 1.x
+    # does not check its password on the legacy API, and the agents' sandbox
+    # allows 127.0.0.1 only, so one project's agent cannot drive another's.
+    opencodeHost = n: "127.1.0.${toString (1 + lib.lists.findFirstIndex (x: x == n) 0 isoNames)}";
 
     # One claudeAgent instance per Claude subscription (agent-common).
     claudeInstances = lib.mapAttrs' (_: a: lib.nameValuePair a.instanceId a) agents.claudeAccounts;
@@ -653,7 +657,7 @@
       })
 
       (lib.mkIf (cfg.server.enable && iso.enable) (import ./agent-t3code/_isolation.nix {
-        inherit config lib pkgs cfg iso agents user hostName broker serverHome projectsRoot isoNames isoInstance isoOpencode opencodePort hmClaude serverPolicy browserLink t3Link remoteT3Hosts android;
+        inherit config lib pkgs cfg iso agents user hostName broker serverHome projectsRoot isoNames isoInstance isoOpencode opencodePort opencodeHost hmClaude serverPolicy browserLink t3Link remoteT3Hosts android;
       }))
 
       (lib.mkIf (cfg.server.enable && !iso.enable) {

@@ -21,6 +21,7 @@
   isoInstance,
   isoOpencode,
   opencodePort,
+  opencodeHost,
   hmClaude,
   android,
   serverPolicy,
@@ -178,7 +179,7 @@
     pkgs.writeShellScript "opencode-serve-${n}" ''
       pw=$(cat ${opencodePasswordFile n})
       export OPENCODE_PASSWORD="$pw" OPENCODE_SERVER_PASSWORD="$pw"
-      exec ${lib.getExe agents.opencode.package} serve --hostname 127.0.0.1 --port ${toString (opencodePort n)}
+      exec ${lib.getExe agents.opencode.package} serve --hostname ${opencodeHost n} --port ${toString (opencodePort n)}
     '';
 
   registerProjects = pkgs.writeShellApplication {
@@ -230,7 +231,7 @@ in {
           driver = "opencode";
           enabled = true;
           displayName = "OpenCode (${n})";
-          config.serverUrl = "http://127.0.0.1:${toString (opencodePort n)}";
+          config.serverUrl = "http://${opencodeHost n}:${toString (opencodePort n)}";
         })
       isoOpencode);
     # OpenCode server passwords are generated at boot, not known to Nix.

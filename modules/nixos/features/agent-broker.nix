@@ -87,8 +87,11 @@
         "KillMode=control-group"
         "MemoryMax=${p.limits.memoryMax}"
         "TasksMax=${toString p.limits.tasksMax}"
+        # Loopback is 127.0.0.1 and ::1 only: other loopback addresses host
+        # other projects' servers (e.g. their OpenCode on 127.1.0.<n>).
         "IPAddressDeny=any"
-        "IPAddressAllow=localhost"
+        "IPAddressAllow=127.0.0.1/32"
+        "IPAddressAllow=::1/128"
         # The agent's writable world: its home, the clone, its worktrees.
         "BindPaths=${p.home}"
         "BindPaths=${p.path}"
