@@ -37,6 +37,12 @@ object SyncText {
         else -> Status.UpToDate
     }
 
+    /** What the owner runs on the brain host to approve [code] (protocol §4.3). */
+    fun approveCommand(code: String): String = "doas diary-brain enrol approve $code"
+
+    /** A device id grouped by four, as `diary-brain devices` prints it. */
+    fun deviceShown(deviceId: String): String = deviceId.chunked(4).joinToString(" ")
+
     /** Home's cloud glyph (with its warning dot): only while entries wait and the brain is out of reach. */
     fun homeGlyph(view: SyncView): Boolean = status(view) == Status.Offline
 

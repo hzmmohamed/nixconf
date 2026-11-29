@@ -55,6 +55,9 @@ class PairingError(val reason: Reason) : Exception(reason.name) {
         /** The code ran out (10 minutes) or the owner rejected it: start again. */
         Expired,
         Rejected,
+
+        /** Anything else (an odd answer, the Keystore): try again. */
+        Failed,
     }
 }
 

@@ -137,6 +137,9 @@ class UrlConnectionTransport(
 
 /** The brain's address as the user typed it, made canonical: `https://host[:port]`, nothing after. */
 object BrainUrl {
+    /** What Settings → Sync offers before anything is typed: peacelily's diary-brain (editable). */
+    const val DEFAULT = "https://peacelily.tail1a9f7c.ts.net:8443"
+
     /** Null when [text] isn't an HTTPS origin (no path, query or credentials). A bare host gets `https://`. */
     fun normalize(text: String): String? {
         val trimmed = text.trim().trimEnd('/')

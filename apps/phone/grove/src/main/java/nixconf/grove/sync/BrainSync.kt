@@ -195,6 +195,8 @@ class BrainSync(
         val signer = DeviceSigningKey.signer(alias)
         val flow = PairingFlow(BrainClient(UrlConnectionTransport(base), signer), signer, alias)
         val p = flow.begin(base, Build.MODEL.take(64), BuildConfig.APPLICATION_ID, BuildConfig.VERSION_NAME)
+        // Pair again after a revoke: the old key is done with.
+        pairing?.keyAlias?.takeIf { it != alias }?.let { DeviceSigningKey.delete(it) }
         savePairing(p, freshState = true)
         if (p.state == PairState.Approved) kickNow()
         return p
@@ -227,6 +229,28 @@ class BrainSync(
             state = SyncState()
         }
         publish()
+    }
+
+    /** The Sync screen's pairing card talks to this ([PairingController]). */
+    val pairingBackend: PairingBackend = object : PairingBackend {
+        override fun begin(url: String) = beginPairing(url)
+
+        override fun poll() = pollPairing()
+
+        override fun forget() = this@BrainSync.forget()
+    }
+
+    /**
+     * Delete everywhere (§7, [SyncEngine.deleteEverywhere]): true when [id] went from this phone
+     * at once (it never left); otherwise the purge request goes on the next pass and the entry
+     * goes here once the owner confirms it on the brain. Waits for a running pass: off the main thread.
+     */
+    fun deleteEverywhere(id: String): Boolean = synchronized(lock) {
+        val p = pairing ?: return false
+        val now = engine(p).deleteEverywhere(id)
+        refresh()
+        if (!now) kickNow()
+        now
     }
 
     /** Asks the brain to purge [id] (§7) on the next pass, or withdraws that. */

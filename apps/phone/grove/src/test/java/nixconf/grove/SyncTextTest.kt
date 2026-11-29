@@ -37,6 +37,12 @@ class SyncTextTest {
     }
 
     @Test
+    fun the_host_command_and_device_id() {
+        assertEquals("doas diary-brain enrol approve K7QF-2M9X", SyncText.approveCommand("K7QF-2M9X"))
+        assertEquals("0123 4567 89ab cdef", SyncText.deviceShown(pairing.deviceId))
+    }
+
+    @Test
     fun sizes() {
         assertEquals("0 B", SyncText.size(0))
         assertEquals("999 B", SyncText.size(999))

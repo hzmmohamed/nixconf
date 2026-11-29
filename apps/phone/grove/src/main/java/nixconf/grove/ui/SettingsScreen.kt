@@ -174,8 +174,8 @@ internal fun SettingsScreen(
             onClick = { onOpen(Page.Hidden) },
         )
 
-        // Paired: the brain's name, how things stand, and the Sync page. Not set up: where
-        // entries are (pairing itself waits for its design: no new screen before it's picked).
+        // Paired: the brain's name and how things stand. Not set up: where entries are. Both
+        // open Sync, whose card walks through pairing (design/grove-sync, direction A).
         DayHeader(stringResource(R.string.diary_settings_sync))
         val sync by app.sync.view.collectAsState()
         val syncStatus = SyncText.status(sync)
@@ -183,7 +183,9 @@ internal fun SettingsScreen(
             SettingsRow(
                 stringResource(R.string.diary_sync_not_set_up),
                 icon = CoreR.drawable.ic_cloud_off,
-                supporting = stringResource(R.string.diary_sync_local),
+                supporting = stringResource(if (sync.pairing != null) R.string.diary_sync_waiting_approval else R.string.diary_sync_local),
+                trailing = SettingsTrailing.Chevron,
+                onClick = { onOpen(Page.Sync) },
             )
         } else {
             SettingsRow(
