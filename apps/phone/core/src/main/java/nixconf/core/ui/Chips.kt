@@ -113,7 +113,7 @@ fun AddChip(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-/** A 1 dp dashed rounded outline (4 on, 3 off), for the Add chip and a model's mood guess. */
+/** A 1 dp dashed rounded outline (4 on, 3 off): the Add chip. */
 internal fun Modifier.dashedOutline(color: Color, radius: Dp = Radius.control) = drawBehind {
     val w = Border.hairline.toPx()
     drawRoundRect(
