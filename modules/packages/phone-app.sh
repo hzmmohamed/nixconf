@@ -18,7 +18,8 @@ usage: phone-app build [--release | --alpha] [--force] [pollen | grove | all] [-
   grove      Grove (nixconf.grove), APKs under apps/phone/grove/build/outputs/apk/
   all        both
   build      debug APK → …/apk/debug/<app|grove>-debug.apk
-  --release  signed with ~/.config/phone-app/release.jks → …/apk/release/<app|grove>-release.apk
+  --release  signed with ~/.config/phone-app/release.jks (Pollen) or grove-release.jks
+             (Grove) → …/apk/release/<app|grove>-release.apk
   --alpha    "Pollen α" / "Grove α" (nixconf.phone.alpha / nixconf.grove.alpha, install
              next to the real apps), signed with ~/.config/phone-app/alpha.jks if present
              (one key for both), else the debug key → …/apk/alpha/<app|grove>-alpha.apk
@@ -87,6 +88,9 @@ keystore=$signing_dir/release.jks
 signing_props=$signing_dir/signing.properties
 alpha_keystore=$signing_dir/alpha.jks
 alpha_props=$signing_dir/alpha.properties
+# Grove's release key is its own (apps/phone/grove/tools/grove-signing-keys.sh).
+grove_keystore=$signing_dir/grove-release.jks
+grove_props=$signing_dir/grove-signing.properties
 
 run_gradle() {
   export ANDROID_HOME=$android_home ANDROID_SDK_ROOT=$android_home JAVA_HOME=$java_home
@@ -119,6 +123,13 @@ tasks() {
 }
 
 need_signing() {
+  local a
+  for a in $(apps); do
+    [ "$a" = grove ] || continue
+    [ -f "$grove_keystore" ] && [ -f "$grove_props" ] && continue
+    die "build --release grove needs $grove_keystore and $grove_props: run apps/phone/grove/tools/grove-signing-keys.sh once"
+  done
+  [[ " $(apps) " == *" pollen "* ]] || return 0
   [ -f "$keystore" ] && [ -f "$signing_props" ] && return
   cat >&2 <<EOF
 phone-app: build --release needs the release key, kept outside git:
@@ -142,8 +153,16 @@ case "$cmd" in
     guard
     # shellcheck disable=SC2046 # several words on purpose
     if [ "$release" = 1 ]; then
-      run_gradle $(tasks Release) $(version_args) \
-        "-PreleaseStoreFile=$keystore" "-PsigningProperties=$signing_props"
+      # Gradle configures every module and reads the properties files it is given,
+      # so pass only the keys that exist (need_signing checked the selected apps').
+      release_signing=()
+      if [ -f "$keystore" ] && [ -f "$signing_props" ]; then
+        release_signing+=("-PreleaseStoreFile=$keystore" "-PsigningProperties=$signing_props")
+      fi
+      if [ -f "$grove_keystore" ] && [ -f "$grove_props" ]; then
+        release_signing+=("-PgroveReleaseStoreFile=$grove_keystore" "-PgroveSigningProperties=$grove_props")
+      fi
+      run_gradle $(tasks Release) $(version_args) "${release_signing[@]}"
       type=release
     elif [ "$alpha" = 1 ]; then
       alpha_signing=()

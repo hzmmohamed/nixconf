@@ -86,6 +86,40 @@ jobs:
         with:
           name: grove-alpha-apk
           path: apps/phone/grove/build/outputs/apk/alpha/grove-alpha.apk
+      # The real Grove (nixconf.grove), from main only, signed with Grove's own
+      # release key (apps/phone/grove/tools/grove-signing-keys.sh). Never built
+      # unsigned or with a throwaway key: phones would refuse the next update.
+      - name: Grove release key (from secrets)
+        id: grove-key
+        if: github.ref == 'refs/heads/main'
+        env:
+          KEYSTORE: ${{ secrets.GROVE_RELEASE_KEYSTORE }}
+          PROPERTIES: ${{ secrets.GROVE_RELEASE_PROPERTIES }}
+        run: |
+          if [ -n "$KEYSTORE" ] && [ -n "$PROPERTIES" ]; then
+            mkdir -p ~/.config/phone-app
+            printf '%s' "$KEYSTORE" | base64 -d > ~/.config/phone-app/grove-release.jks
+            printf '%s\n' "$PROPERTIES" > ~/.config/phone-app/grove-signing.properties
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::no GROVE_RELEASE_KEYSTORE secret: no Grove release (run apps/phone/grove/tools/grove-signing-keys.sh)"
+          fi
+      - name: Build Grove (release)
+        if: steps.grove-key.outputs.present == 'true'
+        run: |
+          nix run .#phone-app -- build --release grove
+          base=$(sed -n 's/.*versionName = "\([0-9.]*\)" + .*/\1/p' apps/phone/grove/build.gradle.kts)
+          count=$(git rev-list --count HEAD -- apps/phone/grove apps/phone/core)
+          version="$base$count-$(git rev-parse --short HEAD)"
+          mv apps/phone/grove/build/outputs/apk/release/grove-release.apk "grove-$version.apk"
+          echo "$version" > grove-version
+      - if: steps.grove-key.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: grove-release-apk
+          path: |
+            grove-*.apk
+            grove-version
 
   prerelease:
     if: github.event_name == 'push'
@@ -154,3 +188,52 @@ jobs:
             --prerelease --target "$GITHUB_SHA" \
             --title "$TITLE · $BRANCH · $stamp · ${GITHUB_SHA::7}" \
             --notes "Test build of branch $BRANCH at $GITHUB_SHA (committed $when). Installs as \"$TITLE\" $INSTALLS."
+
+  # A GitHub release per Grove build from main: tag grove-v<version>, asset
+  # grove-<version>.apk, marked latest, so the newest is always at
+  # https://github.com/<repo>/releases/latest. The last 5 are kept.
+  grove-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: grove-release
+      cancel-in-progress: true
+    permissions:
+      contents: write
+    steps:
+      - name: Still main's head, and a release was built?
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has moved on to ${head::7}: leaving the release to that run"
+          elif ! gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name' | grep -qx grove-release-apk; then
+            echo "::notice::no Grove release built (no release key yet)"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.head.outputs.go == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: grove-release-apk
+      - name: Publish
+        if: steps.head.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(cat grove-version)
+          tag="grove-v$version"
+          gh release view "$tag" >/dev/null 2>&1 && { echo "$tag exists"; exit 0; }
+          gh release create "$tag" "grove-$version.apk" \
+            --latest --target "$GITHUB_SHA" \
+            --title "Grove $version" \
+            --notes "Grove (nixconf.grove) $version, built from main at $GITHUB_SHA. Updates an installed Grove in place."
+          gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease | not) | .tagName' |
+            grep '^grove-v' | tail -n +6 | while read -r old; do
+              gh release delete "$old" --cleanup-tag --yes
+            done
