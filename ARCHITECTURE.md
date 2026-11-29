@@ -290,7 +290,11 @@ Grove's look (`docs/plans/2026-11-29-grove-design-system.md`) comes from the rep
 from nixpkgs into `core/src/main/res/font/`; the files are checked in (Gradle
 stays Nix-free) and `checks.phone-design` keeps them equal to a fresh render.
 `:core`'s `GroveTheme` reads them; Material Symbols icons are vendored by
-`core/tools/material-symbols.py`.
+`core/tools/material-symbols.py`. The component kit of the spec's §5 lives next
+to it in `nixconf.core.ui` (`Screen`, `TopBar`, the buttons, chips, `MoodScale`,
+`WeekStrip`, `EntryRow`, `PlayerBar`, `Banner`, `SettingsRow`, …), token-only and
+free of diary types so Pollen can adopt it; Grove's dates, times and durations go
+through `grove/ui/GroveFormat.kt` (Latin digits everywhere).
 
 ### `scripts/` — deployment automation
 

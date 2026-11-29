@@ -251,6 +251,21 @@ class DiaryRecordingTest {
     }
 
     @Test
+    fun saved_entry_carries_its_levels() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        // 1 s of silence, then 1 s at full scale: 100 ms buckets, the second half loud.
+        audio.push(ShortArray(sampleRate) + ShortArray(sampleRate) { Short.MAX_VALUE }, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+
+        val levels = store.list(device.private).single().entry!!.levels
+        assertEquals(List(10) { 0 } + List(10) { 100 }, levels)
+    }
+
+    @Test
     fun flush_writes_one_frame_per_interval() {
         val store = newStore()
         val audio = FakeAudioSource()
@@ -540,6 +555,60 @@ class DiaryRecordingTest {
         assertEquals(1, audio.stopCalls)
         assertEquals(1, encoder.drainCalls)
         assertEquals(1, encoder.closeCalls)
+        assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
+    fun mark_appends_the_audio_offset() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        // Nothing recording yet: no mark.
+        assertEquals(null, rec.mark())
+        rec.start()
+        audio.push(sine(sampleRate), chunk = 1600, flushEvery = 2 * sampleRate) // 1 s
+        assertEquals(1000L, rec.mark())
+        audio.push(sine(sampleRate / 2), chunk = 1600, flushEvery = 2 * sampleRate) // 1.5 s
+        assertEquals(1500L, rec.mark())
+        rec.stop()
+        assertEquals(null, rec.mark())
+
+        val entry = store.list(device.private).single().entry!!
+        assertEquals(listOf(1000L, 1500L), entry.marks)
+        assertEquals(State.Done, entry.state)
+    }
+
+    @Test
+    fun discard_last_deletes_a_short_recording() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        audio.push(sine(sampleRate * 3), chunk = 1600, flushEvery = 2 * sampleRate) // 3 s
+        rec.stop()
+
+        // Already uploaded: kept.
+        assertFalse(rec.discardLast { true })
+        assertEquals(1, store.list(device.private).size)
+        assertTrue(rec.discardLast { false })
+        assertEquals(0, store.list(device.private).size)
+        // Nothing left to discard.
+        assertFalse(rec.discardLast { false })
+    }
+
+    @Test
+    fun discard_last_keeps_a_long_recording() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        audio.push(sine(sampleRate * 6), chunk = 1600, flushEvery = 2 * sampleRate) // 6 s
+        rec.stop()
+
+        assertFalse(rec.discardLast { false })
         assertEquals(1, store.list(device.private).size)
     }
 }
