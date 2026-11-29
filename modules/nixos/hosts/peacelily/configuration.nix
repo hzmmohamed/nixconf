@@ -13,7 +13,7 @@
   # llama-swap, Kokoro TTS (CPU), Qdrant, LibreChat, Prometheus + Grafana.
   # No desktop stack; reach it over SSH (port 7654) or Tailscale SSH.
   # Bring-up: docs/plans/2026-11-24-peacelily-bring-up.md.
-  flake.nixosModules.hostPeacelily = {...}: {
+  flake.nixosModules.hostPeacelily = {lib, ...}: {
     imports = [
       self.nixosModules.base
       self.nixosModules.general
@@ -54,6 +54,14 @@
     # Tagged login via the OAuth client once secrets/shared/tailscale-oauth.yaml
     # exists (tags from the hosts registry); shared auth key until then.
     preferences.tailscale.oauth.enable = true;
+
+    # Per-host sops key: the SSH host key only (its age recipient is
+    # &peacelily in .sops.yaml). The shared master age key never lands here
+    # (docs/plans/2026-11-24-peacelily-bring-up.md §3.2).
+    sops.age = {
+      keyFile = lib.mkForce null;
+      sshKeyPaths = ["/etc/ssh/ssh_host_ed25519_key"];
+    };
 
     hardware.cpu.intel.updateMicrocode = true;
 
