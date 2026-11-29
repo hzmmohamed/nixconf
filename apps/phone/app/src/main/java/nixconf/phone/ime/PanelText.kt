@@ -30,7 +30,7 @@ fun engineLabel(engine: Engine?): String = when (engine) {
     Engine.Unavailable -> "no server · will save as draft"
 }
 
-/** The Auto / Phone toggle's text. */
+/** The Auto / On phone toggle's text. */
 fun whereLabel(where: Where): String = when (where) {
     Where.AUTO -> "Auto"
     Where.PHONE -> "On phone"

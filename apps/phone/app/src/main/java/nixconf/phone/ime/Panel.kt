@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -101,7 +102,7 @@ data class PanelModel(
     val switchQueued: Boolean = false,
     // Drafts a tap is transcribing (to insert them).
     val retrying: Set<String> = emptySet(),
-    // The Auto / Phone toggle; shown when the profile has an on-phone model.
+    // The Auto / On phone toggle; shown when the profile has an on-phone model.
     val where: Where = Where.AUTO,
     val phoneModel: Boolean = false,
     // The draft's privacy tier (training lab); null: no chip (incognito, password).
@@ -321,7 +322,8 @@ private fun StatusRow(
         else -> null
     }
     Row(modifier.fillMaxWidth().height(height), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+        // Clipped: two 20 sp lines at a large font scale must not draw into the mic row.
+        Column(Modifier.weight(1f).clipToBounds(), verticalArrangement = Arrangement.Center) {
             Text(
                 line1,
                 // 20 sp lines: two of them fit the row.
@@ -563,13 +565,11 @@ private fun SettingChip(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
     border: BorderStroke = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     leading: (@Composable () -> Unit)? = null,
 ) {
     Surface(
         onClick = onClick,
-        enabled = enabled,
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = border,
@@ -673,9 +673,8 @@ private fun KeyRow(
     keysEnabled: Boolean,
     enterLabel: String,
     actions: PanelActions,
-    modifier: Modifier = Modifier,
 ) {
-    Row(modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(
             onClick = actions.switchKeyboard,
             enabled = switchEnabled,

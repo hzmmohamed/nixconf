@@ -77,6 +77,13 @@ class PanelLayoutTest {
         assertEquals(ThirdRow.SUMMARY, thirdRow(SessionState.Finishing(null), false))
         assertEquals(ThirdRow.EMPTY, thirdRow(SessionState.Idle, true))
     }
+    @Test fun password_field_gets_no_dictation_after_a_session_too() {
+        // R3: only a live recording or transcription keeps the controls there.
+        assertEquals(Headline.NoDictation, headline(SessionState.Kept(draft(), DictationSession.FIELD_CHANGED), FieldKind.PASSWORD, false, emptyList(), emptySet()))
+        assertEquals(Headline.NoDictation, headline(SessionState.Done("x"), FieldKind.PASSWORD, false, emptyList(), emptySet()))
+    }
+    @Test fun background_recording_seen_from_a_password_field_shows_the_summary() =
+        assertEquals(ThirdRow.SUMMARY, thirdRow(SessionState.Recording(null, 0), noDictation = false))
     @Test fun offered_hides_nothing_heard_and_sorts_newest_first() {
         val heard = draft(id = "a", createdMs = 1)
         val nothing = draft(id = "b", createdMs = 2, error = DictationSession.NOTHING_HEARD)
