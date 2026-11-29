@@ -810,7 +810,26 @@ def mined_rows(data_dir, body, now_ms):
     return suspects, matches
 
 
-def make_server(data_dir, port, peers, host="0.0.0.0"):
+def census_confirmed(data_dir, weeks=8, origin=None, tier=None, lang=None, now_ms=None):
+    """census() plus "confirmed": the game's fixes (accept/edit, last answer
+    per suspect) by kind, within the same drafts."""
+    c = census(data_dir, weeks, origin, tier, lang, now_ms)
+    drafts = select(data_dir, weeks, origin, tier, lang, now_ms)
+    confirmed = {}
+    for a in answers(data_dir).values():
+        if a.get("answer") in ("accept", "edit") and a.get("draft") in drafts:
+            confirmed[a.get("kind")] = confirmed.get(a.get("kind"), 0) + 1
+    c["confirmed"] = confirmed
+    return c
+
+
+GAME_MAX = 64 * 1024
+CLIP_PATH = re.compile(r"^/api/clip/([^/]+)/([^/]+)/(\d{1,6})$")
+
+
+def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None):
+    """The lab's HTTP server: the inbox, the API, and the game page (page,
+    with css in place of its /*PALETTE*/ marker)."""
     data_dir = Path(data_dir)
 
     class Handler(BaseHTTPRequestHandler):
@@ -821,9 +840,13 @@ def make_server(data_dir, port, peers, host="0.0.0.0"):
 
         def reply(self, code, body=None):
             data = json.dumps(body).encode() if body is not None else b""
+            self.send_bytes(code, data, "application/json" if data else None)
+
+        def send_bytes(self, code, data, ctype):
             self.send_response(code)
-            if data:
-                self.send_header("Content-Type", "application/json")
+            if ctype:
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -845,18 +868,48 @@ def make_server(data_dir, port, peers, host="0.0.0.0"):
         def do_GET(self):
             if self.path == "/health":
                 self.reply(200, {"ok": True})
-            elif self.path.startswith("/api/"):
-                if not peers.allowed(self.client_address[0]):
-                    self.reply(403, {"error": "not one of your devices"})
+                return
+            if not peers.allowed(self.client_address[0]):
+                self.reply(403, {"error": "not one of your devices"})
+                return
+            url = urllib.parse.urlsplit(self.path)
+            query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            now = int(time.time() * 1000)
+            clip = CLIP_PATH.match(url.path)
+            if url.path == "/":
+                if page is None:
+                    self.reply(404, {"error": "no game page"})
                     return
-                url = urllib.parse.urlsplit(self.path)
-                since = urllib.parse.parse_qs(url.query).get("since", [""])[0]
-                if url.path != "/api/drafts":
-                    self.reply(404, {"error": "no such route"})
-                elif not re.fullmatch(r"\d{1,16}", since):
+                html = Path(page).read_text().replace("/*PALETTE*/", Path(css).read_text() if css else "")
+                self.send_bytes(200, html.encode(), "text/html; charset=utf-8")
+            elif url.path == "/api/drafts":
+                since = query.get("since", "")
+                if not re.fullmatch(r"\d{1,16}", since):
                     self.reply(400, {"error": "since=<ms> required"})
                 else:
                     self.reply(200, {"drafts": drafts_since(data_dir, int(since))})
+            elif url.path == "/api/round":
+                n = query.get("n", "10")
+                if not re.fullmatch(r"\d{1,2}", n) or not 1 <= int(n) <= 50:
+                    self.reply(400, {"error": "n=1..50"})
+                else:
+                    self.reply(200, {"cards": cards(data_dir, int(n), now)})
+            elif url.path == "/api/stats":
+                self.reply(200, stats(data_dir, now))
+            elif url.path == "/api/census":
+                weeks = query.get("weeks", "8")
+                if not re.fullmatch(r"\d{1,4}", weeks) or int(weeks) < 1:
+                    self.reply(400, {"error": "weeks=<n>"})
+                    return
+                self.reply(200, census_confirmed(data_dir, int(weeks), query.get("origin") or None,
+                                                 query.get("tier") or None, query.get("lang") or None, now))
+            elif clip:
+                try:
+                    wav = clip_wav(data_dir, f"{clip.group(1)}/{clip.group(2)}", int(clip.group(3)))
+                except (ValueError, OSError, subprocess.SubprocessError, EOFError, wave.Error):
+                    self.reply(404, {"error": "no audio for that segment"})
+                    return
+                self.send_bytes(200, wav, "audio/wav")
             else:
                 self.reply(404, {"error": "no such route"})
 
@@ -898,15 +951,18 @@ def make_server(data_dir, port, peers, host="0.0.0.0"):
             if not peers.allowed(self.client_address[0]):
                 self.reply(403, {"error": "not one of your devices"})
                 return
-            if self.path != "/api/mined":
+            if self.path not in ("/api/mined", "/api/answer", "/api/tier", "/api/delete"):
                 self.reply(404, {"error": "no such route"})
                 return
             length = self.headers.get("Content-Length")
             if length is None:
                 self.reply(411, {"error": "Content-Length required"})
                 return
-            if int(length) > MINED_MAX:
+            if int(length) > (MINED_MAX if self.path == "/api/mined" else GAME_MAX):
                 self.reply(413, {"error": "too large"})
+                return
+            if self.path != "/api/mined":
+                self.game_post(self.rfile.read(int(length)))
                 return
             try:
                 suspects, matches = mined_rows(data_dir, json.loads(self.rfile.read(int(length)) or b"null"),
@@ -918,6 +974,25 @@ def make_server(data_dir, port, peers, host="0.0.0.0"):
             append_unique(data_dir, "matches.jsonl", matches, key="draft")
             log(f"mined: {len(suspects)} suspects ({added} new), {len(matches)} matches")
             self.reply(200, {"added": added})
+
+        def game_post(self, raw):
+            try:
+                body = json.loads(raw or b"null")
+                if not isinstance(body, dict):
+                    raise ValueError("bad body")
+                if self.path == "/api/answer":
+                    row = record_answer(data_dir, body, int(time.time() * 1000))
+                    log(f"answer {row['suspect']} {row['answer']}")
+                elif self.path == "/api/tier":
+                    set_tier(data_dir, body.get("draft"), body.get("tier"))
+                    log(f"tier {body['draft']} {body['tier']}")
+                else:
+                    delete_draft(data_dir, body.get("draft"))
+                    log(f"deleted {body['draft']}")
+            except (ValueError, OSError) as err:
+                self.reply(400, {"error": str(err) if isinstance(err, ValueError) else type(err).__name__})
+                return
+            self.reply(200, {"ok": True})
 
         def do_POST(self):
             if self.path.startswith("/api/"):
@@ -1195,6 +1270,8 @@ def main():
     s.add_argument("--data-dir", required=True, type=Path)
     s.add_argument("--port", type=int, default=8181)
     s.add_argument("--host", default="0.0.0.0")
+    s.add_argument("--page", type=Path, help="the game page (game.html)")
+    s.add_argument("--css", type=Path, help="palette stylesheet put in the page's /*PALETTE*/ marker")
     p = sub.add_parser("prune")
     p.add_argument("--data-dir", required=True, type=Path)
     p.add_argument("--audio-days", type=int, default=90)
@@ -1223,7 +1300,7 @@ def main():
     if args.cmd == "serve":
         args.data_dir.mkdir(parents=True, exist_ok=True)
         server = make_server(args.data_dir, args.port, PeerCheck(tailscale_whois, tailscale_self_user()),
-                             host=args.host)
+                             host=args.host, page=args.page, css=args.css)
         log(f"serving on {args.host}:{args.port}, data in {args.data_dir}")
         server.serve_forever()
     elif args.cmd == "analyse":

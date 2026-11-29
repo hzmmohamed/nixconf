@@ -315,5 +315,95 @@ class Api(unittest.TestCase):
         self.assertEqual(self.req("POST", "/api/mined", None)[0], 400)
 
 
+class GameApi(unittest.TestCase):
+    """The game's routes (plan 4): page, round, answer, clip, tier, delete,
+    stats, census; all behind the peer check."""
+    req = Inbox.req
+
+    def start(self, peers, page=True):
+        server = lab.make_server(self.data, 0, peers, host="127.0.0.1",
+                                 page=self.page if page else None, css=self.css)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return server
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="lab-game-api-"))
+        self.data = self.root / "data"
+        self.page = self.root / "game.html"
+        self.page.write_text("<style>/*PALETTE*/</style><p>game</p>")
+        self.css = self.root / "lab.css"
+        self.css.write_text(":root{--x:1}")
+        store_draft(self.data, "hazel", "d2", 5000, "hormonia restarts")
+        self.sid = lab.suspect_id("hazel/d2", 0, 1, 9, "heuristic")
+        (self.data / "suspects.jsonl").write_text(json.dumps(
+            lab.make_suspect("hazel/d2", 0, " hormonia restarts", 1, 9, "term", "heuristic", 0.8, "harmonia")) + "\n")
+        self.server = self.start(lab.PeerCheck(lambda ip: None, ME))
+
+    def post(self, path, obj, server=None):
+        body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        return self.req("POST", path, body, server, {"Content-Length": str(len(body))})
+
+    def test_round_and_answer(self):
+        status, body = self.req("GET", "/api/round")
+        self.assertEqual(status, 200)
+        cards = json.loads(body)["cards"]
+        self.assertEqual([c["id"] for c in cards], [self.sid])
+        self.assertEqual(self.post("/api/answer", {"suspect": self.sid, "answer": "accept"}),
+                         (200, json.dumps({"ok": True}).encode()))
+        self.assertEqual(json.loads(self.req("GET", "/api/round?n=5")[1])["cards"], [])
+        self.assertEqual(self.req("GET", "/api/round?n=0")[0], 400)
+        self.assertEqual(self.req("GET", "/api/round?n=x")[0], 400)
+
+    def test_bad_answer_400(self):
+        self.assertEqual(self.post("/api/answer", b"{not json")[0], 400)
+        self.assertEqual(self.post("/api/answer", {"suspect": "000000000000", "answer": "accept"})[0], 400)
+        self.assertEqual(self.post("/api/tier", {"draft": "hazel/d2", "tier": "secret"})[0], 400)
+        self.assertEqual(self.post("/api/nope", {})[0], 404)
+        self.assertFalse((self.data / "corrections.jsonl").exists())
+
+    def test_tier_and_delete_routes(self):
+        self.assertEqual(self.post("/api/tier", {"draft": "hazel/d2", "tier": "personal"})[0], 200)
+        self.assertEqual(json.loads((self.data / "drafts/hazel/d2/meta.json").read_text())["tier"], "personal")
+        self.assertEqual(self.post("/api/delete", {"draft": "hazel/d2"})[0], 200)
+        self.assertFalse((self.data / "drafts/hazel/d2").exists())
+        self.assertEqual(self.post("/api/delete", {"draft": "hazel/d2"})[0], 400)
+
+    def test_stats_and_census_routes(self):
+        lab.record_answer(self.data, {"suspect": self.sid, "answer": "accept"}, int(lab.time.time() * 1000))
+        st = json.loads(self.req("GET", "/api/stats")[1])
+        self.assertEqual((st["drafts"]["total"], st["suspects"], st["cards"], st["fixed_week"]), (1, 1, 0, 1))
+        status, body = self.req("GET", "/api/census?weeks=5200&tier=work")
+        self.assertEqual(status, 200)
+        c = json.loads(body)
+        self.assertEqual(c["confirmed"], {"term": 1})
+        self.assertEqual(c["kinds"], {"term": 1})
+        self.assertEqual(self.req("GET", "/api/census?weeks=lots")[0], 400)
+        self.assertEqual(json.loads(self.req("GET", "/api/census?weeks=5200&tier=personal")[1])["confirmed"], {})
+
+    def test_page_served_with_palette(self):
+        status, body = self.req("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"--x:1", body)
+        self.assertNotIn(b"/*PALETTE*/", body)
+
+    def test_page_404_without_page(self):
+        bare = self.start(lab.PeerCheck(lambda ip: None, ME), page=False)
+        self.assertEqual(self.req("GET", "/", server=bare)[0], 404)
+
+    def test_clip_404(self):
+        self.assertEqual(self.req("GET", "/api/clip/hazel/d2/0")[0], 404)  # no audio
+        self.assertEqual(self.req("GET", "/api/clip/hazel/d2/x")[0], 404)
+        self.assertEqual(self.req("GET", "/api/clip/hazel/../0")[0], 404)
+
+    def test_peer_check_on_new_routes(self):
+        strict = self.start(lab.PeerCheck(lambda ip: None, ME, allow_loopback=False))
+        for path in ("/", "/api/round", "/api/stats", "/api/census", "/api/clip/hazel/d2/0"):
+            self.assertEqual(self.req("GET", path, server=strict)[0], 403, path)
+        self.assertEqual(self.post("/api/answer", {"suspect": self.sid, "answer": "accept"}, server=strict)[0], 403)
+        self.assertEqual(self.req("GET", "/health", server=strict)[0], 200)
+        self.assertFalse((self.data / "corrections.jsonl").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
