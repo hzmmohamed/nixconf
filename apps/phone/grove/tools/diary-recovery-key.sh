@@ -17,7 +17,8 @@ nx openssl pkey -in "$d/diary-recovery.pem" -pubout -out "$d/diary-recovery.pub.
 echo "Attach $d/diary-recovery.pem to a KeePassXC entry 'Diary recovery key' now, then press Enter."
 read -r
 
-fingerprint=$(nx openssl pkey -pubin -in "$d/diary-recovery.pub.pem" -outform DER | sha256sum | cut -c1-16)
+# Grouped in fours, as Grove's Settings -> Recovery key card shows it.
+fingerprint=$(nx openssl pkey -pubin -in "$d/diary-recovery.pub.pem" -outform DER | sha256sum | cut -c1-16 | sed 's/..../& /g; s/ $//')
 echo "Fingerprint: $fingerprint"
 echo "Public key (paste into Grove -> Settings -> Recovery key):"
 cat "$d/diary-recovery.pub.pem"

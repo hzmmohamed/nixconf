@@ -24,8 +24,11 @@ class ScreenStackTest {
 
     @Test
     fun round_trips_as_strings() {
-        val stack = listOf(Page.Home, Page.Entry("01KX"), Page.Write, Page.Settings, Page.Hidden)
-        assertEquals(listOf("home", "entry:01KX", "write", "settings", "hidden"), PageStack.encode(stack))
+        val stack = listOf(Page.Home, Page.Entry("01KX"), Page.Write, Page.Settings, Page.Hidden, Page.RecoveryKey, Page.MoodWords)
+        assertEquals(
+            listOf("home", "entry:01KX", "write", "settings", "hidden", "recovery-key", "mood-words"),
+            PageStack.encode(stack),
+        )
         assertEquals(stack, PageStack.decode(PageStack.encode(stack)))
     }
 

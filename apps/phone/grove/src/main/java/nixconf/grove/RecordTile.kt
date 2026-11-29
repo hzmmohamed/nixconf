@@ -1,5 +1,6 @@
 package nixconf.grove
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -42,7 +43,10 @@ class RecordTile : TileService() {
         super.onStopListening()
     }
 
+    // The Intent overload runs only below API 34 (the version check below), where it is the
+    // only one there is; lint doesn't see the check.
     @Suppress("DEPRECATION")
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
         val app = GroveServices.of(this)

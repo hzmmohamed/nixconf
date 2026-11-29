@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import java.time.Instant
 import java.time.LocalDate
@@ -61,7 +61,7 @@ private fun roundHalfUp(sum: Int, n: Int): Int = (2 * sum + n) / (2 * n)
 @Composable
 fun HomeWeekStrip(days: List<StripDay>, today: LocalDate, modifier: Modifier = Modifier) {
     val locale = LocalConfiguration.current.locales[0]
-    val res = LocalContext.current.resources
+    val res = LocalResources.current
     val noEntries = stringResource(R.string.diary_week_no_entries)
     val noMood = stringResource(R.string.diary_week_no_mood)
     val week = remember(days, today, locale) {
