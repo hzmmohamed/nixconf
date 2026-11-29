@@ -300,10 +300,10 @@
         # 6: lifetime. Killing the wrapper's process group as t3 stops the unit.
         # The wrapper runs where T3 would run it: as t3, in its own cgroup (a stand-in for T3's scope).
         machine.succeed(f"systemd-run --unit=t3-stand-in --uid=t3 --working-directory={wt} -- fake-brokered sleep 300")
-        machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=30)
+        machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-alpha-*' | grep -Eq 'agent-alpha-[0-9a-f]{8}\\.service'", timeout=30)
         machine.succeed("pgrep -u agent-alpha -x sleep")
         machine.succeed("systemctl kill -s KILL t3-stand-in.service")
-        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=30)
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -Eq 'agent-alpha-[0-9a-f]{8}\\.service'", timeout=30)
         machine.wait_until_fails("pgrep -u agent-alpha -x sleep", timeout=30)
 
         # 9: refusals.
@@ -330,8 +330,8 @@
         # Row 6: reliability.
         # A run that outlives its wrapper/broker ends at RuntimeMaxSec (beta: 15s).
         machine.succeed("systemd-run --unit=t3-stand-in-beta --uid=t3 --working-directory=/var/lib/t3code/projects/beta -- fake-brokered sleep 300")
-        machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-beta-*' | grep -q service", timeout=30)
-        machine.wait_until_fails("systemctl list-units --no-legend 'agent-beta-*' | grep -q service", timeout=60)
+        machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-beta-*' | grep -Eq 'agent-beta-[0-9a-f]{8}\\.service'", timeout=30)
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-beta-*' | grep -Eq 'agent-beta-[0-9a-f]{8}\\.service'", timeout=60)
         machine.wait_until_fails("systemctl is-active t3-stand-in-beta.service", timeout=30)
         # A memory hog past the slice's cap is killed; the server and the broker are untouched.
         status, _ = machine.execute(brokered("fake-brokered hog 800M"))
@@ -357,7 +357,7 @@
         # T3's own worktree inherited the project group, so both sides can work in it.
         assert machine.succeed(f"stat -c %G {rec['pwd']}").strip() == "proj-alpha"
         machine.succeed(as_user("t3", f"git -C {rec['pwd']} status --porcelain=2"))
-        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -Eq 'agent-alpha-[0-9a-f]{8}\\.service'", timeout=60)
 
         # Row 6: restarting the server while a T3-started run is live cleans the run
         # (T3's kill reaches the wrapper, the broker sees the EOF and stops the unit).
@@ -366,7 +366,7 @@
         machine.wait_until_succeeds("pgrep -u agent-alpha -x sleep", timeout=120)
         machine.succeed("systemctl restart t3code.service")
         machine.wait_until_fails("pgrep -u agent-alpha -x sleep", timeout=90)
-        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -Eq 'agent-alpha-[0-9a-f]{8}\\.service'", timeout=60)
         machine.succeed(as_user("agent-alpha", "rm /var/lib/agents/alpha/fake-mode"))
         server_up()
       '';

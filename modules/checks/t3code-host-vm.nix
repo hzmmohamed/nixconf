@@ -392,7 +392,7 @@
         assert rec["CLAUDE_CONFIG_DIR"] == "/var/lib/agents/alpha/claude", rec
         assert rec.get("AGENT_DEVSHELL") == "loaded" and rec.get("ALPHA_SHELL") == "1", {k: rec.get(k) for k in ("AGENT_DEVSHELL", "ALPHA_SHELL")}
         assert "SSH_AUTH_SOCK" not in rec and "GH_TOKEN" not in rec, rec
-        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -Eq 'agent-alpha-[0-9a-f]{8}\\.service'", timeout=60)
         # The owner's own T3 state was not touched by the switch.
         machine.succeed(owner(f"test -d {HOME}/.t3/userdata && ls {HOME}/.t3/worktrees/alpha | grep -q ."))
 
@@ -477,7 +477,7 @@
         assert rec["user"] == "agent-alpha" and rec["CLAUDE_CONFIG_DIR"] == "/var/lib/agents/alpha/claude", rec
         # The UI left the thread view with our prompt in it.
         js_wait("document.body.innerText.includes('probe from the browser')", 60)
-        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -Eq 'agent-alpha-[0-9a-f]{8}\\.service'", timeout=60)
         cdp("screenshot", "/tmp/ui-3-turn.png")
         print(cdp("text")[:3000])
 
@@ -488,12 +488,12 @@
         print(cdp("eval", "[...document.querySelectorAll('button,[role=button]')].map(e => (e.getAttribute('aria-label') || e.title || e.textContent).trim()).filter(t => /terminal/i.test(t))"))
         cdp("screenshot", "/tmp/ui-4-drawer.png")
         machine.copy_from_vm("/tmp/ui-4-drawer.png", "")
-        if not machine.execute("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service")[0] == 0:
+        if not machine.execute("systemctl list-units --no-legend 'agent-alpha-*' | grep -Eq 'agent-alpha-[0-9a-f]{8}\\.service'")[0] == 0:
             cdp("click", "[...document.querySelectorAll('button,[role=button]')].find(e => /new terminal/i.test(e.getAttribute('aria-label') || e.title || e.textContent))")
             machine.sleep(3)
             print(cdp("text")[-1500:])
             print(machine.succeed("journalctl -u t3code -u 'agent-broker@*' --since -20s --no-pager | tail -n 30"))
-        machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+        machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-alpha-*' | grep -Eq 'agent-alpha-[0-9a-f]{8}\\.service'", timeout=60)
         machine.wait_until_succeeds("pgrep -u agent-alpha -x bash", timeout=30)
         cdp("screenshot", "/tmp/ui-4-terminal.png")
 
