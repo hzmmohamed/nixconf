@@ -5,7 +5,7 @@
 # has no serve unit without Tailscale, and survives a server restart. Builds Immich + ML + Postgres: run it on butternut.
 #   nix build --no-link -L .#checks.x86_64-linux.immich-vm
 #
-# immich-peacelily-config: eval-only, peacelily's wiring (Immich 3.x on 443,
+# immich-peacelily-config: eval-only, peacelily's wiring (Immich 3.x on 8444,
 # externalDomain, serve unit, CUDA onnxruntime in the ML closure, GPU devices,
 # the Photos launcher pointing there, butternut's pilot gone). Fails at eval,
 # naming the condition.
@@ -18,7 +18,7 @@
     checks.immich-peacelily-config = let
       c = self.nixosConfigurations.peacelily.config;
       im = c.services.immich;
-      url = "https://peacelily.${self.tailnet.domain}";
+      url = "https://peacelily.${self.tailnet.domain}:8444";
       # The python onnxruntime sits one level down (via onnx/rapidocr/…);
       # the CUDA build links cuda_cudart.
       ml = im.package.machine-learning;
@@ -31,8 +31,8 @@
       assert lib.assertMsg im.enable "peacelily: services.immich.enable is not true";
       assert lib.assertMsg (lib.versions.major im.package.version == "3")
       "peacelily: Immich is ${im.package.version}, not 3.x";
-      assert lib.assertMsg (c.preferences.immich.tailscaleServePort == 443)
-      "peacelily: preferences.immich.tailscaleServePort is not 443";
+      assert lib.assertMsg (c.preferences.immich.tailscaleServePort == 8444)
+      "peacelily: preferences.immich.tailscaleServePort is not 8444 (443 is T3 Code)";
       assert lib.assertMsg (im.settings.server.externalDomain == url)
       "peacelily: server.externalDomain is not ${url}";
       assert lib.assertMsg (c.systemd.services ? immich-tailscale-serve)

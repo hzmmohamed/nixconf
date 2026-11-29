@@ -50,7 +50,9 @@
       # domain and purges its cookies (the session) after an hour without
       # interaction. A cookie "Allow" exception (the settings dialog's Manage
       # Exceptions) exempts it. Merges with firefox.nix's list.
-      programs.firefox.policies.Cookies.Allow = lib.optional (origin != "") origin;
+      # Host only: cookies and bounce tracking go by host, not port.
+      programs.firefox.policies.Cookies.Allow =
+        lib.optional (origin != "") (lib.head (builtins.match "(https?://[^:/]+).*" origin));
 
       home-manager.users.${user} = {
         home.packages = [photosOpen];
