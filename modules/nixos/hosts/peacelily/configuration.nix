@@ -146,6 +146,10 @@
 
     programs.nix-ld.enable = true;
 
+    # For inspecting the box over SSH (JSON from llama-swap, the NIC's link
+    # speed, Wi-Fi rate); CLAUDE.md assumes jq and python3 on every host.
+    environment.systemPackages = [pkgs.jq pkgs.python3 pkgs.ethtool pkgs.iw];
+
     system.stateVersion = "24.11";
   };
 }

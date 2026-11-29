@@ -49,14 +49,21 @@
     # Shared by the chat/coding models: tool calling needs the Jinja chat
     # template (default on llama.cpp 9190; explicit so a version bump can't
     # silently drop it). q8_0 KV halves the cache vs f16 at negligible quality cost.
-    chatFlags = [
+    chatFlagsWith = cacheRam: checkpoints: [
       "--jinja"
       "--flash-attn on"
       "--cache-type-k q8_0"
       "--cache-type-v q8_0"
       "--no-webui"
       "--spec-type ngram-simple"
+      # Prompt cache in host RAM: the default (8 GiB per server, 32
+      # checkpoints per slot) really fills, ~0.7 GB per long conversation
+      # (9B: 7.2 GB after 8). Capped, it stayed ~2.1 GB with the same reuse
+      # and speed (measured on peacelily 2026-11-29).
+      "--cache-ram ${toString cacheRam}"
+      "--ctx-checkpoints ${toString checkpoints}"
     ];
+    chatFlags = chatFlagsWith 1024 8;
 
     # Kept loaded beside whichever chat model is swapped in (~5 GB together):
     # embeddings + reranker for Qdrant search, and the title/summary model so
@@ -143,8 +150,8 @@
       # the firewall only admits 9292 on tailscale0 (see "Firewall" below).
       #
       # VRAM budget: RTX 5060 Ti 16 GB (docs/plans/2026-03-28-peacelily-ai-server-design.md).
-      # The resident group (embeddings, reranker, title model; ~5 GB) stays
-      # loaded; one chat model is swapped in.
+      # The resident group (embeddings, reranker, title model; ~5 GB of VRAM)
+      # stays loaded; one chat model is swapped in.
       # Models OpenCode uses get --parallel 1 so one session owns the whole window
       # (concurrent requests queue instead of splitting the KV cache).
       services.llama-swap = {
@@ -189,7 +196,7 @@
                 "--ctx-size 32768"
                 "--batch-size 2048"
                 "--ubatch-size 2048"
-                "--threads 1"
+                "--threads 14"
                 "--reasoning on"
               ]
               ++ chatFlags);
@@ -198,7 +205,7 @@
                 "--ctx-size 32768"
                 "--batch-size 2048"
                 "--ubatch-size 2048"
-                "--threads 1"
+                "--threads 14"
                 "--reasoning off"
               ]
               ++ chatFlags);
@@ -229,18 +236,22 @@
             # Resident (see residentModels): ttl 0 overrides globalTTL.
             # OpenCode `qwen-small` (titles, summaries) and LibreChat titles.
             # Q4_K_M (2.7 GB) instead of Q8_0 to keep the resident set small.
+            # 8k, one slot, ubatch 512: 32k with ubatch 2048 and 4 slots took
+            # 5.5 GB of VRAM and pushed the 9B coder onto the CPU (18-23 t/s
+            # instead of 64-90); titles and tool calls were identical.
             "qwen3.5:4b" =
               mkModel 8014 ([
                   "-hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
                   "--no-mmproj"
-                  "--ctx-size 32768"
-                  "--batch-size 2048"
-                  "--ubatch-size 2048"
+                  "--ctx-size 8192"
+                  "--parallel 1"
+                  "--batch-size 512"
+                  "--ubatch-size 512"
                   "--threads 1"
                   "--gpu-layers 99"
                   "--reasoning off"
                 ]
-                ++ chatFlags)
+                ++ chatFlagsWith 512 4)
               // {ttl = 0;};
             # Replaces embeddinggemma-300M (2k context): 32k context, Arabic
             # incl. Egyptian on the card. Last-token pooling (also the GGUF's
