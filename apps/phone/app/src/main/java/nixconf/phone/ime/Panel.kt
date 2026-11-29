@@ -101,6 +101,8 @@ data class PanelModel(
     // (while recording: the one Android routed to; else the one Auto would use).
     val micMode: MicMode = MicMode.AUTO,
     val micInput: MicInput? = null,
+    // Drafts hidden from the status row's offer with Not now (until a new one appears).
+    val dismissed: Set<String> = emptySet(),
 )
 
 /** A one-line message under the status: info ("Copied") or an error. */
@@ -126,6 +128,8 @@ class PanelActions(
     val enter: () -> Unit,
     val flipTier: () -> Unit = {},
     val micInput: () -> Unit = {},
+    // Hides a draft from the status row's offer, without discarding it.
+    val notNow: (Draft) -> Unit = {},
 )
 
 // Close to a system keyboard's height, so neither the host app nor the mic

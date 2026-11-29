@@ -84,6 +84,7 @@ class DictationIme :
     // Keyboard tapped while finishing: switch once the text is typed.
     private var switchQueued by mutableStateOf(false)
     private var retrying by mutableStateOf(emptySet<String>())
+    private var dismissed by mutableStateOf(emptySet<String>())
     private var stateJob: Job? = null
 
     private val tokens = InputTokens()
@@ -146,6 +147,7 @@ class DictationIme :
                             phoneModel = profile?.localModel != null,
                             micMode = micMode,
                             micInput = routed ?: autoPick(micInputs),
+                            dismissed = dismissed,
                         ),
                         PanelActions(
                             mic = ::onMic,
@@ -164,6 +166,7 @@ class DictationIme :
                             enter = ::onEnter,
                             flipTier = { tierOverride = flipped(tier) },
                             micInput = { app.setMic(app.mic.value.next()) },
+                            notNow = { dismissed = dismissed + it.id },
                         ),
                     )
                 }
