@@ -15,7 +15,11 @@
 # credentials from `opencode auth login`, saved approvals), cli.json (the env
 # content overrides it) and ~/.config/opencode/service.json (managed keys are
 # merged in on activation).
-{inputs, ...}: {
+{
+  inputs,
+  self,
+  ...
+}: {
   flake.nixosModules.agent-opencode = {
     config,
     lib,
@@ -313,7 +317,16 @@
           echo "oc: no target (set OC_TARGET or preferences.agents.target)" >&2
           exit 2
         fi
-        url=''${OC_URL:-https://$target.${toString agents.tailnetDomain}:${toString cfg.tailscaleServePort}}
+        # The target's own port (peacelily moves OpenCode off 8443, which is
+        # diary-brain's there); this host's for a target outside the flake.
+        case "$target" in
+        ${lib.concatStrings (lib.mapAttrsToList (n: c: ''
+            ${n}) port=${toString (c.config.preferences.agents.opencode.tailscaleServePort or cfg.tailscaleServePort)} ;;
+          '')
+          self.nixosConfigurations)}
+          *) port=${toString cfg.tailscaleServePort} ;;
+        esac
+        url=''${OC_URL:-https://$target.${toString agents.tailnetDomain}:$port}
         if [ -z "''${OPENCODE_PASSWORD:-}" ]; then
           pwfile=${lib.escapeShellArg (toString passwordFile)}
           if [ -n "$pwfile" ] && [ -r "$pwfile" ]; then

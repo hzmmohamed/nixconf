@@ -11,7 +11,7 @@
 
   # peacelily: headless GPU AI server at home (RTX 5060 Ti 16 GB):
   # llama-swap, Kokoro TTS (CPU), Qdrant, LibreChat, Prometheus + Grafana,
-  # diary-brain, Immich (photos on https://peacelily.<tailnet>).
+  # diary-brain, Immich (photos on https://peacelily.<tailnet>:8444).
   # No desktop stack; reach it over SSH (port 7654) or Tailscale SSH.
   # Powers itself off when idle and is woken with `wake peacelily` (below).
   # Bring-up: docs/plans/2026-11-24-peacelily-bring-up.md.
@@ -92,6 +92,12 @@
     # backup yet (B2, phase 2 of docs/plans/2026-11-22-photos-immich-plan.md):
     # until then the phone's originals are the only other copy.
     preferences.immich.cuda = true;
+
+    # One `tailscale serve` HTTPS port per service (checks.tailscale-serve-ports):
+    # 443 T3 Code, 8443 diary-brain (Grove's default URL and the phone's ACL
+    # grant pin it), 8444 Immich (as on the butternut pilot), 8445 OpenCode.
+    preferences.immich.tailscaleServePort = 8444;
+    preferences.agents.opencode.tailscaleServePort = 8445;
 
     hardware.cpu.intel.updateMicrocode = true;
 

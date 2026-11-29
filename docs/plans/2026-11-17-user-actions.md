@@ -921,8 +921,8 @@ expired); deploy from **butternut** with `DEPLOY_SSH_PORT=22 just deploy peaceli
 Immich 3.x moved from the butternut pilot to peacelily (design:
 `docs/plans/2026-11-22-photos-immich-design.md`, phase 3). A **fresh install**: the pilot's
 29 test assets are not migrated, and the phone uploads everything again (Immich dedups by
-checksum). Tailnet only, `https://peacelily.tail1a9f7c.ts.net` (port 443; diary-brain is
-on 8443). Face detection and smart search run on the GPU (CUDA onnxruntime).
+checksum). Tailnet only, `https://peacelily.tail1a9f7c.ts.net:8444` (peacelily's ports: 443 T3
+Code, 8443 diary-brain, 8444 Immich, 8445 OpenCode; `checks.tailscale-serve-ports`). Face detection and smart search run on the GPU (CUDA onnxruntime).
 **No off-site backup yet** (B2, phase 2): peacelily's disk and the phone are the only
 copies. Commands are fish, run from **butternut** unless marked.
 
@@ -947,21 +947,32 @@ copies. Commands are fish, run from **butternut** unless marked.
   ```
 
 - [ ] Everything is up and published (expect five `active`, a
-      `https://peacelily.tail1a9f7c.ts.net` → `http://127.0.0.1:2283` entry, `pong`):
+      `https://peacelily.tail1a9f7c.ts.net:8444` → `http://127.0.0.1:2283` entry, `pong`):
 
   ```fish
   ssh peacelily systemctl is-active immich-server immich-machine-learning immich-tailscale-serve redis-immich postgresql
   ssh peacelily tailscale serve status
-  curl -s https://peacelily.tail1a9f7c.ts.net/api/server/ping
+  curl -s https://peacelily.tail1a9f7c.ts.net:8444/api/server/ping
   ```
 
-- [ ] **any tailnet browser**: open `https://peacelily.tail1a9f7c.ts.net`, create the admin
+- [ ] **Once, if peacelily ran Immich on 443 before** (the 2026-11-29 first deploy): `tailscale
+      serve` keeps old mappings, so after the deploy 443 still points at Immich and 8443 at
+      OpenCode. Let T3 and diary-brain claim their ports back, then check for four entries
+      (443 → T3 `:3773`, 8443 → diary-brain `:8765`, 8444 → Immich `:2283`, 8445 → OpenCode):
+
+  ```fish
+  ssh peacelily systemctl --user restart t3code
+  ssh -t peacelily doas systemctl restart diary-brain-tailscale-serve
+  ssh peacelily tailscale serve status
+  ```
+
+- [ ] **any tailnet browser**: open `https://peacelily.tail1a9f7c.ts.net:8444`, create the admin
       account (first-run screen), and put the password in the vault. The settings page is
       read-only on purpose (settings live in `features/immich.nix`).
 
 - [ ] **phone (wildflower)**, in the Immich app:
   - [ ] Settings → **Sign out**. On the login screen set the server URL
-        `https://peacelily.tail1a9f7c.ts.net` and log in with the new admin account.
+        `https://peacelily.tail1a9f7c.ts.net:8444` and log in with the new admin account.
   - [ ] Backup → select **Camera** + the albums you want (Screenshots, WhatsApp, …). Turn
         **background backup** on. The first run uploads the whole library: keep the phone
         on home Wi-Fi and charging.
