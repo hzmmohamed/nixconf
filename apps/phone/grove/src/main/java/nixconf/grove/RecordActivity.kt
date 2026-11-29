@@ -14,7 +14,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -30,11 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.BasicAlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -76,6 +72,8 @@ import nixconf.core.ui.Border
 import nixconf.core.ui.DangerButton
 import nixconf.core.ui.GroveTheme
 import nixconf.core.ui.InkButton
+import nixconf.core.ui.InlineConfirm
+import nixconf.core.ui.PaperButton
 import nixconf.core.ui.PaperCircleButton
 import nixconf.core.ui.QuietButton
 import nixconf.core.ui.Radius
@@ -303,7 +301,7 @@ class RecordActivity : ComponentActivity() {
      * Record B Tape: the top line, the timer (`display`, Latin digits) over the start date
      * and time, the rolling waveform (newest [LevelHistory.INK_BARS] in ink), and in the
      * bottom third the 96 dp Stop with the 56 dp Mark to its end and Cancel to its start (asks
-     * first, unless under [DISCARD_UNDER_MS], the same bar as the wrap-up's Discard). While starting: "Starting…",
+     * first in place of the waveform, unless under [DISCARD_UNDER_MS], the same bar as the wrap-up's Discard). While starting: "Starting…",
      * "Getting the microphone", a flat line and a disabled Stop with a spinner.
      */
     @Composable
@@ -341,15 +339,7 @@ class RecordActivity : ComponentActivity() {
         val locale = LocalConfiguration.current.locales[0]
 
         var confirmCancel by rememberSaveable { mutableStateOf(false) }
-        if (confirmCancel && !starting) {
-            CancelDialog(
-                onDiscard = {
-                    confirmCancel = false
-                    onCancel()
-                },
-                onKeep = { confirmCancel = false },
-            )
-        }
+        BackHandler(enabled = confirmCancel) { confirmCancel = false }
 
         Screen(scroll = false) {
             TopLine(locked, input)
@@ -374,6 +364,20 @@ class RecordActivity : ComponentActivity() {
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Space.gutter), contentAlignment = Alignment.Center) {
                 if (starting) {
                     Box(Modifier.fillMaxWidth().height(2.dp).background(GroveTheme.colors.hairline))
+                } else if (confirmCancel) {
+                    // In place of the waveform, as Grove confirms everywhere (no dimmed dialogs).
+                    InlineConfirm(
+                        stringResource(R.string.diary_cancel_recording_title),
+                        Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                        body = stringResource(R.string.diary_cancel_recording_body),
+                        tone = Tone.Error,
+                    ) {
+                        PaperButton(stringResource(R.string.diary_keep_recording), onClick = { confirmCancel = false })
+                        DangerButton(stringResource(R.string.diary_discard), onClick = {
+                            confirmCancel = false
+                            onCancel()
+                        })
+                    }
                 } else {
                     Waveform(levels, Modifier.fillMaxWidth().widthIn(max = 328.dp).height(120.dp), inkLast = LevelHistory.INK_BARS)
                 }
@@ -417,33 +421,6 @@ class RecordActivity : ComponentActivity() {
                 maxLines = 1,
                 modifier = Modifier.clearAndSetSemantics { },
             )
-        }
-    }
-
-    /** "Discard this recording?": Keep recording (the default, quiet) or Discard (danger). The recording runs on meanwhile. */
-    @OptIn(ExperimentalMaterial3Api::class)
-    @Composable
-    private fun CancelDialog(onDiscard: () -> Unit, onKeep: () -> Unit) {
-        BasicAlertDialog(onDismissRequest = onKeep) {
-            Surface(
-                shape = RoundedCornerShape(Radius.panel),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(Border.hairline, GroveTheme.colors.hairlineStrong),
-            ) {
-                Column(Modifier.padding(Space.xl)) {
-                    Text(stringResource(R.string.diary_cancel_recording_title), style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        stringResource(R.string.diary_cancel_recording_body),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = Space.s, bottom = Space.xl),
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End)) {
-                        QuietButton(stringResource(R.string.diary_keep_recording), onClick = onKeep)
-                        DangerButton(stringResource(R.string.diary_discard), onClick = onDiscard)
-                    }
-                }
-            }
         }
     }
 
