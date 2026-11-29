@@ -1,10 +1,10 @@
-# phone-app: builds the Android companion app (apps/phone/) with nixpkgs'
+# phone-app: builds the Android apps (apps/phone/: Pollen and Grove) with nixpkgs'
 # Gradle, JDK 17 and an androidenv SDK. Gradle itself fetches AGP, Kotlin and
 # AndroidX from Maven/Google (no hermetic APK derivation, by design).
 #
-#   phone-app build [--release] [--force] [-- <gradle args>]
+#   phone-app build [--release | --alpha] [--force] [pollen | grove | all] [-- <gradle args>]
 #   phone-app test [--force] [-- <gradle args>]
-#   phone-app install | publish
+#   phone-app install [pollen | grove] | publish (Pollen)
 #
 # Release key and passwords live in ~/.config/phone-app/ (never in git);
 # `publish` writes into /var/lib/phone-profile/, served by dictation-server.

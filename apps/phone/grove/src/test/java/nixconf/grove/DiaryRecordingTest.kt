@@ -1,0 +1,545 @@
+package nixconf.grove
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlinx.coroutines.flow.MutableStateFlow
+import nixconf.core.audio.PcmSink
+import nixconf.core.audio.AudioSource
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.BeforeClass
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** A FileOutputStream that throws on its [failOnCall]-th raw write() call; see EntryStoreTest for the raw-write accounting. */
+private class DiaryFailingAfterWrites(file: File, private val failOnCall: Int) : FileOutputStream(file) {
+    private var calls = 0
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        calls++
+        if (calls == failOnCall) throw IOException("injected failure (test)")
+        super.write(b, off, len)
+    }
+
+    override fun write(b: ByteArray) = write(b, 0, b.size)
+}
+
+/**
+ * Drives a [PcmSink] the way Recorder's loop does, but synchronously and on
+ * the test's own schedule: [push] feeds [samples] in [chunk]-sized reads,
+ * calling [PcmSink.flush] every [flushEvery] samples (stopping early if
+ * [stop] was called meanwhile, as a real recording thread would see
+ * `running` go false).
+ */
+private class FakeAudioSource : AudioSource {
+    override val level = MutableStateFlow(0f)
+    private var sink: PcmSink? = null
+    var running = false
+
+    override fun start(out: PcmSink, tap: ((ShortArray, Int) -> Unit)?) {
+        sink = out
+        running = true
+    }
+
+    override fun stop() {
+        running = false
+    }
+
+    fun push(samples: ShortArray, chunk: Int, flushEvery: Int) {
+        val out = sink ?: return
+        var pos = 0
+        var sinceFlush = 0
+        while (pos < samples.size && running) {
+            val n = minOf(chunk, samples.size - pos)
+            out.write(samples.copyOfRange(pos, pos + n), n)
+            pos += n
+            sinceFlush += n
+            if (sinceFlush >= flushEvery) {
+                out.flush()
+                sinceFlush = 0
+            }
+        }
+    }
+}
+
+/**
+ * Like [FakeAudioSource], but [start] itself runs the whole push-and-flush loop
+ * synchronously (as Recorder's own thread would, start to finish) instead of waiting
+ * for a separate call - so a failure DiaryRecording reports from inside [PcmSink.flush]
+ * (storage full mid-recording) happens on this "recorder thread" stack, the same way it
+ * would on a device, including the reentrant [AudioSource.stop] that follows.
+ */
+private class SelfFlushingAudioSource(private val samples: ShortArray, private val chunk: Int, private val flushEvery: Int) : AudioSource {
+    override val level = MutableStateFlow(0f)
+    var running = false
+
+    override fun start(out: PcmSink, tap: ((ShortArray, Int) -> Unit)?) {
+        running = true
+        var pos = 0
+        var sinceFlush = 0
+        while (pos < samples.size && running) {
+            val n = minOf(chunk, samples.size - pos)
+            out.write(samples.copyOfRange(pos, pos + n), n)
+            pos += n
+            sinceFlush += n
+            if (sinceFlush >= flushEvery) {
+                out.flush()
+                sinceFlush = 0
+            }
+        }
+    }
+
+    override fun stop() {
+        running = false
+    }
+}
+
+/**
+ * Models the real Recorder's opening window: [start] blocks (the microphone still opening)
+ * until [release] is counted down, and a [stop] before [start] has returned does nothing -
+ * Recorder.stop() sees `record == null` then. That is the window where a Stop used to be
+ * swallowed and leave the microphone open for the rest of the process.
+ */
+private class SlowOpeningAudioSource : AudioSource {
+    override val level = MutableStateFlow(0f)
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+
+    @Volatile var running = false
+
+    override fun start(out: PcmSink, tap: ((ShortArray, Int) -> Unit)?) {
+        entered.countDown()
+        release.await(5, TimeUnit.SECONDS)
+        running = true
+    }
+
+    override fun stop() {
+        running = false
+    }
+}
+
+/** Counts [stop] calls; [onStop] (run once, from inside the first [stop]) lets a test land a second Stop mid-stop. */
+private class ReentrantStopAudioSource : AudioSource {
+    override val level = MutableStateFlow(0f)
+    var running = false
+    var stopCalls = 0
+    var onStop: (() -> Unit)? = null
+
+    override fun start(out: PcmSink, tap: ((ShortArray, Int) -> Unit)?) {
+        running = true
+    }
+
+    override fun stop() {
+        stopCalls++
+        running = false
+        onStop?.also { onStop = null }?.invoke()
+    }
+}
+
+/** Wraps a real [AudioEncoder] but counts [close] (and [drain]) calls - used to assert an encoder is closed (drained) exactly once. */
+private class CountingCloseEncoder(private val delegate: AudioEncoder = PcmPassthrough()) : AudioEncoder {
+    var closeCalls = 0
+    var drainCalls = 0
+    override val codec get() = delegate.codec
+    override val config get() = delegate.config
+    override fun encode(samples: ShortArray, n: Int) = delegate.encode(samples, n)
+    override fun drain(): List<ByteArray> {
+        drainCalls++
+        return delegate.drain()
+    }
+    override fun close() {
+        closeCalls++
+        delegate.close()
+    }
+}
+
+/** An encoder that always blows up: simulates MediaCodec dying mid-recording (IllegalStateException/CodecException). */
+private class ThrowingEncoder : AudioEncoder {
+    override val codec = Codec.pcm_s16le
+    override val config: ByteArray? = null
+    override fun encode(samples: ShortArray, n: Int): List<ByteArray> = throw IllegalStateException("codec died (test)")
+    override fun drain(): List<ByteArray> = emptyList()
+    override fun close() = Unit
+}
+
+/** Like [ThrowingEncoder], but close() blows up too - fail()'s own cleanup must not let that escape or skip reporting Failed. */
+private class CloseThrowingEncoder : AudioEncoder {
+    override val codec = Codec.pcm_s16le
+    override val config: ByteArray? = null
+    override fun encode(samples: ShortArray, n: Int): List<ByteArray> = throw IllegalStateException("codec died (test)")
+    override fun drain(): List<ByteArray> = emptyList()
+    override fun close(): Unit = throw IllegalStateException("close also failed (test)")
+}
+
+class DiaryRecordingTest {
+    companion object {
+        private lateinit var device: KeyPair
+
+        @BeforeClass
+        @JvmStatic
+        fun generateKeys() {
+            val gen = KeyPairGenerator.getInstance("RSA")
+            gen.initialize(2048) // production uses 3072; 2048 keeps the suite fast
+            device = gen.genKeyPair()
+        }
+    }
+
+    @get:Rule val tmp = TemporaryFolder()
+
+    // android.util.Log is a stub on the JVM test runner ("not mocked"); DiaryRecording logs
+    // through DiaryLog instead, so tests replace its sink rather than touch the real Log.
+    @Before
+    fun silenceDiaryLog() {
+        DiaryLog.sink = { _, _ -> }
+    }
+
+    private val now = 1_795_000_000_000L
+    private val sampleRate = 16000
+
+    // A deterministic, non-silent tone: easy to compare byte for byte.
+    private fun sine(n: Int) = ShortArray(n) { i -> (sin(2 * PI * 440 * i / sampleRate) * 10000).toInt().toShort() }
+    private val samples = sine(3 * sampleRate) // 3 s
+
+    private fun newStore() = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { now })
+
+    private fun toBytes(s: ShortArray): ByteArray {
+        val buf = ByteBuffer.allocate(s.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        buf.asShortBuffer().put(s)
+        return buf.array()
+    }
+
+    private fun framesOf(store: EntryStore, id: String): List<ByteArray> =
+        store.openForRead(id, device.private).useAudioFrames { seq -> seq.toList() }
+
+    @Test
+    fun records_flushes_and_saves() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+
+        val state = rec.state.value
+        assertTrue(state is RecState.Saved)
+        val saved = state as RecState.Saved
+        assertEquals(3000L, saved.durationMs)
+
+        val listed = store.list(device.private)
+        assertEquals(1, listed.size)
+        assertEquals(saved.entryId, listed[0].id)
+        assertEquals(State.Done, listed[0].entry!!.state)
+        assertEquals(3000L, listed[0].entry!!.durationMs)
+
+        val concatenated = ByteArrayOutputStream().apply { framesOf(store, saved.entryId).forEach { write(it) } }.toByteArray()
+        assertArrayEquals(toBytes(samples), concatenated)
+    }
+
+    @Test
+    fun flush_writes_one_frame_per_interval() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, flushMs = 2000, now = { now })
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate) // flush at 2 s, DiaryRecording seals the last 1 s at stop
+        rec.stop()
+
+        val id = (rec.state.value as RecState.Saved).entryId
+        assertEquals(2, framesOf(store, id).size)
+    }
+
+    @Test
+    fun sink_failure_stops_and_reports() {
+        val store = newStore()
+        // 1st appendAudio (header + frame-0 len/ct: calls 1-3) succeeds; the 2nd's
+        // first raw write (frame-1's length prefix, call 4) fails.
+        store.openAudioStream = { f -> DiaryFailingAfterWrites(f, failOnCall = 4) }
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, flushMs = 2000, now = { now })
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop() // the 2nd appendAudio call (sealing the last 1 s) is where the injected failure hits
+
+        val state = rec.state.value
+        assertTrue(state is RecState.Failed)
+        val failed = state as RecState.Failed
+        assertEquals("Storage is full: the recording was saved up to here", failed.message)
+        assertFalse(audio.running)
+
+        val frames = framesOf(store, failed.entryId!!)
+        assertEquals(1, frames.size)
+        assertArrayEquals(toBytes(samples.copyOfRange(0, 2 * sampleRate)), frames[0])
+    }
+
+    @Test
+    fun start_twice_is_ignored() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        rec.start() // ignored: already recording
+        assertEquals(id, (rec.state.value as RecState.Recording).entryId)
+
+        rec.stop()
+        assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
+    fun two_recordings_in_a_row() {
+        // R26 fix: state never used to return to Idle (it goes Saved/Failed instead), so a UI
+        // that only re-triggered start() while state read Idle could never record a second
+        // entry in the same process. start() itself must still accept a second attempt once
+        // the first one is Saved - not just while Idle.
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+        val firstId = (rec.state.value as RecState.Saved).entryId
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+        val secondState = rec.state.value
+        assertTrue(secondState is RecState.Saved)
+        val secondId = (secondState as RecState.Saved).entryId
+
+        assertFalse(firstId == secondId)
+        assertEquals(2, store.list(device.private).size)
+    }
+
+    @Test
+    fun begin_twice_is_refused() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        assertTrue(rec.begin())
+        assertTrue(rec.state.value is RecState.Starting)
+        assertFalse(rec.begin()) // already Starting: refused, no second claim
+
+        // start() still completes the attempt begin() claimed.
+        rec.start()
+        assertTrue(rec.state.value is RecState.Recording)
+    }
+
+    @Test
+    fun second_start_for_same_claim_is_ignored() {
+        // The reentrant call below happens from inside the encoder factory - i.e. while the
+        // *first* start() is still mid-flight, before store.create() has even run, so the
+        // shared state is genuinely still Starting (claimStarted already set) for *both*
+        // calls - not after the first has already reached Recording, which wouldn't exercise
+        // claimStarted at all (the pre-existing is-Recording-> false branch would catch it).
+        val store = newStore()
+        val audio = FakeAudioSource()
+        var reentered = false
+        lateinit var rec: DiaryRecording
+        rec = DiaryRecording(
+            store,
+            audio,
+            {
+                if (!reentered) {
+                    reentered = true
+                    rec.start() // reentrant: state is still Starting, claimStarted is already true
+                }
+                PcmPassthrough()
+            },
+            { "Africa/Cairo" },
+            now = { now },
+        )
+
+        assertTrue(rec.begin())
+        rec.start()
+
+        assertTrue(rec.state.value is RecState.Recording)
+        rec.stop()
+        assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
+    fun stop_during_starting_stops_once_recording() {
+        // A Stop tap that lands while still Starting (no entry to seal yet) must not be
+        // dropped on the floor - it is honoured as soon as start() reaches Recording.
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        assertTrue(rec.begin())
+        assertTrue(rec.state.value is RecState.Starting)
+        rec.stop() // too early: queued, not a no-op forever
+        assertTrue(rec.state.value is RecState.Starting) // unchanged so far
+
+        rec.start() // reaches Recording, then immediately honours the queued stop
+
+        val state = rec.state.value
+        assertTrue(state is RecState.Saved)
+        assertEquals(0L, (state as RecState.Saved).durationMs)
+        assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
+    fun flush_failure_on_recorder_thread_closes_encoder() {
+        val store = newStore()
+        // 1st appendAudio (header + frame-0: calls 1-3, at the 2 s flush) succeeds; the
+        // 2nd appendAudio's first raw write (frame-1's length prefix, call 4, at the
+        // 4 s flush - still inside SelfFlushingAudioSource.start()) fails.
+        store.openAudioStream = { f -> DiaryFailingAfterWrites(f, failOnCall = 4) }
+        val encoder = CountingCloseEncoder()
+        val audio = SelfFlushingAudioSource(sine(5 * sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        val rec = DiaryRecording(store, audio, { encoder }, { "Africa/Cairo" }, flushMs = 2000, now = { now })
+
+        rec.start() // runs the whole recording (including the failing flush) synchronously
+
+        val state = rec.state.value
+        assertTrue(state is RecState.Failed)
+        assertEquals("Storage is full: the recording was saved up to here", (state as RecState.Failed).message)
+        assertFalse(audio.running)
+        assertEquals(1, encoder.closeCalls)
+
+        rec.stop() // already failed: a no-op, must not close the encoder again
+        assertEquals(1, encoder.closeCalls)
+    }
+
+    @Test
+    fun encoder_exception_fails_cleanly() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { ThrowingEncoder() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate) // encode() throws on the first chunk
+
+        val state = rec.state.value
+        assertTrue(state is RecState.Failed)
+        assertEquals("Recording stopped: the audio encoder failed", (state as RecState.Failed).message)
+        assertFalse(audio.running)
+    }
+
+    @Test
+    fun update_last_reseals_the_just_finished_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+        val id = (rec.state.value as RecState.Saved).entryId
+
+        assertTrue(rec.updateLast { it.copy(mood = Mood(scale = 5)) })
+
+        val listed = store.list(device.private)
+        assertEquals(5, listed[0].entry!!.mood?.scale)
+
+        // A new start() drops the handle: updateLast after it must not touch the old entry.
+        rec.start()
+        assertFalse(rec.updateLast { it.copy(mood = Mood(scale = 1)) }) // nothing applied: the caller says so
+        val stillFive = store.list(device.private).first { it.id == id }
+        assertEquals(5, stillFive.entry!!.mood?.scale)
+    }
+
+    @Test
+    fun no_recipients_fails_with_its_message() {
+        // Neither a device key nor a recovery key: EntryStore.create's writeMeta throws
+        // NoRecipients, not an IOException - start() must still report Failed with its message
+        // rather than let it escape.
+        val store = EntryStore(tmp.root, { throw NoRecipients() }, { now })
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+
+        val state = rec.state.value
+        assertTrue(state is RecState.Failed)
+        val failed = state as RecState.Failed
+        assertEquals(null, failed.entryId)
+        assertEquals("Set a screen lock or add a recovery key before recording.", failed.message)
+        assertFalse(audio.running)
+    }
+
+    @Test
+    fun close_throwing_still_fails_cleanly() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { CloseThrowingEncoder() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        // encode() throws -> fail() -> closing the encoder also throws: must not escape write()
+        // (it would otherwise propagate up through the recorder thread's own call stack), and
+        // Failed must still be reported.
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+
+        val state = rec.state.value
+        assertTrue(state is RecState.Failed)
+        assertEquals("Recording stopped: the audio encoder failed", (state as RecState.Failed).message)
+    }
+
+    @Test
+    fun update_last_reports_nothing_applied() {
+        // A fresh DiaryRecording (the process died between Stop and the mood tap): there is no
+        // last entry to reseal - updateLast must say so, not silently report success.
+        val rec = DiaryRecording(newStore(), FakeAudioSource(), { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        assertFalse(rec.updateLast { it.copy(mood = Mood(scale = 3)) })
+    }
+
+    @Test
+    fun stop_while_mic_opening_stops_after_start() {
+        val store = newStore()
+        val audio = SlowOpeningAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        val starter = Thread { rec.start() }.apply { start() }
+        assertTrue(audio.entered.await(5, TimeUnit.SECONDS))
+        // The microphone is still opening: not Recording yet, so the Stop below is queued
+        // (pendingStop) rather than run against a microphone that isn't open.
+        assertFalse(rec.state.value is RecState.Recording)
+        rec.stop()
+        audio.release.countDown()
+        starter.join(5000)
+
+        assertTrue(rec.state.value is RecState.Saved)
+        assertFalse(audio.running) // the microphone was stopped once it had actually opened
+        assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
+    fun double_stop_runs_once() {
+        val store = newStore()
+        val audio = ReentrantStopAudioSource()
+        val encoder = CountingCloseEncoder()
+        val rec = DiaryRecording(store, audio, { encoder }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        // A second Stop (notification and screen button both tapped) lands while the first is
+        // still stopping the microphone.
+        audio.onStop = { rec.stop() }
+        rec.stop()
+
+        assertTrue(rec.state.value is RecState.Saved)
+        assertEquals(1, audio.stopCalls)
+        assertEquals(1, encoder.drainCalls)
+        assertEquals(1, encoder.closeCalls)
+        assertEquals(1, store.list(device.private).size)
+    }
+}

@@ -1,5 +1,7 @@
 import java.util.Properties
 
+// Pollen: the dictation keyboard and phone hub (nixconf.phone). Its diary moved to Grove
+// (:grove); what both share is :core.
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -96,6 +98,8 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":core"))
+
     // sherpa-onnx (on-phone Parakeet): the release AAR from the Nix store,
     // passed by `phone-app` as -PsherpaAar=<path>.
     providers.gradleProperty("sherpaAar").orNull?.let { implementation(files(it)) }

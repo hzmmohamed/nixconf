@@ -1,0 +1,75 @@
+package nixconf.grove
+
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+
+// Nothing from the diary ever reaches Google's backup, not even ciphertext (constraints.md).
+// Both rule files live under res/xml and are read relative to the app module's working
+// directory, same as Gradle resolves them at build time.
+private fun parse(path: String): Document {
+    val factory = DocumentBuilderFactory.newInstance()
+    return factory.newDocumentBuilder().parse(File(path))
+}
+
+/** True if some descendant `<exclude>` under [tagName] matches [domain]/[path] exactly. */
+private fun hasExclude(doc: Document, tagName: String, domain: String, path: String): Boolean {
+    val sections = doc.getElementsByTagName(tagName)
+    for (i in 0 until sections.length) {
+        val section = sections.item(i) as Element
+        val excludes = section.getElementsByTagName("exclude")
+        for (j in 0 until excludes.length) {
+            val exclude = excludes.item(j) as Element
+            if (exclude.getAttribute("domain") == domain && exclude.getAttribute("path") == path) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+class BackupRulesTest {
+    @Test
+    fun diary_excluded_everywhere() {
+        val extraction = parse("src/main/res/xml/data_extraction_rules.xml")
+        assertTrue(
+            "cloud-backup must exclude files/diary/",
+            hasExclude(extraction, "cloud-backup", "file", "diary/"),
+        )
+        assertTrue(
+            "device-transfer must exclude files/diary/",
+            hasExclude(extraction, "device-transfer", "file", "diary/"),
+        )
+
+        val fullBackup = parse("src/main/res/xml/backup_rules.xml")
+        assertTrue(
+            "full-backup-content must exclude files/diary/",
+            hasExclude(fullBackup, "full-backup-content", "file", "diary/"),
+        )
+    }
+
+    @Test
+    fun diary_prefs_excluded_everywhere() {
+        // The "diary" SharedPreferences file (diary.xml) holds device-key version numbers,
+        // the recovery PEM and nudge state - restoring it onto a new phone with no matching
+        // Keystore key would mislead the key-status logic (controller ruling).
+        val extraction = parse("src/main/res/xml/data_extraction_rules.xml")
+        assertTrue(
+            "cloud-backup must exclude sharedpref diary.xml",
+            hasExclude(extraction, "cloud-backup", "sharedpref", "diary.xml"),
+        )
+        assertTrue(
+            "device-transfer must exclude sharedpref diary.xml",
+            hasExclude(extraction, "device-transfer", "sharedpref", "diary.xml"),
+        )
+
+        val fullBackup = parse("src/main/res/xml/backup_rules.xml")
+        assertTrue(
+            "full-backup-content must exclude sharedpref diary.xml",
+            hasExclude(fullBackup, "full-backup-content", "sharedpref", "diary.xml"),
+        )
+    }
+}

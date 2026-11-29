@@ -12,7 +12,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import nixconf.phone.audio.WavFiles
+import nixconf.core.audio.WavFiles
 
 // Every recording is a draft: <root>/<id>/{audio.wav,meta.json}, plus
 // segments.jsonl when it was transcribed segment by segment (one line per

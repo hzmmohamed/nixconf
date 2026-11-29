@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import java.io.File
 import java.io.IOException
-import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,13 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import nixconf.phone.audio.Recorder
-import nixconf.phone.diary.DeviceKeys
-import nixconf.phone.diary.DiaryRecording
-import nixconf.phone.diary.EntryStore
-import nixconf.phone.diary.Nudges
-import nixconf.phone.diary.OAEP_DEVICE
-import nixconf.phone.diary.pickEncoder
+import nixconf.core.audio.Recorder
 import nixconf.phone.drafts.Draft
 import nixconf.phone.drafts.DraftStore
 import nixconf.phone.engine.LocalEngine
@@ -89,20 +82,6 @@ class AppServices private constructor(context: Context) {
     private val power = PowerClient(http)
     val models = ModelDownloader(http, File(context.filesDir, "models"), ::isUnmetered)
     val recorder = Recorder()
-
-    // Diary (Task 7): its own device key, its own store, its own recorder - never shared with
-    // dictation's, so a diary recording and a dictation one can't fight over one AudioRecord.
-    val diaryKeys = DeviceKeys(context)
-    val diaryStore = EntryStore(File(context.filesDir, "diary"), { diaryKeys.publicRecipients() }, System::currentTimeMillis, openOaep = OAEP_DEVICE)
-    val diaryRecorder = Recorder()
-    val diaryRecording = DiaryRecording(
-        store = diaryStore,
-        audio = diaryRecorder,
-        encoder = ::pickEncoder,
-        zone = { ZoneId.systemDefault().id },
-        now = System::currentTimeMillis,
-    )
-
     val local = LocalEngine(
         modelDir = { profile.value?.localModel?.takeIf(models::isReady)?.let(models::modelDir) },
         scope = scope,
@@ -149,16 +128,6 @@ class AppServices private constructor(context: Context) {
                 if (it is SessionState.Done) uploadToLab()
             }
         }
-        // RSA-3072 Keystore generation takes real time (seconds): done once here, off the main
-        // thread, so the capture path (publicRecipients(), which can't choose its thread) and
-        // status() usually find the device key already there.
-        scope.launch(Dispatchers.IO) { diaryKeys.warmUp() }
-        // Cheap (SharedPreferences + a couple of AlarmManager calls): re-arms the nudges on
-        // every app start, same as BootReceiver does after a reboot or a zone/clock change -
-        // rearm() (not a blind reschedule) so this never cancels an outstanding "Later" snooze
-        // or skips today's nudge just because some other entry point (the keyboard, a tile)
-        // happened to construct AppServices first (review #2).
-        scope.launch(Dispatchers.IO) { Nudges.rearm(context) }
     }
 
     /**

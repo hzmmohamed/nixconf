@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Grove launcher icon, foreground: a sprout (two leaves, the one ink, on a stem over the
+     ground line). A placeholder until the UI/UX audit designs Grove's identity. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/icon_line"
+        android:pathData="M38,76h32a2,2 0,0 1,0,4h-32a2,2 0,0 1,0,-4ZM52,48a2,2 0,0 1,4,0v29h-4Z" />
+    <path
+        android:fillColor="@color/icon_ink"
+        android:pathData="M52,62C42,62 33,56 32,46C42,46 51,52 52,62ZM56,54C56,44 64,37 76,36C76,46 68,54 56,54Z" />
+</vector>
