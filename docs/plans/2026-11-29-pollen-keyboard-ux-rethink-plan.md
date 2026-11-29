@@ -228,4 +228,4 @@ Recording's `Headline.Status` line is `recordingText(elapsedMs, state)`; since `
 
 - [x] **Step 1: Update both docs** in one commit `docs: Pollen keyboard layout B implemented`.
 - [x] **Step 2: `just check`** (raw commands in `justfile`; eval only, the phone app is not evaluated by Nix). Expected: fmt-check and lint pass.
-- [ ] **Step 3: Push** (`agent-push`), confirm the `pollen` workflow is green and the alpha pre-release is updated, open the PR with `Affects: none (apps/phone only)` and the device-check notes from Task 4 step 8.
+- [x] **Step 3: Push** (`agent-push`), confirm the `pollen` workflow is green and the alpha pre-release is updated, open the PR with `Affects: none (apps/phone only)` and the device-check notes from Task 4 step 8.
