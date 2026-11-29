@@ -746,7 +746,9 @@ bash apps/phone/grove/tools/grove-signing-keys.sh
 It creates Grove's release key and the alpha key under `~/.config/phone-app/`
 (an existing key is never replaced) and stores them as the GitHub secrets
 `GROVE_RELEASE_*` and `POLLEN_ALPHA_*`. Attach the four files it lists to a
-KeePassXC entry ("Phone app signing keys"): **losing the Grove release key
+KeePassXC entry ("Phone app signing keys"); on a headless host,
+`bash apps/phone/grove/tools/vault-save-keys.sh` does it with keepassxc-cli
+(and makes a new recovery key straight into the vault). **Losing the Grove release key
 means uninstalling Grove, and every entry not yet synced, to install the next
 version.** Then re-run the `phone` workflow on main (or push), uninstall the
 old Grove α once, and install Grove from
