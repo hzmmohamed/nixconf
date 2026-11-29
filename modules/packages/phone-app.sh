@@ -193,7 +193,8 @@ case "$cmd" in
       echo "phone-app: warning: published versionCode $old >= $code; phones will not offer this build" >&2
     fi
 
-    name=nixconf-phone-$code.apk
+    # versionCode and commit hash in the name, so phone downloads never collide.
+    name=nixconf-phone-$code-$(printf '%s' "$vname" | tr -c 'A-Za-z0-9._-' '-').apk
     sha=$(sha256sum "$release_apk" | cut -d' ' -f1)
     cp "$release_apk" "$state/app/.$name.tmp"
     mv -f "$state/app/.$name.tmp" "$state/app/$name"

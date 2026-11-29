@@ -7,7 +7,8 @@ name: phone
 # (nixconf.phone.alpha) and "Grove α" (nixconf.grove.alpha), each installing
 # next to its real app; each branch keeps one pre-release per app
 # (pollen-alpha-<branch>, grove-alpha-<branch>) holding its latest alpha APK,
-# replaced on every push, for the phone to download.
+# replaced on every push, for the phone to download, as
+# <app>-alpha-<yyyymmdd-HHMM>-<sha7>.apk (open the release page for the latest).
 on:
   push:
     paths:
@@ -142,8 +143,14 @@ jobs:
           INSTALLS: ${{ matrix.installs }}
         run: |
           tag="$APP-alpha-$(printf '%s' "$BRANCH" | tr -c 'A-Za-z0-9._-' '-')"
+          # Each build's file is named by its commit's time (Cairo) and hash, so
+          # downloads one after another on the phone don't collide or get "(1)".
+          when=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .commit.committer.date)
+          stamp=$(TZ=Africa/Cairo date -d "$when" +%Y%m%d-%H%M)
+          file="$APP-alpha-$stamp-${GITHUB_SHA::7}.apk"
+          mv "$APK" "$file"
           gh release delete "$tag" --cleanup-tag --yes 2>/dev/null || true
-          gh release create "$tag" "$APK" \
+          gh release create "$tag" "$file" \
             --prerelease --target "$GITHUB_SHA" \
-            --title "$TITLE · $BRANCH · ${GITHUB_SHA::7}" \
-            --notes "Test build of branch $BRANCH at $GITHUB_SHA. Installs as \"$TITLE\" $INSTALLS."
+            --title "$TITLE · $BRANCH · $stamp · ${GITHUB_SHA::7}" \
+            --notes "Test build of branch $BRANCH at $GITHUB_SHA (committed $when). Installs as \"$TITLE\" $INSTALLS."
