@@ -64,7 +64,9 @@ internal fun HiddenScreen(
     val snackbar = remember { SnackbarHostState() }
     val listed = (homeState as? HomeLoadState.Loaded)?.listed
     val hidden = remember(listed) { listed.orEmpty().mapNotNull { it.entry }.filter { it.hidden }.sortedByDescending { it.sortKey() } }
+    val deleting = remember(listed) { hidden.filter { app.sync.deletePending(it.id) }.map { it.id }.toSet() }
     val unhideFailed = stringResource(R.string.diary_unhide_failed)
+    val deleteCalledOff = stringResource(R.string.diary_delete_called_off)
 
     Screen(
         topBar = { TopBar(stringResource(R.string.diary_hidden_entries), nav = NavIcon.Back, navLabel = stringResource(R.string.diary_back), onNav = onBack) },
@@ -100,12 +102,19 @@ internal fun HiddenScreen(
                         )
                     }
                     items(hidden, key = { it.id }) { entry ->
-                        HiddenRow(entry, onUnhide = {
+                        val pending = entry.id in deleting
+                        HiddenRow(entry, deleting = pending, onUnhide = {
                             scope.launch {
                                 val ok = diaryIo(onRequestUnlock, { scope.launch { snackbar.showPaper(unhideFailed) } }) {
                                     app.store.setHidden(entry.id, false, app.keys.privateKey())
                                 }
-                                if (ok != null) onReload()
+                                if (ok != null) {
+                                    if (pending) {
+                                        app.keepEntry(entry.id)
+                                        scope.launch { snackbar.showPaper(deleteCalledOff) }
+                                    }
+                                    onReload()
+                                }
                             }
                         })
                     }
@@ -115,9 +124,13 @@ internal fun HiddenScreen(
     }
 }
 
-/** One hidden entry: kind icon, "Tue 17 Nov · 22:31", the duration (or "written", or Interrupted), Unhide. */
+/**
+ * One hidden entry: kind icon, "Tue 17 Nov · 22:31", the duration (or "written", or Interrupted),
+ * Unhide. [deleting] (Delete everywhere asked, not yet confirmed on the brain) adds an `error`
+ * line saying so; Unhide then also calls the delete off.
+ */
 @Composable
-private fun HiddenRow(entry: Entry, onUnhide: () -> Unit) {
+private fun HiddenRow(entry: Entry, deleting: Boolean, onUnhide: () -> Unit) {
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val at = Instant.ofEpochMilli(entry.recordedAt).atZone(ZoneId.of(entry.zone))
@@ -149,6 +162,13 @@ private fun HiddenRow(entry: Entry, onUnhide: () -> Unit) {
                     meta,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (interrupted) GroveTheme.colors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (deleting) {
+                Text(
+                    stringResource(R.string.diary_delete_pending),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
         }

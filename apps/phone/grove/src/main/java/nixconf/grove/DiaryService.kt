@@ -46,13 +46,14 @@ class DiaryService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> {
+            ACTION_STOP, ACTION_CANCEL -> {
                 val current = app.recording.state.value
                 if (current is RecState.Starting || current is RecState.Recording) {
                     // The recorder thread's own stop()/join()/fsync/RSA meta rewrite: never on
                     // the main thread (ANR risk) - the state flow (observed below) drives the
                     // UI and the eventual stopSelf(), not this call returning.
-                    app.scope.launch(Dispatchers.IO) { app.recording.stop() }
+                    val cancel = intent.action == ACTION_CANCEL
+                    app.scope.launch(Dispatchers.IO) { if (cancel) app.recording.cancel() else app.recording.stop() }
                 } else {
                     // Nothing running for this (or any) attempt - a stray/duplicate Stop (e.g.
                     // a notification tapped after the recording already ended) - sawStarting
@@ -106,7 +107,7 @@ class DiaryService : Service() {
                     sawStarting = true
                     getSystemService(NotificationManager::class.java).notify(ID, notification(state.startedAt))
                 }
-                is RecState.Saved, is RecState.Failed -> if (sawStarting) stopSelf()
+                is RecState.Saved, is RecState.Discarded, is RecState.Failed -> if (sawStarting) stopSelf()
                 RecState.Idle -> Unit
             }
             // The widget shows Stop and a running clock while recording, Record otherwise.
@@ -152,6 +153,7 @@ class DiaryService : Service() {
         private const val CHANNEL = "diary_recording"
         private const val ID = 2
         const val ACTION_STOP = "nixconf.grove.STOP"
+        const val ACTION_CANCEL = "nixconf.grove.CANCEL"
 
         /** Stops the recording in progress: the notification's Stop and the widget's stop square. */
         fun stopIntent(context: Context): PendingIntent =

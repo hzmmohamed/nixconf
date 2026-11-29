@@ -71,12 +71,23 @@ fun nextStage(current: Stage, seenThisLaunch: Seen, state: RecState): Pair<Stage
             else -> Stage.WrapUp(state.entryId, state.durationMs) to seenThisLaunch.copy(entryId = state.entryId)
         }
     }
+    // The screen closes instead ([cancelledThisLaunch]); the stage itself stays.
+    is RecState.Discarded -> current to seenThisLaunch
     is RecState.Failed -> when {
         !seenThisLaunch.started -> current to seenThisLaunch
         current is Stage.Error -> current to seenThisLaunch // same attempt, re-delivered
         else -> Stage.Error(state.reason) to seenThisLaunch
     }
 }
+
+/**
+ * Whether [state] is this launch's own recording, cancelled: the record screen then closes.
+ * Same ownership rule as [RecState.Saved] in [nextStage], so a stale Discarded left by an
+ * earlier launch never closes a new one.
+ */
+fun cancelledThisLaunch(seenThisLaunch: Seen, state: RecState): Boolean =
+    state is RecState.Discarded &&
+        (seenThisLaunch.entryId == state.entryId || (seenThisLaunch.started && seenThisLaunch.entryId == null))
 
 // rememberSaveable keeps the stage as two plain strings (no Parcelable): a kind tag and the
 // one payload each variant needs. Kept here, next to [Stage], so a round trip is a JVM test.
