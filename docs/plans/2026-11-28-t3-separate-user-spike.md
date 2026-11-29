@@ -596,3 +596,27 @@ What to watch: a Discussions thread reviving #39407, movement on #15350 (if it m
 chosen by the image), and any `runAs`/`user` field in `packages/contracts/src/settings.ts`.
 Until then the broker stays the only way, and its contract with T3 is the one `binaryPath` plus
 the cwd, which every T3 release so far has kept.
+
+## 9. Proof suite before the switch
+
+butternut is the only T3 server, so the switch waits until NixOS VM tests cover the experience the
+owner will have, not just the modules. "No gaps" is defined as this table; a row is closed when
+the named check asserts it.
+
+| # | Experience | Check | State |
+|---|---|---|---|
+| 1 | Server as `t3`, loopback only, 0700 state, operator CLI via `t3ctl`, a CLI thread runs the provider as `t3` in a T3 worktree | `t3code-user` | done |
+| 2 | Agent as `agent-<p>` in the sandbox: identity, env scrub, filesystem fences, group-shared worktree and git both ways, exit codes, lifetime, caps, network, refusals, PTY terminal, end to end from a thread | `t3code-broker` | done |
+| 3 | **The deploy itself**: a machine running the owner-user T3 (today's butternut, with a registered project and a finished thread) switches to isolation mode with `switch-to-configuration`, the old user service stops, the new one starts, and switching back brings the owner's threads back | `t3code-host` (nixconf layer: base + general + agent-common/-host/-t3code + github + doas; `specialisation`) | **this PR** |
+| 4 | The runbook's commands work as written: `t3sh`, `t3-project-clone` (from a remote), registration oneshot, `agent-claude` with the **real** `claude` binary (`--version` inside the sandbox and via doas), `t3-pair` prints a pairing code, owner in the project groups, direnv allow + `agent-devshell` reports `loaded` for a project with an `.envrc` | `t3code-host` | **this PR** |
+| 5 | Reboot in isolation mode: units, registry, clones and threads survive | `t3code-host` | **this PR** |
+| 6 | Reliability: `systemctl restart t3code` with a run live cleans the run; `agent-broker.socket` restart; a run that outlives the broker hits `RuntimeMaxSec`; OOM in a project slice leaves `t3code` alive | `t3code-host` | next |
+| 7 | **GUI**: the web UI in a browser on the VM, driven over the Chrome DevTools protocol (not OCR): pair with the link `t3-pair` prints, see the projects, start a thread, see the agent's answer, open the thread terminal and see the agent user | `t3code-ui` | next |
+| 8 | **Desktop app**: `t3code-desktop` on Sway in the VM (remote-only, local environment off), paired over loopback with the same CDP driver, same flow as 7, Sway snapshot key fires | `t3code-ui` | next |
+| 9 | Attachments through the UI (paste/upload) reach the agent read-only; previews of an agent-started dev server attach by URL | `t3code-ui` | next |
+| 10 | Android devices and OpenCode threads in isolation mode | — | open: design first (device hub as `t3`, OpenCode `serve` per project user) |
+| 11 | Tailscale Serve by the root oneshot | — | manual on butternut (no tailnet in a VM) |
+| 12 | Agents push and open PRs with per-project credentials | — | open question 3 |
+
+Rows 3–5 land with this PR; 6–9 follow in the same file set; 10–12 are design work, listed so the
+switch is not called "complete" without a decision on each.
