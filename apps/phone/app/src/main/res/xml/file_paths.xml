@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="drafts" path="drafts/" />
+    <!-- Diary: Settings -> Export sealed entries (Task 8); zips written here, never plaintext. -->
+    <cache-path name="export" path="export/" />
 </paths>

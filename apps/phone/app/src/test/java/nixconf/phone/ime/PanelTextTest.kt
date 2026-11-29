@@ -88,6 +88,7 @@ class PanelTextTest {
         assertEquals("Tap to dictate · incognito, no draft kept", idleText(FieldKind.TEXT, true))
         assertEquals("Password field: switch keyboard to type", idleText(FieldKind.PASSWORD, false))
         assertEquals("Number field: dictated words may not fit", idleText(FieldKind.NUMERIC, false))
+        assertEquals("Dictation is off in the diary", idleText(FieldKind.DIARY, true))
     }
 
     @Test

@@ -47,8 +47,9 @@ import nixconf.phone.ui.NixconfTheme
  * it on (Keep on, while recording): then [KeepOnService] holds the mic in
  * the background with a notification to stop it, and the text goes into the
  * field it started in if the user is back there, else into a draft.
- * Password fields get no dictation (nothing of them reaches a draft); number,
- * phone and date fields a warning; incognito fields keep no draft once typed.
+ * Password fields get no dictation (nothing of them reaches a draft), nor does
+ * Pollen's own diary field (FieldKind.DIARY: a draft's WAV is plaintext on disk);
+ * number, phone and date fields a warning; incognito fields keep no draft once typed.
  * Compose needs lifecycle/view-model/saved-state owners on the window, which
  * an InputMethodService does not provide: the service is all three.
  */
@@ -130,7 +131,7 @@ class DictationIme :
                             notice = notice,
                             field = kind,
                             incognito = incognitoField,
-                            tier = if (incognitoField || kind == FieldKind.PASSWORD) {
+                            tier = if (incognitoField || kind.noDictation) {
                                 null
                             } else {
                                 tierFor(pkg, profile?.workApps.orEmpty(), tierOverride)
@@ -170,7 +171,7 @@ class DictationIme :
         val focused = attribute?.packageName
         if (focused != pkg && app.session.state.value !is SessionState.Recording) tierOverride = null
         pkg = focused
-        kind = attribute?.let { fieldKind(it.inputType) } ?: FieldKind.TEXT
+        kind = attribute?.let { fieldKindFor(it.inputType, it.imeOptions, it.packageName, packageName) } ?: FieldKind.TEXT
         incognitoField = attribute?.let { incognito(it.imeOptions) } ?: false
         enter = attribute?.let { enterAction(it.imeOptions) }
         // Back in the field a background recording started in: its text goes here again.
@@ -241,7 +242,7 @@ class DictationIme :
             is SessionState.Recording -> app.session.stop()
             is SessionState.Finishing -> Unit
             else -> {
-                if (kind == FieldKind.PASSWORD) return
+                if (kind.noDictation) return
                 // An IME cannot ask for a permission: the app screen does.
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -349,7 +350,7 @@ class DictationIme :
             retrying = retrying - draft.id
             notice = when {
                 updated.text == null -> Notice(keptText(updated.error ?: DictationSession.NO_SERVER), error = true)
-                tapped != null && tapped == tokens.token && kind != FieldKind.PASSWORD ->
+                tapped != null && tapped == tokens.token && !kind.noDictation ->
                     deliveryText(app.session.deliver(updated, this@DictationIme))?.let { Notice(it, error = true) }
                 else -> null
             }

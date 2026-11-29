@@ -52,6 +52,7 @@ import kotlinx.coroutines.withContext
 import nixconf.phone.AppServices
 import nixconf.phone.ModelStatus
 import nixconf.phone.R
+import nixconf.phone.diary.ui.DiaryActivity
 import nixconf.phone.drafts.DraftStatus
 import nixconf.phone.drafts.Draft
 import nixconf.phone.ime.draftEngineLabel
@@ -96,6 +97,7 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item { Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 24.dp)) }
+                item { DiarySection() }
                 item { KeyboardSection() }
                 item { ProfileSection(profile) }
                 item { ModelSection(model) }
@@ -122,6 +124,13 @@ class MainActivity : ComponentActivity() {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 content()
             }
+        }
+    }
+
+    @Composable
+    private fun DiarySection() = Section(stringResource(R.string.diary_app_title)) {
+        Button(onClick = { startActivity(Intent(this@MainActivity, DiaryActivity::class.java)) }) {
+            Text(stringResource(R.string.diary_open_button))
         }
     }
 
