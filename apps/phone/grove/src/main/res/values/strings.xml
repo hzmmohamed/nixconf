@@ -20,6 +20,10 @@
     <string name="diary_needs_mic_button">Allow microphone</string>
     <string name="diary_starting">Starting…</string>
     <string name="diary_stop">Stop</string>
+    <string name="diary_cancel_recording">Cancel recording</string>
+    <string name="diary_cancel_recording_title">Discard this recording?</string>
+    <string name="diary_cancel_recording_body">It stops now and nothing of it is kept.</string>
+    <string name="diary_keep_recording">Keep recording</string>
     <string name="diary_mood_title">How do you feel?</string>
     <string name="diary_about_title">About when?</string>
     <string name="diary_about_today">Today</string>
@@ -53,6 +57,8 @@
     <string name="diary_notifications_enable">Turn on</string>
     <string name="diary_hidden_entries">Hidden entries</string>
     <string name="diary_unhide">Unhide</string>
+    <string name="diary_delete_pending">Being deleted everywhere · Unhide keeps it</string>
+    <string name="diary_delete_called_off">Kept: the delete is called off</string>
     <string name="diary_no_hidden_entries">No hidden entries</string>
     <string name="diary_exporting">Exporting…</string>
     <string name="diary_export_share_title">Share diary export</string>

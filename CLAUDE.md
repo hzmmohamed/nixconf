@@ -66,7 +66,7 @@ installs: `scripts/install-host.sh <host> <ip>`.
 Where builds happen (registry `modules/hosts-registry.nix`): hazel's daemon
 offloads to butternut (`builderFor`/`builderKey`, `features/nix-builder.nix`,
 local fallback); `deploy` builds on the target for `buildOnTarget` hosts
-(butternut, fern), on the deploying machine's builder otherwise (the target
+(butternut, peacelily, fern), on the deploying machine's builder otherwise (the target
 then substitutes from butternut's cache), locally when there is no builder.
 Deploying the machine you are on switches locally.
 

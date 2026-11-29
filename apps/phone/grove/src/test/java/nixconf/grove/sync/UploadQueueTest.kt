@@ -1,6 +1,7 @@
 package nixconf.grove.sync
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -146,5 +147,13 @@ class UploadQueueTest {
         val s = SyncState().with(a) { it.copy(brainAudio = FileRef("au", 500), brainMeta = FileRef("m", 500, 1), transcript = TranscriptRef("done")) }
         assertEquals(SyncSummary(waiting = 1, waitingBytes = 500, needsUnlock = 0, rejected = 0, transcribed = 1, transcribable = 1), UploadQueue.summary(s, locals, null))
         assertEquals(0, UploadQueue.summary(s, locals, activeId = b).waiting)
+    }
+
+    @Test
+    fun delete_pending_until_purged_or_withdrawn() {
+        assertFalse(EntrySync().deletePending)
+        assertTrue(EntrySync(purgeWanted = true).deletePending)
+        assertFalse(EntrySync(purgeWanted = true, purged = true).deletePending)
+        assertFalse(EntrySync(purgeWanted = false).deletePending)
     }
 }

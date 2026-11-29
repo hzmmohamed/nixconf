@@ -71,7 +71,7 @@ class GroveServices private constructor(context: Context) {
         // happened to construct GroveServices first.
         scope.launch(Dispatchers.IO) { Nudges.rearm(context) }
         scope.launch {
-            recording.state.collect { if (it is RecState.Saved) entriesChanged() }
+            recording.state.collect { if (it is RecState.Saved || it is RecState.Discarded) entriesChanged() }
         }
         // App start: transcripts that came in while closed, anything left unsent.
         scope.launch(Dispatchers.IO) {
@@ -96,6 +96,17 @@ class GroveServices private constructor(context: Context) {
                 sync.deleteEverywhere(id)
             } catch (e: Exception) {
                 DiaryLog.w("delete everywhere failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** Unhide of an entry [BrainSync.deletePending] for: withdraws the delete request on the next pass. */
+    fun keepEntry(id: String) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                sync.requestPurge(id, false)
+            } catch (e: Exception) {
+                DiaryLog.w("keep entry failed: ${e.javaClass.simpleName}")
             }
         }
     }

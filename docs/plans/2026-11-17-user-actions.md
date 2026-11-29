@@ -916,60 +916,95 @@ Runbook, decisions and verification: `docs/plans/2026-11-24-peacelily-bring-up.m
 First contact is at the console (no sshd on the April system, Tailscale key likely
 expired); deploy from **butternut** with `DEPLOY_SSH_PORT=22 just deploy peacelily boot`.
 
-## Immich pilot (butternut)
+## Immich on peacelily
 
-Immich 3.x on butternut for phone backup until peacelily takes over (design:
-`docs/plans/2026-11-22-photos-immich-design.md`). Tailnet only, HTTPS on **8444**
-(443 is T3 Code, 8443 OpenCode). Until the B2 backup (phase 2) runs, the only copies are
-the phone and butternut. Commands are fish.
+Immich 3.x moved from the butternut pilot to peacelily (design:
+`docs/plans/2026-11-22-photos-immich-design.md`, phase 3). A **fresh install**: the pilot's
+29 test assets are not migrated, and the phone uploads everything again (Immich dedups by
+checksum). Tailnet only, `https://peacelily.tail1a9f7c.ts.net` (port 443; diary-brain is
+on 8443). Face detection and smart search run on the GPU (CUDA onnxruntime).
+**No off-site backup yet** (B2, phase 2): peacelily's disk and the phone are the only
+copies. Commands are fish, run from **butternut** unless marked.
 
-- [ ] **butternut**: free disk space first (§6 above, Docker build cache), then check:
+- [ ] peacelily is on (`wake peacelily`, or the power button) and on the tailnet:
 
   ```fish
-  df -h /var/lib
+  tailscale status | grep peacelily
   ```
 
-- [ ] **hazel or butternut**: deploy butternut (adds Postgres 17, Redis, `immich-server`,
-      `immich-machine-learning`, `immich-tailscale-serve`):
+- [ ] Room for the library on peacelily's single NVMe (models take ~35 GB). Compare with the
+      phone's photo/video size (phone: Settings → Storage):
+
+  ```fish
+  ssh peacelily df -h /
+  ```
+
+- [ ] Deploy peacelily (builds on butternut; Immich ML's CUDA onnxruntime comes from
+      cache.nixos-cuda.org, ~4.7 GB download the first time):
+
+  ```fish
+  cd ~/nixconf; just deploy peacelily
+  ```
+
+- [ ] Everything is up and published (expect five `active`, a
+      `https://peacelily.tail1a9f7c.ts.net` → `http://127.0.0.1:2283` entry, `pong`):
+
+  ```fish
+  ssh peacelily systemctl is-active immich-server immich-machine-learning immich-tailscale-serve redis-immich postgresql
+  ssh peacelily tailscale serve status
+  curl -s https://peacelily.tail1a9f7c.ts.net/api/server/ping
+  ```
+
+- [ ] **any tailnet browser**: open `https://peacelily.tail1a9f7c.ts.net`, create the admin
+      account (first-run screen), and put the password in the vault. The settings page is
+      read-only on purpose (settings live in `features/immich.nix`).
+
+- [ ] **phone (wildflower)**, in the Immich app:
+  - [ ] Settings → **Sign out**. On the login screen set the server URL
+        `https://peacelily.tail1a9f7c.ts.net` and log in with the new admin account.
+  - [ ] Backup → select **Camera** + the albums you want (Screenshots, WhatsApp, …). Turn
+        **background backup** on. The first run uploads the whole library: keep the phone
+        on home Wi-Fi and charging.
+  - [ ] HyperOS (if not done for the pilot): Settings → Apps → Immich → Battery saver
+        **No restrictions**, **Autostart** on. Keep **"Prefer remote images"** off.
+  - [ ] **Do NOT use "Free up space"** until the B2 backup (phase 2) exists and has
+        been checked. Until then the phone holds the only other copy.
+
+- [ ] The ML runs on the GPU: while the first faces/search jobs run (web UI → Administration
+      → Jobs), the ML worker shows in `nvidia-smi`, and the log names the CUDA provider:
+
+  ```fish
+  ssh peacelily nvidia-smi
+  ssh peacelily journalctl -u immich-machine-learning -n 200 --no-pager | grep -i -E 'cuda|provider'
+  ```
+
+  If it logs only `CPUExecutionProvider`, report those lines (it still works, only slower).
+
+- [ ] Large video check (`tailscale serve` must not cap the upload size): back up a video
+      **over 1 GB** and watch it arrive. It should show up with the right length and play:
+
+  ```fish
+  ssh peacelily journalctl -fu immich-server
+  ```
+
+- [ ] Deploy butternut: its Immich, Postgres and Redis stop, and the **Photos** launcher now
+      opens peacelily:
 
   ```fish
   cd ~/nixconf; just deploy butternut
   ```
 
-- [ ] **butternut**: everything is up and published on 8444 (expect three `active`, a
-      `https://butternut.tail1a9f7c.ts.net:8444` → `http://127.0.0.1:2283` entry, `pong`):
+- [ ] Optional, once the phone has backed up to peacelily: delete the pilot's data on
+      butternut (media, Postgres 17 cluster, ML model cache):
 
   ```fish
-  systemctl is-active immich-server immich-machine-learning immich-tailscale-serve
-  tailscale serve status
-  curl -s https://butternut.tail1a9f7c.ts.net:8444/api/server/ping
+  doas rm -rf /var/lib/immich /var/lib/postgresql /var/cache/immich
   ```
 
-- [ ] **any tailnet browser**: open `https://butternut.tail1a9f7c.ts.net:8444`, create the
-      admin account (first-run screen). Put the password in the vault. The settings page is
-      read-only on purpose (settings are in `features/immich.nix`). The first ML jobs
-      download their models (a few hundred MB) on butternut.
-
-- [ ] **phone**:
-  - [ ] Install **Immich** (Play Store or F-Droid). Server URL
-        `https://butternut.tail1a9f7c.ts.net:8444`, log in with the admin account.
-  - [ ] Backup → select **Camera** + the albums you want (Screenshots, WhatsApp, …); turn
-        **background backup** on.
-  - [ ] HyperOS: Settings → Apps → Immich → Battery saver **No restrictions**, **Autostart**
-        on.
-  - [ ] Keep **"Prefer remote images"** off (recent photos stay viewable offline).
-  - [ ] **Do NOT use "Free up space"** until phase 2's first B2 backup has run and been
-        checked. Until then the phone holds the only other copy.
-
-- [ ] **phone**: large video check (`tailscale serve` must not cap the upload size): record or
-      pick a video **over 1 GB**, let it back up, and watch it on butternut:
-
-  ```fish
-  journalctl -fu immich-server
-  ```
-
-  It shows up in the web UI with the right length and plays. If the upload fails or
-  restarts forever, report the app's error and the journal lines.
+- [ ] Later, when peacelily's idle poweroff is enabled (`preferences.idleStop.enable`):
+      Immich keeps the box awake while the app or web UI is open, an upload runs, or its
+      jobs use CPU. `ssh peacelily idle-stop status` shows the reasons. While peacelily
+      is off, the phone queues its backups until the next wake.
 
 ## attn: first deploy (hazel, butternut)
 
@@ -1012,7 +1047,7 @@ see it). The key only passes through `/tmp`:
   (`gh repo deploy-key add` is read-only unless given `--allow-write`.)
 - [ ] Re-run the latest `ci` run (`gh run rerun <id> -R hzmmohamed/nixconf`): hazel and
       butternut now show OK in the job summary, and `attn-wiring`, `phone-profile`,
-      `immich-butternut-config` run.
+      `immich-peacelily-config` run.
 
 ## attn: one-week local test (hazel + butternut, no cloud)
 

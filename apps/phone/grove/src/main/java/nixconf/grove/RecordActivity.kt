@@ -69,8 +69,11 @@ import kotlinx.coroutines.withContext
 import nixconf.core.R as CoreR
 import nixconf.core.ui.Banner
 import nixconf.core.ui.Border
+import nixconf.core.ui.DangerButton
 import nixconf.core.ui.GroveTheme
 import nixconf.core.ui.InkButton
+import nixconf.core.ui.InlineConfirm
+import nixconf.core.ui.PaperButton
 import nixconf.core.ui.PaperCircleButton
 import nixconf.core.ui.QuietButton
 import nixconf.core.ui.Radius
@@ -191,6 +194,10 @@ class RecordActivity : ComponentActivity() {
         }
 
         LaunchedEffect(launchId, recState) {
+            if (cancelledThisLaunch(Seen(seenStarted, seenEntryId), recState)) {
+                finish()
+                return@LaunchedEffect
+            }
             if (!claimed) {
                 claimed = true
                 // begin() refusing means a recording is already under way (this is a second
@@ -209,7 +216,7 @@ class RecordActivity : ComponentActivity() {
         }
 
         when (stage) {
-            Stage.Recording -> RecordingScreen(recState, onStop = ::stopRecording, onMark = ::mark)
+            Stage.Recording -> RecordingScreen(recState, onStop = ::stopRecording, onMark = ::mark, onCancel = ::cancelRecording)
             is Stage.WrapUp -> WrapUpScreen(stage)
             is Stage.Error -> ErrorScreen(stage.reason, onRetry = { launchToken++ }, onClose = { finish() })
         }
@@ -217,6 +224,12 @@ class RecordActivity : ComponentActivity() {
 
     private fun stopRecording() {
         startService(Intent(this, DiaryService::class.java).setAction(DiaryService.ACTION_STOP))
+    }
+
+    // Stops and deletes: the service runs it off the main thread, and the screen closes on
+    // the Discarded that follows (see Root).
+    private fun cancelRecording() {
+        startService(Intent(this, DiaryService::class.java).setAction(DiaryService.ACTION_CANCEL))
     }
 
     // A meta reseal: off the main thread, on the process scope so leaving the screen right
@@ -287,11 +300,12 @@ class RecordActivity : ComponentActivity() {
     /**
      * Record B Tape: the top line, the timer (`display`, Latin digits) over the start date
      * and time, the rolling waveform (newest [LevelHistory.INK_BARS] in ink), and in the
-     * bottom third the 96 dp Stop with the 56 dp Mark to its end. While starting: "Starting…",
+     * bottom third the 96 dp Stop with the 56 dp Mark to its end and Cancel to its start (asks
+     * first in place of the waveform, unless under [DISCARD_UNDER_MS], the same bar as the wrap-up's Discard). While starting: "Starting…",
      * "Getting the microphone", a flat line and a disabled Stop with a spinner.
      */
     @Composable
-    private fun RecordingScreen(recState: RecState, onStop: () -> Unit, onMark: () -> Unit) {
+    private fun RecordingScreen(recState: RecState, onStop: () -> Unit, onMark: () -> Unit, onCancel: () -> Unit) {
         val startedAt = (recState as? RecState.Recording)?.startedAt
         val starting = startedAt == null
         val keyguard = remember { getSystemService(KeyguardManager::class.java) }
@@ -324,6 +338,9 @@ class RecordActivity : ComponentActivity() {
         val context = LocalContext.current
         val locale = LocalConfiguration.current.locales[0]
 
+        var confirmCancel by rememberSaveable { mutableStateOf(false) }
+        BackHandler(enabled = confirmCancel) { confirmCancel = false }
+
         Screen(scroll = false) {
             TopLine(locked, input)
             Column(Modifier.fillMaxWidth().padding(top = Space.xxxl, start = Space.gutter, end = Space.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -347,6 +364,20 @@ class RecordActivity : ComponentActivity() {
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Space.gutter), contentAlignment = Alignment.Center) {
                 if (starting) {
                     Box(Modifier.fillMaxWidth().height(2.dp).background(GroveTheme.colors.hairline))
+                } else if (confirmCancel) {
+                    // In place of the waveform, as Grove confirms everywhere (no dimmed dialogs).
+                    InlineConfirm(
+                        stringResource(R.string.diary_cancel_recording_title),
+                        Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                        body = stringResource(R.string.diary_cancel_recording_body),
+                        tone = Tone.Error,
+                    ) {
+                        PaperButton(stringResource(R.string.diary_keep_recording), onClick = { confirmCancel = false })
+                        DangerButton(stringResource(R.string.diary_discard), onClick = {
+                            confirmCancel = false
+                            onCancel()
+                        })
+                    }
                 } else {
                     Waveform(levels, Modifier.fillMaxWidth().widthIn(max = 328.dp).height(120.dp), inkLast = LevelHistory.INK_BARS)
                 }
@@ -356,7 +387,11 @@ class RecordActivity : ComponentActivity() {
                 horizontalArrangement = Arrangement.spacedBy(40.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(Modifier.width(Sizes.primary))
+                if (starting) {
+                    Spacer(Modifier.width(Sizes.primary))
+                } else {
+                    CancelButton(onClick = { if (elapsedMs < DISCARD_UNDER_MS) onCancel() else confirmCancel = true })
+                }
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val stop = stringResource(R.string.diary_stop)
                     RecordButton(
@@ -371,6 +406,21 @@ class RecordActivity : ComponentActivity() {
                 }
                 if (starting) Spacer(Modifier.width(Sizes.primary)) else MarkButton(onMark)
             }
+        }
+    }
+
+    /** Cancel: a paper circle with a cross, the mirror of Mark; captioned like it. */
+    @Composable
+    private fun CancelButton(onClick: () -> Unit) {
+        Column(Modifier.width(Sizes.primary), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PaperCircleButton(icon = CoreR.drawable.ic_close, label = stringResource(R.string.diary_cancel_recording), onClick = onClick)
+            Text(
+                stringResource(R.string.diary_cancel),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier.clearAndSetSemantics { },
+            )
         }
     }
 

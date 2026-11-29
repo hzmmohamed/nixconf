@@ -196,9 +196,9 @@ needs a newer kernel. The 6.18 LTS supports it.
 
 ### 3.6 Later items: what peacelily needs for them
 
-- **Immich move** (2026-11-22 design): import `immich` with `cuda = true`. Needs
-  disk space for the library (a second disk?), the B2 backup secrets, and
-  option A above for CUDA onnxruntime.
+- **Immich move** (2026-11-22 design): done 2026-11-29, `immich` with
+  `cuda = true` (user-actions "Immich on peacelily"). Still open: the B2
+  backup secrets (phase 2) and, as the library grows, disk space (a second disk?).
 - **Mail triage**: nothing yet. It will be a small service calling llama-swap.
 - **Agent host** (registry role `agent-host`): `agent-host` + `zellij` +
   linger. Not imported yet. The agentic design has peacelily joining in step 8.

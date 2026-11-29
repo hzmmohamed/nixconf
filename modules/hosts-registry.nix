@@ -73,7 +73,7 @@ in {
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPF8xUY7XvBEex4yjlcG51O8dhXiRFT+yp0LE393WD+J";
       userKey = userKeys.butternut or null;
       syncthingId = "MRJSBVI-MRVAT7V-WHLSZBC-5LX6KFD-VGCYP4E-W265N3K-B5URBIH-RPUTWQK";
-      roles = ["desktop" "agent-host" "cache" "builder" "photos"]; # photos: Immich (features/immich.nix)
+      roles = ["desktop" "agent-host" "cache" "builder"];
       tags = [];
       # Home build server: hazel offloads its builds here (nix.buildMachines),
       # and `deploy butternut` from hazel builds on butternut itself.
@@ -121,11 +121,11 @@ in {
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHF4faT4eXfR735Hmfzoj699vl1mSuDut2XKNAa8qQWR";
       userKey = userKeys.peacelily or null;
       syncthingId = null;
-      roles = ["server" "agent-host" "gpu"]; # agent-host: T3 environment (hosts/peacelily/agents.nix)
+      roles = ["server" "agent-host" "gpu" "photos"]; # agent-host: T3 environment (hosts/peacelily/agents.nix); photos: Immich (features/immich.nix)
       tags = ["tag:server" "tag:gpu"];
       # Home, mains, unmetered: `deploy peacelily` from a travelling butternut
       # sends derivations only, and peacelily substitutes (CUDA cache
-      # included) over its own link. DEPLOY_BUILD_ON=local overrides.
+      # included) over its own link (llama.cpp, Immich ML). DEPLOY_BUILD_ON=local overrides.
       buildOnTarget = true;
     };
 

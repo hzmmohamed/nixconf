@@ -234,6 +234,13 @@ module adds `database.package` and read-only `database.setupSQL`; it sets up
 ## Done outside the phases
 
 - 2026-11-23: Photos launcher (`features/photos-client.nix`, workspace 2), see design.
+- 2026-11-29: phase 3 ahead of phase 2, by the user's call. Task 7 without `svc:photos` and
+  `immich-backup`: peacelily imports `immich` with `cuda = true` on 443
+  (`https://peacelily.<tailnet>`; peacelily is still untagged, so no Tailscale Service yet),
+  registry `photos` role → peacelily, butternut drops the pilot. Fresh install instead of
+  Task 8's migration (the pilot held 29 test assets). An idle-stop check on peacelily
+  counts Immich work as busy. Eval check `immich-peacelily-config` replaces
+  `immich-butternut-config`. Still to do: phase 2 (B2) on peacelily, then `svc:photos`.
 
 ## Phase 2: off-site backup (follow-up; detailed plan when started)
 

@@ -80,6 +80,9 @@ class BrainSync(
 
     override fun uploaded(id: String): Boolean = state.entries[id]?.onBrain == true
 
+    /** [EntrySync.deletePending] for [id], while paired. */
+    fun deletePending(id: String): Boolean = paired() && state.entries[id]?.deletePending == true
+
     override suspend fun entriesChanged(store: EntryStore) {
         // A little later rather than at once: the wrap-up usually edits the meta of what was
         // just saved, and Discard (D4) stays possible while nothing has left.
