@@ -23,6 +23,7 @@
       self.nixosModules.monitoring
 
       self.nixosModules.sops
+      self.nixosModules.memory-guard
       self.nixosModules.openssh
       self.nixosModules.wifi-home
       self.nixosModules.tailscale
@@ -62,6 +63,10 @@
       keyFile = lib.mkForce null;
       sshKeyPaths = ["/etc/ssh/ssh_host_ed25519_key"];
     };
+
+    # 16 GB of RAM: zram + systemd-oomd + a capped nix-daemon (memory-guard),
+    # plus a disk swapfile behind zram for nvcc builds next to the services.
+    preferences.memoryGuard.swapfileSize = 8 * 1024;
 
     hardware.cpu.intel.updateMicrocode = true;
 

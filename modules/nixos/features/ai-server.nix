@@ -202,27 +202,27 @@
             # OpenCode `qwen-moe`, LibreChat's large model. Qwen3.6-35B-A3B
             # (2026-04) replaces Qwen3.5-35B-A3B at the same size: SWE-bench
             # Verified 73.4 vs 70.0, Terminal-Bench 2.0 51.5 vs 40.5 (model card).
-            # The -MTP- repo carries the MTP head (the plain GGUF has none);
-            # draft-mtp is single-slot and replaces ngram-simple. ~22.9 GB of
-            # weights: --fit keeps MoE experts on the CPU around the 64k context.
-            # If MTP is slower with experts on the CPU, drop the two --spec flags.
-            # Sampling: the card's thinking / precise-coding preset.
+            # UD-IQ3_XXS (13.2 GB), not Q4_K_XL (22.9 GB): peacelily has 16 GB
+            # of RAM, and --fit puts whatever misses VRAM in RAM (mmap'd), so Q4
+            # would page experts from NVMe. With the resident group beside it,
+            # ~2-4 GB of experts land in RAM. No MTP: with experts on the CPU it
+            # measured -2% on code, and MTP + --fit crashes (#24117/#28172).
+            # docs/plans/2026-11-29-peacelily-16gb-ram.md. Sampling: the card's
+            # thinking / precise-coding preset.
             "qwen3.6:35b-a3b" = mkModel 8013 ([
-                "-hf unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q4_K_XL"
+                "-hf unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ3_XXS"
                 "--no-mmproj"
                 "--ctx-size 65536"
                 "--parallel 1"
                 "--batch-size 2048"
                 "--ubatch-size 512"
                 "--threads 12"
-                "--spec-type draft-mtp"
-                "--spec-draft-n-max 2"
                 "--temp 0.6"
                 "--top-p 0.95"
                 "--top-k 20"
                 "--min-p 0"
               ]
-              ++ lib.remove "--spec-type ngram-simple" chatFlags);
+              ++ chatFlags);
             # Resident (see residentModels): ttl 0 overrides globalTTL.
             # OpenCode `qwen-small` (titles, summaries) and LibreChat titles.
             # Q4_K_M (2.7 GB) instead of Q8_0 to keep the resident set small.
@@ -242,16 +242,17 @@
             # Replaces embeddinggemma-300M (2k context): 32k context, Arabic
             # incl. Egyptian on the card. Last-token pooling (also the GGUF's
             # default). Changing the embedder means re-embedding: switch before
-            # any Qdrant collection is filled. Each input must fit one ubatch.
+            # any Qdrant collection is filled. Each input must fit one ubatch
+            # (4096 tokens); 8k context over 2 slots keeps the KV ~1 GB, not ~2.
             "qwen3-embedding:0.6b" =
               mkModel 8015 [
                 "-hf Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
                 "--embeddings"
                 "--pooling last"
-                "--ctx-size 16384"
+                "--ctx-size 8192"
                 "--parallel 2"
-                "--batch-size 8192"
-                "--ubatch-size 8192"
+                "--batch-size 4096"
+                "--ubatch-size 4096"
                 "--gpu-layers 99"
               ]
               // {ttl = 0;};
@@ -262,10 +263,10 @@
               mkModel 8016 [
                 "-hf ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF"
                 "--reranking"
-                "--ctx-size 16384"
+                "--ctx-size 8192"
                 "--parallel 2"
-                "--batch-size 8192"
-                "--ubatch-size 8192"
+                "--batch-size 4096"
+                "--ubatch-size 4096"
                 "--gpu-layers 99"
               ]
               // {ttl = 0;};
@@ -371,6 +372,12 @@
       sops.secrets."librechat_creds_iv".sopsFile = librechatSecrets;
       sops.secrets."librechat_jwt_secret".sopsFile = librechatSecrets;
       sops.secrets."librechat_jwt_refresh_secret".sopsFile = librechatSecrets;
+
+      # WiredTiger's cache defaults to 50% of (RAM - 1 GB), ~7.4 GB of
+      # peacelily's 16 GB; LibreChat's data is tiny.
+      services.mongodb.extraConfig = ''
+        storage.wiredTiger.engineConfig.cacheSizeGB: 0.5
+      '';
 
       # --- LibreChat ---
       services.librechat = {
