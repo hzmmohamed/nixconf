@@ -65,6 +65,9 @@
 
     kokoroPython = pkgs.python313.withPackages (ps: [
       ps.kokoro
+      # misaki (Kokoro's G2P) loads this spaCy model and, if missing, tries to
+      # pip-install it at runtime: the service crash-looped without it.
+      ps.spacy-models.en_core_web_sm
       ps.fastapi
       ps.uvicorn
       ps.soundfile
@@ -314,11 +317,15 @@
       # and the GPU stays for llama-swap (CPU torch, from cache.nixos.org).
       systemd.services.kokoro-tts = {
         description = "Kokoro TTS server";
-        after = ["network.target"];
+        # KPipeline fetches its weights from Hugging Face at startup.
+        wants = ["network-online.target"];
+        after = ["network-online.target"];
         wantedBy = ["multi-user.target"];
         environment = {
           # HF model cache
           XDG_CACHE_HOME = "/var/cache/kokoro-tts";
+          # Leave most cores to llama.cpp's CPU-side experts.
+          OMP_NUM_THREADS = "4";
         };
         serviceConfig = {
           Type = "simple";
@@ -326,6 +333,7 @@
           Restart = "on-failure";
           RestartSec = 10;
           CacheDirectory = "kokoro-tts";
+          CPUWeight = 50;
         };
       };
 
