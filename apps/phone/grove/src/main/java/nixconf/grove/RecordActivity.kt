@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +85,7 @@ import nixconf.core.ui.Waveform
 import nixconf.grove.ui.AboutWhen
 import nixconf.grove.ui.GroveFormat
 import nixconf.grove.ui.MoodAndWords
+import nixconf.grove.ui.SavedHeader
 import nixconf.grove.ui.WrapUpSaver
 import nixconf.grove.ui.enablePaperEdgeToEdge
 
@@ -512,7 +511,7 @@ class RecordActivity : ComponentActivity() {
             },
         ) {
             Column(Modifier.padding(start = Space.gutter, end = Space.gutter, top = 20.dp, bottom = Space.l)) {
-                SavedHeader(stage.durationMs, saved)
+                RecordingSaved(stage.durationMs, saved)
                 if (saveFailed) {
                     Banner(
                         stringResource(R.string.diary_save_failed),
@@ -545,32 +544,20 @@ class RecordActivity : ComponentActivity() {
         }
     }
 
-    /** The ink check in a 40 dp circle, "Saved · 3:24" and "Sun 29 Nov · 21:12 · on this phone". */
+    /** The ink check, "Saved · 3:24" and "Sun 29 Nov · 21:12 · on this phone". */
     @Composable
-    private fun SavedHeader(durationMs: Long, entry: Entry?) {
+    private fun RecordingSaved(durationMs: Long, entry: Entry?) {
         val context = LocalContext.current
         val locale = LocalConfiguration.current.locales[0]
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-            Box(Modifier.size(40.dp).background(GroveTheme.colors.accent, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(painterResource(CoreR.drawable.ic_check), contentDescription = null, tint = GroveTheme.colors.onAccent, modifier = Modifier.size(22.dp))
-            }
-            Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-                Text(stringResource(R.string.diary_saved, GroveFormat.duration(durationMs)), style = MaterialTheme.typography.headlineSmall)
-                if (entry != null) {
-                    val at = Instant.ofEpochMilli(entry.recordedAt).atZone(ZoneId.of(entry.zone))
-                    val today = LocalDate.now()
-                    Text(
-                        stringResource(
-                            R.string.diary_saved_caption,
-                            GroveFormat.shortDate(at.toLocalDate(), today, locale),
-                            GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale),
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+        val caption = entry?.let {
+            val at = Instant.ofEpochMilli(it.recordedAt).atZone(ZoneId.of(it.zone))
+            stringResource(
+                R.string.diary_saved_caption,
+                GroveFormat.shortDate(at.toLocalDate(), LocalDate.now(), locale),
+                GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale),
+            )
         }
+        SavedHeader(stringResource(R.string.diary_saved, GroveFormat.duration(durationMs)), caption)
     }
 
     @Composable

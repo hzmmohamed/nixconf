@@ -45,6 +45,13 @@ class GroveServices private constructor(context: Context) {
     /** The words the wrap-up offers (D3). */
     val moodWords = MoodWords(context)
 
+    /**
+     * The typed entry Write most recently saved, still open for its wrap-up's meta update
+     * (public keys only, like [DiaryRecording.lastSavedEntry]); kept here so the wrap-up
+     * survives a rotation. Null after a process restart: the wrap-up then reports it couldn't save.
+     */
+    @Volatile var lastTyped: EntryStore.OpenEntry? = null
+
     /** Which microphone the recording in progress uses; set by [DiaryService], shown on the record screen. */
     val micInput = MutableStateFlow(MicInput.Phone)
 

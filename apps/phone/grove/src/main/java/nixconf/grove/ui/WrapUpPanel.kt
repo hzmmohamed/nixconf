@@ -1,5 +1,6 @@
 package nixconf.grove.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,8 +44,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -66,9 +70,9 @@ import nixconf.grove.R
 import nixconf.grove.WrapUp
 import nixconf.core.R as CoreR
 
-// The parts of the wrap-up sheet (Wrap-up A): "How do you feel?" (scale and words) and "About
-// when?". RecordActivity puts them under "Saved · m:ss"; the Entry screen's Edit (phase 4)
-// shows the same parts in a card.
+// The parts of the wrap-up sheet (Wrap-up A): the "Saved" header, "How do you feel?" (scale
+// and words) and "About when?". RecordActivity puts them under "Saved · m:ss", Write under
+// "Saved · 38 words"; the Entry screen's Edit shows the same parts in a card.
 
 /** Keeps a [WrapUp] across rotation and process death as plain values (no Parcelable). */
 val WrapUpSaver: Saver<WrapUp, Any> = Saver(
@@ -95,23 +99,33 @@ val WrapUpSaver: Saver<WrapUp, Any> = Saver(
 )
 
 /**
- * "How do you feel?" + "Optional", the [MoodScale] (D2) and the word chips ([words], the
- * user's list, plus any of [value]'s own words no longer in it), then "+ Add": an inline field
- * whose word [onAddWord] stores in the list (returning it cleaned, or null if blank) and
- * which is then selected.
+ * [title] ("How do you feel?") + "Optional" (unless not [optional]: the Entry screen's Edit
+ * card), the [MoodScale] (D2) and the word chips ([words], the user's list, plus any of
+ * [value]'s own words no longer in it), then "+ Add": an inline field whose word [onAddWord]
+ * stores in the list (returning it cleaned, or null if blank) and which is then selected.
  */
 @Composable
-fun MoodAndWords(value: WrapUp, words: List<String>, onChange: (WrapUp) -> Unit, onAddWord: (String) -> String?, modifier: Modifier = Modifier) {
+fun MoodAndWords(
+    value: WrapUp,
+    words: List<String>,
+    onChange: (WrapUp) -> Unit,
+    onAddWord: (String) -> String?,
+    modifier: Modifier = Modifier,
+    title: String = stringResource(R.string.diary_mood_title),
+    optional: Boolean = true,
+) {
     val resources = LocalResources.current
     val offered = MoodWordList.offered(words, value.words)
     Column(modifier) {
-        Text(stringResource(R.string.diary_mood_title), style = MaterialTheme.typography.titleMedium)
-        Text(
-            stringResource(R.string.diary_optional),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = Space.m),
-        )
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = if (optional) Modifier else Modifier.padding(bottom = Space.m))
+        if (optional) {
+            Text(
+                stringResource(R.string.diary_optional),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = Space.m),
+            )
+        }
         MoodScale(
             selected = value.scale,
             onSelect = { onChange(value.tapScale(it)) },
@@ -180,11 +194,19 @@ private fun AddWordField(onDone: (String) -> Unit, onCancel: () -> Unit) {
 
 /**
  * "About when?": Today (preselected, stores nothing), Yesterday, and Pick a date, which opens
- * the M3 date picker (days up to [today]) and then shows the picked day on its chip.
+ * the M3 date picker (days up to [today]) and then shows the picked day on its chip. [today]
+ * is the entry's own recorded day; for an older entry the first two chips name its days
+ * ([todayLabel], [yesterdayLabel]) instead of saying Today and Yesterday.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AboutWhen(value: AboutChoice, today: LocalDate, onChange: (AboutChoice) -> Unit, modifier: Modifier = Modifier) {
+fun AboutWhen(
+    value: AboutChoice,
+    today: LocalDate,
+    onChange: (AboutChoice) -> Unit,
+    modifier: Modifier = Modifier,
+    todayLabel: String = stringResource(R.string.diary_about_today),
+    yesterdayLabel: String = stringResource(R.string.diary_about_yesterday),
+) {
     var picking by rememberSaveable { mutableStateOf(false) }
     val locale = LocalConfiguration.current.locales[0]
     Column(modifier) {
@@ -195,13 +217,13 @@ fun AboutWhen(value: AboutChoice, today: LocalDate, onChange: (AboutChoice) -> U
         )
         FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             ChoiceChip(
-                stringResource(R.string.diary_about_today),
+                todayLabel,
                 selected = value == AboutChoice.Today,
                 onClick = { onChange(AboutChoice.Today) },
                 role = Role.RadioButton,
             )
             ChoiceChip(
-                stringResource(R.string.diary_about_yesterday),
+                yesterdayLabel,
                 selected = value == AboutChoice.Yesterday,
                 onClick = { onChange(AboutChoice.Yesterday) },
                 role = Role.RadioButton,
@@ -217,38 +239,72 @@ fun AboutWhen(value: AboutChoice, today: LocalDate, onChange: (AboutChoice) -> U
         }
     }
     if (picking) {
-        val todayMs = today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        val initial = (value as? AboutChoice.Day)?.date?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli() ?: todayMs
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = initial,
-            yearRange = (today.year - 50)..today.year,
-            selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= todayMs
-                override fun isSelectableYear(year: Int) = year <= today.year
+        DayPickerDialog(
+            initial = (value as? AboutChoice.Day)?.date ?: today,
+            latest = today,
+            onPick = { date ->
+                picking = false
+                onChange(
+                    when (date) {
+                        today -> AboutChoice.Today
+                        today.minusDays(1) -> AboutChoice.Yesterday
+                        else -> AboutChoice.Day(date)
+                    },
+                )
             },
+            onDismiss = { picking = false },
         )
-        DatePickerDialog(
-            onDismissRequest = { picking = false },
-            confirmButton = {
-                InkButton(stringResource(R.string.diary_ok), onClick = {
-                    picking = false
-                    state.selectedDateMillis?.let { ms ->
-                        val date = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
-                        onChange(
-                            when (date) {
-                                today -> AboutChoice.Today
-                                today.minusDays(1) -> AboutChoice.Yesterday
-                                else -> AboutChoice.Day(date)
-                            },
-                        )
-                    }
-                })
-            },
-            dismissButton = { QuietButton(stringResource(R.string.diary_cancel), onClick = { picking = false }) },
-            shape = RoundedCornerShape(Radius.panel),
-            tonalElevation = 0.dp,
-        ) {
-            DatePicker(state = state, showModeToggle = false)
+    }
+}
+
+/**
+ * The M3 date picker in a paper dialog (radius 12, no tonal tint): days up to [latest],
+ * [initial] selected; OK picks, Cancel or outside dismisses. Used by "About when?" and the
+ * Entry screen's Change day.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DayPickerDialog(initial: LocalDate, latest: LocalDate, onPick: (LocalDate) -> Unit, onDismiss: () -> Unit) {
+    val latestMs = latest.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = minOf(initial, latest).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        yearRange = (latest.year - 50)..latest.year,
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= latestMs
+            override fun isSelectableYear(year: Int) = year <= latest.year
+        },
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            InkButton(stringResource(R.string.diary_ok), onClick = {
+                val ms = state.selectedDateMillis
+                if (ms == null) onDismiss() else onPick(Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate())
+            })
+        },
+        dismissButton = { QuietButton(stringResource(R.string.diary_cancel), onClick = onDismiss) },
+        shape = RoundedCornerShape(Radius.panel),
+        tonalElevation = 0.dp,
+    ) {
+        DatePicker(state = state, showModeToggle = false)
+    }
+}
+
+/**
+ * The top of a wrap-up: the ink check in a 40 dp circle, [title] ("Saved · 3:24", "Saved")
+ * and [caption] ("Sun 29 Nov · 21:12 · on this phone"), announced when it appears.
+ */
+@Composable
+fun SavedHeader(title: String, caption: String?, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+        Box(Modifier.size(40.dp).background(GroveTheme.colors.accent, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(painterResource(CoreR.drawable.ic_check), contentDescription = null, tint = GroveTheme.colors.onAccent, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+            if (caption != null) {
+                Text(caption, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
