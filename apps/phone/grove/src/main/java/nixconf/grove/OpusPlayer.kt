@@ -4,6 +4,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.media.PlaybackParams
 import java.nio.ByteBuffer
 import java.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,8 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 // pcm_s16le was recorded (and must be played back) at the encoder's own rate.
 private const val OPUS_SAMPLE_RATE = 48000
 private const val PCM_SAMPLE_RATE = 16000
-private const val OPUS_FRAME_MS = 20L // our encoder's frame size (OpusEncoder.kt)
-private const val OPUS_FRAME_US = OPUS_FRAME_MS * 1000
+private const val PCM_PIECE_BYTES = 640 // 20 ms of 16 kHz mono PCM16
+private const val REPORT_MS = 50L // how often positionMs moves while playing
 private const val SEEK_PREROLL_NS = 80_000_000L
 private const val OPUS_MIME = "audio/opus"
 private const val TIMEOUT_US = 10_000L
@@ -52,24 +53,25 @@ private fun channelCountOf(opusHead: ByteArray): Int = if (opusHead.size > 9) (o
 /**
  * Plays one entry's audio: Opus via `MediaCodec.createDecoderByType("audio/opus")` (CSD from
  * [opusDecoderCsd]), PCM straight into [AudioTrack]. Decoding runs on its own thread, started
- * by [play] and parked (never torn down) by [pause] - [entry]'s file stays open for the whole
- * play/pause/resume lifetime; only reaching the end of the audio, or [release], ever closes it.
- * Decoded PCM never touches disk (constraints.md): it goes straight from the decoder's output
- * buffer into [AudioTrack].
+ * by [play] and parked by [pause]. Decoded PCM never touches disk (constraints.md): it goes
+ * straight from the decoder's output buffer into [AudioTrack].
  *
  * Audio frame plaintext: Opus frames are repeated `u16 BE len | packet`
- * (DiaryRecording.appendToBuffer) - one frame may hold several 20ms packets, but one *packet*
- * is always exactly one MediaCodec input buffer (never split across more than one: a packet
- * too large for the buffer is a decoder misconfiguration, not something to silently truncate).
- * PCM frames are raw PCM16LE, written to the track directly.
+ * (DiaryRecording.appendToBuffer) - one frame may hold several packets, but one *packet* is
+ * always exactly one MediaCodec input buffer. A packet's length comes from its own TOC byte
+ * ([OpusToc]), not an assumed 20 ms. PCM frames are raw PCM16LE, written in 20 ms pieces.
  *
- * [positionMs] advances by a fixed 20ms per Opus packet decoded (our encoder's own frame size)
- * or by `bytes/32` per PCM frame (16 kHz mono 16-bit: 32 bytes/ms) - good enough for a progress
- * readout, not a frame-accurate seek (seeking isn't supported - R27). [playing] follows what
- * the player is actually doing: true once [play] has a decode thread running, false on
- * [pause], on reaching the end of the audio (at which point [positionMs] resets to 0 too - a
- * later [play] starts over from the beginning, there being nothing else to resume), or on any
- * failure setting up playback (never crashes the process - R: "failures end playback cleanly").
+ * Each run ("pass") opens the audio, a fresh decoder and a fresh track, and starts at a
+ * position: [seekTo] (and [skip], ±10 s) ends the current pass and starts the next one at the
+ * nearest packet, decoding [Seek.PREROLL_US] before it silently ([Seek.phase]); paused, the
+ * new pass waits at its first packet. Frames are decrypted from the start each pass - cheap
+ * next to decoding, and the file has no index to jump with.
+ *
+ * [positionMs] is what is being heard: the pass's start plus the track's playback head
+ * ([Seek.positionMs]), so it follows [speed] and doesn't run ahead by the track's buffer.
+ * [playing] follows what the player is actually doing: true once [play] has a decode thread
+ * running, false on [pause], on reaching the end (where [positionMs] goes back to 0 - a later
+ * [play] starts over), or on any failure (never crashes the process).
  */
 class OpusPlayer(private val entry: EntryStore.ReadEntry) {
     private val mutablePositionMs = MutableStateFlow(0L)
@@ -77,6 +79,11 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
 
     private val mutablePlaying = MutableStateFlow(false)
     val playing: StateFlow<Boolean> = mutablePlaying.asStateFlow()
+
+    private val mutableSpeed = MutableStateFlow(1f)
+
+    /** Playback speed ([Speed.STEPS]); pitch stays. */
+    val speed: StateFlow<Float> = mutableSpeed.asStateFlow()
 
     /**
      * Set when the decode thread dies (e.g. [EntryStore.ReadEntry.useAudioFrames] unwrapping
@@ -89,7 +96,7 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
     private val mutableError = MutableStateFlow<Throwable?>(null)
     val error: StateFlow<Throwable?> = mutableError.asStateFlow()
 
-    /** The entry's own recorded duration (Task 3/7); not recomputed from the stream. */
+    /** The entry's own recorded duration (Task 3/7); 0 for one never finished. */
     val durationMs: Long = entry.entry.durationMs
 
     private val lock = Object()
@@ -97,6 +104,12 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
     @Volatile private var wantsPlaying = false
 
     @Volatile private var released = false
+
+    // A seek for the running pass to pick up (guarded by lock).
+    private var pendingSeekMs: Long? = null
+
+    // Where the next decode thread starts (guarded by lock): a seek while stopped.
+    private var startAtMs = 0L
     private var thread: Thread? = null
 
     fun play() {
@@ -105,9 +118,9 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
             wantsPlaying = true
             mutablePlaying.value = true
             if (thread == null) {
-                mutablePositionMs.value = 0L // a previous run reached the end and cleared itself out
                 mutableError.value = null // a fresh attempt - e.g. after onRequestUnlock() succeeded - starts clean
-                thread = Thread(::runLoop, "diary-opus-player").apply { isDaemon = true; start() }
+                val from = startAtMs
+                thread = Thread({ runLoop(from) }, "diary-opus-player").apply { isDaemon = true; start() }
             } else {
                 lock.notifyAll()
             }
@@ -119,6 +132,32 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
             wantsPlaying = false
             mutablePlaying.value = false
         }
+    }
+
+    /** Plays (or, paused, waits) from [ms], clamped to the recording. */
+    fun seekTo(ms: Long) {
+        synchronized(lock) {
+            if (released) return
+            val target = Seek.clamp(ms, durationMs)
+            mutablePositionMs.value = target
+            if (thread == null) {
+                startAtMs = target
+            } else {
+                pendingSeekMs = target
+                lock.notifyAll()
+            }
+        }
+    }
+
+    /** −10 s / +10 s: [deltaMs] from where the player is now. */
+    fun skip(deltaMs: Long) {
+        val from = synchronized(lock) { pendingSeekMs ?: mutablePositionMs.value }
+        seekTo(Seek.skip(from, deltaMs, durationMs))
+    }
+
+    /** The next speed step; applied to the track within a packet. */
+    fun nextSpeed() {
+        mutableSpeed.value = Speed.next(mutableSpeed.value)
     }
 
     /**
@@ -136,14 +175,31 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
         }
     }
 
-    // Runs on its own thread: opens the audio stream once, decodes frame by frame, parking
-    // (without closing the stream or the track) whenever paused. Every failure is caught here -
-    // AudioTrack/MediaCodec construction included - so a playback problem ends playback
-    // cleanly (playing -> false) instead of ever taking the process down with an uncaught
-    // exception on this thread.
-    private fun runLoop() {
+    /** How one pass ended. */
+    private sealed interface PassEnd {
+        data object End : PassEnd
+        data object Released : PassEnd
+        data class SeekTo(val ms: Long) : PassEnd
+    }
+
+    // Runs on its own thread: one pass after another until the end, a release or a failure.
+    // Every failure is caught here - AudioTrack/MediaCodec construction included - so a
+    // playback problem ends playback cleanly (playing -> false) instead of ever taking the
+    // process down with an uncaught exception on this thread.
+    private fun runLoop(fromMs: Long) {
+        var ended = false
         try {
-            runLoopBody()
+            var start = fromMs
+            while (true) {
+                when (val end = playPass(start)) {
+                    is PassEnd.SeekTo -> start = end.ms
+                    PassEnd.End -> {
+                        ended = true
+                        break
+                    }
+                    PassEnd.Released -> break
+                }
+            }
         } catch (e: Exception) {
             DiaryLog.w("entry ${entry.entry.id}: playback stopped (${e.javaClass.simpleName})")
             mutableError.value = e
@@ -152,11 +208,21 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
                 thread = null
                 wantsPlaying = false
                 mutablePlaying.value = false
+                // A seek that came in as this thread was finishing still counts; else the end
+                // starts over, and a failure resumes where it was.
+                val seek = pendingSeekMs
+                pendingSeekMs = null
+                startAtMs = when {
+                    seek != null -> seek
+                    ended -> 0L
+                    else -> mutablePositionMs.value
+                }
+                mutablePositionMs.value = startAtMs
             }
         }
     }
 
-    private fun runLoopBody() {
+    private fun playPass(startMs: Long): PassEnd {
         val codec = entry.entry.codec
         val opusHead = if (codec == Codec.opus) Base64.getDecoder().decode(entry.entry.codecConfig.orEmpty()) else null
         if (opusHead != null) {
@@ -165,44 +231,35 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
             // cleanly rather than guess.
             check(channelCountOf(opusHead) == 1) { "OpusPlayer supports mono only (got ${channelCountOf(opusHead)} channels)" }
         }
-        val track = makeAudioTrack(codec)
+        val rate = if (codec == Codec.opus) OPUS_SAMPLE_RATE else PCM_SAMPLE_RATE
+        val track = makeAudioTrack(rate)
+        var end: PassEnd = PassEnd.End
         try {
-            track.play()
-            var framesWritten = 0L
-            var naturalEnd = true
+            val clock = PassClock(track, startMs, rate)
             entry.useAudioFrames { frames ->
                 val decoder = opusHead?.let(::makeOpusDecoder)
                 try {
-                    var packetsFed = 0L
-                    for (frame in frames) {
-                        if (!waitWhilePlayable(track)) {
-                            naturalEnd = false // released mid-stream: skip the tail drain below
-                            return@useAudioFrames
-                        }
-                        framesWritten += when {
-                            decoder != null -> decodeOpusFrame(frame, decoder, track, packetsFed++)
-                            else -> {
-                                track.write(frame, 0, frame.size)
-                                mutablePositionMs.value += frame.size / 32
-                                (frame.size / 2).toLong() // 16-bit mono: 2 bytes/frame
-                            }
-                        }
-                    }
+                    end = if (decoder != null) playOpus(frames, decoder, clock) else playPcm(frames, clock)
                 } finally {
                     decoder?.let { stopQuietly(it) }
                 }
             }
-            // Natural end of the audio (not a mid-stream release): AudioTrack.write() only
-            // queues data - stopping right away would cut off whatever's still buffered in the
-            // track, dropping the last ~1s. Wait (bounded) for the hardware to actually catch up.
-            if (naturalEnd) drainAudioTrackTail(track, framesWritten)
+            // AudioTrack.write() only queues data - stopping right away would cut off what's
+            // still buffered in the track, dropping the last ~1s. Wait (bounded) for it.
+            if (end == PassEnd.End) end = drainAudioTrackTail(clock)
         } finally {
+            // A seek or release silences at once (pause + flush); the natural end has played out.
             // stop() and release() each in their own try: if makeAudioTrack()/track.play()
-            // above never actually got the track into STATE_INITIALIZED, stop() throws - and
-            // without its own try, that exception would skip release() entirely and leak the
-            // native track.
+            // never got the track into STATE_INITIALIZED, stop() throws - and without its own
+            // try, that would skip release() and leak the native track.
             try {
-                if (track.state == AudioTrack.STATE_INITIALIZED) track.stop()
+                if (track.state == AudioTrack.STATE_INITIALIZED) {
+                    if (end != PassEnd.End) {
+                        track.pause()
+                        track.flush()
+                    }
+                    track.stop()
+                }
             } catch (e: Exception) {
                 DiaryLog.w("entry ${entry.entry.id}: AudioTrack.stop() failed (${e.javaClass.simpleName})")
             }
@@ -212,51 +269,109 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
                 DiaryLog.w("entry ${entry.entry.id}: AudioTrack.release() failed (${e.javaClass.simpleName})")
             }
         }
+        return end
     }
 
-    // Blocks while paused (actually pausing the AudioTrack too, so playback doesn't just run
-    // on until its hardware buffer underruns); returns false once released (the caller must
-    // stop, not resume).
-    private fun waitWhilePlayable(track: AudioTrack): Boolean {
+    private fun playOpus(frames: Sequence<ByteArray>, decoder: MediaCodec, clock: PassClock): PassEnd {
+        val targetUs = clock.startMs * 1000
+        var packetStartUs = 0L
+        for (frame in frames) {
+            for (packet in splitOpusPackets(frame)) {
+                val endUs = packetStartUs + OpusToc.durationUs(packet)
+                val phase = Seek.phase(endUs, targetUs)
+                if (phase != Seek.Phase.Skip) {
+                    checkpoint(clock)?.let { return it }
+                    feedOpusPacket(decoder, packet, packetStartUs)
+                    clock.written += drainOpusOutput(decoder, clock.track.takeIf { phase == Seek.Phase.Play }, waitForOne = true)
+                    clock.report()
+                }
+                packetStartUs = endUs
+            }
+        }
+        return PassEnd.End
+    }
+
+    private fun playPcm(frames: Sequence<ByteArray>, clock: PassClock): PassEnd {
+        val targetByte = Seek.pcmByte(clock.startMs)
+        var frameStart = 0L
+        for (frame in frames) {
+            val from = Seek.pcmFrom(frameStart, frame.size, targetByte)
+            frameStart += frame.size
+            if (from == null) continue
+            // 20 ms pieces, so a pause or seek is picked up within one.
+            var offset = from
+            while (offset < frame.size) {
+                checkpoint(clock)?.let { return it }
+                val n = minOf(PCM_PIECE_BYTES, frame.size - offset)
+                clock.track.write(frame, offset, n)
+                clock.written += n / 2 // 16-bit mono: 2 bytes/frame
+                offset += n
+                clock.report()
+            }
+        }
+        return PassEnd.End
+    }
+
+    // Before each packet: blocks while paused (pausing the track too, so it doesn't just run
+    // on until its buffer underruns), and returns how the pass ends when released or a seek
+    // came in; null to carry on (playing, at the current speed).
+    private fun checkpoint(clock: PassClock): PassEnd? {
         synchronized(lock) {
-            if (!wantsPlaying && !released) track.pause()
-            while (!wantsPlaying && !released) lock.wait()
-            if (!released) track.play()
-            return !released
+            val track = clock.track
+            if (!wantsPlaying && !released && pendingSeekMs == null && track.playState == AudioTrack.PLAYSTATE_PLAYING) track.pause()
+            while (!wantsPlaying && !released && pendingSeekMs == null) lock.wait()
+            if (released) return PassEnd.Released
+            pendingSeekMs?.let {
+                pendingSeekMs = null
+                return PassEnd.SeekTo(it)
+            }
+            clock.applySpeed(mutableSpeed.value)
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
+            return null
         }
     }
 
-    // Bounded wait for AudioTrack's hardware position to reach what was actually written,
-    // so the player's own stop() doesn't cut off buffered-but-not-yet-played audio. Honours
-    // both release() (stop waiting at once - there's nothing left to play out for) and pause()
-    // (actually pause the track and stop waiting - a Pause tapped during this last ~1s must
-    // silence audio immediately, not let it keep playing out to the end regardless).
-    private fun drainAudioTrackTail(track: AudioTrack, framesWritten: Long) {
-        val deadline = System.nanoTime() + TAIL_DRAIN_TIMEOUT_NS
-        while (track.playbackHeadPosition.toLong() < framesWritten && System.nanoTime() < deadline) {
-            synchronized(lock) {
-                if (released) return
-                if (!wantsPlaying) {
-                    track.pause()
-                    return
-                }
-            }
+    // Bounded wait for the track's playback head to reach what was actually written, so the
+    // stop() after it doesn't cut off buffered-but-not-yet-played audio. A release or seek
+    // ends it at once; a pause pauses the track and waits like any other point.
+    private fun drainAudioTrackTail(clock: PassClock): PassEnd {
+        var deadline = System.nanoTime() + TAIL_DRAIN_TIMEOUT_NS
+        while (clock.played() < clock.written && System.nanoTime() < deadline) {
+            val paused = !wantsPlaying
+            checkpoint(clock)?.let { return it }
+            if (paused) deadline = System.nanoTime() + TAIL_DRAIN_TIMEOUT_NS
+            clock.report()
             Thread.sleep(20)
         }
+        return PassEnd.End
     }
 
-    // Returns the number of PCM frames (samples) this Opus packet decoded to, so the caller
-    // can track AudioTrack's expected playbackHeadPosition for the tail drain.
-    private fun decodeOpusFrame(frame: ByteArray, decoder: MediaCodec, track: AudioTrack, packetsAlreadyFed: Long): Long {
-        var decodedFrames = 0L
-        var index = packetsAlreadyFed
-        for (packet in splitOpusPackets(frame)) {
-            feedOpusPacket(decoder, packet, index * OPUS_FRAME_US)
-            decodedFrames += drainOpusOutput(decoder, track, waitForOne = true)
-            mutablePositionMs.value += OPUS_FRAME_MS
-            index++
+    /** One pass's track and what it has been given and has played. */
+    private inner class PassClock(val track: AudioTrack, val startMs: Long, private val rate: Int) {
+        var written = 0L
+        private var appliedSpeed = 1f
+        private var reported = -1L
+
+        fun played(): Long = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+
+        // Throttled: a new value only every REPORT_MS of audio, and never over a pending seek.
+        fun report() {
+            val now = Seek.positionMs(startMs, played(), rate)
+            if (reported >= 0 && now - reported < REPORT_MS) return
+            synchronized(lock) { if (pendingSeekMs == null) mutablePositionMs.value = now }
+            reported = now
         }
-        return decodedFrames
+
+        fun applySpeed(speed: Float) {
+            if (speed == appliedSpeed) return
+            appliedSpeed = speed
+            try {
+                track.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
+            } catch (e: Exception) {
+                // Some outputs refuse a speed (offloaded, or out of range): play on at 1x.
+                DiaryLog.w("entry ${entry.entry.id}: speed $speed refused (${e.javaClass.simpleName})")
+            }
+        }
     }
 
     private fun makeOpusDecoder(opusHead: ByteArray): MediaCodec {
@@ -278,8 +393,7 @@ class OpusPlayer(private val entry: EntryStore.ReadEntry) {
         return codec
     }
 
-    private fun makeAudioTrack(codec: Codec?): AudioTrack {
-        val sampleRate = if (codec == Codec.opus) OPUS_SAMPLE_RATE else PCM_SAMPLE_RATE
+    private fun makeAudioTrack(sampleRate: Int): AudioTrack {
         val format = AudioFormat.Builder()
             .setSampleRate(sampleRate)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
@@ -319,8 +433,8 @@ private fun splitOpusPackets(frame: ByteArray): List<ByteArray> {
 // Queues one Opus packet into a single decoder input buffer - never split across more than
 // one (a packet too large for the buffer is a decoder misconfiguration, so this fails loudly
 // rather than silently truncating audio). [presentationTimeUs] is this packet's own position
-// in the stream (index * 20ms), not wall-clock time: it only needs to be monotonic for the
-// decoder to reason about ordering, which the frame index already guarantees. Bounded: no
+// in the stream (the TOC durations before it), not wall-clock time: it only needs to be
+// monotonic for the decoder to reason about ordering. Bounded: no
 // input buffer becoming free for NO_PROGRESS_NS gives up loudly rather than spinning forever
 // on a stuck decoder.
 private fun feedOpusPacket(codec: MediaCodec, packet: ByteArray, presentationTimeUs: Long) {
@@ -342,11 +456,11 @@ private fun feedOpusPacket(codec: MediaCodec, packet: ByteArray, presentationTim
     }
 }
 
-// Drains whatever output the decoder has ready, writing decoded PCM straight to [track].
-// Returns the number of PCM frames (samples) written. With [waitForOne], keeps polling
+// Drains whatever output the decoder has ready, writing decoded PCM straight to [track]
+// (dropping it when null: a seek's pre-roll). Returns the number of PCM frames (samples) written. With [waitForOne], keeps polling
 // (bounded) until at least one output buffer comes back - one packet in should produce one
 // frame of PCM out, though not always synchronously.
-private fun drainOpusOutput(codec: MediaCodec, track: AudioTrack, waitForOne: Boolean): Long {
+private fun drainOpusOutput(codec: MediaCodec, track: AudioTrack?, waitForOne: Boolean): Long {
     val info = MediaCodec.BufferInfo()
     val deadline = System.nanoTime() + NO_PROGRESS_NS
     var got = false
@@ -359,7 +473,7 @@ private fun drainOpusOutput(codec: MediaCodec, track: AudioTrack, waitForOne: Bo
         }
         got = true
         val buffer = codec.getOutputBuffer(index)
-        if (buffer != null && info.size > 0) {
+        if (buffer != null && info.size > 0 && track != null) {
             val bytes = ByteArray(info.size)
             buffer.position(info.offset)
             buffer.get(bytes)

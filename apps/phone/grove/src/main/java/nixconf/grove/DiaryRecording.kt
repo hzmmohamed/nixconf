@@ -90,6 +90,7 @@ class DiaryRecording(
     private var activeEncoder: AudioEncoder? = null
     private var buffer = ByteArrayOutputStream()
     private var samplesWritten = 0L
+    private var levels = LevelSummary()
     private var configWritten = false
 
     /**
@@ -215,6 +216,7 @@ class DiaryRecording(
             activeEncoder = enc
             buffer = ByteArrayOutputStream()
             samplesWritten = 0L
+            levels = LevelSummary()
             configWritten = false
             stopping = false
         }
@@ -259,9 +261,11 @@ class DiaryRecording(
             fail(entry, FailReason.Encoder)
             return
         }
+        val level = LevelSummary.rms(samples, n)
         val config = synchronized(lock) {
             if (open !== entry) return
             samplesWritten += n
+            levels.add(level, n)
             for (p in packets) appendToBuffer(enc.codec, p)
             pendingConfig(enc)
         }
@@ -322,7 +326,7 @@ class DiaryRecording(
         try {
             bytes?.let { entry.appendAudio(it) }
             val durationMs = samplesWritten * 1000 / SAMPLE_RATE
-            entry.finish(durationMs)
+            entry.finish(durationMs, synchronized(lock) { levels.bars() })
             synchronized(lock) { open = null; activeEncoder = null }
             enc.close()
             lastOpen = entry
@@ -454,7 +458,7 @@ class DiaryRecording(
         audio.stop()
         val durationMs = samplesWritten * 1000 / SAMPLE_RATE
         try {
-            entry.finish(durationMs)
+            entry.finish(durationMs, synchronized(lock) { levels.bars() })
         } catch (ignored: IOException) {
             // Best-effort: the original failure is what the state reports.
         }

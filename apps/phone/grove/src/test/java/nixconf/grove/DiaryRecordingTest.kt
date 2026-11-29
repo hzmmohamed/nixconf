@@ -251,6 +251,21 @@ class DiaryRecordingTest {
     }
 
     @Test
+    fun saved_entry_carries_its_levels() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        // 1 s of silence, then 1 s at full scale: 100 ms buckets, the second half loud.
+        audio.push(ShortArray(sampleRate) + ShortArray(sampleRate) { Short.MAX_VALUE }, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+
+        val levels = store.list(device.private).single().entry!!.levels
+        assertEquals(List(10) { 0 } + List(10) { 100 }, levels)
+    }
+
+    @Test
     fun flush_writes_one_frame_per_interval() {
         val store = newStore()
         val audio = FakeAudioSource()
