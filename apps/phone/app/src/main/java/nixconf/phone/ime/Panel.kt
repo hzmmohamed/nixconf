@@ -177,6 +177,11 @@ fun Panel(model: PanelModel, actions: PanelActions) {
     val draftsShown = showDrafts && !active && !noDictation && offered.isNotEmpty()
     val head = headline(state, model.field, model.incognito, offered, model.dismissed, elapsedMs(state))
     val keptBusy = state is SessionState.Kept && state.draft.id in model.retrying
+    // The status row's inputs, shared by both orientations.
+    val announced = announcement(state, model.field, model.incognito)
+    val statusBusy = keptBusy || (head is Headline.Peek && head.draft.id in model.retrying)
+    // The list cannot open while a session runs.
+    val draftCount = if (active) 0 else offered.size
     // A password field shows only that it gets no dictation: no notice, no hint.
     val notice = when {
         head is Headline.NoDictation -> null
@@ -198,11 +203,11 @@ fun Panel(model: PanelModel, actions: PanelActions) {
                 Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
                     StatusRow(
                         headline = head,
-                        announced = announcement(state, model.field, model.incognito),
+                        announced = announced,
                         level = if (state is SessionState.Recording) model.level else null,
                         notice = notice,
-                        busy = keptBusy || (head is Headline.Peek && head.draft.id in model.retrying),
-                        drafts = if (active) 0 else offered.size,
+                        busy = statusBusy,
+                        drafts = draftCount,
                         actions = actions,
                         openDrafts = { showDrafts = true },
                         modifier = Modifier.width(LANDSCAPE_LEFT),
@@ -234,12 +239,11 @@ fun Panel(model: PanelModel, actions: PanelActions) {
             } else {
                 StatusRow(
                     headline = head,
-                    announced = announcement(state, model.field, model.incognito),
+                    announced = announced,
                     level = if (state is SessionState.Recording) model.level else null,
                     notice = notice,
-                    busy = keptBusy || (head is Headline.Peek && head.draft.id in model.retrying),
-                    // The list cannot open while a session runs.
-                    drafts = if (active) 0 else offered.size,
+                    busy = statusBusy,
+                    drafts = draftCount,
                     actions = actions,
                     openDrafts = { showDrafts = true },
                 )
