@@ -442,7 +442,7 @@ with lingering it would run from boot; if battery matters, give the owner a polk
 **OpenCode, herdr, hooks.** `opencode serve --service`, `herdr server` and `agent-run` move to the
 agent's user manager unchanged. `oc` and `herdr --remote` on hazel connect as `agent@<target>`
 (the owner's key goes into `users.users.agent.openssh.authorizedKeys.keys`; nothing goes the other
-way). `cloud-idle-stop` must read the agent UID's `/run/user/<uid>/agent-status` and
+way). `idle-stop` must read the agent UID's `/run/user/<uid>/agent-status` and
 `user-<uid>.slice` CPU, not the owner's.
 
 **Credentials.**

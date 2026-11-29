@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pollen keyboard layouts</title>
+<meta name="description" content="To-scale mockups of five layout directions for Pollen's dictation keyboard, per state, next to the current panel.">
+<style>
+  /* Page chrome: follows the host theme when embedded, plain light otherwise. */
+  :root {
+    --fg: var(--foreground, #1b1b1f);
+    --mut: var(--muted-foreground, #5f6168);
+    --bd: var(--border, #d7d9e0);
+    --acc: var(--primary, #2e5c8f);
+    --r: var(--radius, 8px);
+    /* The phone panel: Material 3 light roles as the alpha renders them (fixed: it is the artifact). */
+    --p-bg: #e9ebf3; --p-high: #dfe2ea; --p-var: #d9dce4; --p-text: #1b1b1f; --p-muted: #45474f;
+    --p-ovar: #c3c5cf; --p-primary: #2e5c8f; --p-error: #ba1a1a; --p-dis: rgba(27,27,31,.38); --p-disbg: rgba(27,27,31,.12);
+  }
+  body { margin: 0; font-family: var(--font-sans, Roboto, system-ui, sans-serif); color: var(--fg); font-size: 14px; line-height: 1.45; }
+  .wrap { padding: 0 16px; max-width: 1400px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 12px 0 4px; }
+  .lead { color: var(--mut); margin: 0 0 12px; max-width: 70ch; }
+  .bar-ui { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 14px; }
+  .bar-ui .lbl { color: var(--mut); margin-right: 4px; }
+  .tab { border: 1px solid var(--bd); background: transparent; color: var(--fg); border-radius: 999px; padding: 5px 12px; font: inherit; cursor: pointer; }
+  .tab[aria-selected="true"] { background: var(--acc); color: #fff; border-color: var(--acc); }
+  .grid { display: flex; flex-wrap: wrap; gap: 20px 24px; align-items: flex-start; }
+  .cell { display: flex; flex-direction: column; gap: 6px; }
+  .cell h3 { font-size: 13px; margin: 0; font-weight: 600; }
+  .cell h3 span { color: var(--mut); font-weight: 400; }
+  .cell .note { font-size: 12px; color: var(--mut); margin: 0; max-width: 411px; }
+  .frame { transform-origin: top left; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+
+  /* The panel, 1 dp = 1 px. */
+  .phone { position: relative; width: 411px; height: 260px; box-sizing: border-box; padding: 4px 12px;
+    background: var(--p-bg); color: var(--p-text); font-family: Roboto, "Noto Sans", system-ui, sans-serif; font-size: 14px;
+    display: flex; flex-direction: column; overflow: hidden; border-top: 1px solid #cfd2da; }
+  .phone.land { width: 914px; height: 226px; }
+  .row { display: flex; align-items: center; flex: none; gap: 0; }
+  .main { flex: 1; display: flex; align-items: center; min-height: 0; }
+  .col { display: flex; flex-direction: column; justify-content: center; min-width: 0; flex: 1; }
+  .sp { flex: 1; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; height: 40px; padding: 0 8px; min-width: 40px;
+    color: var(--p-primary); font-weight: 500; font-size: 14px; border-radius: 20px; white-space: nowrap; flex: none; }
+  .btn.pad { padding: 0 12px; }
+  .btn.g { font-size: 22px; }
+  .btn.dis { color: var(--p-dis); }
+  .btn.wide { flex: 1; border: 1px solid var(--p-ovar); height: 44px; }
+  .chip { height: 32px; padding: 0 10px; border: 1px solid var(--p-ovar); border-radius: 16px; font-size: 13px; font-weight: 500;
+    color: var(--p-text); display: inline-flex; align-items: center; gap: 5px; margin: 0 3px; white-space: nowrap; flex: none; }
+  .chip.ink { border: 2px solid var(--p-primary); }
+  .chip.dis { opacity: .45; }
+  .chip.flat { border-color: transparent; background: var(--p-high); }
+  .seg { display: inline-flex; border: 1px solid var(--p-ovar); border-radius: 16px; overflow: hidden; height: 32px; margin-left: auto; }
+  .seg span { padding: 0 12px; display: inline-flex; align-items: center; font-size: 13px; }
+  .seg .on { background: var(--p-primary); color: #fff; }
+  .key { width: 72px; height: 40px; border-radius: 8px; background: var(--p-high); display: inline-flex; align-items: center;
+    justify-content: center; font-size: 20px; flex: none; }
+  .key.n { width: 56px; }
+  .key.dis { color: var(--p-dis); }
+  .mic { width: 80px; height: 80px; border-radius: 50%; background: var(--p-primary); color: #fff; display: flex; align-items: center;
+    justify-content: center; font-size: 26px; flex: none; }
+  .mic.rec { background: var(--p-error); }
+  .mic.dis { background: var(--p-disbg); color: var(--p-dis); }
+  .spin { width: 32px; height: 32px; border: 3px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; box-sizing: border-box; }
+  .spin.d { border-color: var(--p-primary); border-top-color: transparent; }
+  .status { font-size: 16px; line-height: 20px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .small { font-size: 12px; line-height: 16px; color: var(--p-muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .meter { height: 4px; border-radius: 2px; background: var(--p-var); margin-top: 8px; overflow: hidden; width: 100%; }
+  .meter i { display: block; height: 100%; background: var(--p-primary); }
+  .list { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  .item { display: flex; align-items: center; min-height: 48px; padding: 4px 0; border-bottom: 1px solid var(--p-ovar); gap: 4px; flex: none; }
+  .item .col { gap: 0; }
+  .item .t { font-size: 14px; line-height: 18px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .item .t.dim { color: var(--p-muted); }
+  .slot { height: 40px; display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--p-ovar); font-size: 13px; flex: none; }
+  .slot .t { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .pill { flex: 1; height: 48px; border-radius: 24px; background: var(--p-primary); color: #fff; display: flex; align-items: center;
+    justify-content: center; gap: 10px; font-size: 16px; font-weight: 500; margin: 0 12px; }
+  .pill.rec { background: var(--p-error); }
+  .pill.dis { background: var(--p-disbg); color: var(--p-dis); }
+  .pill.flat { background: var(--p-high); color: var(--p-text); }
+  .overlay { position: absolute; left: 12px; right: 12px; bottom: 4px; top: 52px; background: var(--p-bg); display: flex; flex-direction: column; }
+  .srow { display: flex; align-items: center; height: 40px; font-size: 14px; flex: none; }
+  .act { display: flex; gap: 0; align-items: center; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--p-primary); display: inline-block; margin-right: 6px; }
+  .lock { width: 11px; height: 11px; display: inline-block; }
+  .cap { font-size: 10px; color: var(--p-muted); text-transform: uppercase; letter-spacing: .04em; }
+  .kv { display: flex; align-items: center; height: 36px; gap: 8px; }
+  .kv .k { width: 92px; color: var(--p-muted); font-size: 13px; }
+  .hairline { border-top: 1px solid var(--p-ovar); margin: 2px 0; }
+  .legend { font-size: 12px; color: var(--mut); margin: 14px 0 0; max-width: 80ch; }
+  .legend b { color: var(--fg); font-weight: 600; }
+  @media (max-width: 440px) { .wrap { padding: 0 12px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Pollen keyboard: five layout directions</h1>
+  <p class="lead">To scale: 1 dp = 1 px at 100 %, a 411 dp wide phone, the panel's fixed 260 dp (226 dp in landscape).
+    Light Material 3 as the alpha renders it. Sample text is invented. Pick a state, then compare the current panel with each direction.</p>
+  <div class="bar-ui" id="tabs" role="tablist"><span class="lbl">State</span></div>
+  <div class="bar-ui" id="scale"><span class="lbl">Scale</span></div>
+  <div id="grid"></div>
+  <p class="legend"><b>Reading the mockups.</b> Blue text is a Material text button; a bordered pill is a chip (a 2 dp ink border means the Work tier);
+    a grey box is a key; greyed = disabled in that state. The level meter and timer are live. Nothing here is interactive.</p>
+</div>
+<script>
+// ---- tiny builders: every mockup is a string of these -----------------------------------
+const lockSvg = '<svg class="lock" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.4 5V3.6a2.6 2.6 0 0 1 5.2 0V5" fill="none" stroke="#45474f" stroke-width="1.4"/><rect x="1.8" y="5" width="8.4" height="6.2" rx="1.2" fill="#45474f"/></svg>';
+const row = (h, inner, extra = '') => `<div class="row" style="height:${h}px;${extra}">${inner}</div>`;
+const main = (inner, extra = '') => `<div class="main" style="${extra}">${inner}</div>`;
+const col = (inner, extra = '') => `<div class="col" style="${extra}">${inner}</div>`;
+const sp = '<div class="sp"></div>';
+const btn = (label, o = {}) => `<span class="btn${o.dis ? ' dis' : ''}${o.g ? ' g' : ''}${o.pad ? ' pad' : ''}${o.wide ? ' wide' : ''}">${label}</span>`;
+const chip = (label, o = {}) => `<span class="chip${o.ink ? ' ink' : ''}${o.dis ? ' dis' : ''}${o.flat ? ' flat' : ''}">${o.lock ? lockSvg : ''}${label}</span>`;
+const seg = (a, b, onA = true) => `<span class="seg"><span class="${onA ? 'on' : ''}">${a}</span><span class="${onA ? '' : 'on'}">${b}</span></span>`;
+const key = (glyph, o = {}) => `<span class="key${o.dis ? ' dis' : ''}${o.n ? ' n' : ''}">${glyph}</span>`;
+const mic = (state = 'idle') => state === 'fin'
+  ? '<div class="mic"><div class="spin"></div></div>'
+  : `<div class="mic${state === 'rec' ? ' rec' : ''}${state === 'dis' ? ' dis' : ''}">${state === 'rec' ? '■' : '●'}</div>`;
+const status = (t) => `<div class="status">${t}</div>`;
+const small = (t, cls = '') => `<div class="small ${cls}">${t}</div>`;
+const meter = (pct) => `<div class="meter"><i style="width:${pct}%"></i></div>`;
+const gap = (w) => `<div style="width:${w}px;flex:none"></div>`;
+const item = (text, age, actions, dim = false) =>
+  `<div class="item">${col(`<div class="t${dim ? ' dim' : ''}">${text}</div><div class="small">${age}</div>`)}${actions}</div>`;
+const list = (items) => `<div class="list">${items.join('')}</div>`;
+const phone = (inner, land = false) => `<div class="phone${land ? ' land' : ''}">${inner}</div>`;
+
+// Sample content (invented).
+const D1 = 'Deploy butternut after the kernel update, then check the cache';
+const D2 = 'Not transcribed · tap to transcribe and insert';
+const DONE = 'Rebase the branch onto main and rerun the eval check before opening the PR';
+const AR = 'ابعت التقرير قبل الاجتماع وضيف الملاحظات';
+const dim = (x) => `<span style="color:var(--p-muted)">${x}</span>`;
+
+// ---- CURRENT (the alpha on this branch) ------------------------------------------------
+const cur = {};
+const curTop = (right, o = {}) => row(48,
+  btn('⌨', { g: 1, dis: o.dis }) + (o.noLang ? '' : btn('EN', { dis: o.dis })) + btn('Auto', { dis: o.dis }) +
+  (o.noTier ? '' : chip('Personal', { lock: 1, dis: o.dis })) + sp + right);
+const curKeys = (chipLabel, dis) => row(48, key('⌫', { dis }) + `<div class="sp" style="display:flex;justify-content:center">${chipLabel ? btn(chipLabel) : ''}</div>` + btn('↵', { dis, g: 1 }));
+cur.idle = () => phone(curTop(btn('1 draft')) + main(mic() + gap(16) + col(status('Tap to dictate'))) + curKeys('🎤 Phone mic'));
+cur.recording = () => phone(curTop(btn('Cancel'), { dis: 1 }) +
+  main(mic('rec') + gap(16) + col(status('0:12 · butternut') + meter(55) + row(40, btn('Keep recording in background', { pad: 1 })))) +
+  curKeys('🎧 Galaxy Buds', 1));
+cur.finishing = () => phone(curTop(btn('Stop waiting'), { dis: 1 }) + main(mic('fin') + gap(16) + col(status('Finishing 2 of 3 · butternut'))) + curKeys('🎧 Galaxy Buds', 1));
+cur.done = () => phone(curTop(btn('1 draft')) + main(mic() + gap(16) + col(status(DONE) + row(40, btn('Undo', { pad: 1 }) + btn('Copy', { pad: 1 })))) + curKeys('🎧 Galaxy Buds'));
+cur.kept = () => phone(curTop(btn('2 drafts')) + main(mic() + gap(16) + col(status('Saved as draft (field changed)') + small(D1) + row(40, btn('Insert here', { pad: 1 }) + btn('Copy', { pad: 1 })))) + curKeys('🎧 Galaxy Buds'));
+cur.drafts = () => phone(curTop(btn('Back')) + main(list([item(D1, '5 min ago', btn('Copy', { pad: 1 })), item(D2, '2 h ago', '', true), item(AR, '1 d ago', btn('Copy', { pad: 1 }))]), 'align-items:stretch') + curKeys('🎧 Galaxy Buds'));
+cur.password = () => phone(curTop('', { noTier: 1 }) + main(mic('dis') + gap(16) + col(status('Password field: switch keyboard to type'))) + curKeys(''));
+cur.landscape = () => phone(curTop(btn('1 draft')) + main(mic() + gap(16) + col(status('Tap to dictate'))) + curKeys('🎧 Galaxy Buds'), true);
+
+// ---- A · STRIP: one uniform row for the four session settings --------------------------
+const A = {};
+const strip = (o = {}) => row(40, chip('EN', o) + chip('Auto', o) + chip('Buds', o) + chip('Personal', { lock: 1, ...o }));
+const stripEmpty = () => row(40, dim('<span style="font-size:12px">No dictation here</span>'));
+const aTop = (right, dis) => row(40, btn('⌨', { g: 1, dis }) + sp + right);
+const aKeys = (dis) => row(48, key('⌫', { dis }) + sp + key('↵', { dis }));
+A.idle = () => phone(aTop(btn('1 draft')) + main(mic() + gap(16) + col(status('Tap to dictate'))) + strip() + aKeys());
+A.recording = () => phone(aTop(btn('Cancel'), 1) + main(mic('rec') + gap(16) + col(status('0:12 · butternut') + meter(55) + row(40, btn('Keep on', { pad: 1 })))) + strip({ dis: 1 }) + aKeys(1));
+A.finishing = () => phone(aTop(btn('Stop waiting'), 1) + main(mic('fin') + gap(16) + col(status('Finishing 2 of 3 · butternut'))) + strip({ dis: 1 }) + aKeys(1));
+A.done = () => phone(aTop(btn('1 draft')) + main(mic() + gap(16) + col(status(DONE) + row(40, btn('Undo', { pad: 1 }) + btn('Copy', { pad: 1 })))) + strip() + aKeys());
+A.kept = () => phone(aTop(btn('2 drafts')) + main(mic() + gap(16) + col(status('Saved as draft (field changed)') + small(D1) + row(40, btn('Insert here', { pad: 1 }) + btn('Copy', { pad: 1 })))) + strip() + aKeys());
+A.drafts = () => phone(aTop(btn('Back')) + main(list([item(D1, '5 min ago', btn('Insert', { pad: 1 }) + btn('Copy', { pad: 1 })), item(D2, '2 h ago', '', true)]), 'align-items:stretch') + strip() + aKeys());
+A.password = () => phone(aTop('') + main(mic('dis') + gap(16) + col(status('Password field: switch keyboard to type'))) + stripEmpty() + aKeys());
+A.landscape = () => phone(row(40, btn('⌨', { g: 1 }) + sp + btn('1 draft')) + main(mic() + gap(16) + col(status('Tap to dictate')) + chip('EN') + chip('Auto') + chip('Buds') + chip('Personal', { lock: 1 })) + aKeys(), true);
+
+// ---- B · STATES: each state shows only what it needs; actions flank a centred mic -------
+const B = {};
+const bStatus = (left, right = '') => row(44, col(left) + (right ? gap(8) + right : ''));
+const bMain = (l, m, r) => main(`<div style="width:110px;display:flex;justify-content:center;flex:none">${l}</div>` + sp + m + sp + `<div style="width:110px;display:flex;justify-content:center;flex:none">${r}</div>`);
+const bSummary = (engine) => row(40, `<div class="small" style="-webkit-line-clamp:1">EN · ${engine} · Galaxy Buds · Personal</div>`);
+const bKeys = (dis) => row(48, btn('⌨', { g: 1, dis }) + sp + key('⌫', { dis }) + gap(8) + key('↵', { dis }));
+B.idle = () => phone(bStatus(status('Tap to dictate'), btn('2 drafts ›')) + bMain('', mic(), '') + strip() + bKeys());
+B.recording = () => phone(bStatus(status('0:12 · butternut') + meter(55)) + bMain(btn('Cancel', { pad: 1 }), mic('rec'), btn('Keep on', { pad: 1 })) + bSummary('butternut') + bKeys(1));
+B.finishing = () => phone(bStatus(status('Finishing 2 of 3 · butternut')) + bMain(btn('Stop waiting', { pad: 1 }), mic('fin'), btn('⌨ After typing', { pad: 1 })) + bSummary('butternut') + row(48, btn('⌨', { g: 1, dis: 1 }) + sp + key('⌫', { dis: 1 }) + gap(8) + key('↵', { dis: 1 })));
+B.done = () => phone(bStatus(status(DONE)) + bMain(btn('Undo', { pad: 1 }), mic(), btn('Copy', { pad: 1 })) + strip() + bKeys());
+B.kept = () => phone(bStatus(status('Saved as draft (field changed)') + small(D1), btn('2 drafts ›')) + bMain(btn('Insert here', { pad: 1 }), mic(), btn('Copy', { pad: 1 })) + strip() + bKeys());
+B.drafts = () => phone(bStatus(status('Drafts · 2'), btn('Close')) + main(list([item(D1, '5 min ago', btn('Insert', { pad: 1 }) + btn('Copy', { pad: 1 })), item(D2, '2 h ago', btn('Transcribe', { pad: 1 }), true), item(AR, '1 d ago', btn('Insert', { pad: 1 }) + btn('Copy', { pad: 1 }))]), 'align-items:stretch') + bKeys());
+B.password = () => phone(bStatus(status('Password field: dictation off')) + main(gap(60) + btn('Switch keyboard', { wide: 1 }) + gap(60)) + row(40, '') + row(48, btn('⌨', { g: 1 }) + sp + key('⌫') + gap(8) + key('↵')));
+B.landscape = () => phone(
+  row(40, col(status('0:12 · butternut') + meter(55), 'max-width:420px') + sp + `<div class="small" style="-webkit-line-clamp:1">EN · butternut · Galaxy Buds · Personal</div>`) +
+  main(`<div style="width:440px;display:flex;align-items:center;justify-content:center;gap:24px">${btn('Cancel', { pad: 1 })}${mic('rec')}${btn('Keep on', { pad: 1 })}</div>` + sp +
+    `<div style="width:380px" class="small">Newest draft · 5 min ago<br><span style="color:var(--p-text);font-size:14px">${D1}</span></div>`) +
+  bKeys(1), true);
+
+// ---- C · SHEET: a summary button; rare settings behind it ------------------------------
+const C = {};
+const cTop = (right, dis) => row(48, btn('⌨', { g: 1, dis }) + btn('EN', { dis }) + btn('Auto · Buds · Personal ▾', { dis }) + sp + right);
+const cKeys = (dis) => row(48, key('⌫', { dis }) + sp + key('↵', { dis }));
+const kv = (k, v) => `<div class="kv"><span class="k">${k}</span>${v}</div>`;
+const sheet = () => `<div class="overlay">${row(40, status('Session') + sp + btn('Done', { pad: 1 }))}
+  ${kv('Language', seg('EN', 'AR'))}${kv('Transcribe', seg('Auto', 'On phone'))}${kv('Microphone', seg('Galaxy Buds', 'Phone mic'))}${kv('Tier', seg('Personal', 'Work'))}
+  <div class="hairline"></div>${row(36, btn('1 draft ›', { pad: 1 }))}</div>`;
+C.idle = () => [phone(cTop(btn('1 draft')) + main(mic() + gap(16) + col(status('Tap to dictate'))) + cKeys()),
+                phone(cTop(btn('1 draft')) + main(mic() + gap(16) + col(status('Tap to dictate'))) + cKeys() + sheet())];
+C.recording = () => phone(cTop(btn('Cancel'), 1) + main(mic('rec') + gap(16) + col(status('0:12 · butternut') + meter(55) + row(40, btn('Keep on', { pad: 1 })))) + cKeys(1));
+C.finishing = () => phone(cTop(btn('Stop waiting'), 1) + main(mic('fin') + gap(16) + col(status('Finishing 2 of 3 · butternut'))) + cKeys(1));
+C.done = () => phone(cTop(btn('1 draft')) + main(mic() + gap(16) + col(status(DONE) + row(40, btn('Undo', { pad: 1 }) + btn('Copy', { pad: 1 })))) + cKeys());
+C.kept = () => phone(cTop(btn('2 drafts')) + main(mic() + gap(16) + col(status('Saved as draft (field changed)') + small(D1) + row(40, btn('Insert here', { pad: 1 }) + btn('Copy', { pad: 1 })))) + cKeys());
+C.drafts = () => phone(cTop(btn('Back')) + main(list([item(D1, '5 min ago', btn('Insert', { pad: 1 }) + btn('Copy', { pad: 1 })), item(D2, '2 h ago', '', true), item(AR, '1 d ago', btn('Insert', { pad: 1 }) + btn('Copy', { pad: 1 }))]), 'align-items:stretch') + cKeys());
+C.password = () => phone(row(48, btn('⌨', { g: 1 }) + sp) + main(mic('dis') + gap(16) + col(status('Password field: switch keyboard to type'))) + cKeys());
+C.landscape = () => phone(cTop(btn('1 draft')) + main(mic() + gap(16) + col(status('Tap to dictate'))) + cKeys(), true);
+
+// ---- D · TRAY: the newest draft peeks in a fixed message slot; the list is a tray ------
+const D = {};
+const dTop = (right, dis) => row(44, btn('⌨', { g: 1, dis }) + chip('EN', { dis }) + chip('Auto', { dis }) + chip('Buds', { dis }) + chip('Personal', { lock: 1, dis }) + sp + right);
+const dKeys = (dis) => row(48, key('⌫', { dis }) + sp + key('↵', { dis }));
+const peek = () => `<div class="slot"><span class="t">“${D1}” · 5 min</span>${btn('Insert', { pad: 1 })}${btn('⌄', { g: 1 })}</div>`;
+const slotText = (t, cls = '') => `<div class="slot"><span class="t ${cls}">${t}</span></div>`;
+const tray = () => `<div class="overlay" style="top:48px;bottom:56px">${row(40, status('Drafts · 2') + sp + btn('Not now', { pad: 1 }) + btn('Close', { pad: 1 }))}
+  ${list([item(D1, '5 min ago', btn('Insert', { pad: 1 }) + btn('Copy', { pad: 1 })), item(D2, '2 h ago', btn('Transcribe', { pad: 1 }), true)])}</div>`;
+D.idle = () => phone(dTop('') + main(mic() + gap(16) + col(status('Tap to dictate'))) + peek() + dKeys());
+D.recording = () => phone(dTop(btn('Cancel'), 1) + main(mic('rec') + gap(16) + col(status('0:12 · butternut') + meter(55) + row(40, btn('Keep on', { pad: 1 })))) + slotText('') + dKeys(1));
+D.finishing = () => phone(dTop(btn('Stop waiting'), 1) + main(mic('fin') + gap(16) + col(status('Finishing 2 of 3 · butternut'))) + slotText('') + dKeys(1));
+D.done = () => phone(dTop('') + main(mic() + gap(16) + col(status(DONE) + row(40, btn('Undo', { pad: 1 }) + btn('Copy', { pad: 1 })))) + slotText('Copied') + dKeys());
+D.kept = () => phone(dTop('') + main(mic() + gap(16) + col(status('Saved as draft (field changed)') + small(D1) + row(40, btn('Insert here', { pad: 1 }) + btn('Copy', { pad: 1 })))) + slotText('1 more draft · 2 h', '') .replace('<span class="t ">', '<span class="t">') + dKeys());
+D.drafts = () => phone(dTop('') + main(mic() + gap(16) + col(status('Tap to dictate'))) + peek() + dKeys() + tray());
+D.password = () => phone(row(44, btn('⌨', { g: 1 }) + sp) + main(mic('dis') + gap(16) + col(status('Password field: switch keyboard to type'))) + slotText('') + dKeys());
+D.landscape = () => phone(dTop('') + main(mic() + gap(16) + col(status('Tap to dictate'))) + peek() + dKeys(), true);
+
+// ---- E · BAR: the mic is a wide bar in the thumb row ---------------------------------
+const E = {};
+const eTop = (right, dis) => row(44, btn('⌨', { g: 1, dis }) + chip('EN', { dis }) + chip('Auto', { dis }) + chip('Buds', { dis }) + chip('Personal', { lock: 1, dis }) + sp + right);
+const eBar = (label, cls = '', dis = false) => row(56, key('⌫', { n: 1, dis }) + `<div class="pill ${cls}${dis ? ' dis' : ''}">${label}</div>` + key('↵', { n: 1, dis }));
+E.idle = () => phone(eTop(btn('2 drafts')) + main(col(status('Tap to dictate'))) + eBar('●&nbsp; Dictate'));
+E.recording = () => phone(eTop(btn('Cancel'), 1) + main(col(status('0:12 · butternut') + meter(55) + row(40, btn('Keep on', { pad: 1 })))) + eBar('■&nbsp; Stop · 0:12', 'rec'));
+E.finishing = () => phone(eTop(btn('Stop waiting'), 1) + main(col(status('Finishing 2 of 3 · butternut'))) + eBar('<div class="spin d"></div> Transcribing…', 'flat', true));
+E.done = () => phone(eTop(btn('2 drafts')) + main(col(status(DONE) + row(40, btn('Undo', { pad: 1 }) + btn('Copy', { pad: 1 })))) + eBar('●&nbsp; Dictate'));
+E.kept = () => phone(eTop(btn('2 drafts')) + main(col(status('Saved as draft (field changed)') + small(D1) + row(40, btn('Insert here', { pad: 1 }) + btn('Copy', { pad: 1 })))) + eBar('●&nbsp; Dictate'));
+E.drafts = () => phone(eTop(btn('Back')) + main(list([item(D1, '5 min ago', btn('Insert', { pad: 1 }) + btn('Copy', { pad: 1 })), item(D2, '2 h ago', '', true)]), 'align-items:stretch') + eBar('●&nbsp; Dictate'));
+E.password = () => phone(row(44, btn('⌨', { g: 1 }) + sp) + main(col(status('Password field: switch keyboard to type'))) + eBar('Dictation off', '', true));
+E.landscape = () => phone(eTop(btn('2 drafts')) + main(col(status('0:12 · butternut') + meter(55) + row(40, btn('Keep on', { pad: 1 })), 'max-width:520px') + sp) + eBar('■&nbsp; Stop · 0:12', 'rec'), true);
+
+// ---- page -------------------------------------------------------------------------------
+const STATES = [
+  ['idle', 'Idle', 'Keyboard just opened in a text field; two drafts are pending.'],
+  ['recording', 'Recording', 'Headset mic, server found, 12 s in.'],
+  ['finishing', 'Finishing', 'Stopped; segments 2 of 3 transcribed.'],
+  ['done', 'Done', 'Text typed; Undo and Copy available.'],
+  ['kept', 'Kept', 'Field changed while finishing: the text waits as a draft.'],
+  ['drafts', 'Drafts open', 'The drafts list (or tray/sheet) is open.'],
+  ['password', 'Password field', 'No dictation; the only useful action is switching keyboard.'],
+  ['landscape', 'Landscape', '914 × 226 dp (55 % of the screen height).'],
+];
+const DIRS = [
+  ['Current', cur, 'The alpha on this branch, for reference.'],
+  ['A · Strip', A, 'The four session settings become one uniform chip row; the top row keeps only the keyboard switch and the state action. Mic and status unchanged.'],
+  ['B · States', B, 'Status on top, mic centred, the two actions that matter flank it. Settings chips when idle; a read-only summary while active. Drafts are a state, not a mode.'],
+  ['C · Sheet', C, 'Language stays a one-tap button; the rest sits in one summary button that opens an in-panel sheet. Note: moves the tier chip out of the row (2026-11-25 decision §5.8a).'],
+  ['D · Tray', D, 'Drafts leave the top row: the newest one peeks in a fixed message slot (shared with notices); the list is a tray. Settings as uniform chips.'],
+  ['E · Bar', E, 'The mic is a wide bar between ⌫ and ↵: the thumb lands on it anywhere, in any orientation. The main area is status and actions only.'],
+];
+let state = 'idle', scale = 1;
+const tabs = document.getElementById('tabs'), grid = document.getElementById('grid'), sc = document.getElementById('scale');
+for (const [id, label] of [...STATES, ['all', 'All']]) {
+  const b = document.createElement('button'); b.className = 'tab'; b.role = 'tab'; b.textContent = label; b.dataset.id = id;
+  b.onclick = () => { state = id; render(); }; tabs.appendChild(b);
+}
+for (const s of [1, 0.75, 0.5]) {
+  const b = document.createElement('button'); b.className = 'tab'; b.textContent = Math.round(s * 100) + ' %'; b.dataset.s = s;
+  b.onclick = () => { scale = s; render(); }; sc.appendChild(b);
+}
+function section(state) {
+  const st = STATES.find(s => s[0] === state);
+  return DIRS.map(([name, dir, note]) => {
+    let out = dir[state] ? dir[state]() : null;
+    if (!out) return '';
+    if (!Array.isArray(out)) out = [out];
+    const land = state === 'landscape';
+    const w = (land ? 914 : 411) * scale, h = (land ? 226 : 260) * scale;
+    const frames = out.map(p => `<div style="width:${w}px;height:${h}px"><div class="frame" style="transform:scale(${scale})">${p}</div></div>`).join('');
+    return `<div class="cell" style="max-width:${w}px"><h3>${name} <span>· ${st[1]}</span></h3><div class="stack">${frames}</div><p class="note">${note}</p></div>`;
+  }).join('');
+}
+function render() {
+  for (const b of tabs.querySelectorAll('.tab')) b.setAttribute('aria-selected', b.dataset.id === state);
+  for (const b of sc.querySelectorAll('.tab')) b.setAttribute('aria-selected', +b.dataset.s === scale);
+  // state 'all' (the All tab, or ?state=all): every state, one section each, for printing.
+  const shown = state === 'all' ? STATES.map(s => s[0]) : [state];
+  grid.innerHTML = shown.map(id => `<div style="width:100%"><h2 style="font-size:15px;margin:8px 0 2px">${STATES.find(s => s[0] === id)[1]}</h2>
+    <p class="note" style="margin:0 0 10px">${STATES.find(s => s[0] === id)[2]}</p><div class="grid">${section(id)}</div></div>`).join('');
+}
+const q = new URLSearchParams(location.search);
+if (q.get('state')) state = q.get('state');
+if (q.get('scale')) scale = +q.get('scale');
+render();
+</script>
+</body>
+</html>

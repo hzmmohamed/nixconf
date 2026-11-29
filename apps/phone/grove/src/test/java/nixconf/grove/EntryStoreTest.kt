@@ -75,7 +75,7 @@ class EntryStoreTest {
 
     @Test
     fun update_after_finish_reseals_meta() {
-        // OpenEntry.update after finish() is what RecordActivity's mood/about step relies on
+        // OpenEntry.update after finish() is what RecordActivity's wrap-up relies on
         // (Task 7): the entry is Done, but update() must still work - meta is always re-sealed
         // with a *fresh* key wrapped to public recipients (EntryKey.new), never the private key.
         val store = newStore()
@@ -406,5 +406,57 @@ class EntryStoreTest {
         assertTrue(File(tmp.root, "01M7Q5CQG00VKP61JMHXG1PGJ9").mkdirs())
         noKeys = false
         assertEquals(0, store.list(device.private).size)
+    }
+
+    @Test
+    fun discard_removes_the_entry_and_its_files() {
+        val store = newStore()
+        val keep = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        keep.finish(10_000)
+        now += 1000
+        val gone = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        gone.appendAudio("chunk".toByteArray())
+        gone.finish(2_000)
+
+        assertTrue(store.discard(gone.entry.id))
+
+        assertFalse(File(tmp.root, gone.entry.id).exists())
+        assertEquals(listOf(keep.entry.id), store.list(device.private).map { it.id })
+        // Already gone: nothing to delete, no error.
+        assertFalse(store.discard(gone.entry.id))
+    }
+
+    @Test
+    fun discard_refuses_the_entry_being_recorded() {
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        try {
+            store.discard(open.entry.id)
+            fail("discarding the live recording must throw")
+        } catch (e: IllegalStateException) {
+            // expected
+        }
+        assertTrue(File(tmp.root, open.entry.id).isDirectory)
+    }
+
+    @Test
+    fun discard_refuses_a_path() {
+        val store = newStore()
+        for (bad in listOf("", ".", "..", "../x", "a/b")) {
+            try {
+                store.discard(bad)
+                fail("\"$bad\" must be refused")
+            } catch (e: IllegalArgumentException) {
+                // expected
+            }
+        }
+    }
+
+    @Test
+    fun discard_only_short_and_never_uploaded() {
+        assertTrue(canDiscard(0, uploaded = false))
+        assertTrue(canDiscard(DISCARD_UNDER_MS - 1, uploaded = false))
+        assertFalse(canDiscard(DISCARD_UNDER_MS, uploaded = false))
+        assertFalse(canDiscard(1_000, uploaded = true))
     }
 }

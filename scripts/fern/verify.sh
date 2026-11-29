@@ -57,7 +57,7 @@ done
 r "$( [ "$(systemctl --user show -p Result --value workspace-bootstrap)" = success ] && echo OK || echo FAIL)" "workspace-bootstrap (clone)"
 for d in "$HOME"/work/tfc/repos/*/; do [ -d "$d/.git" ] && r OK "checkout ${d%/}"; done
 if [ -f "$HOME/.claude/.credentials.json" ]; then r OK "claude logged in"; else r TODO "claude not logged in (ssh fern, claude, /login)"; fi
-r INFO "cloud-idle: $(cloud-idle status 2>/dev/null | head -n 1)"
+r INFO "idle-stop: $(idle-stop status 2>/dev/null | head -n 1)"
 '
 
 if [ "$DRY_RUN" = 1 ]; then

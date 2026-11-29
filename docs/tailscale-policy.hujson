@@ -73,6 +73,10 @@
     {"src": ["tag:phone", "autogroup:member"],
      "dst": ["tag:agent-host", "tag:client", "tag:server"],
      "ip":  ["tcp:1714-1764", "udp:1714-1764", "tcp:22000", "udp:22000", "tcp:443"]},
+    // Phone → diary-brain on the GPU host (features/diary-brain.nix, tailscale
+    // serve on 8443). Members already reach tagged servers on every port; this
+    // is for a phone tagged tag:phone. The brain authenticates every request.
+    {"src": ["tag:phone"], "dst": ["tag:gpu"], "ip": ["tcp:8443"]},
     // …and laptops/servers → phone: KDE Connect + Syncthing back to it.
     {"src": ["autogroup:member", "tag:agent-host", "tag:client", "tag:server"],
      "dst": ["tag:phone"],
@@ -134,5 +138,6 @@
     {"src": "tag:cloud",  "accept": ["tag:gpu:9292", "tag:server:5000"], "deny": ["tag:server:7654"]},
     {"src": "tag:server", "accept": ["tag:server:22000", "tag:server:7654"], "deny": ["tag:client:7654", "tag:agent-host:7654"]},
     {"src": "tag:client", "accept": ["tag:agent-host:443", "tag:agent-host:7654"], "deny": ["tag:gpu:22"]},
+    {"src": "tag:phone",  "accept": ["tag:gpu:8443"], "deny": ["tag:gpu:9292"]},
   ],
 }

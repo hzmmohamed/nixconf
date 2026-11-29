@@ -49,7 +49,7 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('apps/phone/**/*.gradle.kts', 'apps/phone/gradle/libs.versions.toml') }}
           restore-keys: gradle-
-      - name: JVM tests (app, core, grove)
+      - name: JVM tests and lint (app, core, grove)
         run: nix run .#phone-app -- test
       # One artifact, a folder per module (app/, core/, grove/).
       - if: always()
@@ -193,7 +193,7 @@ jobs:
   # grove-<version>.apk, marked latest, so the newest is always at
   # https://github.com/<repo>/releases/latest. The last 5 are kept.
   grove-release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     needs: test-and-build
     runs-on: ubuntu-latest
     concurrency:

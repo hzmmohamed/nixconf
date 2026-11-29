@@ -48,6 +48,7 @@
       self.nixosModules.media
       self.nixosModules.adb
       self.nixosModules.tailscale
+      self.nixosModules.wake-on-lan # `wake peacelily` (home LAN)
       self.nixosModules.vscode
       self.nixosModules.k8s
       self.nixosModules.aws

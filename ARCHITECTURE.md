@@ -39,7 +39,7 @@ config. Hosts compose both.
 | `theme.nix` | `flake.palettes`, `flake.fonts`, `flake.color`, `flake.theme`, `flake.catppuccin`, `flake.catppuccinMocha` | Palettes (Catppuccin Latte/Mocha `{light,dark}` consumed via `preferences.theme.palette`; legacy Gruvbox `theme` for the niri wrappers) and fonts. |
 | `flake-parts.nix` | systems (x86_64-linux), options | Declares mergeable flake options (`wrapperModules`, `diskoConfigurations`). |
 | `devshell.nix` | `perSystem.devShells.default`, treefmt | devenv shell (`nix develop --impure`) with nix tooling, sops, age, just, claude-code; alejandra + deadnix git hooks. |
-| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); palette contrast contract; butternut's phone profile against the app's `Profile.kt`. |
+| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile`, `phone-design` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); palette contrast contract; butternut's phone profile against the app's `Profile.kt`; Grove's generated palette/fonts equal a fresh `phone-design` render and its ink keeps its contrast. |
 | `checks/immich-vm.nix` | `perSystem.checks.immich-vm`, `immich-butternut-config` | NixOS VM test of the `immich` feature (Immich 3.x up on 26.05's Postgres/VectorChord, loopback only, settings read back over the API, no serve unit without Tailscale, survives a restart; builds Immich, run on butternut); eval check of butternut's pilot wiring. |
 | `dictation-models.nix` | `flake.dictationModels` | `pkgs -> { parakeet; parakeetArchive; whisperSmall; sileroVadOnnx; }`: dictation model pins shared by the laptops and the phone profile (`dictation.nix` still carries identical copies until it is rewired). |
 | `dictation-vocabulary.nix` | `flake.dictationVocabulary` | Fleet vocabulary for the Whisper prompt (phone profile; desktop clients later). |
@@ -120,6 +120,8 @@ Each file exports one `flake.nixosModules.<name>`. Hosts pick which ones to impo
 | `music` | Ardour, Audacity, Carla, Surge XT, Hydrogen, Yabridge, plugin paths | |
 | `agent-common` (`agent-env.nix` part) | Network-aware agent tooling: `agent-net` (metered/unmetered/offline from NetworkManager, override via `agent-net set`; Claude SessionStart/UserPromptSubmit hooks), `nx` (store-first tool runner that refuses big downloads/builds on metered links), `agent-devshell` (starts T3's Claude/OpenCode inside the project's cached direnv dev shell, never fails closed), shared guidelines at `~/.config/agents/guidelines.md` (Claude `CLAUDE.md` import line, OpenCode `instructions`). Options: `preferences.agents.claudeHooks` (extra Claude Code hook commands per event, appended to the built-in ones), `preferences.agents.guidelinesFile` (read-only store path). Unit tests run as `checks.agent-env`. `agent-net` itself is `packages.agent-net` (`modules/packages/agent-net.nix`) | |
 | `cable-link` | Ethernet between the laptops: `lan` (DHCP) falls through to a static `cable` link; manual `<me>-shares`/`<peer>-shares` internet sharing. `preferences.cable.peerSharesMetered` marks `<peer>-shares` metered (NM `metered=1`) so `agent-net` sees a carried peer's hotspot | |
+| `wake-on-lan` | `wake [-n] <host>`: magic packet to the registry `mac` (home-LAN broadcast), then waits for the host's sshd; on butternut, maple, peacelily. `preferences.wakeOnLan.target` arms the wired NICs (NetworkManager `ethernet.wake-on-lan` = magic) | |
+| `idle-stop` | Root timer: `action` (poweroff/suspend) after `idleMinutes` without a busy signal (agents working, user CPU, terminal input, open T3 tab, `extraChecks` snippets, `idle-stop hold`); `idle-stop status`. fern (45 min), peacelily (3 h, llama-swap + GPU checks; `enable = false` until WoL is tested) | |
 | `dictation` | Push-to-talk dictation (`dictate`, Mod4+d): first reachable whisper server, else Parakeet/Whisper small on the CPU; drafts, overlay | |
 | `dictation-server` | whisper.cpp server (Whisper large-v3-turbo, Vulkan, socket-activated with idle unload) on 8178. `phone.enable`: darkhttpd on 8180 serving the phone profile (`profile.json`: servers, languages, vocabulary prompt, hashed Parakeet files, `appUrl`, segmenting `pauseMs`/`maxSegmentSec` from the host's `dictation` settings and `mode`; every URL uses the MagicDNS FQDN, `phone.url` = `http://<host>.<self.tailnet.domain>:8180`), the Parakeet files and the APKs from `phone-app publish` (`/var/lib/phone-profile`, owned by the user) | |
 | `immich` | Immich 3.x photo/video library on `127.0.0.1:2283` with ML, local Postgres 17 (pinned) + Redis. Module and package from `nixpkgs-unstable` (26.05 has 2.7.5; `disabledModules` + unstable's module file; drop at 26.11). Declarative settings: storage template `{{y}}/{{y}}-{{MM}}-{{dd}}/{{filename}}`, daily DB dump (02:00, keep 14), no version check, `server.externalDomain` = `https://<host>.<self.tailnet.domain>[:port]`. With Tailscale: `immich-tailscale-serve` oneshot (`tailscale serve --https=<port>`, no Funnel). `preferences.immich.{mediaLocation,tailscaleServePort,cuda}` (443 default; `cuda` is phase 3, asserts false) | |
@@ -272,7 +274,11 @@ run through sherpa-onnx) cuts the recording at its pauses (profile
 `pauseMs`/`maxSegmentSec`) and each segment is transcribed while recording
 goes on; profile `mode` picks batch (typed at stop) or stream (composing text
 as it grows). Kotlin + Compose; pure logic (profile, engine choice, WAV,
-drafts, segmenter, session) is JVM-tested.
+drafts, segmenter, session) is JVM-tested. The keyboard panel
+(`ime/Panel.kt`) renders per-state decisions that live in `ime/PanelLayout.kt`
+— which two actions flank the mic, what the status row shows, chips or a
+session summary in the third row, and which pending draft peeks through when
+idle — pure functions JVM-tested like the copy in `ime/PanelText.kt`.
 
 Built on butternut with `nix run .#phone-app -- build [--release | --alpha]
 [pollen | grove | all] | test | install [pollen | grove] | publish` (`modules/packages/phone-app.{nix,sh}`: nixpkgs Gradle +
@@ -282,6 +288,19 @@ profile URL is built in from flake data (`-PprofileUrl` → `BuildConfig.PROFILE
 Pollen's release APK to `/var/lib/phone-profile/app/` and writes `app.json`,
 which Pollen's in-app update reads (Grove has none yet). The release key lives in
 `~/.config/phone-app/` (never in git).
+
+Grove's look (`docs/plans/2026-11-29-grove-design-system.md`) comes from the repo:
+`nix run .#phone-design` (`modules/packages/phone-design.{nix,py}`) renders
+`core/src/main/res/values{,-night}/palette.xml` (`paper_*` roles from
+`palettes.catppuccin`, Grove's green ink) and copies IBM Plex Sans Arabic/Mono
+from nixpkgs into `core/src/main/res/font/`; the files are checked in (Gradle
+stays Nix-free) and `checks.phone-design` keeps them equal to a fresh render.
+`:core`'s `GroveTheme` reads them; Material Symbols icons are vendored by
+`core/tools/material-symbols.py`. The component kit of the spec's §5 lives next
+to it in `nixconf.core.ui` (`Screen`, `TopBar`, the buttons, chips, `MoodScale`,
+`WeekStrip`, `EntryRow`, `PlayerBar`, `Banner`, `SettingsRow`, …), token-only and
+free of diary types so Pollen can adopt it; Grove's dates, times and durations go
+through `grove/ui/GroveFormat.kt` (Latin digits everywhere).
 
 ### `scripts/` — deployment automation
 

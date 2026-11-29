@@ -22,7 +22,26 @@ import javax.crypto.spec.OAEPParameterSpec
 private const val META_FILE = "meta.pdy"
 private const val META_TMP = "meta.pdy.tmp"
 private const val AUDIO_FILE = "audio.pdy"
+private const val REWRAP_SUFFIX = ".rewrap"
 private const val DEVICE_PREFIX = "device:"
+
+/** What [EntryStore.addRecipients] did to one sealed file. */
+enum class Rewrap {
+    /** A new header with the added recipients replaced the file. */
+    Done,
+
+    /** Every added recipient was already there. */
+    AlreadyThere,
+
+    /** No such file (a typed entry has no audio). */
+    NoFile,
+
+    /** The entry is being recorded: its audio is left to the writer. */
+    Busy,
+
+    /** No device recipient unwraps the file key (sealed to the recovery key only, or the key is gone): it stays as it is. */
+    NoKey,
+}
 
 /**
  * One entry as [EntryStore.list] sees it: either its decoded [entry], or [error] when meta
@@ -164,6 +183,72 @@ class EntryStore(
         }
     }
 
+    /**
+     * Deletes entry [id] for good: its directory (meta, audio, any leftover .tmp) goes, then
+     * [root] is fsynced so the removal survives a crash. Needs no key. It doesn't judge
+     * *whether* the entry may go (the caller's [canDiscard]); it refuses only the entry being
+     * recorded ([activeId]) and an [id] that isn't a plain entry name. False when there was no
+     * such entry; a delete that fails partway throws.
+     */
+    fun discard(id: String): Boolean {
+        require(id.isNotEmpty() && '/' !in id && id != "." && id != "..") { "not an entry id" }
+        check(id != activeId) { "entry $id is still recording" }
+        val dir = File(root, id)
+        if (!dir.isDirectory) return false
+        synchronized(metaLock) {
+            if (!dir.deleteRecursively()) throw IOException("cannot delete $dir")
+        }
+        fsyncDir(root)
+        return true
+    }
+
+    /**
+     * Adds [add] to entry [id]'s sealed files (meta, then audio) by re-wrapping their headers
+     * (protocol §5.1: the brain recipient for entries recorded before pairing). Needs the
+     * device's [privateKey] to unwrap each file key, so it runs while the diary is unlocked;
+     * a [needsUnlock] failure is thrown (the caller stops and tries again after the next
+     * unlock). Each file is replaced atomically ([REWRAP_SUFFIX] temp, fsync, rename, fsync
+     * dir) with its frames byte for byte; the audio of the entry being recorded is left alone.
+     */
+    fun addRecipients(id: String, add: List<Recipient>, privateKey: PrivateKey): List<Rewrap> {
+        val dir = File(root, id)
+        val meta = synchronized(metaLock) { rewrapFile(dir, META_FILE, add, privateKey) }
+        val audio = if (id == activeId) Rewrap.Busy else rewrapFile(dir, AUDIO_FILE, add, privateKey)
+        return listOf(meta, audio)
+    }
+
+    private fun rewrapFile(dir: File, name: String, add: List<Recipient>, privateKey: PrivateKey): Rewrap {
+        val file = File(dir, name)
+        if (!file.isFile) return Rewrap.NoFile
+        val tmp = File(dir, name + REWRAP_SUFFIX)
+        FileInputStream(file).use { input ->
+            val header = readHeader(input)
+            if (add.all { it.id in header.recipients }) return Rewrap.AlreadyThere
+            val newHeader = try {
+                rewrapHeader(header, privateKey, DEVICE_PREFIX, openOaep, add)
+            } catch (e: KeyUnavailable) {
+                if (needsUnlock(e)) throw e
+                return Rewrap.NoKey
+            }
+            try {
+                FileOutputStream(tmp).use { out ->
+                    out.write(newHeader)
+                    input.copyTo(out)
+                    out.fd.sync()
+                }
+            } catch (e: Exception) {
+                tmp.delete()
+                throw e
+            }
+        }
+        if (!tmp.renameTo(file)) {
+            tmp.delete()
+            throw IOException("cannot replace $dir/$name")
+        }
+        fsyncDir(dir)
+        return Rewrap.Done
+    }
+
     /** Re-seals [entry] into [dir]/meta.pdy with a fresh key: write .tmp, fsync, rename, fsync dir. Public keys only. */
     private fun writeMeta(dir: File, entry: Entry) {
         synchronized(metaLock) {
@@ -273,10 +358,13 @@ class EntryStore(
             }
         }
 
-        /** Marks the entry Done. Closes audio.pdy and clears [activeId] (if it was this entry) even if the meta write fails. */
-        fun finish(durationMs: Long) {
+        /**
+         * Marks the entry Done, with its [levels] when there are any. Closes audio.pdy and
+         * clears [activeId] (if it was this entry) even if the meta write fails.
+         */
+        fun finish(durationMs: Long, levels: List<Int> = emptyList()) {
             try {
-                update { it.copy(state = State.Done, durationMs = durationMs) }
+                update { it.copy(state = State.Done, durationMs = durationMs, levels = levels.ifEmpty { it.levels }) }
             } finally {
                 audioOut?.let { closeQuietly(it) }
                 if (activeId == entry.id) activeId = null

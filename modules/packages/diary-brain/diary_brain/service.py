@@ -1,0 +1,479 @@
+"""The brain's behaviour, independent of HTTP: auth, uploads, the change feed,
+transcripts, enrolment and the owner's admin commands (protocol 2026-11-29)."""
+
+import hashlib
+import json
+import logging
+import re
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from . import auth, db, now_ms, sealed
+from .metrics import Metrics
+from .store import Store, valid_entry_id
+from .transcribe import Transcriber
+
+log = logging.getLogger("diary_brain")
+
+API_VERSION = 1
+MAX_NAME = 64
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, detail: str = "", **extra):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+        self.detail = detail
+        self.extra = extra
+
+
+AUTH_STATUS = {"bad_signature": 401, "unknown_device": 401, "revoked": 401, "clock_skew": 401, "replay": 401}
+
+
+def _auth_error(e: auth.AuthError) -> ApiError:
+    return ApiError(AUTH_STATUS.get(e.code, 401), e.code, e.detail, **e.extra)
+
+
+class Brain:
+    def __init__(self, config, transcriber: Transcriber | None = None, clock=now_ms):
+        self.config = config
+        self.clock = clock
+        self.key = sealed.load_brain_key(Path(config.brain_key_file).read_bytes())
+        self.public_key = self.key.public_key()
+        self.recipient_id = sealed.brain_recipient_id(self.public_key)
+        Path(config.state_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.db = db.Database(config.db_path, Path(config.db_key_file).read_text())
+        self.store = Store(config.entries_dir)
+        self.metrics = Metrics()
+        self.transcriber = transcriber or Transcriber(config.models, config.device, config.compute_type, config.idle_unload_s)
+        if config.model not in config.models:
+            raise ValueError(f"model {config.model!r} is not in models")
+        now = self.clock()
+        self.ingest_run = self.db.ensure_run(
+            config.model, self.transcriber.model_id(config.model), self.transcriber.params(config.model), now
+        )
+        requeued = self.db.requeue_running(now)
+        if requeued:
+            log.info("requeued %d interrupted job(s)", requeued)
+        self.wake = lambda: None  # the worker replaces this
+
+    def close(self):
+        self.db.close()
+
+    # --- auth ---------------------------------------------------------------
+
+    def authenticate(self, method: str, target: str, headers) -> auth.Signed:
+        """An enrolled device's signed request (protocol §3), nonce recorded."""
+        try:
+            signed = auth.parse(headers)
+            device = self.db.device(signed.device_id)
+            if device is None:
+                raise auth.AuthError("unknown_device", "not enrolled")
+            if device["revoked_at"] is not None:
+                raise auth.AuthError("revoked", "device revoked")
+            self._check(signed, method, target, auth.load_device_key(device["public_key"]))
+        except auth.AuthError as e:
+            raise _auth_error(e) from e
+        return signed
+
+    def _check(self, signed, method, target, public_key):
+        now = self.clock()
+        auth.check_clock(signed, now)
+        auth.verify(signed, method, target, public_key)
+        if not self.db.use_nonce(signed.device_id, signed.nonce, now, auth.NONCE_TTL_MS):
+            raise auth.AuthError("replay", "nonce already used")
+
+    @staticmethod
+    def check_body(signed: auth.Signed, body: bytes):
+        if hashlib.sha256(body).hexdigest() != signed.content_sha256:
+            raise ApiError(400, "hash_mismatch", "body does not match X-Diary-Content-SHA256")
+
+    # --- unauthenticated + enrolment -------------------------------------------
+
+    def brain_info(self) -> dict:
+        fp = sealed.fingerprint(self.public_key)
+        return {
+            "api": API_VERSION,
+            "recipient_id": self.recipient_id,
+            "fingerprint": sealed.grouped(fp),
+            "public_key_pem": sealed.public_pem(self.public_key),
+            "max_meta_bytes": self.config.max_meta_bytes,
+            "max_audio_bytes": self.config.max_audio_bytes,
+        }
+
+    def enrol(self, method: str, target: str, headers, body: bytes) -> dict:
+        """POST /v1/enrol: signed by the key it carries (proof of possession)."""
+        try:
+            signed = auth.parse(headers)
+        except auth.AuthError as e:
+            raise _auth_error(e) from e
+        self.check_body(signed, body)
+        try:
+            req = json.loads(body)
+            public_der = auth.b64url_decode(req["public_key"].replace("+", "-").replace("/", "_").rstrip("="))
+            public_key = auth.load_device_key(public_der)
+            name = req.get("name") or "device"
+            app = req.get("app")
+            app_version = req.get("app_version")
+            if not isinstance(name, str) or len(name) > MAX_NAME or not all(isinstance(v, (str, type(None))) for v in (app, app_version)):
+                raise ValueError("bad name/app")
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            raise ApiError(400, "bad_request", "enrolment body") from e
+        if auth.device_id_for(public_key) != signed.device_id:
+            raise ApiError(401, "bad_signature", "device id is not the key's fingerprint")
+        try:
+            self._check(signed, method, target, public_key)
+            row = self.db.request_enrolment(signed.device_id, public_der, name, app, app_version, self.clock(), auth.new_code)
+        except auth.AuthError as e:
+            raise _auth_error(e) from e
+        except db.RateLimited as e:
+            raise ApiError(429, "rate_limited", "too many pending enrolments") from e
+        except db.Conflict as e:
+            raise ApiError(409, e.code, "device already enrolled") from e
+        log.info("enrolment requested by device %s", signed.device_id)
+        return {
+            "request_id": row["request_id"],
+            "device_id": row["device_id"],
+            "code": auth.show_code(row["code"]),
+            "expires_at": row["expires_at"],
+        }
+
+    def enrol_status(self, method: str, target: str, headers) -> dict:
+        """GET /v1/enrol/status: signed by the pending (or enrolled) key."""
+        try:
+            signed = auth.parse(headers)
+            device = self.db.device(signed.device_id)
+            der = device["public_key"] if device else self.db.pending_key(signed.device_id, self.clock())
+            if der is None:
+                return {"status": self.db.enrol_status(signed.device_id, self.clock())}
+            self._check(signed, method, target, auth.load_device_key(der))
+        except auth.AuthError as e:
+            raise _auth_error(e) from e
+        return {"status": self.db.enrol_status(signed.device_id, self.clock())}
+
+    def device_info(self, device_id: str) -> dict:
+        d = self.db.device(device_id)
+        return {"device_id": d["device_id"], "name": d["name"], "enrolled_at": d["enrolled_at"]}
+
+    # --- uploads --------------------------------------------------------------
+
+    def _entry_id(self, entry_id: str):
+        if not valid_entry_id(entry_id):
+            raise ApiError(400, "bad_request", "entry id")
+        if self.db.is_purged(entry_id):
+            raise ApiError(410, "purged")
+
+    def put_meta(self, device_id: str, entry_id: str, rev_text: str | None, data: bytes) -> dict:
+        self._entry_id(entry_id)
+        if not rev_text or not re.fullmatch(r"[1-9][0-9]{0,18}", rev_text):
+            raise ApiError(400, "bad_request", "rev must be a positive integer")
+        rev = int(rev_text)
+        try:
+            meta, _ = sealed.open_meta(data, self.key, self.recipient_id, entry_id)
+        except sealed.BadFile as e:
+            self.metrics.inc("diary_brain_uploads_total", file="meta", result="rejected")
+            raise ApiError(422, e.code, str(e)) from e
+        sha = sealed.sha256_hex(data)
+        try:
+            result = self.db.put_meta(
+                entry_id, sha, rev, len(data), device_id, meta, self.clock(), lambda: self.store.write(entry_id, "meta", data)
+            )
+        except db.Conflict as e:
+            self.metrics.inc("diary_brain_uploads_total", file="meta", result="conflict")
+            raise ApiError(409, e.code, **e.extra) from e
+        self.metrics.inc("diary_brain_uploads_total", file="meta", result=result)
+        if result == "stored":
+            self._schedule(entry_id)
+        return {"entry_id": entry_id, "file": "meta", "result": result, "sha256": sha, "rev": rev, "size": len(data)}
+
+    def put_audio(self, device_id: str, entry_id: str, data: bytes) -> dict:
+        self._entry_id(entry_id)
+        try:
+            new = sealed.open_sealed(data, self.key, self.recipient_id, sealed.ROLE_AUDIO)
+        except sealed.BadFile as e:
+            self.metrics.inc("diary_brain_uploads_total", file="audio", result="rejected")
+            raise ApiError(422, e.code, str(e)) from e
+        sha = sealed.sha256_hex(data)
+
+        def extends():
+            old = self.store.read(entry_id, "audio")
+            if old is None:
+                return True
+            try:
+                return sealed.extends(sealed.open_sealed(old, self.key, self.recipient_id, sealed.ROLE_AUDIO), new)
+            except sealed.BadFile:
+                return False
+
+        try:
+            result = self.db.put_audio(
+                entry_id, sha, len(data), device_id, self.clock(), extends, lambda: self.store.write(entry_id, "audio", data)
+            )
+        except db.Conflict as e:
+            self.metrics.inc("diary_brain_uploads_total", file="audio", result="conflict")
+            raise ApiError(409, e.code) from e
+        self.metrics.inc("diary_brain_uploads_total", file="audio", result=result)
+        if result == "stored":
+            self._schedule(entry_id)
+        return {"entry_id": entry_id, "file": "audio", "result": result, "sha256": sha, "size": len(data)}
+
+    def _schedule(self, entry_id: str):
+        """After an upload: hide drops derived rows; a finished recording with audio is queued."""
+        e = self.db.entry(entry_id)
+        if e["hidden"]:
+            self.db.drop_derived(entry_id, self.clock())
+            return
+        ready = e["meta_sha256"] and e["audio_sha256"] and e["codec"] and e["state"] != "Recording"
+        if ready and self.db.enqueue(entry_id, self.ingest_run, e["audio_sha256"], self.clock()):
+            self.wake()
+
+    # --- reading back ---------------------------------------------------------
+
+    def _status(self, e) -> dict:
+        served = self.db.served_transcript(e["entry_id"])
+        job = self.db.job_for(e["entry_id"], self.ingest_run, e["audio_sha256"]) if e["audio_sha256"] else None
+        if e["hidden"]:
+            status = "hidden"
+        elif e["meta_sha256"] and not e["codec"]:
+            status = "none"
+        elif job and job["state"] in ("queued", "running", "failed"):
+            status = job["state"]
+        elif served:
+            status = "done"
+        else:
+            status = "waiting"
+        out = {"status": status, "run_id": None, "model_id": None, "etag": None, "updated_at": None}
+        if served and status != "hidden":
+            out.update(run_id=served["run_id"], model_id=served["model_id"], etag=_etag(served), updated_at=served["created_at"])
+        return out
+
+    def _entry_json(self, e) -> dict:
+        return {
+            "entry_id": e["entry_id"],
+            "seq": e["seq"],
+            "meta": {"sha256": e["meta_sha256"], "rev": e["meta_rev"], "size": e["meta_size"]} if e["meta_sha256"] else None,
+            "audio": {"sha256": e["audio_sha256"], "size": e["audio_size"]} if e["audio_sha256"] else None,
+            "hidden": bool(e["hidden"]),
+            "purge_requested": e["purge_requested_at"] is not None,
+            "purged": False,
+            "transcript": self._status(e),
+        }
+
+    @staticmethod
+    def _purged_json(p) -> dict:
+        return {
+            "entry_id": p["entry_id"],
+            "seq": p["seq"],
+            "meta": None,
+            "audio": None,
+            "hidden": False,
+            "purge_requested": False,
+            "purged": True,
+            "transcript": None,
+        }
+
+    def entry_state(self, entry_id: str) -> dict:
+        if not valid_entry_id(entry_id):
+            raise ApiError(400, "bad_request", "entry id")
+        e = self.db.entry(entry_id)
+        if e is None:
+            p = self.db.purged_row(entry_id)
+            if p is not None:
+                return self._purged_json(p)
+            raise ApiError(404, "not_found")
+        return self._entry_json(e)
+
+    def changes(self, since_text: str | None, limit_text: str | None) -> dict:
+        try:
+            since = int(since_text or "0")
+            limit = int(limit_text or "200")
+        except ValueError as ex:
+            raise ApiError(400, "bad_request", "since/limit") from ex
+        if since < 0 or not 1 <= limit <= 500:
+            raise ApiError(400, "bad_request", "since/limit out of range")
+        rows, more = self.db.changes(since, limit)
+        entries = [self._entry_json(r) if kind == "entry" else self._purged_json(r) for kind, r in rows]
+        return {"entries": entries, "next": entries[-1]["seq"] if entries else since, "more": more}
+
+    def transcript(self, entry_id: str, run_id: str | None) -> tuple[dict, str]:
+        if not valid_entry_id(entry_id):
+            raise ApiError(400, "bad_request", "entry id")
+        if self.db.is_purged(entry_id):
+            raise ApiError(410, "purged")
+        e = self.db.entry(entry_id)
+        if e is None:
+            raise ApiError(404, "not_found")
+        if e["hidden"]:
+            raise ApiError(404, "hidden")
+        t = self.db.served_transcript(entry_id, run_id)
+        if t is None:
+            raise ApiError(404, "not_found", "no transcript yet")
+        sentences = [
+            {
+                "index": s["idx"],
+                "start_ms": s["start_ms"],
+                "end_ms": s["end_ms"],
+                "text": s["text"],
+                "language": s["language"],
+                "language_prob": s["language_prob"],
+                "confidence": s["confidence"],
+                "words": json.loads(s["words"]),
+            }
+            for s in self.db.sentences(entry_id, t["run_id"])
+        ]
+        body = {
+            "entry_id": entry_id,
+            "run_id": t["run_id"],
+            "model_id": t["model_id"],
+            "audio_sha256": t["audio_sha256"],
+            "created_at": t["created_at"],
+            "duration_ms": t["duration_ms"],
+            "language": t["language"],
+            "sentences": sentences,
+        }
+        return body, _etag(t)
+
+    def purge_request(self, entry_id: str, requested: bool) -> dict:
+        self._entry_id(entry_id)
+        if not self.db.set_purge_request(entry_id, requested, self.clock()):
+            raise ApiError(404, "not_found")
+        return {"entry_id": entry_id, "purge_requested": requested}
+
+    # --- admin (the owner, over the Unix socket) -----------------------------------
+
+    def admin(self, cmd: str, args: dict):
+        handler = getattr(self, "admin_" + cmd.replace("-", "_"), None)
+        if handler is None:
+            raise ValueError(f"unknown command {cmd!r}")
+        return handler(**args)
+
+    def admin_status(self):
+        return {
+            "recipient_id": self.recipient_id,
+            "fingerprint": sealed.grouped(sealed.fingerprint(self.public_key)),
+            "public_url": self.config.public_url,
+            "ingest_run": self.ingest_run,
+            "active_run": self.db.active_run(),
+            "model_loaded": self.transcriber.loaded,
+            "jobs": self.db.job_counts(),
+            **self.db.counts(),
+        }
+
+    def admin_enrol_list(self):
+        return [_enrol_json(r) for r in self.db.pending_enrolments(self.clock())]
+
+    def admin_enrol_show(self, code: str):
+        r = self.db.enrolment_by_code(auth.normalize_code(code), self.clock())
+        if r is None:
+            raise ValueError("no pending enrolment with that code (expired?)")
+        return {**_enrol_json(r), "brain_fingerprint": sealed.grouped(sealed.fingerprint(self.public_key))}
+
+    def admin_enrol_approve(self, code: str):
+        r = self.db.approve(auth.normalize_code(code), self.clock())
+        if r is None:
+            raise ValueError("no pending enrolment with that code (expired?)")
+        log.info("device %s enrolled", r["device_id"])
+        return {"device_id": r["device_id"], "name": r["name"]}
+
+    def admin_enrol_reject(self, code: str):
+        if not self.db.reject(auth.normalize_code(code), self.clock()):
+            raise ValueError("no pending enrolment with that code")
+        return {"rejected": True}
+
+    def admin_devices(self):
+        return [
+            {k: d[k] for k in ("device_id", "name", "app", "app_version", "enrolled_at", "revoked_at")} for d in self.db.devices()
+        ]
+
+    def admin_revoke(self, device_id: str):
+        if not self.db.revoke(device_id, self.clock()):
+            raise ValueError("no such active device")
+        log.info("device %s revoked", device_id)
+        return {"revoked": device_id}
+
+    def admin_runs(self):
+        return [
+            {
+                "run_id": r["run_id"],
+                "model": r["model"],
+                "model_id": r["model_id"],
+                "created_at": r["created_at"],
+                "note": r["note"],
+                "active": bool(r["active"]),
+                "ingest": r["run_id"] == self.ingest_run,
+                "transcripts": r["transcripts"],
+                "pending": r["pending"],
+            }
+            for r in self.db.runs()
+        ]
+
+    def admin_activate(self, run_id: str):
+        if not self.db.activate(run_id, self.clock()):
+            raise ValueError("no such run")
+        return {"active": run_id}
+
+    def admin_rerun(self, model: str, date_from: str | None = None, date_to: str | None = None, note: str | None = None):
+        """A new run over every entry (or those recorded in [date_from, date_to], UTC days)."""
+        if model not in self.config.models:
+            raise ValueError(f"model {model!r} is not configured (have: {', '.join(sorted(self.config.models))})")
+        from_ms = _day_ms(date_from) if date_from else None
+        to_ms = _day_ms(date_to) + 86_400_000 if date_to else None
+        now = self.clock()
+        run_id = self.db.create_run(model, self.transcriber.model_id(model), self.transcriber.params(model), note, now)
+        queued = sum(self.db.enqueue(r["entry_id"], run_id, r["audio_sha256"], now) for r in self.db.entries_for_run(from_ms, to_ms))
+        self.wake()
+        return {"run_id": run_id, "queued": queued}
+
+    def admin_jobs(self):
+        return [dict(j) for j in self.db.jobs()]
+
+    def admin_retry_failed(self):
+        n = self.db.retry_failed(self.clock())
+        self.wake()
+        return {"requeued": n}
+
+    def admin_purge_list(self):
+        return [dict(r) for r in self.db.purge_requests()]
+
+    def admin_purge(self, entry_id: str):
+        if not valid_entry_id(entry_id):
+            raise ValueError("not an entry id")
+        if not self.db.purge(entry_id, self.clock(), lambda: self.store.delete(entry_id)):
+            raise ValueError("already purged")
+        log.info("an entry was purged")
+        return {"purged": entry_id}
+
+    # --- metrics ------------------------------------------------------------------
+
+    def gauges(self) -> dict:
+        counts = self.db.counts()
+        jobs = {s: 0 for s in ("queued", "running", "failed")}
+        jobs.update({k: v for k, v in self.db.job_counts().items() if k != "done"})
+        return {
+            "diary_brain_jobs": jobs,
+            "diary_brain_entries": counts["entries"],
+            "diary_brain_transcripts": counts["transcripts"],
+            "diary_brain_devices": counts["devices"],
+            "diary_brain_model_loaded": 1 if self.transcriber.loaded else 0,
+        }
+
+
+def _etag(t) -> str:
+    return f'"{t["run_id"]}.{t["rev"]}"'
+
+
+def _enrol_json(r) -> dict:
+    return {
+        "code": auth.show_code(r["code"]),
+        "device_id": r["device_id"],
+        "name": r["name"],
+        "app": r["app"],
+        "app_version": r["app_version"],
+        "created_at": r["created_at"],
+        "expires_at": r["expires_at"],
+    }
+
+
+def _day_ms(text: str) -> int:
+    d = date.fromisoformat(text)
+    return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp() * 1000)

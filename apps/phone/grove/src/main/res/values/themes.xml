@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Grove's window theme: the platform's light Material theme without an action bar, on the
+     paper surface from :core's generated palette.xml, so the window behind the first Compose
+     frame is already paper (no dark flash). values-night/themes.xml: the dark variant. The
+     content itself is GroveTheme (nixconf.core.ui); the platform's own widgets (the typed
+     entry's EditText, the time and date pickers) take the ink from colorAccent. -->
+<resources>
+    <style name="Theme.Grove" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper_surface</item>
+        <item name="android:colorAccent">@color/paper_accent</item>
+    </style>
+</resources>

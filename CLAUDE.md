@@ -33,6 +33,7 @@ just check            # fmt-check + lint + eval-all — run before handing work 
 just affects [base]   # hosts whose system this change touches (default base: merge-base with main)
 just status           # per host: deployed commit vs main; "current" if its system equals main's
 nix run .#phone-app -- test   # phone apps' JVM tests, all modules (butternut only; apps/phone/)
+nix run .#phone-design        # regenerate Grove's palette.xml + Plex fonts in apps/phone/core (checked in)
 ```
 
 `just` is in the dev shell (`nix develop --impure`, or direnv). Without it, the
@@ -77,7 +78,7 @@ modules/
   dictation-{models,vocabulary}.nix   flake-level data: self.dictationModels pkgs, self.dictationVocabulary
   flake-parts.nix                     systems (x86_64-linux only), mergeable flake options
   devshell.nix                        devenv shell + treefmt (alejandra) + git hooks
-  checks.nix                          checks.<host>-eval (eval-only), design-contrast, phone-profile
+  checks.nix                          checks.<host>-eval (eval-only), design-contrast, phone-profile, phone-design
   nixos/base/        option declarations → flake.nixosModules.base
   nixos/features/    one flake.nixosModules.<name> per file (or dir)
   nixos/extra/       integration layers: extra_hjem (home-manager bridge), extra_theme, impermanence

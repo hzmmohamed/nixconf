@@ -454,7 +454,8 @@ object Nudges {
                 .addAction(later)
         }
         val notification = builder
-            .setSmallIcon(R.drawable.ic_stat_mic)
+            .setSmallIcon(R.drawable.ic_stat_grove)
+            .setColor(context.getColor(nixconf.core.R.color.paper_accent))
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_REMINDER)
             .build()

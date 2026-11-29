@@ -165,7 +165,7 @@ Each one has a header comment explaining how it works.
   compute and client roles, and T3 Code and OpenCode come pinned from flakes
   ([design](docs/plans/2026-11-17-agentic-workspace-design.md)).
 - **On-demand cloud box.** [`cloud-box up/down`](modules/packages/cloud-box.nix)
-  starts and stops fern. [`cloud-idle-stop`](modules/nixos/features/cloud-idle-stop.nix)
+  starts and stops fern. [`idle-stop`](modules/nixos/features/idle-stop.nix)
   powers fern off once there are no signs of work: no agent session working,
   no CPU load, no recent terminal input, no T3 tab open.
   [`workspace-bootstrap`](modules/nixos/features/workspace-bootstrap.nix)

@@ -1,0 +1,412 @@
+"""The protocol end to end over a real loopback socket: pairing, uploads, the
+change feed, transcripts, hide, purge, and the error codes Grove branches on."""
+
+import base64
+import http.client
+import io
+import json
+import logging
+import os
+import stat
+import threading
+import unittest
+
+import helpers
+
+from diary_brain import admin, api, auth, now_ms, sealed
+from diary_brain.api import MetricsServer, Server
+from diary_brain.service import Brain
+from diary_brain.transcribe import Transcriber
+from diary_brain.worker import Worker
+
+
+class Client:
+    def __init__(self, port, key=None, clock=now_ms):
+        self.port = port
+        self.key = key
+        self.clock = clock
+
+    def request(self, method, target, body=b"", headers=None, sign=True, key=None, timestamp=None, nonce=None):
+        h = dict(headers or {})
+        k = key or self.key
+        if sign and k is not None:
+            h.update(auth.sign(k, method, target, body, timestamp if timestamp is not None else self.clock(), nonce))
+        if body or method in ("PUT", "POST"):
+            h["Content-Length"] = str(len(body))
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request(method, target, body=body, headers=h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, (json.loads(data) if data else None), r
+
+    def json(self, method, target, obj, **kw):
+        return self.request(method, target, json.dumps(obj).encode(), {"Content-Type": "application/json"}, **kw)
+
+
+class Harness:
+    """A brain on an ephemeral port, its admin socket, a fake Whisper; the worker is stepped by hand."""
+
+    def __init__(self, **cfg):
+        self.env = helpers.make_env(**cfg)
+        self.model = helpers.FakeModel()
+        self.loader = helpers.ScriptedLoader(self.model)
+        c = self.env.config
+        self.transcriber = Transcriber(c.models, c.device, c.compute_type, c.idle_unload_s, loader=self.loader)
+        self.brain = Brain(c, transcriber=self.transcriber)
+        self.worker = Worker(self.brain)
+        self.http = Server(("127.0.0.1", 0), self.brain)
+        self.admin = admin.AdminServer(c.admin_socket, self.brain)
+        self.metrics = MetricsServer(("127.0.0.1", 0), self.brain)
+        for s in (self.http, self.admin, self.metrics):
+            threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.port = self.http.server_address[1]
+
+    def call(self, cmd, **kw):
+        return admin.call(self.env.config.admin_socket, cmd, **kw)
+
+    def pair(self, name="Test phone"):
+        key = helpers.device_key()
+        c = Client(self.port, key)
+        status, body, _ = c.json("POST", "/v1/enrol", {"public_key": helpers.spki_b64(key.public_key()), "name": name, "app": "nixconf.grove.alpha"})
+        assert status == 202, body
+        self.call("enrol-approve", code=body["code"])
+        return c
+
+    def close(self):
+        for s in (self.http, self.admin, self.metrics):
+            s.shutdown()
+            s.server_close()
+        self.brain.close()
+        self.env.cleanup()
+
+
+class ProtocolTest(unittest.TestCase):
+    def setUp(self):
+        self.h = Harness()
+        self.anon = Client(self.h.port)
+        self.log = io.StringIO()
+        self.log_handler = logging.StreamHandler(self.log)
+        logging.getLogger("diary_brain").addHandler(self.log_handler)
+        logging.getLogger("diary_brain").setLevel(logging.INFO)
+
+    def tearDown(self):
+        logging.getLogger("diary_brain").removeHandler(self.log_handler)
+        self.h.close()
+
+    # --- pairing ---------------------------------------------------------------
+
+    def test_brain_info(self):
+        status, body, _ = self.anon.request("GET", "/v1/brain", sign=False)
+        self.assertEqual(200, status)
+        self.assertEqual(helpers.brain_id(), body["recipient_id"])
+        self.assertIn("BEGIN PUBLIC KEY", body["public_key_pem"])
+        self.assertEqual(body["recipient_id"], "brain:" + body["fingerprint"].replace(" ", ""))
+
+    def test_pairing(self):
+        key = helpers.device_key()
+        phone = Client(self.h.port, key)
+        self.assertEqual(401, phone.request("GET", "/v1/device")[0])
+        self.assertEqual("unknown", phone.request("GET", "/v1/enrol/status")[1]["status"])
+        req = {"public_key": helpers.spki_b64(key.public_key()), "name": "Pixel", "app": "nixconf.grove", "app_version": "0.1"}
+        status, body, _ = phone.json("POST", "/v1/enrol", req)
+        self.assertEqual(202, status)
+        self.assertEqual(auth.device_id_for(key.public_key()), body["device_id"])
+        self.assertRegex(body["code"], r"^[0-9A-Z]{4}-[0-9A-Z]{4}$")
+        again = phone.json("POST", "/v1/enrol", req)[1]
+        self.assertEqual(body["request_id"], again["request_id"])  # still pending: same request
+        self.assertEqual("pending", phone.request("GET", "/v1/enrol/status")[1]["status"])
+        shown = self.h.call("enrol-show", code=body["code"].lower())
+        self.assertEqual("Pixel", shown["name"])
+        self.assertEqual(body["device_id"], shown["device_id"])
+        self.h.call("enrol-approve", code=body["code"])
+        self.assertEqual("approved", phone.request("GET", "/v1/enrol/status")[1]["status"])
+        status, dev, _ = phone.request("GET", "/v1/device")
+        self.assertEqual((200, "Pixel"), (status, dev["name"]))
+        self.h.call("revoke", device_id=body["device_id"])
+        self.assertEqual("revoked", phone.request("GET", "/v1/device")[1]["error"])
+
+    def test_enrol_needs_possession_and_is_capped(self):
+        key, other = helpers.device_key(), helpers.device_key()
+        req = {"public_key": helpers.spki_b64(key.public_key()), "name": "x"}
+        status, body, _ = Client(self.h.port, other).json("POST", "/v1/enrol", req)
+        self.assertEqual((401, "bad_signature"), (status, body["error"]))
+        for _ in range(4):
+            k = helpers.device_key()
+            self.assertEqual(202, Client(self.h.port, k).json("POST", "/v1/enrol", {"public_key": helpers.spki_b64(k.public_key())})[0])
+        status, body, _ = Client(self.h.port, key).json("POST", "/v1/enrol", req)
+        self.assertEqual((429, "rate_limited"), (status, body["error"]))
+        self.h.call("enrol-reject", code=self.h.call("enrol-list")[0]["code"])
+        self.assertEqual(202, Client(self.h.port, key).json("POST", "/v1/enrol", req)[0])
+
+    # --- auth errors -----------------------------------------------------------
+
+    def test_auth_errors(self):
+        phone = self.h.pair()
+        ok = phone.request("GET", "/v1/entries")
+        self.assertEqual(200, ok[0])
+        status, body, _ = phone.request("GET", "/v1/entries", timestamp=now_ms() - 400_000)
+        self.assertEqual((401, "clock_skew"), (status, body["error"]))
+        self.assertIn("server_time", body)
+        phone.request("GET", "/v1/entries", nonce="N" * 22)
+        self.assertEqual("replay", phone.request("GET", "/v1/entries", nonce="N" * 22)[1]["error"])
+        self.assertEqual("bad_signature", self.anon.request("GET", "/v1/entries")[1]["error"])
+        self.assertEqual("unknown_device", Client(self.h.port, helpers.device_key()).request("GET", "/v1/entries")[1]["error"])
+        # body swapped after signing
+        eid = helpers.new_entry_id()
+        target = f"/v1/entries/{eid}/audio"
+        h = auth.sign(phone.key, "PUT", target, b"signed body", now_ms())
+        status, body, _ = phone.request("PUT", target, b"another body", headers=h, sign=False)
+        self.assertEqual((400, "hash_mismatch"), (status, body["error"]))
+
+    def test_too_large_is_refused_before_reading(self):
+        phone = self.h.pair()
+        status, body, _ = phone.request("PUT", f"/v1/entries/{helpers.new_entry_id()}/meta?rev=1", b"x" * ((1 << 20) + 1))
+        self.assertEqual((413, "too_large"), (status, body["error"]))
+
+    # --- uploads -------------------------------------------------------------
+
+    def put_audio(self, phone, eid, data):
+        return phone.request("PUT", f"/v1/entries/{eid}/audio", data)
+
+    def put_meta(self, phone, eid, data, rev):
+        return phone.request("PUT", f"/v1/entries/{eid}/meta?rev={rev}", data)
+
+    def test_full_flow(self):
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        pcm = helpers.sine_pcm(4.0)
+        audio_bytes = helpers.seal_audio([pcm.tobytes()[:64000], pcm.tobytes()[64000:]])
+        status, body, _ = self.put_audio(phone, eid, audio_bytes)
+        self.assertEqual((200, "stored"), (status, body["result"]))
+        self.assertEqual("unchanged", self.put_audio(phone, eid, audio_bytes)[1]["result"])
+        state = phone.request("GET", f"/v1/entries/{eid}")[1]
+        self.assertEqual("waiting", state["transcript"]["status"])  # no meta yet
+        m = helpers.meta(eid, durationMs=4000)
+        self.assertEqual("stored", self.put_meta(phone, eid, helpers.seal_meta(m), 1000)[1]["result"])
+        feed = phone.request("GET", "/v1/entries?since=0")[1]
+        self.assertEqual([eid], [e["entry_id"] for e in feed["entries"]])
+        self.assertEqual("queued", feed["entries"][0]["transcript"]["status"])
+        cursor = feed["next"]
+
+        self.assertTrue(self.h.worker.run_once())
+        feed = phone.request("GET", f"/v1/entries?since={cursor}")[1]
+        t = feed["entries"][0]["transcript"]
+        self.assertEqual(("done", "faster-whisper/fake-model/int8"), (t["status"], t["model_id"]))
+        status, tr, resp = phone.request("GET", f"/v1/entries/{eid}/transcript")
+        self.assertEqual(200, status)
+        self.assertEqual(t["etag"], resp.getheader("ETag"))
+        self.assertEqual(["Synthetic tone one.", "نغمة تجريبية"], [s["text"] for s in tr["sentences"]])
+        self.assertEqual(["en", "ar"], [s["language"] for s in tr["sentences"]])
+        self.assertEqual(4000, tr["duration_ms"])
+        self.assertEqual(sealed.sha256_hex(audio_bytes), tr["audio_sha256"])
+        status, _, _ = phone.request("GET", f"/v1/entries/{eid}/transcript", headers={"If-None-Match": t["etag"]})
+        self.assertEqual(304, status)
+
+        # the store on disk is the phone's layout and holds only ciphertext
+        entry_dir = os.path.join(self.h.env.config.entries_dir, eid)
+        self.assertEqual(sorted(["meta.pdy", "audio.pdy"]), sorted(os.listdir(entry_dir)))
+        self.assertEqual(0o600, stat.S_IMODE(os.stat(os.path.join(entry_dir, "audio.pdy")).st_mode))
+        with open(os.path.join(entry_dir, "audio.pdy"), "rb") as f:
+            self.assertEqual(audio_bytes, f.read())
+
+        # logs: route templates, never the entry id or what was said
+        logs = self.log.getvalue()
+        self.assertIn("put-audio", logs)
+        for secret in (eid, "Synthetic", "نغمة"):
+            self.assertNotIn(secret, logs)
+
+        # metrics
+        c = http.client.HTTPConnection("127.0.0.1", self.h.metrics.server_address[1])
+        c.request("GET", "/metrics")
+        text = c.getresponse().read().decode()
+        self.assertIn('diary_brain_uploads_total{file="audio",result="stored"} 1', text)
+        self.assertIn("diary_brain_transcripts 1", text)
+        self.assertNotIn(eid, text)
+
+    def test_opus_entry(self):
+        enc = helpers.opus_packets(helpers.sine_pcm(2.0))
+        if enc is None:
+            self.skipTest("no libopus encoder in this PyAV")
+        packets, head = enc
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        self.put_audio(phone, eid, helpers.seal_audio(helpers.opus_frames(packets)))
+        m = helpers.meta(eid, codec="opus", codecConfig=base64.b64encode(head).decode())
+        self.put_meta(phone, eid, helpers.seal_meta(m), 1)
+        self.assertTrue(self.h.worker.run_once())
+        self.assertEqual(200, phone.request("GET", f"/v1/entries/{eid}/transcript")[0])
+
+    def test_meta_revs(self):
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        v1, v2 = helpers.seal_meta(helpers.meta(eid)), helpers.seal_meta(helpers.meta(eid, mood={"scale": 3}))
+        self.assertEqual("stored", self.put_meta(phone, eid, v1, 10)[1]["result"])
+        self.assertEqual("unchanged", self.put_meta(phone, eid, v1, 10)[1]["result"])
+        self.assertEqual("rev_conflict", self.put_meta(phone, eid, v2, 10)[1]["error"])
+        self.assertEqual("stored", self.put_meta(phone, eid, v2, 11)[1]["result"])
+        status, body, _ = self.put_meta(phone, eid, v1, 10)
+        self.assertEqual((409, "stale_rev", 11), (status, body["error"], body["stored_rev"]))
+        self.assertEqual("bad_request", self.put_meta(phone, eid, v1, 0)[1]["error"])
+        self.assertEqual("bad_request", phone.request("PUT", f"/v1/entries/{eid}/meta", v1)[1]["error"])
+
+    def test_rejected_files(self):
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        golden_meta = (helpers.GOLDEN_ENTRY / "meta.pdy").read_bytes()
+        status, body, _ = self.put_meta(phone, helpers.GOLDEN_ENTRY.name, golden_meta, 1)
+        self.assertEqual((422, "wrong_recipient"), (status, body["error"]))
+        rewrapped = sealed.rewrap(golden_meta, helpers.GOLDEN_KEY, "recovery:", {helpers.brain_id(): helpers.brain_key().public_key()})
+        self.assertEqual(200, self.put_meta(phone, helpers.GOLDEN_ENTRY.name, rewrapped, 1)[0])
+        self.assertEqual("entry_mismatch", self.put_meta(phone, eid, rewrapped, 1)[1]["error"])
+        self.assertEqual("bad_file", self.put_audio(phone, eid, b"PDY1 not really")[1]["error"])
+        self.assertEqual("bad_file", self.put_audio(phone, eid, helpers.seal_meta(helpers.meta(eid)))[1]["error"])  # meta role as audio
+        self.assertEqual("bad_request", self.put_audio(phone, "not-an-id", b"")[1]["error"])
+
+    def test_audio_only_grows(self):
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        first = helpers.seal_audio([b"\x00\x01" * 800])
+        self.put_audio(phone, eid, first)
+        opened = sealed.open_sealed(first, helpers.brain_key(), helpers.brain_id(), sealed.ROLE_AUDIO)
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        import struct
+
+        nonce = opened.header.nonce_prefix + struct.pack(">Q", 1)
+        ct = AESGCM(opened.secret).encrypt(nonce, b"\x02\x03" * 800, sealed.MAGIC + bytes([sealed.ROLE_AUDIO]) + struct.pack(">Q", 1))
+        grown = first + struct.pack(">I", len(ct)) + ct
+        self.assertEqual("stored", self.put_audio(phone, eid, grown)[1]["result"])
+        status, body, _ = self.put_audio(phone, eid, helpers.seal_audio([b"\x00\x01" * 800]))
+        self.assertEqual((409, "not_prefix"), (status, body["error"]))
+
+    def test_hide_unhide(self):
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        self.put_audio(phone, eid, helpers.seal_audio([helpers.sine_pcm(1.0).tobytes()]))
+        self.put_meta(phone, eid, helpers.seal_meta(helpers.meta(eid)), 1)
+        self.h.worker.run_once()
+        self.assertEqual(200, phone.request("GET", f"/v1/entries/{eid}/transcript")[0])
+        self.put_meta(phone, eid, helpers.seal_meta(helpers.meta(eid, hidden=True)), 2)
+        status, body, _ = phone.request("GET", f"/v1/entries/{eid}/transcript")
+        self.assertEqual((404, "hidden"), (status, body["error"]))
+        self.assertEqual("hidden", phone.request("GET", f"/v1/entries/{eid}")[1]["transcript"]["status"])
+        self.assertEqual(0, self.h.brain.db.counts()["transcripts"])
+        self.put_meta(phone, eid, helpers.seal_meta(helpers.meta(eid, hidden=False)), 3)
+        self.assertEqual("queued", phone.request("GET", f"/v1/entries/{eid}")[1]["transcript"]["status"])
+        self.h.worker.run_once()
+        self.assertEqual(200, phone.request("GET", f"/v1/entries/{eid}/transcript")[0])
+
+    def test_recording_and_typed_entries_wait(self):
+        phone = self.h.pair()
+        rec, typed = helpers.new_entry_id(), helpers.new_entry_id()
+        self.put_audio(phone, rec, helpers.seal_audio([b"\x00" * 3200]))
+        self.put_meta(phone, rec, helpers.seal_meta(helpers.meta(rec, state="Recording")), 1)
+        self.put_meta(phone, typed, helpers.seal_meta(helpers.meta(typed, kind="typed", codec=None, text="typed words")), 1)
+        self.assertFalse(self.h.worker.run_once())
+        states = {e["entry_id"]: e["transcript"]["status"] for e in phone.request("GET", "/v1/entries")[1]["entries"]}
+        self.assertEqual({rec: "waiting", typed: "none"}, states)
+        self.put_meta(phone, rec, helpers.seal_meta(helpers.meta(rec, state="Interrupted")), 2)
+        self.assertTrue(self.h.worker.run_once())
+
+    def test_purge(self):
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        self.put_audio(phone, eid, helpers.seal_audio([b"\x00" * 3200]))
+        self.put_meta(phone, eid, helpers.seal_meta(helpers.meta(eid)), 1)
+        self.h.worker.run_once()
+        self.assertEqual(202, phone.request("POST", f"/v1/entries/{eid}/purge-request")[0])
+        self.assertTrue(phone.request("GET", f"/v1/entries/{eid}")[1]["purge_requested"])
+        self.assertEqual([eid], [r["entry_id"] for r in self.h.call("purge-list")])
+        self.assertEqual(200, phone.request("DELETE", f"/v1/entries/{eid}/purge-request")[0])
+        self.assertEqual([], self.h.call("purge-list"))
+        self.h.call("purge", entry_id=eid)
+        self.assertFalse(os.path.exists(os.path.join(self.h.env.config.entries_dir, eid)))
+        self.assertEqual(410, phone.request("GET", f"/v1/entries/{eid}/transcript")[0])
+        self.assertEqual("purged", self.put_meta(phone, eid, helpers.seal_meta(helpers.meta(eid)), 9)[1]["error"])
+        feed = phone.request("GET", "/v1/entries")[1]["entries"]
+        self.assertEqual([(eid, True)], [(e["entry_id"], e["purged"]) for e in feed])
+        self.assertEqual(0, self.h.brain.db.counts()["transcripts"])
+
+    def test_change_feed_pages(self):
+        phone = self.h.pair()
+        ids = [helpers.new_entry_id() for _ in range(5)]
+        for eid in ids:
+            self.put_audio(phone, eid, helpers.seal_audio([b"\x00" * 320]))
+        page = phone.request("GET", "/v1/entries?since=0&limit=2")[1]
+        self.assertEqual((2, True), (len(page["entries"]), page["more"]))
+        seen = [e["entry_id"] for e in page["entries"]]
+        while page["more"]:
+            page = phone.request("GET", f"/v1/entries?since={page['next']}&limit=2")[1]
+            seen += [e["entry_id"] for e in page["entries"]]
+        self.assertEqual(ids, seen)
+        self.assertEqual("bad_request", phone.request("GET", "/v1/entries?limit=999")[1]["error"])
+
+
+class WorkerTest(unittest.TestCase):
+    def setUp(self):
+        self.h = Harness()
+        self.phone = self.h.pair()
+
+    def tearDown(self):
+        self.h.close()
+
+    def upload(self, eid, frames=None):
+        self.phone.request("PUT", f"/v1/entries/{eid}/audio", helpers.seal_audio(frames or [b"\x00" * 3200]))
+        self.phone.request("PUT", f"/v1/entries/{eid}/meta?rev=1", helpers.seal_meta(helpers.meta(eid)))
+
+    def test_failure_is_retried_and_logged_without_content(self):
+        self.h.model.fail = RuntimeError("CUDA out of memory: SECRET-ish detail")
+        eid = helpers.new_entry_id()
+        self.upload(eid)
+        with self.assertLogs("diary_brain.worker", "WARNING") as logs:
+            self.assertTrue(self.h.worker.run_once())
+        self.assertIn("RuntimeError", logs.output[0])
+        self.assertNotIn("SECRET", logs.output[0])
+        self.assertNotIn(eid, logs.output[0])
+        self.assertEqual("queued", self.phone.request("GET", f"/v1/entries/{eid}")[1]["transcript"]["status"])
+        self.assertFalse(self.h.worker.run_once())  # backing off
+
+    def test_rerun_and_activate(self):
+        eid = helpers.new_entry_id()
+        self.upload(eid)
+        self.h.worker.run_once()
+        first = self.phone.request("GET", f"/v1/entries/{eid}/transcript")[1]["run_id"]
+        r = self.h.call("rerun", model="fake-model-2", note="compare")
+        self.assertEqual(1, r["queued"])
+        self.h.worker.run_once()
+        self.assertEqual(2, self.h.loader.loads)  # swapped models
+        self.assertEqual(first, self.phone.request("GET", f"/v1/entries/{eid}/transcript")[1]["run_id"])  # still the active run
+        self.assertEqual(r["run_id"], self.phone.request("GET", f"/v1/entries/{eid}/transcript?run={r['run_id']}")[1]["run_id"])
+        self.h.call("activate", run_id=r["run_id"])
+        t = self.phone.request("GET", f"/v1/entries/{eid}/transcript")[1]
+        self.assertEqual((r["run_id"], "faster-whisper/fake-model-2/int8"), (t["run_id"], t["model_id"]))
+        runs = self.h.call("runs")
+        self.assertEqual([1, 1], [x["transcripts"] for x in runs])
+        with self.assertRaises(RuntimeError):
+            self.h.call("rerun", model="not-configured")
+
+    def test_restart_keeps_the_queue(self):
+        eid = helpers.new_entry_id()
+        self.upload(eid)
+        self.h.brain.db.claim(now_ms())  # "running" when the process dies
+        self.h.brain.close()
+        c = self.h.env.config
+        self.h.brain = Brain(c, transcriber=self.h.transcriber)
+        self.h.http.brain = self.h.brain
+        self.h.http.routes = api._routes(self.h.brain)  # the handlers close over the brain
+        self.h.admin.brain = self.h.brain
+        self.h.metrics.brain = self.h.brain
+        self.h.worker = Worker(self.h.brain)
+        self.assertTrue(self.h.worker.run_once())
+        self.assertEqual(200, self.phone.request("GET", f"/v1/entries/{eid}/transcript")[0])
+
+    def test_admin_socket_is_private(self):
+        mode = stat.S_IMODE(os.stat(self.h.env.config.admin_socket).st_mode)
+        self.assertEqual(0o600, mode)
+        status = self.h.call("status")
+        self.assertEqual(helpers.brain_id(), status["recipient_id"])
+        self.assertEqual(1, status["devices"])
+
+
+if __name__ == "__main__":
+    unittest.main()

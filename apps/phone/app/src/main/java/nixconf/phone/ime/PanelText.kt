@@ -1,6 +1,10 @@
 package nixconf.phone.ime
 
 import java.net.URI
+import nixconf.core.audio.MicInput
+import nixconf.core.audio.MicKind
+import nixconf.core.audio.MicMode
+import nixconf.phone.drafts.Draft
 import nixconf.phone.drafts.TIER_WORK
 import nixconf.phone.engine.Engine
 import nixconf.phone.engine.Where
@@ -26,10 +30,10 @@ fun engineLabel(engine: Engine?): String = when (engine) {
     Engine.Unavailable -> "no server · will save as draft"
 }
 
-/** The Auto / Phone toggle's text. */
+/** The Auto / On phone toggle's text. */
 fun whereLabel(where: Where): String = when (where) {
     Where.AUTO -> "Auto"
-    Where.PHONE -> "Phone"
+    Where.PHONE -> "On phone"
 }
 
 /** What the toggle means, for TalkBack. */
@@ -37,6 +41,38 @@ fun whereDescription(where: Where): String = when (where) {
     Where.AUTO -> "Transcribes on a plugged-in server, else on the phone"
     Where.PHONE -> "Transcribes on the phone"
 }
+
+/**
+ * The mic chip: "Phone mic · kept" when pinned to the phone, else the mic
+ * Auto records from ("Galaxy Buds", "Phone mic"); [input] null: none known.
+ */
+fun micLabel(mode: MicMode, input: MicInput?): String = when {
+    mode == MicMode.PHONE -> "Phone mic · kept"
+    input == null || input.kind == MicKind.PHONE -> "Phone mic"
+    else -> micName(input)
+}
+
+/** What the mic chip means and what a tap does, for TalkBack. */
+fun micInputDescription(mode: MicMode, input: MicInput?): String = when {
+    mode == MicMode.PHONE -> "Microphone: phone, kept. Double-tap to use a headset's when connected"
+    input == null || input.kind == MicKind.PHONE -> "Microphone: phone. Double-tap to keep the phone's even with a headset"
+    else -> "Microphone: ${micName(input)}. Double-tap to use the phone's instead"
+}
+
+/** A headset's product name, or its kind when it has none. */
+private fun micName(input: MicInput): String = input.name.ifBlank {
+    when (input.kind) {
+        MicKind.BLUETOOTH -> "Bluetooth headset"
+        MicKind.WIRED -> "Wired headset"
+        MicKind.USB -> "USB mic"
+        MicKind.PHONE -> "Phone mic"
+    }
+}
+
+/** The summary line: language, engine, mic, and privacy tier (incognito: no tier, three parts). */
+fun sessionSummary(language: String, engine: Engine?, micMode: MicMode, micInput: MicInput?, tier: String?): String =
+    listOfNotNull(language.uppercase(), engineLabel(engine), micLabel(micMode, micInput), tier?.let(::tierLabel))
+        .joinToString(" · ")
 
 /** A draft's engine as stored ([nixconf.phone.drafts.Draft.engine]): server URL or "local". */
 fun draftEngineLabel(engine: String?): String? = when (engine) {
@@ -68,7 +104,7 @@ fun recordingText(elapsedMs: Long, state: SessionState.Recording): String = when
 }
 
 /** The Keep on toggle under the level meter, off and on. */
-fun keepOnLabel(on: Boolean): String = if (on) "✓ Keeps recording in background" else "Keep recording in background"
+fun keepOnLabel(on: Boolean): String = if (on) "✓ Keeps on" else "Keep on"
 
 /**
  * After stop: "Stopped · finding server…" until the probe answers, then
@@ -112,15 +148,31 @@ fun micDescription(state: SessionState): String = when (state) {
 /** "3 drafts", "1 draft". */
 fun draftsLabel(n: Int): String = if (n == 1) "1 draft" else "$n drafts"
 
-/** A draft's age: "just now", "5 min ago", "3 h ago", "2 d ago". */
-fun ageText(ms: Long): String {
+/** The drafts list link under the status line: "3 drafts ›", "1 draft ›". */
+fun draftsLink(n: Int): String = "${draftsLabel(n)} ›"
+
+/** A draft row's action: "Insert" once it has text, else "Transcribe" ("Transcribing…" while busy). */
+fun draftRowAction(draft: Draft, busy: Boolean): String = when {
+    draft.text != null -> "Insert"
+    busy -> "Transcribing…"
+    else -> "Transcribe"
+}
+
+/** A draft's age, short: "just now", "5 min", "3 h", "2 d". */
+fun peekAge(ms: Long): String {
     val min = ms / 60_000
     return when {
         min < 1 -> "just now"
-        min < 60 -> "$min min ago"
-        min < 24 * 60 -> "${min / 60} h ago"
-        else -> "${min / (24 * 60)} d ago"
+        min < 60 -> "$min min"
+        min < 24 * 60 -> "${min / 60} h"
+        else -> "${min / (24 * 60)} d"
     }
+}
+
+/** A draft's age: "just now", "5 min ago", "3 h ago", "2 d ago". */
+fun ageText(ms: Long): String {
+    val age = peekAge(ms)
+    return if (age == "just now") age else "$age ago"
 }
 
 /** Why start() failed, in plain words: [storage] (the draft) or the microphone. */

@@ -14,6 +14,10 @@
 # profile/Profile.kt, walked by dictation/phone-profile-check.py) and the
 # values it relies on (version, servers, four hashed Parakeet files).
 #
+# phone-design: Grove's generated resources (modules/packages/phone-design.nix:
+# palette.xml light/dark, the Plex fonts, their licence) are checked in exactly
+# as a fresh render writes them, and the ink keeps its contrast contract.
+#
 # attn-wiring: hazel and butternut run attn instead of ActivityWatch (the
 # attn feature): daemon + sensor, a shared dir:// sink (group attn-sink,
 # synced by Syncthing), agent-net for the metered
@@ -25,7 +29,11 @@
   ...
 }: {
   # All hosts are x86_64-linux (the only entry in `systems`).
-  perSystem = {pkgs, ...}: let
+  perSystem = {
+    pkgs,
+    self',
+    ...
+  }: let
     generator = ./nixos/extra/theme-palette.py;
     wallpapers = lib.importJSON ./nixos/features/wallpaper/meta.json;
     image = m:
@@ -47,6 +55,18 @@
         filter = path: type:
           type == "directory" || (lib.hasSuffix ".nix" path && baseNameOf path != "noctalia.nix");
       };
+    # What phone-design writes, as checked in (only those paths: Kotlin edits
+    # don't rebuild the check).
+    phoneMain = ../apps/phone/core/src/main;
+    phoneDesigned = lib.fileset.toSource {
+      root = phoneMain;
+      fileset = lib.fileset.unions (map lib.fileset.maybeMissing [
+        (phoneMain + "/res/values/palette.xml")
+        (phoneMain + "/res/values-night/palette.xml")
+        (phoneMain + "/res/font")
+        (phoneMain + "/assets/licenses/IBM-Plex-OFL.txt")
+      ]);
+    };
     # butternut serves the phone profile (dictation-server, phone.enable).
     phoneProfile = self.nixosConfigurations.butternut.config.preferences.dictation-server.phone.profile;
 
@@ -183,6 +203,30 @@
               ${../apps/phone/app/src/main/java/nixconf/phone/profile/Profile.kt} \
               ${phoneProfile}
             cp ${phoneProfile} $out
+          '';
+
+        phone-design = let
+          inherit (self'.packages.phone-design) render roles;
+        in
+          pkgs.runCommand "phone-design-check" {
+            nativeBuildInputs = [pkgs.python3 pkgs.diffutils];
+          } ''
+            set -u
+            fail=0
+            echo "== ink contrast"
+            python3 ${./packages/phone-design.py} check ${roles} || fail=1
+            echo "== checked-in files vs a fresh render"
+            cd ${render}
+            for f in $(find . -type f | sort); do
+              if ! cmp -s "$f" "${phoneDesigned}/$f"; then
+                echo "differs or missing: apps/phone/core/src/main/''${f#./}"; fail=1
+              fi
+            done
+            for f in $(cd ${phoneDesigned} && find res/font -type f 2>/dev/null); do
+              [ -e "$f" ] || { echo "not generated: apps/phone/core/src/main/$f"; fail=1; }
+            done
+            [ "$fail" = 0 ] || { echo "regenerate: nix run .#phone-design"; exit 1; }
+            touch $out
           '';
 
         attn-wiring = assert lib.all lib.id (lib.concatMap attnAsserts attnHosts);
