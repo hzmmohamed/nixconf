@@ -260,6 +260,10 @@
         # Dev shell: allow the clone's .envrc as the agent user (runbook §4).
         for cmd in ("direnv allow /var/lib/t3code/projects/alpha", "direnv exec /var/lib/t3code/projects/alpha true"):
             machine.succeed(owner(f"doas -u agent-alpha env -i HOME=/var/lib/agents/alpha PATH=/run/current-system/sw/bin DIRENV_CONFIG=/etc/direnv {cmd}"))
+        # agent-devshell calls a shell "cached" when nix-direnv left a
+        # .direnv/flake-profile-* link in the main checkout; the fixture's
+        # .envrc is plain shell, so stand that link in (no nix build in the VM).
+        machine.succeed(owner("doas -u agent-alpha env -i PATH=/run/current-system/sw/bin sh -c 'cd /var/lib/t3code/projects/alpha && mkdir -p .direnv && ln -sfn /run/current-system .direnv/flake-profile-test'"))
 
         # ---- a thread in isolation mode: agent user, dev shell loaded, T3 worktree.
         machine.succeed(owner("t3ctl thread start --provider claude-alpha --model claude-sonnet-5 --worktree main /var/lib/t3code/projects/alpha hello"))
