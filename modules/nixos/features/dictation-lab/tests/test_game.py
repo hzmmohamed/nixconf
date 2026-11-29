@@ -6,10 +6,15 @@ tier flip, delete, and the stats Pollen's lab card reads.
 Run: python3 -m unittest discover -s <this dir> -v
 """
 import importlib.util
+import io
 import json
+import math
 import shutil
+import struct
+import subprocess
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 
 SCRIPT = Path(__file__).parent.parent / "dictate-lab.py"
@@ -132,6 +137,80 @@ class Cards(unittest.TestCase):
         self.assertLessEqual(len(c["before"]), 80)
         self.assertLessEqual(len(c["after"]), 80)
         self.assertTrue(c["before"].startswith("w") and c["after"].rstrip().endswith(tuple("0123456789")))
+
+
+def tone_wav(seconds, rate=16000):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / rate)))
+                               for i in range(int(seconds * rate))))
+    return buf.getvalue()
+
+
+class Clips(unittest.TestCase):
+    def setUp(self):
+        self.data = tempfile.mkdtemp(prefix="lab-clip-")
+        self.dir = store(self.data, "c1", [" one", " two", " three"])
+
+    @unittest.skipUnless(shutil.which("opusenc") and shutil.which("opusdec"), "needs opus-tools")
+    def test_clip_wav(self):
+        subprocess.run(["opusenc", "--quiet", "-", str(self.dir / "audio.opus")], input=tone_wav(3.0), check=True)
+        with wave.open(io.BytesIO(lab.clip_wav(self.data, "hazel/c1", 1))) as w:
+            self.assertEqual((w.getframerate(), w.getnchannels()), (16000, 1))
+            self.assertAlmostEqual(w.getnframes() / 16000, 1.6, delta=0.05)
+
+    def test_clip_missing(self):
+        for draft, seg in (("hazel/c1", 1), ("hazel/c1", 9), ("hazel/nope", 0), ("bad", 0)):
+            with self.assertRaises(ValueError):
+                lab.clip_wav(self.data, draft, seg)
+
+
+class Manage(unittest.TestCase):
+    def setUp(self):
+        self.data = tempfile.mkdtemp(prefix="lab-manage-")
+        store(self.data, "p1", [" go to the hormonia page"], origin="phone")
+        store(self.data, "p2", [" a second phone draft"], origin="phone", tier="work")
+        store(self.data, "b1", [" a desk draft about butter nut"], origin="butternut")
+
+    def test_set_tier_and_delete(self):
+        lab.set_tier(self.data, "phone/p1", "work")
+        meta = json.loads((Path(self.data) / "drafts/phone/p1/meta.json").read_text())
+        self.assertEqual(meta["tier"], "work")
+        for draft, tier in (("phone/p1", "secret"), ("phone/nope", "work"), ("../x", "work")):
+            with self.assertRaises(ValueError):
+                lab.set_tier(self.data, draft, tier)
+        self.assertEqual(lab.stats(self.data, NOW)["drafts"]["total"], 3)
+        lab.delete_draft(self.data, "phone/p1")
+        self.assertFalse((Path(self.data) / "drafts/phone/p1").exists())
+        self.assertEqual(lab.stats(self.data, NOW)["drafts"]["total"], 2)
+        with self.assertRaises(ValueError):
+            lab.delete_draft(self.data, "phone/p1")
+
+    def test_stats_contract(self):
+        a = suspect(self.data, "phone/p1", "hormonia", suggestion="harmonia")
+        b = suspect(self.data, "butternut/b1", "butter nut", suggestion="butternut")
+        suspect(self.data, "phone/p2", "second")
+        lab.record_answer(self.data, {"suspect": a["id"], "answer": "accept"}, NOW)
+        lab.record_answer(self.data, {"suspect": b["id"], "answer": "right"}, NOW - DAY)
+        st = lab.stats(self.data, NOW)
+        self.assertEqual(set(st), {"drafts", "last_received_ms", "suspects", "cards", "fixed_week", "streak_days",
+                                   "game_path"})
+        self.assertEqual(st["drafts"], {"total": 3, "by_origin": {"phone": 2, "butternut": 1},
+                                        "by_tier": {"personal": 2, "work": 1}})
+        self.assertEqual(st["last_received_ms"], {"phone": NOW - DAY, "butternut": NOW - DAY})
+        self.assertEqual((st["suspects"], st["cards"], st["fixed_week"], st["streak_days"], st["game_path"]),
+                         (3, 1, 1, 2, "/"))
+        lab.record_answer(self.data, {"suspect": a["id"], "answer": "skip"}, NOW + 1)  # last answer wins
+        self.assertEqual(lab.stats(self.data, NOW + 2)["fixed_week"], 0)
+
+    def test_stats_empty(self):
+        st = lab.stats(tempfile.mkdtemp(prefix="lab-empty-"), NOW)
+        self.assertEqual(st, {"drafts": {"total": 0, "by_origin": {}, "by_tier": {"personal": 0, "work": 0}},
+                              "last_received_ms": {}, "suspects": 0, "cards": 0, "fixed_week": 0, "streak_days": 0,
+                              "game_path": "/"})
 
 
 if __name__ == "__main__":

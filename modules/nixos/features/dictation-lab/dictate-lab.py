@@ -40,17 +40,20 @@ import argparse
 import difflib
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime
+import wave
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -643,6 +646,105 @@ def cards(data_dir, n=10, now_ms=None):
     score; skipped ones after the never-seen ones. Cards whose draft is gone
     or whose span no longer matches the stored text are left out."""
     return open_cards(data_dir, now_ms if now_ms is not None else int(time.time() * 1000))[:n]
+
+
+# --- game: clips, tier, delete, stats -----------------------------------------
+CLIP_PAD_S = 0.3
+
+
+def _draft_dir(data_dir, draft):
+    m = DRAFT_KEY.match(draft) if isinstance(draft, str) else None
+    if not m or not valid(m.group(1), m.group(2)):
+        raise ValueError("bad draft")
+    d = Path(data_dir) / "drafts" / m.group(1) / m.group(2)
+    if not (d / "meta.json").exists():
+        raise ValueError("no such draft")
+    return m.group(1), m.group(2), d
+
+
+def clip_wav(data_dir, draft, segment, pad_s=CLIP_PAD_S):
+    """The audio of one segment (plus pad_s either side) as 16 kHz mono WAV;
+    ValueError if the draft, the segment or its audio is missing."""
+    _, _, d = _draft_dir(data_dir, draft)
+    _, segments = _stored(data_dir, draft)
+    seg = next((s for i, s in enumerate(segments) if s.get("i", i) == segment), None)
+    if seg is None or not isinstance(seg.get("start"), int) or not isinstance(seg.get("end"), int):
+        raise ValueError("no such segment")
+    if not (d / "audio.opus").exists():
+        raise ValueError("no audio")
+    with tempfile.TemporaryDirectory(prefix="dictate-lab-clip-") as tmp:
+        out = Path(tmp) / "all.wav"
+        subprocess.run(["opusdec", "--quiet", "--rate", str(RATE), str(d / "audio.opus"), str(out)],
+                       check=True, timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with wave.open(str(out)) as w:
+            rate, width, channels = w.getframerate(), w.getsampwidth(), w.getnchannels()
+            first = max(0, int((seg["start"] / RATE - pad_s) * rate))
+            last = min(w.getnframes(), int((seg["end"] / RATE + pad_s) * rate))
+            w.setpos(min(first, w.getnframes()))
+            frames = w.readframes(max(0, last - first))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(width)
+        w.setframerate(rate)
+        w.writeframes(frames)
+    return buf.getvalue()
+
+
+def set_tier(data_dir, draft, tier):
+    """Flip a stored draft's tier (the card's tier tag)."""
+    if tier not in ("work", "personal"):
+        raise ValueError("bad tier")
+    origin, ident, d = _draft_dir(data_dir, draft)
+    with _draft_lock(origin, ident):
+        meta = json.loads((d / "meta.json").read_text())
+        meta["tier"] = tier
+        tmp = d / "meta.json.tmp"
+        tmp.write_text(json.dumps(meta, ensure_ascii=False))
+        os.replace(tmp, d / "meta.json")
+
+
+def delete_draft(data_dir, draft):
+    """Delete a draft everywhere in the lab (its text, segments and audio);
+    its suspects and answers then refer to nothing and drop out."""
+    origin, ident, d = _draft_dir(data_dir, draft)
+    with _draft_lock(origin, ident):
+        shutil.rmtree(d)
+
+
+def _streak(days, today):
+    n, day = 0, today if today in days else today - timedelta(days=1)
+    while day in days:
+        n += 1
+        day -= timedelta(days=1)
+    return n
+
+
+def stats(data_dir, now_ms):
+    """Counts for Pollen's lab card (no text): drafts by origin and tier,
+    suspects, open cards, fixes this week, the day streak."""
+    by_origin, by_tier, last = {}, {"personal": 0, "work": 0}, {}
+    keys = set()
+    for key, meta, _ in iter_drafts(data_dir):
+        keys.add(key)
+        origin = key.split("/", 1)[0]
+        by_origin[origin] = by_origin.get(origin, 0) + 1
+        by_tier["work" if meta.get("tier") == "work" else "personal"] += 1
+        received = meta.get("received_ms")
+        if isinstance(received, int) and received > (last.get(origin) or 0):
+            last[origin] = received
+    week = now_ms - 7 * 86_400_000
+    fixed = sum(1 for a in answers(data_dir).values()
+                if a.get("answer") in ("accept", "edit") and isinstance(a.get("ts"), int) and a["ts"] >= week)
+    days = {datetime.fromtimestamp(r["ts"] / 1000).date() for r in _rows(data_dir, "corrections.jsonl")
+            if r.get("answer") in ("accept", "edit", "right") and isinstance(r.get("ts"), int)}
+    return {"drafts": {"total": len(keys), "by_origin": by_origin, "by_tier": by_tier},
+            "last_received_ms": last,
+            "suspects": sum(1 for s in _suspects(data_dir).values() if s.get("draft") in keys),
+            "cards": len(open_cards(data_dir, now_ms)),
+            "fixed_week": fixed,
+            "streak_days": _streak(days, datetime.fromtimestamp(now_ms / 1000).date()),
+            "game_path": "/"}
 
 
 MINED_MAX = 16 * 1024 * 1024
