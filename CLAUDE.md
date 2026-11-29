@@ -32,7 +32,7 @@ just eval-all         # eval every nixosConfiguration: OK / FAIL / SKIP per host
 just check            # fmt-check + lint + eval-all — run before handing work back
 just affects [base]   # hosts whose system this change touches (default base: merge-base with main)
 just status           # per host: deployed commit vs main; "current" if its system equals main's
-nix run .#phone-app -- test   # Android app JVM tests (butternut only; apps/phone/)
+nix run .#phone-app -- test   # phone apps' JVM tests, all modules (butternut only; apps/phone/)
 ```
 
 `just` is in the dev shell (`nix develop --impure`, or direnv). Without it, the
@@ -85,7 +85,7 @@ modules/
   wrappedPrograms/   perSystem.packages with baked-in config (fish, kitty, git, neovim, …)
   packages/          other perSystem packages
   vms/               test VMs
-apps/phone/          Android companion app (Gradle; nix run .#phone-app)
+apps/phone/          Android apps, one Gradle project: Pollen (app/), Grove diary (grove/), shared core/ (nix run .#phone-app)
 docs/plans/          designs, backlog, user action list
 secrets/             sops files (see secrets/README.md)
 scripts/             install-host.sh (nixos-anywhere)

@@ -249,9 +249,20 @@ preferences.zotero.sharing = false;
 This pattern can be reused for other shared resources that need per-host
 secrets and syncthing folders.
 
-### `apps/phone/` — Android companion app
+### `apps/phone/` — Android apps (Pollen, Grove)
 
-"Nixconf" (`nixconf.phone`): a dictation keyboard (IME) for the phone. Records
+One Gradle project, three modules: `:app` is **Pollen** (below), `:grove` is
+**Grove** (`nixconf.grove`), the voice diary (docs/plans/2026-11-28-voice-
+diary-design.md), and `:core` is the library both use (microphone capture,
+the theme, and `DiaryField`, which keeps Pollen's keyboard from dictating into
+Grove's typed-entry field). Grove is local-first: no network permission,
+entries sealed on the phone, out only as ciphertext (Export; a later upload
+plugs into `grove/…/sync/Sync.kt`). Offline recovery tools:
+`apps/phone/grove/tools/`. Each app has its own application id, icon, version
+line and release cadence; CI (`.github/workflows/phone.yml`) tests all modules
+and keeps a "Pollen α" and a "Grove α" pre-release per branch.
+
+**Pollen** (`nixconf.phone`): a dictation keyboard (IME) for the phone. Records
 to crash-safe WAV drafts, sends them to the first reachable `servers` entry of
 the phone profile (butternut's whisper server over the tailnet), falls back to
 Parakeet int8 on the phone (sherpa-onnx; files and hashes from the profile),
@@ -260,16 +271,16 @@ pending on the panel). As on the laptops, Silero VAD (bundled in the APK,
 run through sherpa-onnx) cuts the recording at its pauses (profile
 `pauseMs`/`maxSegmentSec`) and each segment is transcribed while recording
 goes on; profile `mode` picks batch (typed at stop) or stream (composing text
-as it grows). Single Gradle module, Kotlin + Compose; pure logic (profile,
-engine choice, WAV, drafts, segmenter, session) is JVM-tested.
+as it grows). Kotlin + Compose; pure logic (profile, engine choice, WAV,
+drafts, segmenter, session) is JVM-tested.
 
-Built on butternut with `nix run .#phone-app -- build [--release] | test |
-install | publish` (`modules/packages/phone-app.{nix,sh}`: nixpkgs Gradle +
+Built on butternut with `nix run .#phone-app -- build [--release | --alpha]
+[pollen | grove | all] | test | install [pollen | grove] | publish` (`modules/packages/phone-app.{nix,sh}`: nixpkgs Gradle +
 an `androidenv` SDK, refuses on hosts that offload builds). The app's default
 profile URL is built in from flake data (`-PprofileUrl` → `BuildConfig.PROFILE_URL`:
 `phone.url` of the host with `dictation-server.phone.enable`). `publish` copies
-the release APK to `/var/lib/phone-profile/app/` and writes `app.json`, which
-the app's in-app update reads. The release key lives in
+Pollen's release APK to `/var/lib/phone-profile/app/` and writes `app.json`,
+which Pollen's in-app update reads (Grove has none yet). The release key lives in
 `~/.config/phone-app/` (never in git).
 
 ### `scripts/` — deployment automation
