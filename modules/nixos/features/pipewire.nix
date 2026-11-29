@@ -43,7 +43,6 @@
         alsa.enable = true;
         alsa.support32Bit = true;
         pulse.enable = true;
-        jack.enable = true;
 
         extraConfig = {
           # No X11 bell on a Wayland desktop: libpipewire-module-x11-bell
