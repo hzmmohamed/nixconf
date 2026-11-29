@@ -112,6 +112,22 @@ class DecisionTests(unittest.TestCase):
         self.assertGreaterEqual(t, 120)
         self.assertIn("agents busy", got[0][1])
 
+    def test_busy_models_limits_the_agents_rule(self):
+        small = "qwen3.5:9b"
+        running = {m: "ready" for m in RESIDENT} | {BIG: "ready", small: "ready"}
+        g = mg.Governor(cfg(busyModels=[BIG], idleSeconds=0, pressureIdleSeconds=0))
+        out = []
+        for t in range(0, 120, 5):
+            got = g.observe(obs(t, usage=t * 8_000_000, running=running))
+            out += got
+            for m, _ in got:
+                running.pop(m)
+        self.assertEqual([m for m, _ in out], [BIG])
+        # Memory pressure still takes every on-demand model.
+        running[BIG] = "ready"
+        out = g.observe(obs(300, psi=40, usage=300 * 8_000_000, running=running))
+        self.assertEqual(sorted(m for m, _ in out), [small, BIG])
+
     def test_light_agent_load_keeps_model(self):
         g = mg.Governor(cfg(busyCores=4))
         for t in range(0, 600, 5):

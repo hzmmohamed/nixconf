@@ -9,9 +9,10 @@ Policy (docs/plans/2026-11-29-peacelily-agent-host.md, "Scheduling"):
              "some avg10" at or above `psiSomeAvg10`: unload on-demand
              models idle for `pressureIdleSeconds`.
   agents     the agent cgroups (user.slice, nix-daemon) averaged at least
-             `busyCores` CPUs over `busyWindowSeconds`: unload on-demand
-             models idle for `idleSeconds`. A chat request reloads the
-             model; it goes again once it has been idle that long.
+             `busyCores` CPUs over `busyWindowSeconds`: unload the
+             `busyModels` (default: every on-demand model; on peacelily the
+             CPU/RAM-heavy MoE) idle for `idleSeconds`. A chat request
+             reloads the model; it goes again once it has been idle that long.
 
 Resident models (llama-swap's persistent group, ttl 0) are never touched.
 "Idle" means llama-server's /metrics reports no request in flight and the
@@ -40,6 +41,7 @@ DEFAULT_CONFIG = "/etc/model-governor.json"
 DEFAULTS = {
     "url": "http://127.0.0.1:9292",
     "resident": [],
+    "busyModels": None,
     "proxies": {},
     "agentCgroups": ["user.slice", "system.slice/nix-daemon.service"],
     "cgroupRoot": "/sys/fs/cgroup",
@@ -164,6 +166,8 @@ class Governor:
     def __init__(self, cfg):
         self.cfg = cfg
         self.resident = set(cfg["resident"])
+        busy = cfg.get("busyModels")
+        self.busy_models = None if busy is None else set(busy)
         self.samples = deque()
         self.last_active = {}
         self.last_action = float("-inf")
@@ -209,6 +213,8 @@ class Governor:
             elif cores >= cfg["busyCores"]:
                 idle = cfg["idleSeconds"]
                 reason = f"agents busy: {cores:.1f} CPUs over {cfg['busyWindowSeconds']}s"
+                if self.busy_models is not None:
+                    candidates = [m for m in candidates if m in self.busy_models]
             else:
                 return []
             chosen = [m for m in candidates if obs.now - self.last_active[m] >= idle]

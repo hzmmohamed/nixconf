@@ -42,6 +42,9 @@
         maxJobs = 4;
         cores = 4;
       };
+      # The MoE puts experts in RAM and runs 12 CPU threads; the 9B variants
+      # sit on the GPU (1 thread) and stay until memory runs short.
+      governor.busyModels = ["qwen3.6:35b-a3b"];
     };
   };
 }

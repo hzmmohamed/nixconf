@@ -47,6 +47,7 @@
     governorConfig = pkgs.writeText "model-governor.json" (builtins.toJSON ({
         url = "http://127.0.0.1:${toString (swap.port or 9292)}";
         resident = cfg.governor.residentModels;
+        inherit (cfg.governor) busyModels;
         inherit proxies;
         inherit (cfg.governor) agentCgroups;
       }
@@ -126,6 +127,16 @@
           default = residentFromSwap;
           defaultText = lib.literalExpression "llama-swap's persistent group members and ttl = 0 models";
           description = "Models the governor never unloads.";
+        };
+        busyModels = lib.mkOption {
+          type = lib.types.nullOr (lib.types.listOf lib.types.str);
+          default = null;
+          example = ["qwen3.6:35b-a3b"];
+          description = ''
+            Models the "agents busy" rule unloads (CPU/RAM-heavy ones; a
+            GPU-only model costs agents little). null: every on-demand
+            model. Memory pressure always takes every on-demand model.
+          '';
         };
         agentCgroups = lib.mkOption {
           type = lib.types.listOf lib.types.str;
