@@ -1,6 +1,6 @@
 """PDY1 sealed entry files as the brain sees them (byte layout: EntryCipher.kt).
 
-The reader itself is apps/phone/tools/diary_recover.py, used unchanged (the
+The reader itself is apps/phone/grove/tools/diary_recover.py, used unchanged (the
 package carries it as diary_recover.py). On top of it, what a server needs:
 strict validation of an upload (every frame authenticates, nothing trails),
 the brain's own recipient by exact id, the append-only rule for audio, and

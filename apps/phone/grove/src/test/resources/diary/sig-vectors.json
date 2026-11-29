@@ -1,0 +1,69 @@
+{
+  "about": "DIARY-SIG-1 cross-language vectors (protocol §3). Checked by Grove's SigningTest (Kotlin) and diary-brain's tests/test_auth.py (Python). The key is a throwaway made for these vectors only: it is enrolled nowhere. signature_python was made by Python cryptography, signature_kotlin by the JVM's SHA256withECDSA; each side verifies the other's.",
+  "device_key_pkcs8_pem": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgaFvPAP6u0YjkZRib\np2N/ddbqpLotovECE6tX4JBrgOmhRANCAAT9+9ud2SuvGAhYDeuu4Q1325EiUOD5\n6V9enxcOd3r3uy3QjPCg1kgOJmMdzsVx/kRME2kGNNX3a8ntzv1sHLvY\n-----END PRIVATE KEY-----\n",
+  "device_spki_b64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/fvbndkrrxgIWA3rruENd9uRIlDg+elfXp8XDnd697st0IzwoNZIDiZjHc7Fcf5ETBNpBjTV92vJ7c79bBy72A==",
+  "device_id": "7a8e779a3d37fb6f",
+  "empty_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "cases": [
+    {
+      "name": "meta upload (the protocol's example)",
+      "method": "PUT",
+      "target": "/v1/entries/01M7Q5CQG00VKP61JMHXG1PGJ8/meta?rev=1795000000000",
+      "timestamp": 1795000000000,
+      "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+      "body_b64": "dGVzdA==",
+      "content_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "canonical": "DIARY-SIG-1\nPUT\n/v1/entries/01M7Q5CQG00VKP61JMHXG1PGJ8/meta?rev=1795000000000\n1795000000000\nAAAAAAAAAAAAAAAAAAAAAA\n7a8e779a3d37fb6f\n9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "signature_python": "MEYCIQCHP3oI3yke452AcTLLASYFE7dlikp5DgUzHugOX9iuKgIhAJ9ccduwNR6wf_PwWGKpW0l9JlRSun22AR0CgPyWZWOM",
+      "signature_kotlin": "MEYCIQDhstGw2YUrjQmwyb8V070LFiDqZOaX1DGnFyGs4C0aGAIhANvco2_QusPZ3EZxtSbqtQk8sebVTo4MbGFmTZyB6iv-"
+    },
+    {
+      "name": "change feed, empty body",
+      "method": "GET",
+      "target": "/v1/entries?since=0&limit=200",
+      "timestamp": 1795000000123,
+      "nonce": "q3Jx_-0Zb1Q9nT2c7Lk8Aw",
+      "body_b64": "",
+      "content_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical": "DIARY-SIG-1\nGET\n/v1/entries?since=0&limit=200\n1795000000123\nq3Jx_-0Zb1Q9nT2c7Lk8Aw\n7a8e779a3d37fb6f\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature_python": "MEUCIQC163bnU9BweVaKRaPliO3sHwqVcanlcI_iaaJifYDBngIgYGSmhOf6Ncakb2TWKde20Ebg6g-OSm-eDX31Pa9oeQg",
+      "signature_kotlin": "MEUCIQDwaOzp-zjP5aR-BNCn6rhkhqOwWxnwVm0ZTbN5WRcEGgIgJWFHHAgEQbump6O1hcvzygJ7cZfb1a_6FgA4Bjfh2Ng"
+    },
+    {
+      "name": "enrolment request, JSON body",
+      "method": "POST",
+      "target": "/v1/enrol",
+      "timestamp": 1795000000456,
+      "nonce": "Zm9vYmFyYmF6cXV4cXV1eA",
+      "body_b64": "eyJwdWJsaWNfa2V5IjoiTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFL2Z2Ym5ka3JyeGdJV0EzcnJ1RU5kOXVSSWxEZytlbGZYcDhYRG5kNjk3c3QwSXp3b05aSURpWmpIYzdGY2Y1RVRCTnBCalRWOTJ2SjdjNzliQnk3MkE9PSIsIm5hbWUiOiJUZXN0IHBob25lIiwiYXBwIjoibml4Y29uZi5ncm92ZSIsImFwcF92ZXJzaW9uIjoiMC4xLjAifQ==",
+      "content_sha256": "a59304da7891d1f9968e6f1b93af9bc50f9cbfe93c6f673466b58038acd2fbaf",
+      "canonical": "DIARY-SIG-1\nPOST\n/v1/enrol\n1795000000456\nZm9vYmFyYmF6cXV4cXV1eA\n7a8e779a3d37fb6f\na59304da7891d1f9968e6f1b93af9bc50f9cbfe93c6f673466b58038acd2fbaf",
+      "signature_python": "MEYCIQC_LcdPybdEKAsEIDJ_gjJaXTe2eh8GKBEkMiqqP7nbhQIhAPAC5IxtGghOa942F2g3vxsFpxBJYSKHrLK48jQ1urtN",
+      "signature_kotlin": "MEQCIEvq6zAuKUahmPeuTOcjna9gsE8i6-PGbNQhk2DySWovAiAEu2m5w4_3MMPdfTq4C84Bo1ljrfe9UqI-i4Nr4x9yIQ"
+    },
+    {
+      "name": "audio upload, binary body",
+      "method": "PUT",
+      "target": "/v1/entries/01M7Q5CQG00VKP61JMHXG1PGJ8/audio",
+      "timestamp": 1795000000789,
+      "nonce": "AQIDBAUGBwgJCgsMDQ4PEA",
+      "body_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==",
+      "content_sha256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880",
+      "canonical": "DIARY-SIG-1\nPUT\n/v1/entries/01M7Q5CQG00VKP61JMHXG1PGJ8/audio\n1795000000789\nAQIDBAUGBwgJCgsMDQ4PEA\n7a8e779a3d37fb6f\n40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880",
+      "signature_python": "MEUCIE-THTnVh5BYzDfncj1XeJiXy3cSqAFL35QzF8S1CEfwAiEAigRBRZp4hgJHEYYKhuDTRKZNVPB1fIaFGcoR4RxpElU",
+      "signature_kotlin": "MEYCIQD3eTqxJifUxGHwxy2AteqSamjCuUlGkNS9vyn3wGLSZAIhAKQlbJFKyl2SzdbBxnCayA2ObCfBPRBWABNQXn1WTE6Y"
+    },
+    {
+      "name": "lowercase method is uppercased",
+      "method": "delete",
+      "target": "/v1/entries/01M7Q5CQG00VKP61JMHXG1PGJ8/purge-request",
+      "timestamp": 1795000001000,
+      "nonce": "abcdefghijklmnopqrstuv",
+      "body_b64": "",
+      "content_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical": "DIARY-SIG-1\nDELETE\n/v1/entries/01M7Q5CQG00VKP61JMHXG1PGJ8/purge-request\n1795000001000\nabcdefghijklmnopqrstuv\n7a8e779a3d37fb6f\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature_python": "MEUCIQDqvVe6WFqu7B7iO8yPJ0xX2h9G1_dxa2KZ4gSlWKCpRAIgSOa7pMEflL19OJ222FkPbj1WI-wvIN74QsEK_z3E4mo",
+      "signature_kotlin": "MEUCIQDwyfRfRshuU2dIWYK2ZH-qy1V--MEJhzPfm-US_nyWtAIgG71QLJjIxFMB7jYXYzUNevKixW46NipTgo_44eEmbNE"
+    }
+  ]
+}

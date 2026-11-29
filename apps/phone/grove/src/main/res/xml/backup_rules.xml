@@ -3,5 +3,6 @@
      data_extraction_rules.xml, kept for older devices. -->
 <full-backup-content>
     <exclude domain="file" path="diary/" />
+    <exclude domain="file" path="diary-sync/" />
     <exclude domain="sharedpref" path="diary.xml" />
 </full-backup-content>

@@ -1,9 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Grove: the voice diary. Local-first: no INTERNET permission; entries leave the phone only
-     as ciphertext, through Settings -> Export (a later upload goes through sync/Sync.kt). -->
+<!-- Grove: the voice diary. Local-first: entries leave the phone only as ciphertext, through
+     Settings -> Export or, once paired, the upload to diary-brain over the tailnet (sync/). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Sync (sync/BrainSync): sealed files to diary-brain over HTTPS on the tailnet, transcripts
+         back. Nothing else goes out; capture and reading never need it. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- SyncWorker's network constraint, and BrainSync's "Tailscale came up" callback. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- DiaryService: the microphone foreground service a recording runs in. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />

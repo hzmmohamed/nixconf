@@ -1,7 +1,10 @@
+import base64
 import hashlib
+import json
 import unittest
 
 import helpers  # noqa: F401 - sys.path
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from diary_brain import auth
@@ -59,6 +62,53 @@ class SignatureTest(unittest.TestCase):
         der = k.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
         with self.assertRaises(ValueError):
             auth.load_device_key(der)
+
+
+class CrossLanguageVectorTest(unittest.TestCase):
+    """tests/sig-vectors.json, shared with Grove's SigningTest (Kotlin): the same canonical
+    strings, body hashes and device id on both sides, and each side's signatures verify on
+    the other's."""
+
+    def setUp(self):
+        self.doc = json.loads((helpers.HERE / "sig-vectors.json").read_text())
+        self.key = serialization.load_pem_private_key(self.doc["device_key_pkcs8_pem"].encode(), password=None)
+
+    def test_device_id_and_empty_hash(self):
+        public = auth.load_device_key(base64.b64decode(self.doc["device_spki_b64"]))
+        self.assertEqual(self.doc["device_id"], auth.device_id_for(public))
+        self.assertEqual(self.doc["device_id"], auth.device_id_for(self.key.public_key()))
+        self.assertEqual(self.doc["empty_sha256"], auth.EMPTY_SHA256)
+
+    def test_cases(self):
+        public = self.key.public_key()
+        for case in self.doc["cases"]:
+            with self.subTest(case["name"]):
+                body = base64.b64decode(case["body_b64"])
+                self.assertEqual(case["content_sha256"], hashlib.sha256(body).hexdigest())
+                c = auth.canonical(case["method"], case["target"], case["timestamp"], case["nonce"], self.doc["device_id"], case["content_sha256"])
+                self.assertEqual(case["canonical"].encode("utf-8"), c)
+                for who in ("signature_python", "signature_kotlin"):
+                    headers = {
+                        auth.H_DEVICE: self.doc["device_id"],
+                        auth.H_TIMESTAMP: str(case["timestamp"]),
+                        auth.H_NONCE: case["nonce"],
+                        auth.H_CONTENT: case["content_sha256"],
+                        auth.H_SIGNATURE: case[who],
+                    }
+                    auth.verify(auth.parse(headers), case["method"], case["target"], public)
+                tampered = dict(case, target=case["target"] + "x")
+                with self.assertRaises(auth.AuthError):
+                    signed = auth.parse({auth.H_DEVICE: self.doc["device_id"], auth.H_TIMESTAMP: str(case["timestamp"]), auth.H_NONCE: case["nonce"],
+                                         auth.H_CONTENT: case["content_sha256"], auth.H_SIGNATURE: case["signature_kotlin"]})
+                    auth.verify(signed, tampered["method"], tampered["target"], public)
+
+    def test_python_signs_what_kotlin_checks(self):
+        """auth.sign (the reference client) produces headers the vectors' shape describes."""
+        case = self.doc["cases"][0]
+        h = auth.sign(self.key, case["method"], case["target"], base64.b64decode(case["body_b64"]), case["timestamp"], case["nonce"])
+        self.assertEqual(self.doc["device_id"], h[auth.H_DEVICE])
+        self.assertEqual(case["content_sha256"], h[auth.H_CONTENT])
+        self.key.public_key().verify(auth.b64url_decode(h[auth.H_SIGNATURE]), case["canonical"].encode(), ec.ECDSA(hashes.SHA256()))
 
 
 class CodeTest(unittest.TestCase):
