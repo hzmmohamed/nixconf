@@ -334,16 +334,15 @@
         };
       };
 
-      # Give llama-server child processes a writable cache for HF model downloads
       systemd.services.llama-swap = {
         # The startup preload fetches models with -hf: without the network
         # up, every resident model failed to start at boot (2026-11-29).
         wants = ["network-online.target"];
         after = ["network-online.target"];
-        environment = {
-          XDG_CACHE_HOME = "/var/cache/llama.cpp";
-        };
-        serviceConfig.CacheDirectory = "llama.cpp";
+        # HF model downloads. The 26.11 module derives XDG_CACHE_HOME and
+        # LLAMA_CACHE from CacheDirectory; keep the pre-26.11 directory so
+        # models already downloaded on peacelily stay put.
+        serviceConfig.CacheDirectory = lib.mkForce "llama.cpp";
       };
 
       # No speech-to-text here: Pollen/Grove and the dictate clients transcribe
