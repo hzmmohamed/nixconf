@@ -73,7 +73,7 @@ in {
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPF8xUY7XvBEex4yjlcG51O8dhXiRFT+yp0LE393WD+J";
       userKey = userKeys.butternut or null;
       syncthingId = "MRJSBVI-MRVAT7V-WHLSZBC-5LX6KFD-VGCYP4E-W265N3K-B5URBIH-RPUTWQK";
-      roles = ["desktop" "agent-host" "cache" "builder" "photos"]; # photos: Immich (features/immich.nix)
+      roles = ["desktop" "agent-host" "cache" "builder"];
       tags = [];
       # Home build server: hazel offloads its builds here (nix.buildMachines),
       # and `deploy butternut` from hazel builds on butternut itself.
@@ -121,8 +121,12 @@ in {
       hostKey = null; # TODO(user): host key once peacelily is back online
       userKey = userKeys.peacelily or null;
       syncthingId = null;
-      roles = ["server" "agent-host" "gpu"];
+      roles = ["server" "agent-host" "gpu" "photos"]; # photos: Immich (features/immich.nix)
       tags = ["tag:server" "tag:gpu"];
+      # Wired, 14 cores: `deploy` builds here and substitutes the multi-GB CUDA
+      # closures (llama.cpp, Immich ML) straight from the caches, instead of
+      # butternut fetching them and copying them over Wi-Fi.
+      buildOnTarget = true;
     };
 
     # On-demand EC2 agent host (docs/plans/2026-11-17-aws-agent-host.md).

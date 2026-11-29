@@ -11,7 +11,7 @@
 
   # peacelily: headless GPU AI server at home (RTX 5060 Ti 16 GB):
   # llama-swap, Wyoming STT/TTS, Qdrant, LibreChat, Prometheus + Grafana,
-  # diary-brain.
+  # diary-brain, Immich (photos on https://peacelily.<tailnet>).
   # No desktop stack; reach it over SSH (port 7654) or Tailscale SSH.
   # Powers itself off when idle and is woken with `wake peacelily` (below).
   # Bring-up: docs/plans/2026-11-24-peacelily-bring-up.md.
@@ -27,6 +27,7 @@
       self.nixosModules.nvidia
       self.nixosModules.ai-server
       self.nixosModules.monitoring
+      self.nixosModules.immich
       self.nixosModules.diary-brain
 
       self.nixosModules.sops
@@ -72,6 +73,12 @@
       cuda = true;
     };
 
+    # Photo library: phone backup from wildflower, ML (faces, search) on the
+    # GPU. A fresh install, not the butternut pilot's data. No off-site
+    # backup yet (B2, phase 2 of docs/plans/2026-11-22-photos-immich-plan.md):
+    # until then the phone's originals are the only other copy.
+    preferences.immich.cuda = true;
+
     hardware.cpu.intel.updateMicrocode = true;
 
     # Compute-only GPU: keep it initialized between jobs (no cold start for
@@ -107,6 +114,26 @@
           n=$(curl -fsS -m 5 http://127.0.0.1:${toString config.services.llama-swap.port}/running 2>/dev/null \
             | jq '[.running[]? | select(.state != "stopped")] | length' 2>/dev/null || echo 0)
           [ "''${n:-0}" -gt 0 ] && echo "llama-swap: $n model(s) loaded"
+        '';
+        # Immich working: the app/web UI open or an upload running
+        # (connections from the tailscale serve proxy), or the server/ML
+        # using CPU since the last check (thumbnails, transcodes, a backlog).
+        immich = ''
+          n=$(ss -Htn state established '( sport = :${toString config.services.immich.port} )' 2>/dev/null | wc -l)
+          [ "$n" -gt 0 ] && echo "immich: $n connection(s)"
+          f=/sys/fs/cgroup/system.slice/system-immich.slice/cpu.stat
+          if [ -r "$f" ]; then
+            cur=$(awk '$1 == "usage_usec" {print $2}' "$f")
+            if [ -r "$state/immich-cpu" ]; then
+              read -r prev prev_t <"$state/immich-cpu" || true
+              dt=$((now - ''${prev_t:-now}))
+              if [ "$dt" -gt 0 ] && [ -n "''${prev:-}" ]; then
+                pct=$(((cur - prev) / dt / 10000))
+                [ "$pct" -ge 20 ] && echo "immich: $pct% of a core"
+              fi
+            fi
+            echo "$cur $now" >"$state/immich-cpu"
+          fi
         '';
         # Anything else on the GPU (Whisper, Kokoro, a CUDA job).
         gpu = ''
