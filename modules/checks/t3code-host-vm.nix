@@ -126,7 +126,7 @@
           fi
           if [ ! -d ${ownerCheckout}/.git ]; then
             mkdir -p ${home}/projects
-            git clone -q ${remotes}/alpha.git ${ownerCheckout}
+            git -c safe.directory="*" clone -q ${remotes}/alpha.git ${ownerCheckout}
             chown -R ${user}:users ${home}/projects
           fi
         '';
