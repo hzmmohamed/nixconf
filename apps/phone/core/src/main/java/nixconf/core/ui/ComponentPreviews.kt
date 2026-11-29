@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -16,12 +18,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.tooling.preview.PreviewParameterProvider
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import java.util.Locale
+import kotlin.math.sin
 import nixconf.core.R
 
 // Previews of the component kit (Android Studio): every component light, dark and at 200 %
@@ -107,7 +112,7 @@ private fun ChipsPreview(@PreviewParameter(Directions::class) dir: LayoutDirecti
             selected = false,
             onClick = {},
             role = Role.RadioButton,
-            leading = { androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_calendar_today), null) },
+            leading = { Icon(painterResource(R.drawable.ic_calendar_today), null, Modifier.size(18.dp)) },
         )
     }
 }
@@ -156,7 +161,7 @@ private fun JournalPreview(@PreviewParameter(Directions::class) dir: LayoutDirec
     }
 }
 
-private val sampleLevels = List(48) { i -> 0.2f + 0.8f * (((i * 37) % 11) / 10f) * (0.6f + 0.4f * kotlin.math.sin(i / 3.1f)) }
+private val sampleLevels = List(48) { i -> 0.2f + 0.8f * (((i * 37) % 11) / 10f) * (0.6f + 0.4f * sin(i / 3.1f)) }
 
 @KitPreviews
 @Composable
@@ -178,7 +183,7 @@ private fun AudioPreview(@PreviewParameter(Directions::class) dir: LayoutDirecti
         onForward10 = {},
         speedLabel = "1×",
         onSpeed = {},
-        format = { ms -> "%d:%02d".format(java.util.Locale.ROOT, ms / 60_000, ms / 1000 % 60) },
+        format = { ms -> "%d:%02d".format(Locale.ROOT, ms / 60_000, ms / 1000 % 60) },
         labels = PlayerLabels("Play", "Pause", "Back 10 seconds", "Forward 10 seconds", "Speed", "Position", "More"),
         marks = listOf(40_000, 150_000),
         onMore = {},

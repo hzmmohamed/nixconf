@@ -1,0 +1,83 @@
+package nixconf.grove.ui
+
+import android.content.Context
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
+
+/**
+ * Grove's dates, times and durations (design system §3, §5 `DayHeader`): names in the UI
+ * [Locale], digits always Latin (java.time formatters default to ASCII digits, and durations
+ * use [Locale.ROOT]), which Plex draws tabular. Pure, so it runs in JVM tests: the caller
+ * passes today, the locale, the 24-hour setting ([is24Hour]) and the localised words.
+ */
+object GroveFormat {
+    /** Whether times show as 21:12 or 9:12 PM: the system's own setting. */
+    fun is24Hour(context: Context): Boolean = android.text.format.DateFormat.is24HourFormat(context)
+
+    /**
+     * A day group's header: [todayLabel], [yesterdayLabel], else "Thu 26 Nov", with the year
+     * only when it isn't [today]'s ("12 Mar 2025"). A future date (a clock that moved back)
+     * gets the plain date too.
+     */
+    fun dayHeader(date: LocalDate, today: LocalDate, locale: Locale, todayLabel: String, yesterdayLabel: String): String = when (date) {
+        today -> todayLabel
+        today.minusDays(1) -> yesterdayLabel
+        else -> shortDate(date, today, locale)
+    }
+
+    /** "Thu 26 Nov", or "12 Mar 2025" when [date] isn't in [today]'s year. */
+    fun shortDate(date: LocalDate, today: LocalDate, locale: Locale): String =
+        date.format(formatter(if (date.year == today.year) "EEE d MMM" else "d MMM yyyy", locale))
+
+    /** "Thursday 26 Nov" (an entry's top bar), with the year when it isn't [today]'s. */
+    fun longDate(date: LocalDate, today: LocalDate, locale: Locale): String =
+        date.format(formatter(if (date.year == today.year) "EEEE d MMM" else "EEEE d MMM yyyy", locale))
+
+    /** "21:12", or "9:12 PM" when the phone uses a 12-hour clock. */
+    fun time(time: LocalTime, is24Hour: Boolean, locale: Locale): String =
+        time.format(formatter(if (is24Hour) "HH:mm" else "h:mm a", locale))
+
+    /** A duration or a running timer: "0:07", "3:24", "1:02:05". Never negative. */
+    fun duration(ms: Long): String {
+        val total = ms.coerceAtLeast(0) / 1000
+        val h = total / 3600
+        val m = total / 60 % 60
+        val s = total % 60
+        return if (h > 0) "%d:%02d:%02d".format(Locale.ROOT, h, m, s) else "%d:%02d".format(Locale.ROOT, m, s)
+    }
+
+    /** "Thursday". */
+    fun weekdayName(day: DayOfWeek, locale: Locale): String = day.getDisplayName(TextStyle.FULL, locale)
+
+    /** The week strip's initial: "T". */
+    fun weekdayInitial(day: DayOfWeek, locale: Locale): String = day.getDisplayName(TextStyle.NARROW, locale)
+
+    /**
+     * One week-strip day as TalkBack reads it: "Thursday, 2 entries, mood 3 of 5", "Friday,
+     * 1 entry, no mood", "Tuesday, no entries". [entries] words a count above zero ("2
+     * entries"), [mood] a scale ("mood 3 of 5").
+     */
+    fun dayDescription(
+        day: StripDay,
+        locale: Locale,
+        entries: (Int) -> String,
+        noEntries: String,
+        mood: (Int) -> String,
+        noMood: String,
+    ): String {
+        val parts = mutableListOf(weekdayName(day.date.dayOfWeek, locale))
+        if (day.entries == 0) {
+            parts += noEntries
+        } else {
+            parts += entries(day.entries)
+            parts += day.scale?.let(mood) ?: noMood
+        }
+        return parts.joinToString(", ")
+    }
+
+    private fun formatter(pattern: String, locale: Locale): DateTimeFormatter = DateTimeFormatter.ofPattern(pattern, locale)
+}

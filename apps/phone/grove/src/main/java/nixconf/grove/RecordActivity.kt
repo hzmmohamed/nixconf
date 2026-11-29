@@ -20,10 +20,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +46,12 @@ import kotlinx.coroutines.withContext
 import nixconf.grove.ui.MoodPicker
 import nixconf.grove.ui.toMood
 import nixconf.core.ui.GroveTheme
+import nixconf.core.ui.InkButton
+import nixconf.core.ui.PaperButton
+import nixconf.core.ui.RecordButton
+import nixconf.core.ui.RecordState
+import nixconf.core.ui.Sizes
+import nixconf.grove.ui.GroveFormat
 import nixconf.grove.ui.enablePaperEdgeToEdge
 
 // Stage's data classes hold only strings, but aren't Parcelable/Serializable, so they can't go
@@ -257,7 +261,7 @@ class RecordActivity : ComponentActivity() {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(stringResource(R.string.diary_needs_mic_message), style = MaterialTheme.typography.titleMedium)
-                Button(onClick = onAllow) { Text(stringResource(R.string.diary_needs_mic_button)) }
+                InkButton(stringResource(R.string.diary_needs_mic_button), onClick = onAllow)
             }
         }
     }
@@ -274,11 +278,17 @@ class RecordActivity : ComponentActivity() {
         }
         Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(
-                if (startedAt != null) formatElapsed(elapsedMs) else stringResource(R.string.diary_starting),
+                if (startedAt != null) GroveFormat.duration(elapsedMs) else stringResource(R.string.diary_starting),
                 style = MaterialTheme.typography.displayMedium,
             )
             LinearProgressIndicator(progress = { level }, modifier = Modifier.fillMaxWidth())
-            Button(onClick = onStop, enabled = startedAt != null) { Text(stringResource(R.string.diary_stop)) }
+            RecordButton(
+                state = if (startedAt != null) RecordState.Recording else RecordState.Starting,
+                onClick = onStop,
+                label = stringResource(R.string.diary_stop),
+                size = Sizes.stop,
+                stateLabel = if (startedAt == null) stringResource(R.string.diary_starting) else null,
+            )
         }
     }
 
@@ -287,19 +297,22 @@ class RecordActivity : ComponentActivity() {
         val context = LocalContext.current
         Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.diary_about_title), style = MaterialTheme.typography.titleMedium)
-            Button(onClick = { onDone(null) }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.diary_about_now))
-            }
-            OutlinedButton(onClick = { onDone(About.Day(LocalDate.now().toString())) }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.diary_about_today))
-            }
-            OutlinedButton(
+            InkButton(stringResource(R.string.diary_about_now), onClick = { onDone(null) }, modifier = Modifier.fillMaxWidth())
+            PaperButton(
+                stringResource(R.string.diary_about_today),
+                onClick = { onDone(About.Day(LocalDate.now().toString())) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            PaperButton(
+                stringResource(R.string.diary_about_yesterday),
                 onClick = { onDone(About.Day(LocalDate.now().minusDays(1).toString())) },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(R.string.diary_about_yesterday)) }
-            OutlinedButton(onClick = { pickDate(context) { date -> onDone(About.Day(date.toString())) } }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.diary_about_pick_date))
-            }
+            )
+            PaperButton(
+                stringResource(R.string.diary_about_pick_date),
+                onClick = { pickDate(context) { date -> onDone(About.Day(date.toString())) } },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 
@@ -318,13 +331,8 @@ class RecordActivity : ComponentActivity() {
     private fun ErrorScreen(message: String, onClose: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(message, style = MaterialTheme.typography.titleMedium)
-            Button(onClick = onClose) { Text(stringResource(R.string.diary_error_close)) }
+            InkButton(stringResource(R.string.diary_error_close), onClick = onClose)
         }
-    }
-
-    private fun formatElapsed(ms: Long): String {
-        val totalSeconds = ms / 1000
-        return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
     }
 
     companion object {

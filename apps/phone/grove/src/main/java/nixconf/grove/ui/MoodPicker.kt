@@ -6,19 +6,22 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import nixconf.core.ui.ChoiceChip
+import nixconf.core.ui.InkButton
+import nixconf.core.ui.MoodScale
+import nixconf.core.ui.MoodSteps
+import nixconf.core.ui.QuietButton
 import nixconf.grove.R
 import nixconf.grove.Mood
 
@@ -48,30 +51,31 @@ fun MoodChoice.toMood(): Mood? {
 fun MoodPicker(onSkip: () -> Unit, onSave: (MoodChoice) -> Unit) {
     var scale by remember { mutableStateOf<Int?>(null) }
     var words by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val context = LocalContext.current
 
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
         Text(stringResource(R.string.diary_mood_title), style = MaterialTheme.typography.titleMedium)
-        Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (i in 1..5) {
-                FilterChip(
-                    selected = scale == i,
-                    onClick = { scale = if (scale == i) null else i },
-                    label = { Text(i.toString()) },
-                )
-            }
-        }
+        MoodScale(
+            selected = scale,
+            onSelect = { i -> scale = if (scale == i) null else i },
+            lowLabel = stringResource(R.string.diary_mood_low),
+            highLabel = stringResource(R.string.diary_mood_high),
+            describe = { i -> context.getString(R.string.diary_mood_of, i, MoodSteps.MAX) },
+            modifier = Modifier.padding(vertical = 12.dp),
+        )
+        // No vertical spacing: each chip's 48 dp target already leaves 12 dp between rows.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (word in DEFAULT_MOOD_WORDS) {
-                FilterChip(
+                ChoiceChip(
+                    text = word,
                     selected = word in words,
                     onClick = { words = if (word in words) words - word else words + word },
-                    label = { Text(word) },
                 )
             }
         }
         Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onSkip) { Text(stringResource(R.string.diary_mood_skip)) }
-            Button(onClick = { onSave(MoodChoice(scale, words)) }) { Text(stringResource(R.string.diary_mood_save)) }
+            QuietButton(stringResource(R.string.diary_mood_skip), onClick = onSkip)
+            InkButton(stringResource(R.string.diary_mood_save), onClick = { onSave(MoodChoice(scale, words)) })
         }
     }
 }

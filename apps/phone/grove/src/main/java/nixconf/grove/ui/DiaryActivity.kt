@@ -22,7 +22,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,18 +32,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -57,7 +51,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -106,7 +100,17 @@ import nixconf.grove.sortKey
 import nixconf.grove.totalDurationMs
 import nixconf.grove.unreadableCount
 import nixconf.core.DiaryField
+import nixconf.core.R as CoreR
+import nixconf.core.ui.EntryRow
+import nixconf.core.ui.GroveSwitch
 import nixconf.core.ui.GroveTheme
+import nixconf.core.ui.InkButton
+import nixconf.core.ui.MetaSegment
+import nixconf.core.ui.MoodSteps
+import nixconf.core.ui.PaperButton
+import nixconf.core.ui.QuietButton
+import nixconf.core.ui.applyPaperStyle
+import nixconf.core.ui.paperEditTextStyle
 
 /**
  * The diary's own home: unlock (Keystore-backed device key, biometric/device-credential),
@@ -428,7 +432,7 @@ private fun HomeScreen(
             Text(stringResource(R.string.diary_app_title), style = MaterialTheme.typography.headlineMedium)
             // Always reachable, whatever homeState is: Settings -> Export needs no key (critical
             // review fix - Export must stay reachable even when listing itself is Locked/Failed).
-            TextButton(onClick = onSettings) { Text(stringResource(R.string.diary_settings)) }
+            QuietButton(stringResource(R.string.diary_settings), onClick = onSettings)
         }
         if (banner != null) {
             Row(
@@ -437,24 +441,28 @@ private fun HomeScreen(
             ) {
                 Text(banner.message, color = MaterialTheme.colorScheme.error)
                 if (banner.showDismiss) {
-                    TextButton(onClick = onDismissKeyLost) { Text(stringResource(R.string.diary_key_lost_dismiss)) }
+                    QuietButton(stringResource(R.string.diary_key_lost_dismiss), onClick = onDismissKeyLost)
                 }
             }
         }
-        WeekStripRow(days, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+        HomeWeekStrip(days, today, Modifier.padding(vertical = 8.dp))
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // Record and Write-instead never need a key (capture is key-independent, Task 7) -
             // kept reachable whatever homeState is, same reasoning as Settings above.
-            Button(onClick = onRecord, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.diary_record_button)) }
-            OutlinedButton(onClick = onWriteInstead, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.diary_write_instead))
-            }
+            InkButton(stringResource(R.string.diary_record_button), onClick = onRecord, modifier = Modifier.fillMaxWidth(), icon = CoreR.drawable.ic_mic, large = true)
+            PaperButton(
+                stringResource(R.string.diary_write_instead),
+                onClick = onWriteInstead,
+                modifier = Modifier.fillMaxWidth(),
+                icon = CoreR.drawable.ic_edit,
+                large = true,
+            )
         }
         when (homeState) {
             HomeLoadState.Loading -> CircularProgressIndicator(Modifier.padding(16.dp))
             is HomeLoadState.Locked -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.diary_locked_message))
-                Button(onClick = onUnlock) { Text(stringResource(R.string.diary_unlock_button)) }
+                InkButton(stringResource(R.string.diary_unlock_button), onClick = onUnlock)
             }
             is HomeLoadState.Failed -> Text(
                 stringResource(R.string.diary_load_failed),
@@ -478,7 +486,7 @@ private fun HomeScreen(
                     Text(stringResource(R.string.diary_no_entries), Modifier.padding(16.dp))
                 } else {
                     LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
-                        items(sorted, key = { it.id }) { entry -> EntryRow(entry, onClick = { onOpenEntry(entry.id) }) }
+                        items(sorted, key = { it.id }) { entry -> EntryListRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
                     }
                 }
             }
@@ -486,40 +494,37 @@ private fun HomeScreen(
     }
 }
 
+/**
+ * One entry in Home's list, drawn by :core's [EntryRow]: date and time, then the duration or
+ * "Interrupted" (an interrupted entry was never finished, so it has no total; typed entries
+ * show none) and the mood words, the mood mark at the end.
+ */
 @Composable
-private fun EntryRow(entry: Entry, onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clickable(onClick = onClick)) {
-        Column(Modifier.padding(12.dp).fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatEntryDate(entry), style = MaterialTheme.typography.bodyMedium)
-                // An interrupted entry was never finished, so it has no total: say so in the
-                // total's place instead of showing "0:00". Typed entries show none.
-                val total = entry.totalDurationMs()
-                when {
-                    total != null -> Text(formatDuration(total), style = MaterialTheme.typography.bodySmall)
-                    entry.state == State.Interrupted -> Text(
-                        stringResource(R.string.diary_entry_interrupted),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    else -> Unit
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(kindLabel(entry.kind), style = MaterialTheme.typography.bodySmall)
-                entry.mood?.scale?.let {
-                    Text(stringResource(R.string.diary_mood_summary_scale, it), style = MaterialTheme.typography.bodySmall)
-                }
-                if (entry.state == State.Interrupted && entry.totalDurationMs() != null) {
-                    Text(
-                        stringResource(R.string.diary_entry_interrupted),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        }
+private fun EntryListRow(entry: Entry, today: LocalDate, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    val at = Instant.ofEpochMilli(entry.recordedAt).atZone(ZoneId.of(entry.zone))
+    val time = GroveFormat.shortDate(at.toLocalDate(), today, locale) + " · " +
+        GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale)
+    val total = entry.totalDurationMs()
+    val interrupted = stringResource(R.string.diary_entry_interrupted)
+    val meta = buildList {
+        if (total != null) add(MetaSegment(GroveFormat.duration(total)))
+        if (entry.state == State.Interrupted) add(MetaSegment(interrupted, warning = true))
+        entry.mood?.words?.takeIf { it.isNotEmpty() }?.let { add(MetaSegment(it.joinToString(", "))) }
     }
+    val scale = entry.mood?.scale
+    EntryRow(
+        icon = if (entry.kind == Kind.typed) CoreR.drawable.ic_edit else CoreR.drawable.ic_mic,
+        time = time,
+        meta = meta,
+        excerpt = null,
+        mood = scale,
+        onClick = onClick,
+        iconDescription = kindLabel(entry.kind),
+        moodDescription = scale?.let { stringResource(R.string.diary_mood_of, it, MoodSteps.MAX) }
+            ?: stringResource(R.string.diary_entry_no_mood),
+    )
 }
 
 @Composable
@@ -531,7 +536,7 @@ private fun kindLabel(kind: Kind): String = when (kind) {
 @Composable
 private fun EntryStatusScreen(onBack: () -> Unit, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        TextButton(onClick = onBack) { Text(stringResource(R.string.diary_back)) }
+        QuietButton(stringResource(R.string.diary_back), onClick = onBack)
         content()
     }
 }
@@ -589,7 +594,7 @@ private fun EntryScreen(
         is EntryLoadState.Locked -> {
             EntryStatusScreen(onBack) {
                 Text(stringResource(R.string.diary_locked_message))
-                Button(onClick = onRequestUnlock) { Text(stringResource(R.string.diary_unlock_button)) }
+                InkButton(stringResource(R.string.diary_unlock_button), onClick = onRequestUnlock)
             }
             return
         }
@@ -632,7 +637,7 @@ private fun EntryScreen(
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        TextButton(onClick = onBack) { Text(stringResource(R.string.diary_back)) }
+        QuietButton(stringResource(R.string.diary_back), onClick = onBack)
         Text(formatEntryDate(entry), style = MaterialTheme.typography.titleLarge)
         if (entry.state == State.Interrupted) {
             Text(stringResource(R.string.diary_entry_interrupted), color = MaterialTheme.colorScheme.error)
@@ -641,13 +646,13 @@ private fun EntryScreen(
 
         if (entry.codec != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = {
-                    val p = player ?: return@Button
+                InkButton(if (isPlaying) stringResource(R.string.diary_entry_pause) else stringResource(R.string.diary_entry_play), onClick = {
+                    val p = player ?: return@InkButton
                     if (isPlaying) p.pause() else p.play()
-                }) { Text(if (isPlaying) stringResource(R.string.diary_entry_pause) else stringResource(R.string.diary_entry_play)) }
+                })
                 // No total for an entry that was never finished ("Interrupted" shows above).
                 val total = entry.totalDurationMs()
-                Text(if (total != null) "${formatDuration(positionMs)} / ${formatDuration(total)}" else formatDuration(positionMs))
+                Text(if (total != null) "${GroveFormat.duration(positionMs)} / ${GroveFormat.duration(total)}" else GroveFormat.duration(positionMs))
             }
         } else {
             entry.text?.let { Text(it) }
@@ -659,26 +664,24 @@ private fun EntryScreen(
         Text(stringResource(R.string.diary_entry_about), style = MaterialTheme.typography.titleSmall)
         Text(aboutLabel(entry.about))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { applyUpdate(updateFailedMessage) { it.copy(about = null) } }) {
-                Text(stringResource(R.string.diary_about_now))
-            }
-            TextButton(onClick = {
+            QuietButton(stringResource(R.string.diary_about_now), onClick = { applyUpdate(updateFailedMessage) { it.copy(about = null) } })
+            QuietButton(stringResource(R.string.diary_about_today), onClick = {
                 applyUpdate(updateFailedMessage) { it.copy(about = About.Day(LocalDate.now().toString())) }
-            }) { Text(stringResource(R.string.diary_about_today)) }
-            TextButton(onClick = {
+            })
+            QuietButton(stringResource(R.string.diary_about_yesterday), onClick = {
                 applyUpdate(updateFailedMessage) { it.copy(about = About.Day(LocalDate.now().minusDays(1).toString())) }
-            }) { Text(stringResource(R.string.diary_about_yesterday)) }
+            })
         }
 
         val hideFailedMessage = stringResource(R.string.diary_hide_failed)
-        OutlinedButton(onClick = {
+        PaperButton(stringResource(R.string.diary_hide), onClick = {
             scope.launch {
                 val ok = diaryIo(onRequestUnlock, { actionFailed = hideFailedMessage }) {
                     app.store.setHidden(id, true, app.keys.privateKey())
                 }
                 if (ok != null) onBack()
             }
-        }) { Text(stringResource(R.string.diary_hide)) }
+        })
     }
 }
 
@@ -704,7 +707,7 @@ private fun MoodSection(entry: Entry, onSave: (Mood?) -> Unit) {
                 else -> stringResource(R.string.diary_entry_no_mood)
             }
             Text(summary)
-            TextButton(onClick = { editing = true }) { Text(stringResource(R.string.diary_entry_edit_mood)) }
+            QuietButton(stringResource(R.string.diary_entry_edit_mood), onClick = { editing = true })
         }
     }
 }
@@ -727,17 +730,17 @@ private fun SettingsScreen(
     var exportStatus by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        TextButton(onClick = onBack) { Text(stringResource(R.string.diary_back)) }
+        QuietButton(stringResource(R.string.diary_back), onClick = onBack)
         Text(stringResource(R.string.diary_settings), style = MaterialTheme.typography.titleLarge)
 
         Text(stringResource(R.string.diary_recovery_key_title), style = MaterialTheme.typography.titleMedium)
         val fp = recoveryFingerprint
         if (fp != null) {
             Text(stringResource(R.string.diary_recovery_key_fingerprint, fp))
-            OutlinedButton(onClick = {
+            PaperButton(stringResource(R.string.diary_recovery_key_remove), onClick = {
                 app.keys.recoveryPem = null
                 recoveryFingerprint = null
-            }) { Text(stringResource(R.string.diary_recovery_key_remove)) }
+            })
         } else {
             OutlinedTextField(
                 value = pemInput,
@@ -746,7 +749,7 @@ private fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
             recoveryError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Button(onClick = {
+            InkButton(stringResource(R.string.diary_recovery_key_save), onClick = {
                 try {
                     app.keys.recoveryPem = pemInput
                     recoveryFingerprint = currentRecoveryFingerprint(app)
@@ -754,7 +757,7 @@ private fun SettingsScreen(
                 } catch (e: IllegalArgumentException) {
                     recoveryError = e.message
                 }
-            }) { Text(stringResource(R.string.diary_recovery_key_save)) }
+            })
         }
 
         if (!notifyGranted) {
@@ -763,16 +766,16 @@ private fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(stringResource(R.string.diary_notifications_off), color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = onRequestNotifications) { Text(stringResource(R.string.diary_notifications_enable)) }
+                QuietButton(stringResource(R.string.diary_notifications_enable), onClick = onRequestNotifications)
             }
         }
 
         NudgeSettingsSection(context, scope)
 
-        OutlinedButton(onClick = onHidden, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.diary_hidden_entries)) }
+        PaperButton(stringResource(R.string.diary_hidden_entries), onClick = onHidden, modifier = Modifier.fillMaxWidth())
 
         val exportFailedMessage = stringResource(R.string.diary_export_failed)
-        Button(onClick = {
+        InkButton(stringResource(R.string.diary_export), onClick = {
             scope.launch {
                 exportStatus = context.getString(R.string.diary_exporting)
                 val uri = diaryIo(onRequestUnlock = {}, onFailure = { exportStatus = exportFailedMessage }) {
@@ -783,7 +786,7 @@ private fun SettingsScreen(
                     shareExport(context, uri)
                 }
             }
-        }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.diary_export)) }
+        }, modifier = Modifier.fillMaxWidth())
         exportStatus?.let { Text(it) }
     }
 }
@@ -804,24 +807,20 @@ private fun NudgeSettingsSection(context: Context, scope: CoroutineScope) {
     Text(stringResource(R.string.diary_nudge_daily_title), style = MaterialTheme.typography.titleMedium)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(stringResource(R.string.diary_nudge_daily_row, settings.dailyAt.toString()))
-        Switch(checked = settings.dailyOn, onCheckedChange = { on -> update { it.copy(dailyOn = on) } })
+        GroveSwitch(checked = settings.dailyOn, onCheckedChange = { on -> update { it.copy(dailyOn = on) } })
     }
-    OutlinedButton(onClick = { pickTime(context, settings.dailyAt) { t -> update { it.copy(dailyAt = t) } } }) {
-        Text(stringResource(R.string.diary_nudge_change_time))
-    }
+    PaperButton(stringResource(R.string.diary_nudge_change_time), onClick = { pickTime(context, settings.dailyAt) { t -> update { it.copy(dailyAt = t) } } })
 
     Text(stringResource(R.string.diary_nudge_weekly_title), style = MaterialTheme.typography.titleMedium)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(stringResource(R.string.diary_nudge_weekly_row, settings.weeklyDay.name, settings.weeklyAt.toString()))
-        Switch(checked = settings.weeklyOn, onCheckedChange = { on -> update { it.copy(weeklyOn = on) } })
+        GroveSwitch(checked = settings.weeklyOn, onCheckedChange = { on -> update { it.copy(weeklyOn = on) } })
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { pickTime(context, settings.weeklyAt) { t -> update { it.copy(weeklyAt = t) } } }) {
-            Text(stringResource(R.string.diary_nudge_change_time))
-        }
+        PaperButton(stringResource(R.string.diary_nudge_change_time), onClick = { pickTime(context, settings.weeklyAt) { t -> update { it.copy(weeklyAt = t) } } })
         var dayMenuOpen by remember { mutableStateOf(false) }
         Box {
-            OutlinedButton(onClick = { dayMenuOpen = true }) { Text(settings.weeklyDay.name) }
+            PaperButton(settings.weeklyDay.name, onClick = { dayMenuOpen = true })
             DropdownMenu(expanded = dayMenuOpen, onDismissRequest = { dayMenuOpen = false }) {
                 DayOfWeek.values().forEach { day ->
                     DropdownMenuItem(
@@ -878,7 +877,7 @@ private fun HiddenScreen(
     var actionFailed by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        TextButton(onClick = onBack) { Text(stringResource(R.string.diary_back)) }
+        QuietButton(stringResource(R.string.diary_back), onClick = onBack)
         Text(stringResource(R.string.diary_hidden_entries), style = MaterialTheme.typography.titleLarge)
         actionFailed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (hidden.isEmpty()) {
@@ -892,14 +891,14 @@ private fun HiddenScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(formatEntryDate(entry))
-                        TextButton(onClick = {
+                        QuietButton(stringResource(R.string.diary_unhide), onClick = {
                             scope.launch {
                                 val ok = diaryIo(onRequestUnlock, { actionFailed = unhideFailedMessage }) {
                                     app.store.setHidden(entry.id, false, app.keys.privateKey())
                                 }
                                 if (ok != null) onReload()
                             }
-                        }) { Text(stringResource(R.string.diary_unhide)) }
+                        })
                     }
                 }
             }
@@ -919,7 +918,8 @@ private fun TypedEntryScreen(app: GroveServices, onDone: () -> Unit, onCancel: (
         DiaryTextField(onTextChange = { text = it }, modifier = Modifier.fillMaxWidth())
         if (saveFailed) Text(stringResource(R.string.diary_typed_save_failed), color = MaterialTheme.colorScheme.error)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
+            InkButton(
+                stringResource(R.string.diary_save),
                 enabled = text.isNotBlank() && !saving,
                 onClick = {
                     saving = true
@@ -945,8 +945,8 @@ private fun TypedEntryScreen(app: GroveServices, onDone: () -> Unit, onCancel: (
                         }
                     }
                 },
-            ) { Text(stringResource(R.string.diary_save)) }
-            TextButton(onClick = onCancel) { Text(stringResource(R.string.diary_cancel)) }
+            )
+            QuietButton(stringResource(R.string.diary_cancel), onClick = onCancel)
         }
     }
 }
@@ -963,8 +963,7 @@ private fun TypedEntryScreen(app: GroveServices, onDone: () -> Unit, onCancel: (
 @Composable
 private fun DiaryTextField(onTextChange: (String) -> Unit, modifier: Modifier = Modifier) {
     val onChange by rememberUpdatedState(onTextChange)
-    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
-    val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+    val style = paperEditTextStyle()
     AndroidView(
         factory = { context ->
             EditText(context).apply {
@@ -981,10 +980,7 @@ private fun DiaryTextField(onTextChange: (String) -> Unit, modifier: Modifier = 
                 })
             }
         },
-        update = { field ->
-            field.setTextColor(textColor)
-            field.setHintTextColor(hintColor)
-        },
+        update = { field -> field.applyPaperStyle(style) },
         modifier = modifier,
     )
 }
@@ -1000,8 +996,3 @@ private val ENTRY_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("
 
 private fun formatEntryDate(entry: Entry): String =
     Instant.ofEpochMilli(entry.recordedAt).atZone(ZoneId.of(entry.zone)).toLocalDate().format(ENTRY_DATE_FORMAT)
-
-private fun formatDuration(ms: Long): String {
-    val totalSeconds = ms / 1000
-    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
-}

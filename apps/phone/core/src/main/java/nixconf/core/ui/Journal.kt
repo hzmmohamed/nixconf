@@ -114,7 +114,8 @@ data class MetaSegment(val text: String, val warning: Boolean = false)
  * [meta] segments (`bodySmall` fgMuted, a [MetaSegment.warning] one in `warning`), an optional
  * one-line [excerpt] whose direction follows its own text, and the trailing mood mark
  * ([mood]; the "no mood" dot when null, nothing when [showMood] is false). The whole row is
- * one click target.
+ * one click target, read as one: [iconDescription] ("Spoken") and [moodDescription] ("Mood 3
+ * of 5") say what the icon and the mark show.
  */
 @Composable
 fun EntryRow(
@@ -127,6 +128,8 @@ fun EntryRow(
     modifier: Modifier = Modifier,
     showMood: Boolean = true,
     moodGuess: Boolean = false,
+    iconDescription: String? = null,
+    moodDescription: String? = null,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val warning = GroveTheme.colors.warning
@@ -139,7 +142,7 @@ fun EntryRow(
         horizontalArrangement = Arrangement.spacedBy(Space.l),
     ) {
         Box(Modifier.padding(top = Space.xxs).size(Sizes.icon), contentAlignment = Alignment.Center) {
-            Icon(painterResource(icon), contentDescription = null, tint = muted, modifier = Modifier.size(Sizes.iconSmall))
+            Icon(painterResource(icon), contentDescription = iconDescription, tint = muted, modifier = Modifier.size(Sizes.iconSmall))
         }
         Column(Modifier.weight(1f)) {
             val line = buildAnnotatedString {
@@ -165,7 +168,8 @@ fun EntryRow(
             }
         }
         if (showMood) {
-            Box(Modifier.padding(top = Space.xxs)) { MoodMark(mood, guess = moodGuess) }
+            val described = if (moodDescription != null) Modifier.semantics { contentDescription = moodDescription } else Modifier
+            Box(Modifier.padding(top = Space.xxs).then(described)) { MoodMark(mood, guess = moodGuess) }
         }
     }
 }

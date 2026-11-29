@@ -93,4 +93,17 @@
         <item quantity="one">%d entry can\'t be opened on this phone. Your recovery key can open it.</item>
         <item quantity="other">%d entries can\'t be opened on this phone. Your recovery key can open them.</item>
     </plurals>
+
+    <!-- Grove UI 2: the week strip as TalkBack reads it ("Thursday, 2 entries, mood 3 of 5"). -->
+    <plurals name="diary_week_entries">
+        <item quantity="one">%d entry</item>
+        <item quantity="other">%d entries</item>
+    </plurals>
+    <string name="diary_week_no_entries">no entries</string>
+    <string name="diary_week_mood">mood %1$d of %2$d</string>
+    <string name="diary_week_no_mood">no mood</string>
+    <!-- The mood scale's ends and each step as TalkBack reads it. -->
+    <string name="diary_mood_low">low</string>
+    <string name="diary_mood_high">good</string>
+    <string name="diary_mood_of">Mood %1$d of %2$d</string>
 </resources>
