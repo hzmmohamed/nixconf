@@ -39,6 +39,12 @@
     <string name="diary_entry_play">Play</string>
     <string name="diary_entry_pause">Pause</string>
     <string name="diary_hide">Hide</string>
+    <string name="diary_delete_everywhere">Delete everywhere…</string>
+    <string name="diary_delete_everywhere_title">Delete this entry everywhere?</string>
+    <string name="diary_delete_everywhere_body_sent">It’s hidden here at once. Grove asks %1$s to delete its copy; once you confirm there (doas diary-brain purge confirm), it’s deleted on this phone too. This can’t be undone.</string>
+    <string name="diary_delete_everywhere_body_local">It hasn’t left this phone yet, so it’s deleted here now. This can’t be undone.</string>
+    <string name="diary_delete">Delete</string>
+    <string name="diary_delete_failed">Couldn’t delete this entry.</string>
     <string name="diary_unlock_title">Unlock to see your entries</string>
     <string name="diary_key_lost_dismiss">Dismiss</string>
     <string name="diary_recovery_key_title">Recovery key</string>

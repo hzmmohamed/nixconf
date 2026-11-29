@@ -54,19 +54,22 @@ import androidx.lifecycle.Lifecycle
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nixconf.core.R as CoreR
 import nixconf.core.ui.Banner
 import nixconf.core.ui.Border
+import nixconf.core.ui.DangerButton
 import nixconf.core.ui.GroveTheme
 import nixconf.core.ui.InkButton
+import nixconf.core.ui.InlineConfirm
 import nixconf.core.ui.MenuItem
 import nixconf.core.ui.MoodMark
 import nixconf.core.ui.MoodSteps
 import nixconf.core.ui.NavIcon
+import nixconf.core.ui.PaperButton
 import nixconf.core.ui.PlayerBar
 import nixconf.core.ui.PlayerLabels
 import nixconf.core.ui.Radius
@@ -91,11 +94,11 @@ import nixconf.grove.WrapUp
 import nixconf.grove.applyEdit
 import nixconf.grove.needsUnlock
 import nixconf.grove.recordedOn
-import nixconf.grove.totalDurationMs
-import nixconf.grove.withDay
 import nixconf.grove.sync.Sentence
 import nixconf.grove.sync.Transcript
 import nixconf.grove.sync.playingSentence
+import nixconf.grove.totalDurationMs
+import nixconf.grove.withDay
 import nixconf.grove.wrapUpOf
 
 /** Bars the Entry screen draws across its 328 dp waveform. */
@@ -240,6 +243,25 @@ internal fun EntryScreen(
         }
     }
 
+    // Delete everywhere (§7): hidden here at once, then the purge request in the background;
+    // the entry goes from this phone when the owner confirms it on the brain (or at once if it
+    // never left).
+    var confirmingDelete by rememberSaveable { mutableStateOf(false) }
+    val deleteFailedMessage = stringResource(R.string.diary_delete_failed)
+    fun deleteEverywhere() {
+        confirmingDelete = false
+        scope.launch {
+            val ok = diaryIo(onRequestUnlock, { actionFailed = deleteFailedMessage }) {
+                app.store.setHidden(id, true, app.keys.privateKey())
+            }
+            if (ok != null) {
+                player?.pause()
+                app.deleteEverywhere(id)
+                onHidden()
+            }
+        }
+    }
+
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val today = LocalDate.now()
@@ -271,7 +293,12 @@ internal fun EntryScreen(
                 overflow = listOf(
                     MenuItem(stringResource(R.string.diary_change_day), CoreR.drawable.ic_calendar_today) { changingDay = true },
                     MenuItem(stringResource(R.string.diary_hide), CoreR.drawable.ic_visibility_off) { hide() },
-                ),
+                ) + if (syncView.paired) {
+                    // Only when paired: unpaired, nothing is elsewhere (Discard covers a fresh one).
+                    listOf(MenuItem(stringResource(R.string.diary_delete_everywhere), CoreR.drawable.ic_delete, destructive = true) { confirmingDelete = true })
+                } else {
+                    emptyList()
+                },
                 overflowLabel = stringResource(R.string.diary_more_options),
             )
         },
@@ -282,6 +309,21 @@ internal fun EntryScreen(
     ) {
         actionFailed?.let {
             Banner(it, Tone.Error, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.m))
+        }
+        if (confirmingDelete && syncView.paired) {
+            InlineConfirm(
+                stringResource(R.string.diary_delete_everywhere_title),
+                Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.m),
+                body = if (onBrain) {
+                    stringResource(R.string.diary_delete_everywhere_body_sent, syncView.pairing?.label.orEmpty())
+                } else {
+                    stringResource(R.string.diary_delete_everywhere_body_local)
+                },
+                tone = Tone.Error,
+            ) {
+                PaperButton(stringResource(R.string.diary_keep_it), onClick = { confirmingDelete = false })
+                DangerButton(stringResource(R.string.diary_delete), onClick = ::deleteEverywhere)
+            }
         }
         val motion = GroveTheme.motion
         AnimatedContent(

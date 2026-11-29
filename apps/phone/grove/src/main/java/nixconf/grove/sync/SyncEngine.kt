@@ -145,12 +145,32 @@ class SyncEngine(
         save(state.with(id) { it.copy(purgeWanted = wanted) })
     }
 
+    /**
+     * "Delete everywhere" on the Entry screen (§7): the purge wish for [id], which the next pass
+     * sends once the brain holds the entry, and [deleteLocal] when the owner confirms it there.
+     * An entry nothing of which has left (no file on the brain, no meta answer outstanding) or
+     * that the brain already purged goes here at once: true. The wish stays saved either way,
+     * so an upload that was in flight still gets its purge request.
+     */
+    fun deleteEverywhere(id: String): Boolean {
+        state = store.load()
+        val e = state.entry(id)
+        save(state.with(id) { it.copy(purgeWanted = true) })
+        if (e.onBrain && !e.purged) return false
+        if (e.metaAttempt != null && !e.purged) return false
+        deleteLocal(id)
+        return true
+    }
+
     fun pass(): PassResult {
         state = store.load()
         if (state.unpaired) return PassResult.Unpaired
         return try {
             upload()
             readFeed()
+            // The feed can show a copy the phone didn't know of (a lost answer) that a purge
+            // was asked for here: ask now rather than on some later pass.
+            if (state.entries.any { (_, e) -> e.purgeWanted == true && !e.brainPurgeRequested && e.onBrain && !e.purged }) upload()
             fetchTranscripts()
             save(state.copy(failures = 0, offlineSince = null, lastSyncedAt = clock()))
             PassResult.Done

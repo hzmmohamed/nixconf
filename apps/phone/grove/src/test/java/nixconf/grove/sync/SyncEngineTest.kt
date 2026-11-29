@@ -226,6 +226,48 @@ class SyncEngineTest {
     }
 
     @Test
+    fun delete_everywhere_asks_the_brain_and_deletes_here_once_confirmed() {
+        val id = spoken()
+        engine.pass()
+        assertFalse(engine.deleteEverywhere(id))
+        assertTrue(File(root, id).isDirectory) // until the owner confirms on the brain
+        brain.calls.clear()
+        engine.pass()
+        assertEquals(listOf("POST /v1/entries/{id}/purge-request"), puts())
+        assertTrue(id in brain.purgeRequested)
+        engine.pass()
+        assertEquals(emptyList<String>(), deleted)
+        brain.purge(id)
+        engine.pass()
+        assertEquals(listOf(id), deleted)
+        assertFalse(File(root, id).exists())
+    }
+
+    @Test
+    fun delete_everywhere_of_an_entry_that_never_left_deletes_it_at_once() {
+        val id = spoken()
+        assertTrue(engine.deleteEverywhere(id))
+        assertEquals(listOf(id), deleted)
+        assertFalse(File(root, id).exists())
+        brain.calls.clear()
+        engine.pass()
+        assertEquals(emptyList<String>(), puts())
+        assertFalse(id in brain.audio)
+    }
+
+    @Test
+    fun delete_everywhere_during_a_lost_upload_answer_still_asks_the_brain() {
+        val id = spoken()
+        // The audio reached the brain but the answer didn't: the phone thinks nothing left.
+        brain.audio[id] = FakeBrain.Stored(File(root, "$id/audio.pdy").readBytes())
+        brain.bump(id)
+        assertTrue(engine.deleteEverywhere(id))
+        brain.calls.clear()
+        engine.pass() // the feed shows the brain's copy; the saved wish follows it
+        assertEquals(listOf("POST /v1/entries/{id}/purge-request"), puts())
+    }
+
+    @Test
     fun a_revoked_device_stops_until_paired_again() {
         spoken()
         brain.devices.clear()

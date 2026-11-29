@@ -86,6 +86,20 @@ class GroveServices private constructor(context: Context) {
      */
     fun discardLast(): Boolean = recording.discardLast(sync::uploaded).also { if (it) entriesChanged() }
 
+    /**
+     * Delete everywhere, after the Entry screen hid [id] here: in the background, as it may wait
+     * for a sync pass to end ([BrainSync.deleteEverywhere]).
+     */
+    fun deleteEverywhere(id: String) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                sync.deleteEverywhere(id)
+            } catch (e: Exception) {
+                DiaryLog.w("delete everywhere failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
     /** Tells [sync] the sealed entries may have changed (a recording or a typed entry saved; app start). */
     fun entriesChanged() {
         scope.launch(Dispatchers.IO) { sync.entriesChanged(store) }
