@@ -525,14 +525,13 @@
         cdp("type", "read the attachment")
         cdp("key", "Enter")
         # The thread's run (T3's title generation runs the fake too, from the agent's home).
-        try:
-            f = machine.wait_until_succeeds(
-                as_user("agent-alpha", "grep -l '^attachment=/' $(grep -l '^pwd=/var/lib/t3code/' /var/lib/agents/alpha/fake-runs/*.log)"), timeout=180
-            ).split()[0]
-        except Exception:
-            print(machine.succeed(as_user("agent-alpha", "tail -n 12 $(grep -l '^pwd=/var/lib/t3code/' /var/lib/agents/alpha/fake-runs/*.log) | cut -c1-600")))
-            raise
+        # (No nested $(…): the driver's root shell would expand it before runuser.)
+        # Only the thread's run has a path here; the title generation's attach run records an empty one.
+        f = machine.wait_until_succeeds(
+            as_user("agent-alpha", "grep -l '^attachment=/' /var/lib/agents/alpha/fake-runs/*.log"), timeout=180
+        ).split()[0]
         rec = dict(l.partition("=")[::2] for l in machine.succeed(as_user("agent-alpha", f"cat {f}")).splitlines())
+        assert rec["pwd"].startswith("/var/lib/t3code/"), rec["pwd"]
         assert rec["attachment"].startswith("/var/lib/t3code/.t3/userdata/attachments/") and rec["attachment-read"] == "ok", rec
         machine.succeed(as_user("agent-alpha", "rm /var/lib/agents/alpha/fake-mode"))
         cdp("screenshot", "/tmp/ui-6-attachment-turn.png")
