@@ -538,6 +538,8 @@
         assert rec["pwd"].startswith("/var/lib/t3code/"), rec["pwd"]
         assert rec["attachment"].startswith("/var/lib/t3code/.t3/userdata/attachments/") and rec["attachment-read"] == "ok", rec
         machine.succeed(as_user("agent-alpha", "rm /var/lib/agents/alpha/fake-mode"))
+        # The fake's answer rendered in the thread.
+        js_wait("document.body.innerText.includes('fake-claude read the attachment: ok')", 60)
         cdp("screenshot", "/tmp/ui-6-attachment-turn.png")
         for shot in ("ui-1-paired", "ui-2-sent", "ui-3-turn", "ui-4-terminal", "ui-5-attached", "ui-6-attachment-turn"):
             machine.copy_from_vm(f"/tmp/{shot}.png", "")

@@ -30,8 +30,12 @@ case "$verb" in
   attach)
     record
     log=$(ls -t "$HOME/fake-runs"/*.log | head -1)
-    # The Agent SDK first sends a control_request (initialize) and only
-    # streams the user message after the control_response.
+    uuid() { cat /proc/sys/kernel/random/uuid; }
+    sid=$(uuid)
+    # Enough of the stream-json protocol for one turn: answer the SDK's
+    # initialize control request, announce the session (T3's turn start is
+    # the system/init message), read the user message, reply, finish.
+    printf '{"type":"system","subtype":"init","session_id":"%s","uuid":"%s","cwd":"%s","tools":[],"mcp_servers":[],"model":"fake","permissionMode":"default","apiKeySource":"none","claude_code_version":"0.0.0-fake","slash_commands":[],"output_style":"default","agents":[],"skills":[],"plugins":[]}\n' "$sid" "$(uuid)" "$PWD"
     while IFS= read -r -t 60 line; do
       printf 'stdin=%.400s\n' "$line" >> "$log"
       case "$line" in
@@ -44,7 +48,11 @@ case "$verb" in
     done
     path=$(printf '%s' "$line" | grep -o 'is saved at: [^]]*' | head -1 | sed 's/^is saved at: //')
     echo "attachment=$path" >> "$log"
-    if [ -n "$path" ] && cat "$path" > /dev/null; then echo "attachment-read=ok" >> "$log"; else echo "attachment-read=fail" >> "$log"; fi
+    if [ -n "$path" ] && cat "$path" > /dev/null; then verdict=ok; else verdict=fail; fi
+    echo "attachment-read=$verdict" >> "$log"
+    text="fake-claude read the attachment: $verdict"
+    printf '{"type":"assistant","message":{"id":"msg_fake","type":"message","role":"assistant","model":"fake","content":[{"type":"text","text":"%s"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}},"parent_tool_use_id":null,"session_id":"%s","uuid":"%s"}\n' "$text" "$sid" "$(uuid)"
+    printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"result":"%s","session_id":"%s","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{},"permission_denials":[],"uuid":"%s"}\n' "$text" "$sid" "$(uuid)"
     ;;
   # A dev server the agent started, for previews (loopback, this user).
   serve) record; exec python3 -m http.server "${2:-8077}" --bind 127.0.0.1 --directory "$HOME" ;;
