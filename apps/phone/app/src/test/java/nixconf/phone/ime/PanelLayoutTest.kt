@@ -47,6 +47,7 @@ class PanelLayoutTest {
         assertEquals(Headline.Status("Finishing 1 of 3 · butternut"), headline(SessionState.Finishing(butternut, 1, 3), FieldKind.TEXT, false, emptyList(), emptySet()))
         assertEquals(Headline.Typed("hi"), headline(SessionState.Done("hi"), FieldKind.TEXT, false, emptyList(), emptySet()))
         assertEquals(Headline.NoDictation, headline(SessionState.Idle, FieldKind.PASSWORD, false, listOf(draft()), emptySet()))
+        assertEquals(Headline.NoDictation, headline(SessionState.Idle, FieldKind.DIARY, false, listOf(draft()), emptySet()))
         // The incognito idle line still shows (no draft kept there).
         assertEquals(Headline.Status("Tap to dictate · incognito, no draft kept"), headline(SessionState.Idle, FieldKind.TEXT, true, emptyList(), emptySet()))
     }

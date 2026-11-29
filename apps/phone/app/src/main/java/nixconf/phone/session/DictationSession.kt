@@ -17,8 +17,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import nixconf.phone.audio.WavFiles
-import nixconf.phone.audio.WavWriter
+import nixconf.core.audio.AudioSource
+import nixconf.core.audio.PcmSink
+import nixconf.core.audio.WavFiles
+import nixconf.core.audio.WavWriter
 import nixconf.phone.drafts.Draft
 import nixconf.phone.drafts.DraftStatus
 import nixconf.phone.drafts.DraftStore
@@ -39,16 +41,6 @@ import nixconf.phone.segment.clean
 import nixconf.phone.segment.joinTexts
 import nixconf.phone.segment.spaceAfter
 import nixconf.phone.segment.spaceBefore
-
-/**
- * The microphone. Every read goes to [start]'s writer, then to tap (if any);
- * stop() returns once the last samples went to both.
- */
-interface AudioSource {
-    fun start(out: WavWriter, tap: ((ShortArray, Int) -> Unit)? = null)
-    fun stop()
-    val level: StateFlow<Float>
-}
 
 /** The on-phone model; transcribe() blocks (run off the main thread). */
 interface LocalTranscriber {

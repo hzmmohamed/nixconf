@@ -1,5 +1,7 @@
 import java.util.Properties
 
+// Pollen: the dictation keyboard and phone hub (nixconf.phone). Its diary moved to Grove
+// (:grove); what both share is :core.
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -24,6 +26,8 @@ android {
         // (dictation-server phone.url, flake data); empty means set it in the app.
         val profileUrl = providers.gradleProperty("profileUrl").orNull.orEmpty()
         buildConfigField("String", "PROFILE_URL", "\"$profileUrl\"")
+        // In-app updater (update/Updater.kt): off in alpha, which must never offer the release APK.
+        buildConfigField("boolean", "UPDATER_ENABLED", "true")
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -66,6 +70,7 @@ android {
             versionNameSuffix = "-alpha"
             signingConfig = signingConfigs.findByName("alpha") ?: signingConfigs.getByName("debug")
             matchingFallbacks += "debug"
+            buildConfigField("boolean", "UPDATER_ENABLED", "false")
         }
     }
 
@@ -93,6 +98,8 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":core"))
+
     // sherpa-onnx (on-phone Parakeet): the release AAR from the Nix store,
     // passed by `phone-app` as -PsherpaAar=<path>.
     providers.gradleProperty("sherpaAar").orNull?.let { implementation(files(it)) }

@@ -1,9 +1,9 @@
 package nixconf.phone.ime
 
 import java.net.URI
-import nixconf.phone.audio.MicInput
-import nixconf.phone.audio.MicKind
-import nixconf.phone.audio.MicMode
+import nixconf.core.audio.MicInput
+import nixconf.core.audio.MicKind
+import nixconf.core.audio.MicMode
 import nixconf.phone.drafts.Draft
 import nixconf.phone.drafts.TIER_WORK
 import nixconf.phone.engine.Engine
@@ -120,6 +120,7 @@ fun finishingText(state: SessionState.Finishing): String = when {
 fun idleText(field: FieldKind, incognito: Boolean): String = when (field) {
     FieldKind.PASSWORD -> "Password field: switch keyboard to type"
     FieldKind.NUMERIC -> "Number field: dictated words may not fit"
+    FieldKind.DIARY -> "Dictation is off in the diary"
     FieldKind.TEXT -> if (incognito) "Tap to dictate · incognito, no draft kept" else "Tap to dictate"
 }
 

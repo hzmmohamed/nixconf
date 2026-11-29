@@ -88,6 +88,7 @@
 
     # attn device id: an identifier, not a secret.
     services.attn.device.deviceId = "56cc07c4-6dd9-4934-b0bb-2b3e2ce365c4";
+    preferences.attn.sinkDevices = ["hazel" "butternut"];
 
     boot = {
       kernelPackages = pkgs.linuxPackages_latest;

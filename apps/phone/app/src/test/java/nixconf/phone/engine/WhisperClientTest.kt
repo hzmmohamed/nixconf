@@ -4,7 +4,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
-import nixconf.phone.audio.WavWriter
+import nixconf.core.audio.WavWriter
 import nixconf.phone.drafts.SegmentConf
 import nixconf.phone.drafts.WordConf
 import okhttp3.OkHttpClient

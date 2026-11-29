@@ -21,15 +21,19 @@ data class AppRelease(val versionCode: Int, val versionName: String, val url: St
 // In-app update: the profile's appUrl points at app.json; a newer versionCode
 // is offered, its APK fetched into [dir], checked against the sha256 and
 // handed to [installer] (Android's package installer; the user confirms).
+// [enabled] false (the alpha build, BuildConfig.UPDATER_ENABLED): nothing is ever offered -
+// app.json describes the release APK, which an alpha build must never install over itself.
 class Updater(
     private val http: OkHttpClient,
     private val dir: File,
+    private val enabled: Boolean = true,
     private val installer: (File) -> Unit,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
     /** The published release if it is newer than [currentVersionCode]; throws [IOException] when app.json is unreachable. */
     suspend fun check(appUrl: String, currentVersionCode: Int): AppRelease? = withContext(Dispatchers.IO) {
+        if (!enabled) return@withContext null
         val text = http.newCall(Request.Builder().url(appUrl).build()).execute().use {
             if (!it.isSuccessful) throw IOException("$appUrl: HTTP ${it.code}")
             it.body?.string() ?: throw IOException("$appUrl: empty answer")

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pre-API-31 full backup (android:fullBackupContent). Same exclusions as
+     data_extraction_rules.xml, kept for older devices. -->
+<full-backup-content>
+    <exclude domain="file" path="diary/" />
+    <exclude domain="sharedpref" path="diary.xml" />
+</full-backup-content>

@@ -1,0 +1,26 @@
+package nixconf.grove
+
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.w3c.dom.Element
+
+// The manifest declares every permission a platform API the app calls insists on at run time:
+// a missing one is not a lint nit but a SecurityException (BiometricPrompt.authenticate without
+// USE_BIOMETRIC crashed every "Unlock" tap once the 300 s key window had passed).
+class ManifestTest {
+    private fun permissions(): Set<String> {
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
+        val nodes = doc.getElementsByTagName("uses-permission")
+        return (0 until nodes.length).map {
+            (nodes.item(it) as Element).getAttributeNS("http://schemas.android.com/apk/res/android", "name")
+        }.toSet()
+    }
+
+    @Test
+    fun declares_use_biometric_for_the_unlock_prompt() {
+        assertTrue(permissions().contains("android.permission.USE_BIOMETRIC"))
+    }
+}

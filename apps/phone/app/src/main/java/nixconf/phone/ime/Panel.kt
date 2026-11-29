@@ -79,8 +79,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import nixconf.phone.audio.MicInput
-import nixconf.phone.audio.MicMode
+import nixconf.core.audio.MicInput
+import nixconf.core.audio.MicMode
 import nixconf.phone.drafts.Draft
 import nixconf.phone.drafts.TIER_WORK
 import nixconf.phone.engine.Where
@@ -169,8 +169,9 @@ fun Panel(model: PanelModel, actions: PanelActions) {
     var showDrafts by remember { mutableStateOf(false) }
     val state = model.state
     val active = state is SessionState.Recording || state is SessionState.Finishing
-    // A password field gets no dictation; a background recording stays stoppable there.
-    val noDictation = model.field == FieldKind.PASSWORD && !active
+    // Password and diary fields get no dictation (FieldKind.noDictation); a background
+    // recording stays stoppable there.
+    val noDictation = model.field.noDictation && !active
     val offered = offered(model.pending)
     // The list closes when a recording starts (N13), and once it is empty.
     LaunchedEffect(state, offered.isEmpty()) {
@@ -184,7 +185,7 @@ fun Panel(model: PanelModel, actions: PanelActions) {
     val statusBusy = keptBusy || (head is Headline.Peek && head.draft.id in model.retrying)
     // The list cannot open while a session runs.
     val draftCount = if (active) 0 else offered.size
-    // A password field shows only that it gets no dictation: no notice, no hint.
+    // A no-dictation field shows only that it gets none: no notice, no hint.
     val notice = when {
         head is Headline.NoDictation -> null
         // Only idle: after a session, line 2 belongs to its result (the kept text, "Transcribing…").
@@ -210,6 +211,7 @@ fun Panel(model: PanelModel, actions: PanelActions) {
                         notice = notice,
                         busy = statusBusy,
                         drafts = draftCount,
+                        field = model.field,
                         incognito = model.incognito,
                         actions = actions,
                         openDrafts = { showDrafts = true },
@@ -247,6 +249,7 @@ fun Panel(model: PanelModel, actions: PanelActions) {
                     notice = notice,
                     busy = statusBusy,
                     drafts = draftCount,
+                    field = model.field,
                     incognito = model.incognito,
                     actions = actions,
                     openDrafts = { showDrafts = true },
@@ -286,6 +289,7 @@ private fun StatusRow(
     notice: Notice?,
     busy: Boolean,
     drafts: Int,
+    field: FieldKind,
     incognito: Boolean,
     actions: PanelActions,
     openDrafts: () -> Unit,
@@ -300,7 +304,7 @@ private fun StatusRow(
         is Headline.Typed -> headline.text
         is Headline.Kept -> headline.line
         is Headline.Peek -> headline.draft.text ?: "Not transcribed"
-        Headline.NoDictation -> idleText(FieldKind.PASSWORD, false)
+        Headline.NoDictation -> idleText(field, false)
     }
     // The live region says the state, never the ticking timer.
     val described = when (headline) {
@@ -308,7 +312,7 @@ private fun StatusRow(
         is Headline.Peek ->
             "Draft from ${ageText(now - headline.draft.createdMs)}: ${headline.draft.text ?: "not transcribed"}" +
                 if (incognito) ", incognito, no draft kept" else ""
-        Headline.NoDictation -> idleText(FieldKind.PASSWORD, false)
+        Headline.NoDictation -> idleText(field, false)
         else -> announced
     }
     // While recording the meter outranks an info notice ("Copied"); an error still shows.

@@ -1,8 +1,8 @@
 package nixconf.phone.ime
 
-import nixconf.phone.audio.MicInput
-import nixconf.phone.audio.MicKind
-import nixconf.phone.audio.MicMode
+import nixconf.core.audio.MicInput
+import nixconf.core.audio.MicKind
+import nixconf.core.audio.MicMode
 import nixconf.phone.drafts.TIER_PERSONAL
 import nixconf.phone.drafts.TIER_WORK
 import nixconf.phone.engine.Engine
@@ -100,6 +100,7 @@ class PanelTextTest {
         assertEquals("Tap to dictate · incognito, no draft kept", idleText(FieldKind.TEXT, true))
         assertEquals("Password field: switch keyboard to type", idleText(FieldKind.PASSWORD, false))
         assertEquals("Number field: dictated words may not fit", idleText(FieldKind.NUMERIC, false))
+        assertEquals("Dictation is off in the diary", idleText(FieldKind.DIARY, true))
     }
 
     @Test

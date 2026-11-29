@@ -14,8 +14,13 @@
 # profile/Profile.kt, walked by dictation/phone-profile-check.py) and the
 # values it relies on (version, servers, four hashed Parakeet files).
 #
+# phone-design: Grove's generated resources (modules/packages/phone-design.nix:
+# palette.xml light/dark, the Plex fonts, their licence) are checked in exactly
+# as a fresh render writes them, and the ink keeps its contrast contract.
+#
 # attn-wiring: hazel and butternut run attn instead of ActivityWatch (the
-# attn feature): daemon + sensor, a dir:// sink, agent-net for the metered
+# attn feature): daemon + sensor, a shared dir:// sink (group attn-sink,
+# synced by Syncthing), agent-net for the metered
 # policy, swayidle's extra idle/resume entry, awatcher, the fish cwd hook,
 # SWAYSOCK in the user manager, distinct device ids, no ActivityWatch units.
 {
@@ -24,7 +29,11 @@
   ...
 }: {
   # All hosts are x86_64-linux (the only entry in `systems`).
-  perSystem = {pkgs, ...}: let
+  perSystem = {
+    pkgs,
+    self',
+    ...
+  }: let
     generator = ./nixos/extra/theme-palette.py;
     wallpapers = lib.importJSON ./nixos/features/wallpaper/meta.json;
     image = m:
@@ -46,6 +55,18 @@
         filter = path: type:
           type == "directory" || (lib.hasSuffix ".nix" path && baseNameOf path != "noctalia.nix");
       };
+    # What phone-design writes, as checked in (only those paths: Kotlin edits
+    # don't rebuild the check).
+    phoneMain = ../apps/phone/core/src/main;
+    phoneDesigned = lib.fileset.toSource {
+      root = phoneMain;
+      fileset = lib.fileset.unions (map lib.fileset.maybeMissing [
+        (phoneMain + "/res/values/palette.xml")
+        (phoneMain + "/res/values-night/palette.xml")
+        (phoneMain + "/res/font")
+        (phoneMain + "/assets/licenses/IBM-Plex-OFL.txt")
+      ]);
+    };
     # butternut serves the phone profile (dictation-server, phone.enable).
     phoneProfile = self.nixosConfigurations.butternut.config.preferences.dictation-server.phone.profile;
 
@@ -58,8 +79,30 @@
       noCtx = builtins.unsafeDiscardStringContext;
       checks = {
         "daemon and sensor enabled" = dev.enable && sensor.enable;
-        "sink is the local dir" = dev.sink == "dir:///var/lib/attn/sink";
-        "at least one recipient" = dev.recipients != [];
+        "sink is the shared dir" = dev.sink == "dir:///var/lib/attn-sink";
+        # The brain's: ssh-to-age of butternut's host key (hosts-registry hostKey).
+        "recipients: brain and vault" =
+          builtins.length dev.recipients == 2 && lib.elem "age15pkcy0rgfgvujumyd64td34rlg973sdmyl05ukd3x83lpudjng5qxqs3gp" dev.recipients;
+        "daemon shares the sink with its group" = dev.sinkGroup == "attn-sink";
+        "daemon may write the sink" =
+          lib.elem "/var/lib/attn-sink" (lib.toList (c.systemd.services.attn-daemon.serviceConfig.ReadWritePaths or []))
+          && lib.elem "attn-sink" (lib.toList (c.systemd.services.attn-daemon.serviceConfig.SupplementaryGroups or []));
+        "owner (Syncthing) is in the sink group" = lib.elem "attn-sink" c.users.users.${c.preferences.user.name}.extraGroups;
+        "raw/ is group-writable and sticky" = lib.any (lib.hasPrefix "d /var/lib/attn-sink/raw 3770 root attn-sink") c.systemd.tmpfiles.rules;
+        "Syncthing skips the daemon's temp files" = lib.elem "(?d).*" (c.services.syncthing.settings.folders.attn-sink.ignorePatterns or []);
+        "Syncthing folder is send-receive" = (c.services.syncthing.settings.folders.attn-sink.type or "sendreceive") == "sendreceive";
+        # Syncthing chmods directories keeping setgid; the default seccomp
+        # filter would refuse that on the setgid sink.
+        "Syncthing may keep setgid on sink dirs" = !c.systemd.services.syncthing.serviceConfig.RestrictSUIDSGID;
+        "sink dir is setgid 2770 for the group" =
+          lib.filterAttrs (n: _: lib.elem n ["mode" "user" "group"])
+          (c.systemd.tmpfiles.settings.attn-sink."/var/lib/attn-sink".d or {})
+          == {
+            mode = "2770";
+            user = "root";
+            group = "attn-sink";
+          };
+        "sink is a Syncthing folder" = (c.services.syncthing.settings.folders.attn-sink.path or null) == "/var/lib/attn-sink";
         "agent-net on the daemon's PATH" = lib.any (p: (p.pname or p.name) == "agent-net") c.systemd.services.attn-daemon.path;
         "daemon may open AF_NETLINK" = lib.hasInfix "AF_NETLINK" (noCtx c.systemd.units."attn-daemon.service".text);
         "swayidle keeps lock + screen-off and adds attn" = builtins.length hm.services.swayidle.timeouts == 3;
@@ -82,7 +125,26 @@
       };
     in
       lib.mapAttrsToList (name: ok: lib.assertMsg ok "attn-wiring: ${h}: ${name}") checks;
-    attnDeviceIds = map (h: self.nixosConfigurations.${h}.config.services.attn.device.deviceId) attnHosts;
+    # The brain runs on butternut only.
+    brainOn = h: let
+      c = self.nixosConfigurations.${h}.config;
+      b = c.services.attn.brain;
+      ignores = c.services.syncthing.settings.folders.attn-sink.ignorePatterns or [];
+    in
+      if h == "butternut"
+      then [
+        (lib.assertMsg b.enable "attn-wiring: butternut: brain enabled")
+        (lib.assertMsg (b.source == "dir:///var/lib/attn-sink") "attn-wiring: butternut: brain reads the shared sink")
+        (lib.assertMsg (b.keysFromHostKey && b.identityFile == null && b.dbKeyFile == null) "attn-wiring: butternut: brain keys from the host key")
+        (lib.assertMsg (b.sinkGroup == "attn-sink") "attn-wiring: butternut: brain in the sink group")
+        (lib.assertMsg (b.devicesFile == "/var/lib/attn-brain/devices.json") "attn-wiring: butternut: devices file outside git")
+        (lib.assertMsg (b.recipients == c.services.attn.device.recipients) "attn-wiring: butternut: brain encrypts to the same recipients")
+        (lib.assertMsg (lib.elem "/raw/${b.deviceId}" ignores) "attn-wiring: butternut: Syncthing ignores the brain's own raw dir")
+      ]
+      else [(lib.assertMsg (!c.services.attn.brain.enable) "attn-wiring: ${h}: no brain")];
+    attnDeviceIds =
+      map (h: self.nixosConfigurations.${h}.config.services.attn.device.deviceId) attnHosts
+      ++ [self.nixosConfigurations.butternut.config.services.attn.brain.deviceId];
   in {
     checks =
       lib.mapAttrs' (name: nixos:
@@ -143,7 +205,32 @@
             cp ${phoneProfile} $out
           '';
 
+        phone-design = let
+          inherit (self'.packages.phone-design) render roles;
+        in
+          pkgs.runCommand "phone-design-check" {
+            nativeBuildInputs = [pkgs.python3 pkgs.diffutils];
+          } ''
+            set -u
+            fail=0
+            echo "== ink contrast"
+            python3 ${./packages/phone-design.py} check ${roles} || fail=1
+            echo "== checked-in files vs a fresh render"
+            cd ${render}
+            for f in $(find . -type f | sort); do
+              if ! cmp -s "$f" "${phoneDesigned}/$f"; then
+                echo "differs or missing: apps/phone/core/src/main/''${f#./}"; fail=1
+              fi
+            done
+            for f in $(cd ${phoneDesigned} && find res/font -type f 2>/dev/null); do
+              [ -e "$f" ] || { echo "not generated: apps/phone/core/src/main/$f"; fail=1; }
+            done
+            [ "$fail" = 0 ] || { echo "regenerate: nix run .#phone-design"; exit 1; }
+            touch $out
+          '';
+
         attn-wiring = assert lib.all lib.id (lib.concatMap attnAsserts attnHosts);
+        assert lib.all lib.id (lib.concatMap brainOn attnHosts);
         assert lib.assertMsg (lib.unique attnDeviceIds == attnDeviceIds) "attn-wiring: device ids must differ between hosts";
           pkgs.runCommand "attn-wiring" {} "touch $out";
       };

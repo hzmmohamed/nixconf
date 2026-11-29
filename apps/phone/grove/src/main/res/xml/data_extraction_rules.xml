@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 31+ backup/transfer rules (android:dataExtractionRules). The diary is excluded from
+     both: cloud-backup (Google account backup) and device-transfer (phone-to-phone copy).
+     Nothing from the diary leaves this device unencrypted-to-Google, not even ciphertext -
+     and the "diary" SharedPreferences file carries device-key version numbers, the recovery
+     PEM and nudge state that would mislead the key-status logic if restored onto a phone
+     with no matching Keystore key. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="diary/" />
+        <exclude domain="sharedpref" path="diary.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="diary/" />
+        <exclude domain="sharedpref" path="diary.xml" />
+    </device-transfer>
+</data-extraction-rules>

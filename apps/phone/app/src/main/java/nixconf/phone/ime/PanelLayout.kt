@@ -47,14 +47,14 @@ sealed interface Headline {
     /** Idle in a text field with a pending, not dismissed draft. */
     data class Peek(val draft: Draft) : Headline
 
-    /** A field that gets no dictation at all (password; not while recording or finishing). */
+    /** A field that gets no dictation at all (password, Grove's diary; not while recording or finishing). */
     data object NoDictation : Headline
 }
 
 /**
  * The headline for [state]; [elapsedMs] is the recording clock (0 outside
  * tests, since this function has no clock of its own). [offered] is the
- * panel's pending drafts, newest first; a password field shows [Headline.NoDictation]
+ * panel's pending drafts, newest first; a no-dictation field shows [Headline.NoDictation]
  * unless a background recording or a finishing transcription is still live,
  * and a number field keeps its hint rather than peek at a draft.
  */
@@ -68,7 +68,7 @@ fun headline(
 ): Headline = when {
     state is SessionState.Recording -> Headline.Status(recordingText(elapsedMs, state))
     state is SessionState.Finishing -> Headline.Status(finishingText(state))
-    field == FieldKind.PASSWORD -> Headline.NoDictation
+    field.noDictation -> Headline.NoDictation
     state is SessionState.Done -> Headline.Typed(state.text)
     state is SessionState.Kept -> Headline.Kept(keptText(state.reason), state.draft.text)
     // The hint (dictated words may not fit) matters more here than a draft.
@@ -86,7 +86,7 @@ fun peeked(offered: List<Draft>, dismissed: Set<String>): Draft? =
 /** Below the flanks: drafts to tap through, the sessionSummary line, or nothing. */
 enum class ThirdRow { CHIPS, SUMMARY, EMPTY }
 
-/** The third row for [state]; [noDictation] (a password field, idle) leaves it empty. */
+/** The third row for [state]; [noDictation] (a password or diary field, idle) leaves it empty. */
 fun thirdRow(state: SessionState, noDictation: Boolean): ThirdRow = when {
     noDictation -> ThirdRow.EMPTY
     state is SessionState.Recording || state is SessionState.Finishing -> ThirdRow.SUMMARY

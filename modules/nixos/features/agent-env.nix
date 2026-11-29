@@ -63,6 +63,13 @@
     # like the rest of $XDG_CONFIG_HOME.
     guidelinesFile = ./agent-env/guidelines.md;
 
+    # Our own skills (one dir per skill, SKILL.md inside), for every agent:
+    # Claude reads ~/.claude/skills (OpenCode reads it too), Codex
+    # ~/.codex/skills. Linked per skill, next to agent-common's pinned ones.
+    ownSkills = builtins.attrNames (lib.filterAttrs (_: t: t == "directory") (builtins.readDir ./agent-env/skills));
+    skillFiles = dir:
+      lib.listToAttrs (map (n: lib.nameValuePair "${dir}/${n}" {source = ./agent-env/skills + "/${n}";}) ownSkills);
+
     # Claude config dirs (relative to $HOME), one per subscription. Mirrors
     # agent-common's own `accountDirs` (not exposed from there: features stay
     # independent, and this is the only other place that needs it).
@@ -97,7 +104,10 @@
 
         xdg.configFile."agents/guidelines.md".source = guidelinesFile;
         # Codex reads $CODEX_HOME/AGENTS.md (default ~/.codex) verbatim.
-        home.file.".codex/AGENTS.md".source = guidelinesFile;
+        home.file =
+          {".codex/AGENTS.md".source = guidelinesFile;}
+          // skillFiles ".claude/skills"
+          // skillFiles ".codex/skills";
 
         # (NixOS lib has no lib.hm: spell out the DAG entry, like agent-common's
         # claudeSettingsMerge.)

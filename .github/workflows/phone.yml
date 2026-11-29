@@ -1,0 +1,239 @@
+name: phone
+
+# The phone apps (apps/phone/: Pollen, the dictation keyboard; Grove, the
+# voice diary; :core, what both use) on GitHub's link instead of the owner's
+# metered one: the Android toolchain (~1.3 GiB) is fetched here. Every push
+# touching them runs every module's JVM tests and builds "Pollen α"
+# (nixconf.phone.alpha) and "Grove α" (nixconf.grove.alpha), each installing
+# next to its real app; each branch keeps one pre-release per app
+# (pollen-alpha-<branch>, grove-alpha-<branch>) holding its latest alpha APK,
+# replaced on every push, for the phone to download, as
+# <app>-alpha-<yyyymmdd-HHMM>-<sha7>.apk (open the release page for the latest).
+on:
+  push:
+    paths:
+      - apps/phone/**
+      - modules/packages/phone-app.*
+      - flake.lock
+      - .github/workflows/phone.yml
+      - .github/actions/nix-setup/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per commit: a red (tests-only) push and the green push after it
+# both finish, so each keeps its own test results. (The pre-release job has a
+# group of its own, per branch: see below.)
+concurrency:
+  group: phone-${{ github.sha }}
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # versionCode is the commit count.
+          fetch-depth: 0
+      # Nix + the GitHub cache, and the private attn input: phone-app reads the
+      # dictation server's URL from the host configs, which import attn.
+      - uses: ./.github/actions/nix-setup
+        with:
+          attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
+      - name: Gradle cache (AGP, Kotlin, AndroidX from Maven)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('apps/phone/**/*.gradle.kts', 'apps/phone/gradle/libs.versions.toml') }}
+          restore-keys: gradle-
+      - name: JVM tests and lint (app, core, grove)
+        run: nix run .#phone-app -- test
+      # One artifact, a folder per module (app/, core/, grove/).
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: apps/phone/*/build/test-results/testDebugUnitTest/*.xml
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diary-golden
+          path: apps/phone/grove/build/diary-golden/
+          if-no-files-found: ignore
+      # One key signs both alpha apps (they differ by application id).
+      - name: Alpha signing key (stable across runs, from secrets)
+        env:
+          KEYSTORE: ${{ secrets.POLLEN_ALPHA_KEYSTORE }}
+          PROPERTIES: ${{ secrets.POLLEN_ALPHA_PROPERTIES }}
+        run: |
+          if [ -n "$KEYSTORE" ] && [ -n "$PROPERTIES" ]; then
+            mkdir -p ~/.config/phone-app
+            printf '%s' "$KEYSTORE" | base64 -d > ~/.config/phone-app/alpha.jks
+            printf '%s\n' "$PROPERTIES" > ~/.config/phone-app/alpha.properties
+          else
+            echo "::warning::no POLLEN_ALPHA_KEYSTORE secret: signed with this run's debug key (updates need an uninstall of Pollen α / Grove α)"
+          fi
+      - name: Build Pollen α and Grove α
+        run: nix run .#phone-app -- build --alpha all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pollen-alpha-apk
+          path: apps/phone/app/build/outputs/apk/alpha/app-alpha.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grove-alpha-apk
+          path: apps/phone/grove/build/outputs/apk/alpha/grove-alpha.apk
+      # The real Grove (nixconf.grove), from main only, signed with Grove's own
+      # release key (apps/phone/grove/tools/grove-signing-keys.sh). Never built
+      # unsigned or with a throwaway key: phones would refuse the next update.
+      - name: Grove release key (from secrets)
+        id: grove-key
+        if: github.ref == 'refs/heads/main'
+        env:
+          KEYSTORE: ${{ secrets.GROVE_RELEASE_KEYSTORE }}
+          PROPERTIES: ${{ secrets.GROVE_RELEASE_PROPERTIES }}
+        run: |
+          if [ -n "$KEYSTORE" ] && [ -n "$PROPERTIES" ]; then
+            mkdir -p ~/.config/phone-app
+            printf '%s' "$KEYSTORE" | base64 -d > ~/.config/phone-app/grove-release.jks
+            printf '%s\n' "$PROPERTIES" > ~/.config/phone-app/grove-signing.properties
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::no GROVE_RELEASE_KEYSTORE secret: no Grove release (run apps/phone/grove/tools/grove-signing-keys.sh)"
+          fi
+      - name: Build Grove (release)
+        if: steps.grove-key.outputs.present == 'true'
+        run: |
+          nix run .#phone-app -- build --release grove
+          base=$(sed -n 's/.*versionName = "\([0-9.]*\)" + .*/\1/p' apps/phone/grove/build.gradle.kts)
+          count=$(git rev-list --count HEAD -- apps/phone/grove apps/phone/core)
+          version="$base$count-$(git rev-parse --short HEAD)"
+          mv apps/phone/grove/build/outputs/apk/release/grove-release.apk "grove-$version.apk"
+          echo "$version" > grove-version
+      - if: steps.grove-key.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: grove-release-apk
+          path: |
+            grove-*.apk
+            grove-version
+
+  prerelease:
+    if: github.event_name == 'push'
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - app: pollen
+            title: Pollen α
+            apk: app-alpha.apk
+            installs: next to Pollen
+          - app: grove
+            title: Grove α
+            apk: grove-alpha.apk
+            installs: next to Grove
+    # Per-sha test runs finish in any order: without this, an older commit's run
+    # finishing last would replace the branch's pre-release with an older APK.
+    # One pre-release job per app and branch at a time (a newer one cancels an
+    # older one still waiting or running), and each checks it is still the
+    # branch head.
+    concurrency:
+      group: ${{ matrix.app }}-prerelease-${{ github.ref }}
+      cancel-in-progress: true
+    permissions:
+      contents: write
+    steps:
+      - name: Still the branch head?
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$BRANCH has moved on to ${head::7}: leaving its pre-release to that run"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.head.outputs.current == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.app }}-alpha-apk
+      - name: Replace this branch's pre-release
+        if: steps.head.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          APP: ${{ matrix.app }}
+          TITLE: ${{ matrix.title }}
+          APK: ${{ matrix.apk }}
+          INSTALLS: ${{ matrix.installs }}
+        run: |
+          tag="$APP-alpha-$(printf '%s' "$BRANCH" | tr -c 'A-Za-z0-9._-' '-')"
+          # Each build's file is named by its commit's time (Cairo) and hash, so
+          # downloads one after another on the phone don't collide or get "(1)".
+          when=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .commit.committer.date)
+          stamp=$(TZ=Africa/Cairo date -d "$when" +%Y%m%d-%H%M)
+          file="$APP-alpha-$stamp-${GITHUB_SHA::7}.apk"
+          mv "$APK" "$file"
+          gh release delete "$tag" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$tag" "$file" \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "$TITLE · $BRANCH · $stamp · ${GITHUB_SHA::7}" \
+            --notes "Test build of branch $BRANCH at $GITHUB_SHA (committed $when). Installs as \"$TITLE\" $INSTALLS."
+
+  # A GitHub release per Grove build from main: tag grove-v<version>, asset
+  # grove-<version>.apk, marked latest, so the newest is always at
+  # https://github.com/<repo>/releases/latest. The last 5 are kept.
+  grove-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: grove-release
+      cancel-in-progress: true
+    permissions:
+      contents: write
+    steps:
+      - name: Still main's head, and a release was built?
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has moved on to ${head::7}: leaving the release to that run"
+          elif ! gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name' | grep -qx grove-release-apk; then
+            echo "::notice::no Grove release built (no release key yet)"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.head.outputs.go == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: grove-release-apk
+      - name: Publish
+        if: steps.head.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(cat grove-version)
+          tag="grove-v$version"
+          gh release view "$tag" >/dev/null 2>&1 && { echo "$tag exists"; exit 0; }
+          gh release create "$tag" "grove-$version.apk" \
+            --latest --target "$GITHUB_SHA" \
+            --title "Grove $version" \
+            --notes "Grove (nixconf.grove) $version, built from main at $GITHUB_SHA. Updates an installed Grove in place."
+          gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease | not) | .tagName' |
+            grep '^grove-v' | tail -n +6 | while read -r old; do
+              gh release delete "$old" --cleanup-tag --yes
+            done

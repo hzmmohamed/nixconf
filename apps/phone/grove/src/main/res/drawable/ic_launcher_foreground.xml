@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Grove launcher icon, foreground: "Three trees" (D6), two outlined trees in fg and a taller
+     one with the ink canopy, on a ground line; colours from :core's generated palette.xml.
+     The shapes (docs/plans/2026-11-29-grove-design-system.md section 7, design/grove/grove.html
+     iconShapes 'A', 108 canvas): ground line 48 x 4 at y 75; two outlined trees (r 7 at 40,55
+     and r 6 at 68,57.5, stroke 3) on 3-wide trunks; the centre trunk 3 x 30 under the ink
+     canopy, r 11 at 54,42. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/paper_fg"
+        android:pathData="M32,75h44a2,2 0,0 1,2,2a2,2 0,0 1,-2,2h-44a2,2 0,0 1,-2,-2a2,2 0,0 1,2,-2ZM40,58a1.5,1.5 0,0 1,1.5,1.5v15a1.5,1.5 0,0 1,-1.5,1.5a1.5,1.5 0,0 1,-1.5,-1.5v-15a1.5,1.5 0,0 1,1.5,-1.5ZM68,60a1.5,1.5 0,0 1,1.5,1.5v13a1.5,1.5 0,0 1,-1.5,1.5a1.5,1.5 0,0 1,-1.5,-1.5v-13a1.5,1.5 0,0 1,1.5,-1.5ZM54,46a1.5,1.5 0,0 1,1.5,1.5v27a1.5,1.5 0,0 1,-1.5,1.5a1.5,1.5 0,0 1,-1.5,-1.5v-27a1.5,1.5 0,0 1,1.5,-1.5Z" />
+    <path
+        android:strokeColor="@color/paper_fg"
+        android:strokeWidth="3"
+        android:pathData="M33,55a7,7 0,1 1,14,0a7,7 0,1 1,-14,0ZM62,57.5a6,6 0,1 1,12,0a6,6 0,1 1,-12,0Z" />
+    <path
+        android:fillColor="@color/paper_accent"
+        android:pathData="M43,42a11,11 0,1 1,22,0a11,11 0,1 1,-22,0Z" />
+</vector>
