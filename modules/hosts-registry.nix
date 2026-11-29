@@ -120,6 +120,11 @@ in {
       syncthingId = null;
       roles = ["server" "agent-host" "gpu"];
       tags = ["tag:server" "tag:gpu"];
+      # Builds its own closure (Core Ultra 5 245K, faster than butternut): the
+      # sm_120 llama.cpp (ai-server.nix) is not in any cache. Needs the
+      # cache.nixos-cuda.org substituter (features/nix.nix) already active on
+      # peacelily, or torch etc. compile from source too.
+      buildOnTarget = true;
     };
 
     # On-demand EC2 agent host (docs/plans/2026-11-17-aws-agent-host.md).
