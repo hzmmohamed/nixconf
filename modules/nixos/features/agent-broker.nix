@@ -419,13 +419,8 @@
               else "${name} for project ${svc.project} (as ${p.user})";
             wantedBy = ["multi-user.target"];
             after = ["systemd-tmpfiles-setup.service" "network.target"];
-            environment =
-              {
-                HOME = p.home;
-                PATH = lib.makeBinPath (p.packages ++ cfg.packages) + ":/run/current-system/sw/bin";
-              }
-              // p.env
-              // svc.environment;
+            path = p.packages ++ cfg.packages ++ ["/run/current-system/sw"];
+            environment = {HOME = p.home;} // p.env // svc.environment;
             serviceConfig =
               propertiesToServiceConfig (sandboxProperties p)
               // {
