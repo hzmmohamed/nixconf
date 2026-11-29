@@ -2,6 +2,7 @@ package nixconf.phone.ime
 
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
+import nixconf.core.DiaryField
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -70,17 +71,26 @@ class FieldsTest {
 
     @Test
     fun diary_field_disables_drafts() {
-        val own = "nixconf.phone"
         val noLearning = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        // Pollen's own diary field: no dictation at all (no WAV draft, nothing sent to a server).
-        assertTrue(diaryFieldDisablesDrafts(own, own, noLearning or EditorInfo.IME_ACTION_NONE))
-        assertEquals(FieldKind.DIARY, fieldKindFor(text or InputType.TYPE_TEXT_FLAG_MULTI_LINE, noLearning, own, own))
-        // Pollen's other fields, and other apps' incognito fields, keep dictating as before.
-        assertFalse(diaryFieldDisablesDrafts(own, own, 0))
-        assertFalse(diaryFieldDisablesDrafts("org.mozilla.firefox", own, noLearning))
-        assertFalse(diaryFieldDisablesDrafts(null, own, noLearning))
-        assertEquals(FieldKind.TEXT, fieldKindFor(text, noLearning, "org.mozilla.firefox", own))
-        assertEquals(FieldKind.PASSWORD, fieldKindFor(text or InputType.TYPE_TEXT_VARIATION_PASSWORD, 0, own, own))
+        val marker = DiaryField.NO_DICTATION
+        val multiLine = text or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        // Grove's diary field, release and alpha: no dictation at all (no WAV draft, nothing
+        // sent to a server). The marker may sit among other privateImeOptions.
+        for (grove in listOf("nixconf.grove", "nixconf.grove.alpha")) {
+            assertTrue(diaryFieldDisablesDrafts(grove, noLearning or EditorInfo.IME_ACTION_NONE, marker))
+            assertTrue(diaryFieldDisablesDrafts(grove, noLearning, "com.example.other, $marker"))
+            assertEquals(FieldKind.DIARY, fieldKindFor(multiLine, noLearning, grove, marker))
+        }
+        // Grove fields without both the flag and the marker keep dictating.
+        assertFalse(diaryFieldDisablesDrafts("nixconf.grove", 0, marker))
+        assertFalse(diaryFieldDisablesDrafts("nixconf.grove", noLearning, null))
+        assertFalse(diaryFieldDisablesDrafts("nixconf.grove", noLearning, "nixconf.grove.noDictationX"))
+        // Other apps (Pollen itself included) keep dictating, marker or not.
+        for (other in listOf("nixconf.phone", "nixconf.phone.alpha", "org.mozilla.firefox", "nixconf.grovex", null)) {
+            assertFalse(diaryFieldDisablesDrafts(other, noLearning, marker))
+        }
+        assertEquals(FieldKind.TEXT, fieldKindFor(text, noLearning, "org.mozilla.firefox", marker))
+        assertEquals(FieldKind.PASSWORD, fieldKindFor(text or InputType.TYPE_TEXT_VARIATION_PASSWORD, 0, "nixconf.grove", null))
 
         assertTrue(FieldKind.DIARY.noDictation)
         assertTrue(FieldKind.PASSWORD.noDictation)

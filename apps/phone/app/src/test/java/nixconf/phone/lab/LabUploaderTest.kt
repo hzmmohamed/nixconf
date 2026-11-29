@@ -1,7 +1,7 @@
 package nixconf.phone.lab
 
 import kotlinx.coroutines.runBlocking
-import nixconf.phone.audio.WavWriter
+import nixconf.core.audio.WavWriter
 import nixconf.phone.drafts.Draft
 import nixconf.phone.drafts.DraftStatus
 import nixconf.phone.drafts.DraftStore

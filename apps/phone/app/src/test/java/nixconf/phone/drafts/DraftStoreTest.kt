@@ -1,8 +1,8 @@
 package nixconf.phone.drafts
 
 import java.io.File
-import nixconf.phone.audio.WavFiles
-import nixconf.phone.audio.WavWriter
+import nixconf.core.audio.WavFiles
+import nixconf.core.audio.WavWriter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

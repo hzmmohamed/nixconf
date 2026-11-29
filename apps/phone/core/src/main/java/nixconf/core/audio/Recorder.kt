@@ -1,4 +1,4 @@
-package nixconf.phone.audio
+package nixconf.core.audio
 
 import android.annotation.SuppressLint
 import android.media.AudioFormat
@@ -10,7 +10,6 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import nixconf.phone.session.AudioSource
 
 // The microphone: 16 kHz mono PCM16 from AudioRecord ([source], VOICE_RECOGNITION by default -
 // the source tuned for speech), written to the draft's WAV on a thread of its own
@@ -24,8 +23,8 @@ class Recorder(private val sampleRate: Int = 16000) : AudioSource {
     /**
      * Which `MediaRecorder.AudioSource` the next [start] requests - read once, at that call;
      * changing it mid-recording has no effect until the next one. Dictation never touches this
-     * (stays VOICE_RECOGNITION); the diary service sets it to VOICE_COMMUNICATION on its own
-     * `Recorder` instance when [nixconf.phone.diary.MicRoute.preferEarbuds] found an earbud mic
+     * (stays VOICE_RECOGNITION); Grove's diary service sets it to VOICE_COMMUNICATION on its own
+     * `Recorder` instance when [MicRoute.preferEarbuds] found an earbud mic
      * to route to - VOICE_RECOGNITION tends to ignore a routed Bluetooth SCO/BLE input.
      */
     var source: Int = MediaRecorder.AudioSource.VOICE_RECOGNITION

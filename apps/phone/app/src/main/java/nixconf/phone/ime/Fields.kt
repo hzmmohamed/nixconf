@@ -2,6 +2,7 @@ package nixconf.phone.ime
 
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
+import nixconf.core.DiaryField
 
 // What the focused field means for dictation, from its EditorInfo; plain
 // functions over the ints so they can be tested on the JVM.
@@ -16,7 +17,7 @@ enum class FieldKind {
     NUMERIC,
 
     /**
-     * Pollen's own diary text field ([diaryFieldDisablesDrafts]): no dictation at all. A
+     * Grove's diary text field ([diaryFieldDisablesDrafts]): no dictation at all. A
      * dictation always writes its audio as a plaintext WAV draft (kept keepDays, backed up)
      * and sends it to the server - never acceptable for a diary entry, so the keyboard refuses
      * here like a password field, and the user records a voice entry instead.
@@ -49,18 +50,21 @@ private val TEXT_PASSWORDS = setOf(
 fun incognito(imeOptions: Int): Boolean = imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
 
 /**
- * The diary's typed-entry field: an incognito field ([incognito]) in Pollen's own package
- * ([fieldPackage] == [ownPackage]; the diary's EditText sets that flag, and no other Pollen
- * field does). Chosen over keeping the audio in memory only, which would mean a second,
- * draft-less path through DictationSession: refusing is the smallest change that guarantees
- * no WAV reaches disk from there. Other apps' incognito fields keep dictating as before.
+ * Grove's typed-entry field ([DiaryField], the contract both apps share): in one of Grove's
+ * packages, incognito ([incognito]) and marked [DiaryField.NO_DICTATION] in its
+ * [privateImeOptions] (comma-separated, as EditorInfo has it). Chosen over keeping the audio
+ * in memory only, which would mean a second, draft-less path through DictationSession:
+ * refusing is the smallest change that guarantees no WAV reaches disk from there. Other apps'
+ * incognito fields, and the marker anywhere else, keep dictating as before.
  */
-fun diaryFieldDisablesDrafts(fieldPackage: String?, ownPackage: String, imeOptions: Int): Boolean =
-    fieldPackage == ownPackage && incognito(imeOptions)
+fun diaryFieldDisablesDrafts(fieldPackage: String?, imeOptions: Int, privateImeOptions: String?): Boolean =
+    fieldPackage in DiaryField.PACKAGES &&
+        incognito(imeOptions) &&
+        privateImeOptions.orEmpty().split(',').any { it.trim() == DiaryField.NO_DICTATION }
 
-/** [fieldKind], except that the diary's own field ([diaryFieldDisablesDrafts]) is [FieldKind.DIARY]. */
-fun fieldKindFor(inputType: Int, imeOptions: Int, fieldPackage: String?, ownPackage: String): FieldKind =
-    if (diaryFieldDisablesDrafts(fieldPackage, ownPackage, imeOptions)) FieldKind.DIARY else fieldKind(inputType)
+/** [fieldKind], except that Grove's diary field ([diaryFieldDisablesDrafts]) is [FieldKind.DIARY]. */
+fun fieldKindFor(inputType: Int, imeOptions: Int, fieldPackage: String?, privateImeOptions: String?): FieldKind =
+    if (diaryFieldDisablesDrafts(fieldPackage, imeOptions, privateImeOptions)) FieldKind.DIARY else fieldKind(inputType)
 
 /** The editor action the enter key performs (Send, Search, …); null: it types a newline. */
 fun enterAction(imeOptions: Int): Int? {

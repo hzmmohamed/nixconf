@@ -11,7 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import nixconf.phone.audio.WavFiles
+import nixconf.core.audio.WavFiles
 import nixconf.phone.session.LocalTranscriber
 
 // On-phone Parakeet (sherpa-onnx), as on the laptops (dictate-local.py):

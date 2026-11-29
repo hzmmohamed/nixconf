@@ -1,4 +1,4 @@
-package nixconf.phone.audio
+package nixconf.core.audio
 
 import java.io.File
 import java.io.RandomAccessFile
