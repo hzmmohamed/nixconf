@@ -183,10 +183,10 @@ Recording's `Headline.Status` line is `recordingText(elapsedMs, state)`; since `
 - Produces: `PanelModel.dismissed: Set<String> = emptySet()`; `PanelActions.notNow: (Draft) -> Unit = {}`.
 - Consumes: nothing new.
 
-- [ ] **Step 1: Add the fields** to `PanelModel` and `PanelActions` with the defaults above (existing call sites keep compiling).
-- [ ] **Step 2: In `DictationIme`**: `private var dismissed by mutableStateOf(emptySet<String>())`; `notNow = { dismissed = dismissed + it.id }`; pass `dismissed = dismissed` to the model. In `insert` and `retry`, nothing: a delivered draft leaves `pending` and the id is harmless. Nothing is persisted: a dismissed draft peeks again after the IME process restarts, which is acceptable (the set is a convenience, not state).
-- [ ] **Step 3: Build** (`nix run .#phone-app -- build --alpha` on butternut, or push and let CI build). Expected: success, behaviour unchanged.
-- [ ] **Step 4: Commit** `Pollen: drafts dismissed with Not now are kept out of the panel's offer`.
+- [x] **Step 1: Add the fields** to `PanelModel` and `PanelActions` with the defaults above (existing call sites keep compiling).
+- [x] **Step 2: In `DictationIme`**: `private var dismissed by mutableStateOf(emptySet<String>())`; `notNow = { dismissed = dismissed + it.id }`; pass `dismissed = dismissed` to the model. In `insert` and `retry`, nothing: a delivered draft leaves `pending` and the id is harmless. Nothing is persisted: a dismissed draft peeks again after the IME process restarts, which is acceptable (the set is a convenience, not state).
+- [x] **Step 3: Build** (`nix run .#phone-app -- build --alpha` on butternut, or push and let CI build). Expected: success, behaviour unchanged.
+- [x] **Step 4: Commit** `Pollen: drafts dismissed with Not now are kept out of the panel's offer`.
 
 ### Task 4: The four rows (`Panel.kt`, portrait)
 
