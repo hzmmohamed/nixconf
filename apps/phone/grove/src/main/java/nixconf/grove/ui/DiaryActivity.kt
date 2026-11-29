@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
@@ -105,7 +106,7 @@ import nixconf.grove.sortKey
 import nixconf.grove.totalDurationMs
 import nixconf.grove.unreadableCount
 import nixconf.core.DiaryField
-import nixconf.core.ui.NixconfTheme
+import nixconf.core.ui.GroveTheme
 
 /**
  * The diary's own home: unlock (Keystore-backed device key, biometric/device-credential),
@@ -129,13 +130,14 @@ class DiaryActivity : ComponentActivity() {
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { notifyGranted = it }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enablePaperEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Decrypted entries on screen: no screenshots, and Recents shows a blank card rather
         // than the last list/entry. (What is loaded is also dropped in onStop - see Root.)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         app = GroveServices.of(this)
         notifyGranted = notificationsGranted(this)
-        setContent { NixconfTheme { Root(app, this) } }
+        setContent { GroveTheme { Root(app, this) } }
     }
 
     override fun onResume() {
@@ -357,41 +359,45 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
         ?.let { keyStatusOf(it, recoverySet) }
     val banner = keyBanner(app.keys.status(), causeStatus, keyLostDismissed)
 
+    // Paper behind the system bars, every screen inside them; safeDrawing includes the IME, so
+    // the typed entry's field and the settings' text fields stay above the keyboard.
     Surface(Modifier.fillMaxSize()) {
-        when (val s = screen) {
-            Screen.Home -> HomeScreen(
-                homeState = homeState,
-                banner = banner,
-                onDismissKeyLost = { app.keys.dismissKeyLost(); keyLostDismissed = true; reload() },
-                onOpenEntry = { navigate(Screen.EntryDetail(it)) },
-                onRecord = { activity.startActivity(RecordActivity.intentFor(activity, RecordActivity.SOURCE_APP)) },
-                onSettings = { navigate(Screen.Settings) },
-                onWriteInstead = { navigate(Screen.Typed) },
-                onUnlock = ::requestUnlock,
-            )
-            is Screen.EntryDetail -> EntryScreen(
-                app = app,
-                lifecycle = activity.lifecycle,
-                id = s.id,
-                globalReload = reloadToken,
-                onBack = { navigate(Screen.Home); reload() },
-                onRequestUnlock = ::requestUnlock,
-            )
-            Screen.Settings -> SettingsScreen(
-                app,
-                notifyGranted = activity.notifyGranted,
-                onRequestNotifications = activity::requestNotifications,
-                onBack = { navigate(Screen.Home) },
-                onHidden = { navigate(Screen.Hidden) },
-            )
-            Screen.Hidden -> HiddenScreen(
-                app,
-                listed,
-                onBack = { navigate(Screen.Settings) },
-                onReload = ::reload,
-                onRequestUnlock = ::requestUnlock,
-            )
-            Screen.Typed -> TypedEntryScreen(app, onDone = { navigate(Screen.Home); reload() }, onCancel = { navigate(Screen.Home) })
+        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+            when (val s = screen) {
+                Screen.Home -> HomeScreen(
+                    homeState = homeState,
+                    banner = banner,
+                    onDismissKeyLost = { app.keys.dismissKeyLost(); keyLostDismissed = true; reload() },
+                    onOpenEntry = { navigate(Screen.EntryDetail(it)) },
+                    onRecord = { activity.startActivity(RecordActivity.intentFor(activity, RecordActivity.SOURCE_APP)) },
+                    onSettings = { navigate(Screen.Settings) },
+                    onWriteInstead = { navigate(Screen.Typed) },
+                    onUnlock = ::requestUnlock,
+                )
+                is Screen.EntryDetail -> EntryScreen(
+                    app = app,
+                    lifecycle = activity.lifecycle,
+                    id = s.id,
+                    globalReload = reloadToken,
+                    onBack = { navigate(Screen.Home); reload() },
+                    onRequestUnlock = ::requestUnlock,
+                )
+                Screen.Settings -> SettingsScreen(
+                    app,
+                    notifyGranted = activity.notifyGranted,
+                    onRequestNotifications = activity::requestNotifications,
+                    onBack = { navigate(Screen.Home) },
+                    onHidden = { navigate(Screen.Hidden) },
+                )
+                Screen.Hidden -> HiddenScreen(
+                    app,
+                    listed,
+                    onBack = { navigate(Screen.Settings) },
+                    onReload = ::reload,
+                    onRequestUnlock = ::requestUnlock,
+                )
+                Screen.Typed -> TypedEntryScreen(app, onDone = { navigate(Screen.Home); reload() }, onCancel = { navigate(Screen.Home) })
+            }
         }
     }
     BackHandler(enabled = screen != Screen.Home) { navigate(Screen.Home) }

@@ -14,10 +14,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +47,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nixconf.grove.ui.MoodPicker
 import nixconf.grove.ui.toMood
-import nixconf.core.ui.NixconfTheme
+import nixconf.core.ui.GroveTheme
+import nixconf.grove.ui.enablePaperEdgeToEdge
 
 // Stage's data classes hold only strings, but aren't Parcelable/Serializable, so they can't go
 // into rememberSaveable directly (round 3 fix: before this, stage was a plain remember(), which
@@ -97,6 +100,7 @@ class RecordActivity : ComponentActivity() {
     private var launchToken by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enablePaperEdgeToEdge()
         super.onCreate(savedInstanceState)
         // No screenshots, and a blank Recents thumbnail: this screen is shown over the lock
         // screen and its mood/date step is the entry's own metadata.
@@ -113,7 +117,14 @@ class RecordActivity : ComponentActivity() {
             askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         dismissNudgeNotificationIfRecording(this.intent)
-        setContent { NixconfTheme { Screen() } }
+        // Paper behind the system bars, every stage inside them (and above the keyboard).
+        setContent {
+            GroveTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().safeDrawingPadding()) { Screen() }
+                }
+            }
+        }
     }
 
     override fun onResume() {
