@@ -9,12 +9,17 @@
     ];
   };
 
-  # peacelily: headless, always-on GPU AI server at home (RTX 5060 Ti 16 GB):
+  # peacelily: headless GPU AI server at home (RTX 5060 Ti 16 GB):
   # llama-swap, Wyoming STT/TTS, Qdrant, LibreChat, Prometheus + Grafana,
   # diary-brain.
   # No desktop stack; reach it over SSH (port 7654) or Tailscale SSH.
+  # Powers itself off when idle and is woken with `wake peacelily` (below).
   # Bring-up: docs/plans/2026-11-24-peacelily-bring-up.md.
-  flake.nixosModules.hostPeacelily = {...}: {
+  flake.nixosModules.hostPeacelily = {
+    config,
+    pkgs,
+    ...
+  }: {
     imports = [
       self.nixosModules.base
       self.nixosModules.general
@@ -29,6 +34,8 @@
       self.nixosModules.wifi-home
       self.nixosModules.tailscale
       self.nixosModules.doas
+      self.nixosModules.wake-on-lan
+      self.nixosModules.idle-stop
 
       # disko
       inputs.disko.nixosModules.disko
@@ -75,6 +82,40 @@
       SystemMaxUse=1G
       MaxRetentionSec=1month
     '';
+
+    # Woken with `wake peacelily` from butternut or maple (same LAN), so it
+    # can power itself off when unused. After a power cut the firmware's
+    # "Restore on AC Power Loss = Power On" brings it back instead.
+    preferences.wakeOnLan.target = true;
+
+    # Power off after 3 h without use. llama-swap unloads a model 1 h after
+    # its last request (ttl), so that is ~4 h after the last chat. Poweroff,
+    # not suspend: WoL from soft-off is the reliable path. The board
+    # does S3 (`deep` in /sys/power/mem_sleep), so suspend is an option once
+    # tested with NVIDIA (powerManagement) and the sleep targets re-enabled.
+    preferences.idleStop = {
+      # TODO(user): true once the BIOS has WoL on / ErP off and `wake
+      # peacelily` from butternut has worked once; until then a poweroff
+      # needs someone at the power button.
+      enable = false;
+      idleMinutes = 180;
+      t3Port = null;
+      extraInputs = [pkgs.curl pkgs.jq];
+      extraChecks = {
+        # A chat/coding model stays loaded for `ttl` after its last request.
+        llama = ''
+          n=$(curl -fsS -m 5 http://127.0.0.1:${toString config.services.llama-swap.port}/running 2>/dev/null \
+            | jq '[.running[]? | select(.state != "stopped")] | length' 2>/dev/null || echo 0)
+          [ "''${n:-0}" -gt 0 ] && echo "llama-swap: $n model(s) loaded"
+        '';
+        # Anything else on the GPU (Whisper, Kokoro, a CUDA job).
+        gpu = ''
+          u=$(${config.hardware.nvidia.package.bin}/bin/nvidia-smi --query-gpu=utilization.gpu \
+            --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -dc 0-9)
+          [ "''${u:-0}" -ge 10 ] && echo "gpu: ''${u}%"
+        '';
+      };
+    };
 
     # Never sleep, whatever asks for it.
     systemd.targets = {

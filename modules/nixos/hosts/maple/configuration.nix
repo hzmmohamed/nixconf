@@ -24,6 +24,7 @@
       self.nixosModules.sops
       self.nixosModules.openssh
       self.nixosModules.tailscale
+      self.nixosModules.wake-on-lan # `wake peacelily` (home LAN)
       self.nixosModules.syncthing
       self.nixosModules.vault
       self.nixosModules.nix-serve

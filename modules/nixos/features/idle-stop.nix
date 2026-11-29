@@ -1,6 +1,7 @@
-# Idle auto-stop for on-demand cloud boxes (fern; design:
-# docs/plans/2026-11-17-aws-agent-host.md §3). A root timer marks the box
-# busy when any of these holds:
+# Idle auto-stop for machines that should not stay up unused: the on-demand
+# cloud box (fern; design: docs/plans/2026-11-17-aws-agent-host.md §3) and
+# peacelily at home (woken again with `wake`, features/wake-on-lan.nix).
+# A root timer marks the box busy when any of these holds:
 #   - an agent session is `working` (agent-common's agent-status files,
 #     younger than `statusMaxAgeHours`; `input`/`done` count as idle)
 #   - the user slice + nix-daemon used more than `cpuPercent` % of one core
@@ -8,33 +9,36 @@
 #   - a terminal of the user (SSH, zellij pane, T3 terminal) had input
 #     within `sessionIdleMinutes` (pty atime, like `w`)
 #   - a T3 Code tab is open (established TCP to 127.0.0.1:`t3Port`, the
-#     Tailscale Serve websocket)
-#   - `cloud-idle hold <minutes>` is in effect
+#     Tailscale Serve websocket; skipped when `t3Port` is null)
+#   - a host-specific `extraChecks` snippet prints a reason (peacelily: a
+#     model loaded in llama-swap, GPU busy)
+#   - `idle-stop hold <minutes>` is in effect
 # After `idleMinutes` without busy (counted from boot on a fresh start) it
-# sends an `agent-notify` (ntfy when configured) and powers off. With the EC2
-# shutdown behaviour `stop`, that leaves a stopped instance.
+# sends an `agent-notify` (ntfy when configured) and runs `action`: poweroff
+# (with the EC2 shutdown behaviour `stop`, a stopped instance) or suspend.
 #
-# `cloud-idle status` prints the signals; `cloud-idle check` is the timer's job.
+# `idle-stop status` prints the signals; `idle-stop check` is the timer's job.
 {...}: {
-  flake.nixosModules.cloud-idle-stop = {
+  flake.nixosModules.idle-stop = {
     config,
     lib,
     pkgs,
     ...
   }: let
-    cfg = config.preferences.cloudIdleStop;
+    cfg = config.preferences.idleStop;
     user = config.preferences.user.name;
 
-    cloudIdle = pkgs.writeShellApplication {
-      name = "cloud-idle";
-      runtimeInputs = with pkgs; [coreutils gawk gnugrep gnused iproute2 systemd findutils];
+    idleStop = pkgs.writeShellApplication {
+      name = "idle-stop";
+      runtimeInputs = with pkgs; [coreutils gawk gnugrep gnused iproute2 systemd findutils] ++ cfg.extraInputs;
       text = ''
-        state=/run/cloud-idle
+        state=/run/idle-stop
         idle_min=${toString cfg.idleMinutes}
         cpu_pct=${toString cfg.cpuPercent}
         sess_min=${toString cfg.sessionIdleMinutes}
         status_max_h=${toString cfg.statusMaxAgeHours}
         t3_port=${toString cfg.t3Port}
+        action=${cfg.action}
         user=${lib.escapeShellArg user}
 
         now=$(date +%s)
@@ -93,6 +97,7 @@
 
         sig_t3() {
           local n
+          [ -n "$t3_port" ] || return 0
           n=$(ss -Htn state established "( sport = :$t3_port )" 2>/dev/null | wc -l)
           [ "$n" -gt 0 ] && echo "T3 connections: $n"
           return 0
@@ -106,12 +111,20 @@
           return 0
         }
 
+        ${lib.concatStrings (lib.mapAttrsToList (n: body: ''
+            sig_extra_${n}() {
+              ${body}
+              return 0
+            }
+          '')
+          cfg.extraChecks)}
         reasons() {
           sig_hold
           sig_agents
           sig_cpu "''${1:-}"
           sig_sessions
           sig_t3
+          ${lib.concatMapStrings (n: "sig_extra_${n}\n") (lib.attrNames cfg.extraChecks)}
         }
 
         mkdir -p "$state"
@@ -131,32 +144,58 @@
             if [ "$idle" -ge "$idle_min" ]; then
               notify=/etc/profiles/per-user/$user/bin/agent-notify
               if [ -x "$notify" ]; then
-                "$notify" "$(uname -n): stopping" "idle for ''${idle}m, powering off" || true
+                "$notify" "$(uname -n): idle" "idle for ''${idle}m, $action" || true
               fi
-              systemctl poweroff
+              # Resumed from suspend: the idle clock restarts.
+              echo "$now" >"$state/last-busy"
+              systemctl "$action"
             fi
             ;;
           status)
             r=$(reasons)
             idle=$(( (now - $(cat "$state/last-busy")) / 60 ))
             if [ -n "$r" ]; then echo "busy"; printf '%s\n' "$r" | awk '{print "  " $0}'; else echo "idle"; fi
-            echo "  last busy ''${idle}m ago; stops after ''${idle_min}m idle"
+            echo "  last busy ''${idle}m ago; $action after ''${idle_min}m idle"
             ;;
           hold)
-            mins=''${2:?usage: cloud-idle hold <minutes>}
+            mins=''${2:?usage: idle-stop hold <minutes>}
             rm -f "$state/hold-until"
             echo $((now + mins * 60)) >"$state/hold-until"
             echo "holding for ''${mins}m"
             ;;
           *)
-            echo "usage: cloud-idle [status|check|hold <minutes>]" >&2
+            echo "usage: idle-stop [status|check|hold <minutes>]" >&2
             exit 2
             ;;
         esac
       '';
     };
   in {
-    options.preferences.cloudIdleStop = {
+    options.preferences.idleStop = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Run the idle timer (the `idle-stop` command is installed either way).";
+      };
+      action = lib.mkOption {
+        type = lib.types.enum ["poweroff" "suspend"];
+        default = "poweroff";
+        description = "What to do once idle. suspend needs the sleep targets enabled.";
+      };
+      extraChecks = lib.mkOption {
+        type = lib.types.attrsOf lib.types.lines;
+        default = {};
+        description = ''
+          Host-specific busy signals: shell snippets (name: an identifier)
+          that print a reason when the machine is busy and print nothing
+          otherwise. `$now` and `$state` are in scope.
+        '';
+      };
+      extraInputs = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = [];
+        description = "Packages the extraChecks need on PATH.";
+      };
       idleMinutes = lib.mkOption {
         type = lib.types.ints.positive;
         default = 45;
@@ -183,30 +222,37 @@
         description = "Ignore `working` agent-status files older than this (crashed sessions).";
       };
       t3Port = lib.mkOption {
-        type = lib.types.port;
+        type = lib.types.nullOr lib.types.port;
         default = 3773;
-        description = "Loopback port of the T3 Code server (open tabs keep the box up).";
+        description = "Loopback port of the T3 Code server (open tabs keep the box up); null skips the check.";
       };
     };
 
     config = {
-      environment.systemPackages = [cloudIdle];
-
-      # `cloud-idle hold`/`status` also run as the user (`cloud-box hold`
-      # over SSH): the state dir is group-writable for wheel.
-      systemd.tmpfiles.rules = [
-        "d /run/cloud-idle 0775 root wheel - -"
+      assertions = [
+        {
+          assertion = cfg.action != "suspend" || config.systemd.targets.suspend.enable;
+          message = "preferences.idleStop.action = \"suspend\" but systemd.targets.suspend is disabled.";
+        }
       ];
 
-      systemd.services.cloud-idle-stop = {
-        description = "Power off the cloud box when idle";
+      environment.systemPackages = [idleStop];
+
+      # `idle-stop hold`/`status` also run as the user (`cloud-box hold`
+      # over SSH): the state dir is group-writable for wheel.
+      systemd.tmpfiles.rules = [
+        "d /run/idle-stop 0775 root wheel - -"
+      ];
+
+      systemd.services.idle-stop = {
+        description = "Power off or suspend when idle";
         serviceConfig = {
           Type = "oneshot";
-          ExecStart = "${lib.getExe cloudIdle} check";
+          ExecStart = "${lib.getExe idleStop} check";
         };
       };
 
-      systemd.timers.cloud-idle-stop = {
+      systemd.timers.idle-stop = lib.mkIf cfg.enable {
         wantedBy = ["timers.target"];
         timerConfig = {
           OnBootSec = cfg.interval;

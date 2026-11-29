@@ -21,6 +21,8 @@ in {
   #   ts4          tailnet IPv4 from `tailscale status` (read-only snapshot 2026-11-17)
   #   lan          home-LAN address (DHCP reservation on the WE router), null if none;
   #                gives /etc/hosts `<host>-lan` and a lan-cache URL
+  #   mac          MAC of the wired NIC on the home LAN: `wake <host>` sends it a
+  #                Wake-on-LAN magic packet (features/wake-on-lan.nix)
   #   cable        static address on the direct butternut <-> hazel cable (cable-link)
   #   cableShare   CIDR used by the `<host>-shares` fallback profile (NM shared mode)
   #   sshPort      sshd port; hosts without it get no ssh config (phone)
@@ -114,6 +116,7 @@ in {
     peacelily = {
       ts4 = "100.127.239.128";
       lan = null;
+      mac = "10:ff:e0:6d:0a:dd"; # enp130s0, Realtek r8169
       sshPort = 7654;
       hostKey = null; # TODO(user): host key once peacelily is back online
       userKey = userKeys.peacelily or null;

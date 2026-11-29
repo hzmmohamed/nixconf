@@ -84,7 +84,7 @@
           down)
             if [ "$state" != running ]; then echo "$name is $state"; exit 0; fi
             if [ "''${2:-}" != -f ] && on_tailnet; then
-              report=$(ssh -o ConnectTimeout=5 "$name" cloud-idle status 2>/dev/null || true)
+              report=$(ssh -o ConnectTimeout=5 "$name" idle-stop status 2>/dev/null || true)
               if [ "$(printf '%s\n' "$report" | head -n1)" = busy ]; then
                 echo "$report"
                 die "$name is busy; 'cloud-box down -f' to stop anyway"
@@ -98,7 +98,7 @@
             if [ "$state" = running ]; then
               if on_tailnet; then
                 echo "tailnet: up  ($url)"
-                ssh -o ConnectTimeout=5 "$name" cloud-idle status 2>/dev/null || true
+                ssh -o ConnectTimeout=5 "$name" idle-stop status 2>/dev/null || true
               else
                 echo "tailnet: not reachable yet"
               fi
@@ -110,7 +110,7 @@
             ;;
           hold)
             [ "$state" = running ] || die "$name is $state"
-            exec ssh "$name" cloud-idle hold "''${2:?usage: cloud-box hold <minutes>}"
+            exec ssh "$name" idle-stop hold "''${2:?usage: cloud-box hold <minutes>}"
             ;;
           *)
             echo "usage: cloud-box [up|down [-f]|status|ssh [cmd...]|hold <minutes>]" >&2
