@@ -136,6 +136,22 @@
       };
 
       home-manager.users.${user} = {
+        # The viewer (attn-brain's loopback listener) in the launcher. Firefox, not
+        # Chromium: the KeePassXC browser extension that holds the viewer's passkey
+        # is installed there (features/firefox.nix).
+        xdg.desktopEntries.attn = lib.mkIf (brain.enable && brain.viewer.enable && config.preferences.desktop.enable) {
+          name = "attn";
+          genericName = "Attention viewer";
+          comment = "Where the day went: the attn viewer (passkey sign-in)";
+          exec = "firefox --new-window ${
+            if brain.viewer.origin != null
+            then brain.viewer.origin
+            else "http://attn.localhost:${lib.last (lib.splitString ":" brain.viewer.listen)}"
+          }";
+          icon = "org.gnome.Usage";
+          categories = ["Utility"];
+        };
+
         # Input idle for the sensor; joins the lock and screen-off timeouts of
         # features/swayidle.nix. 180 s: aw-watcher-afk's default.
         services.swayidle.timeouts = [
