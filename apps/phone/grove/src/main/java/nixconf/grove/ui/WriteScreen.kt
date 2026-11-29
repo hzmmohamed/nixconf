@@ -82,11 +82,13 @@ internal fun WriteScreen(app: GroveServices, lifecycle: Lifecycle, onLeave: () -
     val leave by rememberUpdatedState(onLeave)
 
     fun current() = WriteDraft(text, WriteStage.valueOf(stageName), saveFailed)
+    // Leaves once, on the way to Left (a second tap while the page fades out does nothing).
     fun set(next: WriteDraft) {
+        val leaving = next.stage == WriteStage.Left && stageName != WriteStage.Left.name
         text = next.text
         stageName = next.stage.name
         saveFailed = next.saveFailed
-        if (next.stage == WriteStage.Left) leave()
+        if (leaving) leave()
     }
 
     // A save cut off by a rotation or process death can't report back: edit again (the text is kept).
