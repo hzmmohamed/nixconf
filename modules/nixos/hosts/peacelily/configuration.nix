@@ -113,7 +113,7 @@
       # needs someone at the power button.
       enable = false;
       idleMinutes = 180;
-      t3Port = null;
+      t3Port = config.preferences.agents.t3code.port;
       extraInputs = [pkgs.curl pkgs.jq];
       extraChecks = {
         # A chat/coding model stays loaded for `ttl` after its last request.
