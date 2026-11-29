@@ -57,3 +57,35 @@ data class WrapUp(
     fun needsWrite(saved: WrapUp, recordedOn: LocalDate): Boolean =
         mood() != saved.mood() || about(recordedOn) != saved.about(recordedOn)
 }
+
+/**
+ * What an existing entry's Edit card starts from: its mood and its [About] as the chips show
+ * it. A range (a weekly review) has no chip, so it shows as Today; [applyEdit] keeps it.
+ */
+fun wrapUpOf(entry: Entry): WrapUp {
+    val recordedOn = entry.recordedOn()
+    val about = when (val a = entry.about) {
+        is About.Day -> LocalDate.parse(a.date).let { d ->
+            when (d) {
+                recordedOn -> AboutChoice.Today
+                recordedOn.minusDays(1) -> AboutChoice.Yesterday
+                else -> AboutChoice.Day(d)
+            }
+        }
+        is About.Range, null -> AboutChoice.Today
+    }
+    return WrapUp(scale = entry.mood?.scale, words = entry.mood?.words.orEmpty(), about = about)
+}
+
+/**
+ * [entry] after its Edit card: this choice's mood (the user's now, whatever it was before), and
+ * its about unless the about chips were left as [initial] showed them (so a range, which has
+ * no chip, survives an edit of the mood).
+ */
+fun WrapUp.applyEdit(entry: Entry, initial: WrapUp): Entry {
+    val about = if (about == initial.about) entry.about else about(entry.recordedOn())
+    return entry.copy(mood = mood(), about = about)
+}
+
+/** The Entry screen's Change day: [day] as the entry's [About]; its own recorded day clears it. */
+fun Entry.withDay(day: LocalDate): Entry = copy(about = if (day == recordedOn()) null else About.Day(day.toString()))

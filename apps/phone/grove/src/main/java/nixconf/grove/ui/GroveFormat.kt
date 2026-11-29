@@ -7,6 +7,7 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+import nixconf.grove.About
 
 /**
  * Grove's dates, times and durations (design system §3, §5 `DayHeader`): names in the UI
@@ -48,6 +49,16 @@ object GroveFormat {
         val m = total / 60 % 60
         val s = total % 60
         return if (h > 0) "%d:%02d:%02d".format(Locale.ROOT, h, m, s) else "%d:%02d".format(Locale.ROOT, m, s)
+    }
+
+    /**
+     * What an entry is about, for its row ("about Wed 25 Nov", the caller adds "about"): the
+     * day, or "Mon 23 Nov – Sun 29 Nov" for a range; null when it's just the day it was recorded.
+     */
+    fun about(about: About?, recordedOn: LocalDate, today: LocalDate, locale: Locale): String? = when (about) {
+        null -> null
+        is About.Day -> LocalDate.parse(about.date).takeIf { it != recordedOn }?.let { shortDate(it, today, locale) }
+        is About.Range -> shortDate(LocalDate.parse(about.from), today, locale) + " – " + shortDate(LocalDate.parse(about.to), today, locale)
     }
 
     /** "Thursday". */

@@ -292,10 +292,13 @@ class EntryStore(
             }
         }
 
-        /** Marks the entry Done. Closes audio.pdy and clears [activeId] (if it was this entry) even if the meta write fails. */
-        fun finish(durationMs: Long) {
+        /**
+         * Marks the entry Done, with its [levels] when there are any. Closes audio.pdy and
+         * clears [activeId] (if it was this entry) even if the meta write fails.
+         */
+        fun finish(durationMs: Long, levels: List<Int> = emptyList()) {
             try {
-                update { it.copy(state = State.Done, durationMs = durationMs) }
+                update { it.copy(state = State.Done, durationMs = durationMs, levels = levels.ifEmpty { it.levels }) }
             } finally {
                 audioOut?.let { closeQuietly(it) }
                 if (activeId == entry.id) activeId = null

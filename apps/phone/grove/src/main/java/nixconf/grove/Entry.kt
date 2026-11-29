@@ -74,6 +74,12 @@ data class Entry(
      * ([DiaryJson] ignores unknown keys).
      */
     val marks: List<Long> = emptyList(),
+    /**
+     * The recording's loudness for the Entry screen's waveform: up to [LevelSummary.ENTRY_BARS]
+     * values 0..100 spread evenly over the whole recording, written when it stops. Empty for a
+     * typed entry and for recordings made before levels existed or never stopped (killed).
+     */
+    val levels: List<Int> = emptyList(),
     val format: Int = 1,
 )
 
