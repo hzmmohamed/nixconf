@@ -226,6 +226,10 @@
         js_wait("!!document.querySelector('[role=alertdialog]') && document.body.innerText.includes('Add the backend at http://127.0.0.1:3773')", 180)
         machine.screenshot("desktop-1-pair-dialog")
         cdp("click", "[...document.querySelectorAll('[role=alertdialog] button')].find(b => b.textContent.trim() === 'Confirm')")
+        js_wait("/Backend added|Could not add backend/.test(document.body.innerText) || document.body.innerText.includes('alpha')", 120)
+        machine.screenshot("desktop-2-after-confirm")
+        print(cdp("text")[:3000])
+        print(machine.succeed("journalctl -u cage-tty1 -u t3code --since -3min --no-pager | grep -iv 'pam_unix' | tail -n 40"))
         js_wait("document.body.innerText.includes('alpha')", 120)
         machine.screenshot("desktop-2-connected")
         # Same flow as the browser: a thread from the composer runs as the project user.
