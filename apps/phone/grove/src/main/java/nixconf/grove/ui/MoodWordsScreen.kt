@@ -2,7 +2,10 @@ package nixconf.grove.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +29,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,7 +41,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -47,6 +51,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import nixconf.core.ui.Border
@@ -65,7 +70,7 @@ import nixconf.core.R as CoreR
 
 /**
  * Mood words (§7, D3; mockup "Mood words"): the words the wrap-up offers, in order. Each row
- * has a drag handle (press and drag it to move the word; TalkBack gets Move up / Move down
+ * has a drag handle (drag it to move the word; TalkBack gets Move up / Move down
  * actions instead), the word in its own direction, and × to remove it; an add field with Add
  * at the end. Every change is saved at once ([nixconf.grove.MoodWords]).
  */
@@ -121,67 +126,87 @@ internal fun MoodWordsScreen(app: GroveServices, onBack: () -> Unit) {
 }
 
 /**
- * The rows, in a plain Column (a short list, inside the screen's scroll). While a handle is
- * dragged the list shows a local [order] that swaps as the row passes half a neighbour
- * ([DragReorder]); letting go commits one [onMove] from where it started to where it is.
+ * The rows, in a plain Column (a short list, inside the screen's scroll). A press on a row's
+ * handle strip that moves past touch slop drags that row; anywhere else the press is left
+ * alone (the screen scrolls, × removes). The gesture is read on the Column, which doesn't
+ * move, not on the row under the finger, whose translation would feed back into its own
+ * deltas. While dragging, the list shows a local [order] that swaps as the row passes half a
+ * neighbour ([DragReorder]); letting go commits one [onMove] from where it started to where
+ * it is.
  */
 @Composable
 private fun WordList(words: List<String>, onMove: (Int, Int) -> Unit, onRemove: (String) -> Unit) {
     var order by remember { mutableStateOf(words) }
     var dragged by remember { mutableStateOf<String?>(null) }
     var offset by remember { mutableFloatStateOf(0f) }
-    var from by remember { mutableIntStateOf(0) }
     val heights = remember { mutableStateMapOf<String, Float>() }
-    // The drag handlers live as long as their row; they read the list as it is now.
+    // The gesture outlives a recomposition; it reads the list as it is now.
     val current by rememberUpdatedState(words)
+    val move by rememberUpdatedState(onMove)
     LaunchedEffect(words) { if (dragged == null) order = words }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+    /** The word whose row spans [y] (px from the Column's top), by the rows' measured heights. */
+    fun wordAt(y: Float): String? {
+        var top = 0f
+        for (w in order) {
+            val h = heights[w] ?: return null
+            if (y < top + h) return w
+            top += h
+        }
+        return null
+    }
+
+    fun dragBy(word: String, dy: Float) {
+        offset += dy
+        while (true) {
+            val i = order.indexOf(word)
+            val step = DragReorder.step(
+                i,
+                offset,
+                sizeBefore = order.getOrNull(i - 1)?.let { heights[it] },
+                sizeAfter = order.getOrNull(i + 1)?.let { heights[it] },
+            )
+            if (step.index == i) break
+            order = MoodWordList.move(order, i, step.index)
+            offset = step.offset
+        }
+    }
 
     val moveUp = stringResource(R.string.diary_move_up)
     val moveDown = stringResource(R.string.diary_move_down)
-    Column(Modifier.fillMaxWidth()) {
+    Column(
+        Modifier.fillMaxWidth().pointerInput(rtl) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val strip = (Space.xs + Sizes.touch).toPx()
+                val onHandle = if (rtl) down.position.x >= size.width - strip else down.position.x <= strip
+                if (!onHandle) return@awaitEachGesture
+                val word = wordAt(down.position.y) ?: return@awaitEachGesture
+                val start = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                    ?: return@awaitEachGesture
+                order = current
+                val from = order.indexOf(word)
+                offset = 0f
+                dragged = word
+                dragBy(word, start.position.y - down.position.y)
+                val completed = verticalDrag(start.id) { change ->
+                    dragBy(word, change.positionChange().y)
+                    change.consume()
+                }
+                val to = order.indexOf(word)
+                dragged = null
+                offset = 0f
+                if (completed && from >= 0 && to >= 0 && to != from) move(from, to) else order = current
+            }
+        },
+    ) {
         order.forEachIndexed { index, word ->
             key(word) {
                 val lifted = dragged == word
                 WordRow(
                     word,
                     onRemove = { onRemove(word) },
-                    handle = Modifier.pointerInput(word) {
-                        detectDragGestures(
-                            onDragStart = {
-                                order = current
-                                from = order.indexOf(word)
-                                offset = 0f
-                                dragged = word
-                            },
-                            onDrag = { change, amount ->
-                                change.consume()
-                                offset += amount.y
-                                while (true) {
-                                    val i = order.indexOf(word)
-                                    val step = DragReorder.step(
-                                        i,
-                                        offset,
-                                        sizeBefore = order.getOrNull(i - 1)?.let { heights[it] },
-                                        sizeAfter = order.getOrNull(i + 1)?.let { heights[it] },
-                                    )
-                                    if (step.index == i) break
-                                    order = MoodWordList.move(order, i, step.index)
-                                    offset = step.offset
-                                }
-                            },
-                            onDragEnd = {
-                                val to = order.indexOf(word)
-                                dragged = null
-                                offset = 0f
-                                if (to != from && to >= 0) onMove(from, to)
-                            },
-                            onDragCancel = {
-                                dragged = null
-                                offset = 0f
-                                order = current
-                            },
-                        )
-                    },
                     modifier = Modifier
                         .onSizeChanged { heights[word] = it.height.toFloat() }
                         .zIndex(if (lifted) 1f else 0f)
@@ -201,12 +226,12 @@ private fun WordList(words: List<String>, onMove: (Int, Int) -> Unit, onRemove: 
 
 /** One word: drag handle (fgFaint, a 48 dp target), the word in `body`, × in fgMuted. */
 @Composable
-private fun WordRow(word: String, onRemove: () -> Unit, handle: Modifier, modifier: Modifier = Modifier) {
+private fun WordRow(word: String, onRemove: () -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = Space.xs, end = Space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(handle.size(Sizes.touch), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(Sizes.touch), contentAlignment = Alignment.Center) {
             Icon(painterResource(CoreR.drawable.ic_drag_indicator), contentDescription = null, tint = GroveTheme.colors.fgFaint, modifier = Modifier.size(20.dp))
         }
         Text(word, Modifier.weight(1f).padding(horizontal = Space.xs), style = MaterialTheme.typography.bodyLarge)
