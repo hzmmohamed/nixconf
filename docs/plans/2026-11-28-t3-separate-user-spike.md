@@ -611,7 +611,7 @@ the named check asserts it.
 | 4 | The runbook's commands work as written: `t3sh`, `t3-project-clone` (from a remote), registration oneshot, `agent-claude` with the **real** `claude` binary (`--version` inside the sandbox and via doas), `t3-pair` prints a pairing code, owner in the project groups, direnv allow + `agent-devshell` reports `loaded` for a project with an `.envrc` | `t3code-host` | done |
 | 5 | Reboot in isolation mode: units, registry, clones and threads survive | `t3code-host` | done |
 | 6 | Reliability: `systemctl restart t3code` with a run live cleans the run; `agent-broker.socket` restart; a run that outlives the broker hits `RuntimeMaxSec`; OOM in a project slice leaves `t3code` alive | `t3code-host` | next |
-| 7 | **GUI**: the web UI in a browser on the VM, driven over the Chrome DevTools protocol (not OCR): pair with the link `t3-pair` prints, see the projects, start a thread, see the agent's answer, open the thread terminal and see the agent user | `t3code-ui` | next |
+| 7 | **GUI**: the web UI in a browser on the VM, driven over the Chrome DevTools protocol (not OCR): pair with the link `t3-pair` prints, see the project, start a thread from the composer, see it run as the project user, open a thread terminal that is the project user's shell (screenshots in the check's output) | `t3code-ui` (headless Chromium + `t3code-cdp.py`) | done |
 | 8 | **Desktop app**: `t3code-desktop` on Sway in the VM (remote-only, local environment off), paired over loopback with the same CDP driver, same flow as 7, Sway snapshot key fires | `t3code-ui` | next |
 | 9 | Attachments through the UI (paste/upload) reach the agent read-only; previews of an agent-started dev server attach by URL | `t3code-ui` | next |
 | 10 | Android devices and OpenCode threads in isolation mode | — | open: design first (device hub as `t3`, OpenCode `serve` per project user) |
@@ -623,5 +623,5 @@ without `driver` made T3 drop the whole settings file, and T3's title/branch-nam
 `claude` in `/tmp/t3code-claude-*`, which the broker refused until it learned to route such
 scratch runs to the project the config dir names). Row 7's first runs found a third: the installed
 0.1.9 has no `T3CODE_TERMINAL_SHELL` (§1.3 cites 0.1.13) and spawns thread terminals with `$SHELL`,
-so the UI terminal silently ran as `t3`; the server environment now sets both. 6–9 follow in the same file set; 10–12 are
+so the UI terminal silently ran as `t3`; the server environment now sets both. 6, 8, 9 follow in the same file set; 10–12 are
 design work, listed so the switch is not called "complete" without a decision on each.
