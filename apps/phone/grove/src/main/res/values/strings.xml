@@ -151,6 +151,10 @@
     <string name="diary_edit">Edit</string>
     <string name="diary_edit_mood_title">How did you feel?</string>
     <string name="diary_no_transcript">No transcript yet. Transcripts come from peacelily once sync is set up; the recording plays here now.</string>
+    <string name="diary_no_transcript_not_sent">No transcript yet. It comes from %1$s once this entry is sent; the recording plays here now.</string>
+    <string name="diary_no_transcript_transcribing">No transcript yet. %1$s is transcribing it; the recording plays here now.</string>
+    <string name="diary_no_transcript_failed">No transcript: %1$s couldn’t transcribe this one. The recording plays here.</string>
+    <string name="diary_entry_synced">%1$s · synced</string>
     <string name="diary_back_10">Back 10 seconds</string>
     <string name="diary_forward_10">Forward 10 seconds</string>
     <string name="diary_speed">Playback speed</string>
@@ -185,6 +189,43 @@
     </plurals>
     <string name="diary_sync_not_set_up">Not set up</string>
     <string name="diary_sync_local">Entries stay on this phone</string>
+    <!-- Sync with diary-brain (sync/): the Settings row, the Sync screen, Home's glyph. %1$s is
+         the brain's name ("peacelily"). Offline is normal: only "waiting · offline" is a warning. -->
+    <string name="diary_sync_up_to_date">Up to date</string>
+    <string name="diary_sync_sending">Sending…</string>
+    <plurals name="diary_sync_waiting">
+        <item quantity="one">%d waiting</item>
+        <item quantity="other">%d waiting</item>
+    </plurals>
+    <string name="diary_sync_offline_since">Offline since %1$s</string>
+    <string name="diary_sync_ended">No longer paired with this phone</string>
+    <string name="diary_sync_row_line">%1$s · %2$s</string>
+    <string name="diary_sync_waiting_to_send">Waiting to send</string>
+    <string name="diary_sync_nothing">Nothing</string>
+    <plurals name="diary_sync_entries_size">
+        <item quantity="one">%1$d entry · %2$s</item>
+        <item quantity="other">%1$d entries · %2$s</item>
+    </plurals>
+    <string name="diary_sync_last_synced">Last synced</string>
+    <string name="diary_sync_never">Never</string>
+    <string name="diary_sync_when">%1$s %2$s</string>
+    <string name="diary_sync_transcribed">Transcribed</string>
+    <string name="diary_sync_of">%1$d of %2$d</string>
+    <string name="diary_sync_route">Route</string>
+    <string name="diary_sync_route_tailscale">Tailscale, direct</string>
+    <string name="diary_sync_address">Address</string>
+    <string name="diary_sync_brain_fingerprint">Brain fingerprint</string>
+    <string name="diary_sync_this_phone">This phone</string>
+    <string name="diary_sync_for_unlock">Waiting for unlock</string>
+    <string name="diary_sync_not_accepted">Not accepted</string>
+    <string name="diary_sync_body_waiting">Entries are sealed on this phone before they leave. They send by themselves when %1$s is back; nothing to do.</string>
+    <string name="diary_sync_body_up_to_date">Entries are sealed on this phone before they leave. New ones send by themselves.</string>
+    <string name="diary_sync_body_unlock">Entries recorded before pairing are sent once you next open the diary.</string>
+    <string name="diary_sync_body_ended">%1$s no longer accepts this phone. Entries stay here.</string>
+    <string name="diary_sync_try_now">Try now</string>
+    <string name="diary_sync_details">Details</string>
+    <string name="diary_sync_hide_details">Hide details</string>
+    <string name="diary_sync_waiting_glyph">Entries waiting to send</string>
     <string name="diary_export">Export encrypted backup</string>
     <string name="diary_export_hint">A zip only your recovery key opens</string>
     <string name="diary_export_failed">Export failed. Tap to try again.</string>

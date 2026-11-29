@@ -83,7 +83,7 @@ private enum class ExportState { Idle, Running, Failed }
 /**
  * Settings (§7, mockup "Settings · Now"): grouped rows. Reminders (switch + time; the row
  * opens the time picker), Capture (Mood words), Privacy (Recovery key, Hidden entries), Sync
- * ("Not set up" until D0b), Data (Export), then the version. [listed] is Home's list when it
+ * ("Not set up", or the brain and how things stand, opening Sync), Data (Export), then the version. [listed] is Home's list when it
  * is loaded (for the hidden count), null otherwise. [notificationsOn] false puts the
  * "Notifications are off" banner on top.
  *
@@ -174,13 +174,27 @@ internal fun SettingsScreen(
             onClick = { onOpen(Page.Hidden) },
         )
 
-        // Until D0b there is nothing to open: the row only says where entries are.
+        // Paired: the brain's name, how things stand, and the Sync page. Not set up: where
+        // entries are (pairing itself waits for its design: no new screen before it's picked).
         DayHeader(stringResource(R.string.diary_settings_sync))
-        SettingsRow(
-            stringResource(R.string.diary_sync_not_set_up),
-            icon = CoreR.drawable.ic_cloud_off,
-            supporting = stringResource(R.string.diary_sync_local),
-        )
+        val sync by app.sync.view.collectAsState()
+        val syncStatus = SyncText.status(sync)
+        if (syncStatus == SyncText.Status.NotSetUp) {
+            SettingsRow(
+                stringResource(R.string.diary_sync_not_set_up),
+                icon = CoreR.drawable.ic_cloud_off,
+                supporting = stringResource(R.string.diary_sync_local),
+            )
+        } else {
+            SettingsRow(
+                sync.pairing!!.label,
+                icon = if (syncStatus == SyncText.Status.Ended) CoreR.drawable.ic_cloud_off else CoreR.drawable.ic_cloud,
+                supporting = statusLine(sync, syncStatus),
+                supportingColor = if (syncStatus == SyncText.Status.Offline || syncStatus == SyncText.Status.Ended) GroveTheme.colors.warning else Color.Unspecified,
+                trailing = SettingsTrailing.Chevron,
+                onClick = { onOpen(Page.Sync) },
+            )
+        }
 
         DayHeader(stringResource(R.string.diary_settings_data))
         SettingsRow(
