@@ -272,7 +272,11 @@ run through sherpa-onnx) cuts the recording at its pauses (profile
 `pauseMs`/`maxSegmentSec`) and each segment is transcribed while recording
 goes on; profile `mode` picks batch (typed at stop) or stream (composing text
 as it grows). Kotlin + Compose; pure logic (profile, engine choice, WAV,
-drafts, segmenter, session) is JVM-tested.
+drafts, segmenter, session) is JVM-tested. The keyboard panel
+(`ime/Panel.kt`) renders per-state decisions that live in `ime/PanelLayout.kt`
+— which two actions flank the mic, what the status row shows, chips or a
+session summary in the third row, and which pending draft peeks through when
+idle — pure functions JVM-tested like the copy in `ime/PanelText.kt`.
 
 Built on butternut with `nix run .#phone-app -- build [--release | --alpha]
 [pollen | grove | all] | test | install [pollen | grove] | publish` (`modules/packages/phone-app.{nix,sh}`: nixpkgs Gradle +

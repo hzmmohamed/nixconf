@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import nixconf.core.audio.MicInputs
+import nixconf.core.audio.MicMode
 import nixconf.core.audio.Recorder
 import nixconf.phone.drafts.Draft
 import nixconf.phone.drafts.DraftStore
@@ -87,6 +89,20 @@ class AppServices private constructor(context: Context) {
         mutableWhere.value = value
     }
 
+    private val mutableMic = MutableStateFlow(MicMode.of(prefs.getString(KEY_MIC, null)))
+
+    /** The keyboard's mic chip: Auto (a headset's mic wins) or the phone's (kept until changed). */
+    val mic: StateFlow<MicMode> = mutableMic.asStateFlow()
+
+    /** The microphones connected now (the chip shows what Auto would use). */
+    val micInputs = MicInputs(context)
+
+    fun setMic(value: MicMode) {
+        prefs.edit().putString(KEY_MIC, value.name).apply()
+        mutableMic.value = value
+        recorder.reroute()
+    }
+
     private val profileDir = File(context.filesDir, "profile")
     private val profiles = ProfileStore(profileDir, ::fetchText, System::currentTimeMillis)
     private val mutableProfile = MutableStateFlow(profiles.cached())
@@ -99,7 +115,7 @@ class AppServices private constructor(context: Context) {
     val whisper = WhisperClient(http)
     private val power = PowerClient(http)
     val models = ModelDownloader(http, File(context.filesDir, "models"), ::isUnmetered)
-    val recorder = Recorder()
+    val recorder = Recorder(micInputs, { mic.value })
     val local = LocalEngine(
         modelDir = { profile.value?.localModel?.takeIf(models::isReady)?.let(models::modelDir) },
         scope = scope,
@@ -276,6 +292,7 @@ class AppServices private constructor(context: Context) {
     companion object {
         private const val KEY_PROFILE_URL = "profileUrl"
         private const val KEY_WHERE = "transcribeOn"
+        private const val KEY_MIC = "micInput"
         private const val PROFILE_MAX_AGE_MS = 3_600_000L
 
         @Volatile private var instance: AppServices? = null
