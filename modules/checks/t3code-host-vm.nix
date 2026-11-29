@@ -159,7 +159,88 @@
         };
       };
     };
+
+    # The Electron desktop app under cage (a Wayland kiosk), remote-only,
+    # launched with the pairing deep link `t3 pair` provides; driven over the
+    # same DevTools port as the browser test.
+    desktopNode = {config, ...}: let
+      user = config.preferences.user.name;
+      launcher = pkgs.writeShellScript "t3code-desktop-paired" ''
+        export PATH=/etc/profiles/per-user/${user}/bin:/run/current-system/sw/bin:$PATH
+        until tok=$(t3ctl pair --label desktop --ttl 10m 2>/dev/null | sed -n 's/^Token: *//p') && [ -n "$tok" ]; do sleep 2; done
+        url="http://127.0.0.1:3773/pair#token=$tok"
+        enc=$(printf '%s' "$url" | ${pkgs.jq}/bin/jq -sRr @uri)
+        exec t3code-desktop --remote-debugging-port=9222 --ozone-platform=wayland --disable-gpu --no-sandbox \
+          --password-store=basic "t3code://pair?pairingUrl=$enc"
+      '';
+    in {
+      virtualisation.memorySize = 5120;
+      # cage needs a GPU driver other than the default -vga std (nixos/tests/cage.nix).
+      virtualisation.qemu.options = ["-vga none -device virtio-gpu-pci"];
+      hardware.graphics.enable = true;
+      environment.systemPackages = [t3cdp];
+      preferences.agents.t3code.desktop.enable = true;
+      services.cage = {
+        enable = true;
+        inherit user;
+        program = toString launcher;
+      };
+    };
   in {
+    checks.t3code-desktop = pkgs.testers.runNixOSTest {
+      name = "t3code-desktop";
+      node.pkgsReadOnly = false;
+      nodes.machine = {
+        imports = [node desktopNode];
+      };
+      testScript = {nodes, ...}: let
+        user = nodes.machine.preferences.user.name;
+      in ''
+        import json
+
+        USER = "${user}"
+
+        def as_user(user, cmd):
+            return f"runuser -u {user} -- sh -lc {json.dumps(cmd)}"
+
+        def owner(cmd):
+            return as_user(USER, cmd)
+
+        def cdp(*args):
+            return machine.succeed(owner("t3-cdp " + " ".join(json.dumps(a) for a in args)))
+
+        def js_wait(expr, timeout=60):
+            return cdp("wait", expr, str(timeout))
+
+        machine.wait_for_unit("t3code.service")
+        machine.wait_for_unit("agent-broker.socket")
+        machine.wait_until_succeeds(owner("t3ctl auth session list"), timeout=120)
+        machine.succeed(owner("t3-project-clone alpha 2>&1"))
+        machine.wait_for_unit("cage-tty1.service")
+        machine.wait_for_open_port(9222, timeout=180)
+        # The app's own local environment is off (remote-only); it asks to add our backend.
+        machine.succeed(owner("jq -e '.localEnvironmentEnabled == false' ~/.t3/userdata/desktop-settings.json"))
+        js_wait("!!document.querySelector('[role=alertdialog]') && document.body.innerText.includes('Add the backend at http://127.0.0.1:3773')", 180)
+        machine.screenshot("desktop-1-pair-dialog")
+        cdp("click", "[...document.querySelectorAll('[role=alertdialog] button')].find(b => b.textContent.trim() === 'Confirm')")
+        js_wait("document.body.innerText.includes('alpha')", 120)
+        machine.screenshot("desktop-2-connected")
+        # Same flow as the browser: a thread from the composer runs as the project user.
+        cdp("click", "[...document.querySelectorAll('a, button')].find(e => e.textContent.trim() === 'alpha')")
+        js_wait("!!document.querySelector('[data-testid=\"composer-editor\"]')", 60)
+        cdp("click", "document.querySelector('[data-testid=\"composer-editor\"]')")
+        cdp("type", "probe from the desktop app")
+        cdp("key", "Enter")
+        f = machine.wait_until_succeeds(
+            as_user("agent-alpha", "grep -l '^pwd=/var/lib/t3code/' /var/lib/agents/alpha/fake-runs/*.log"), timeout=180
+        ).split()[0]
+        rec = dict(l.partition("=")[::2] for l in machine.succeed(as_user("agent-alpha", f"cat {f}")).splitlines())
+        assert rec["user"] == "agent-alpha", rec
+        js_wait("document.body.innerText.includes('probe from the desktop app')", 60)
+        machine.screenshot("desktop-3-turn")
+      '';
+    };
+
     checks.t3code-host = pkgs.testers.runNixOSTest {
       name = "t3code-host";
       # The nix feature sets nixpkgs.config (allowUnfree); the test framework's
@@ -412,7 +493,26 @@
         machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
         machine.wait_until_succeeds("pgrep -u agent-alpha -x bash", timeout=30)
         cdp("screenshot", "/tmp/ui-4-terminal.png")
-        for shot in ("ui-1-paired", "ui-2-sent", "ui-3-turn", "ui-4-terminal"):
+
+        # Row 9: a file pasted into the composer reaches the agent, read-only, under the 0700 state dir.
+        machine.succeed(as_user("agent-alpha", "echo attach > /var/lib/agents/alpha/fake-mode"))
+        cdp("eval", "(() => { const ed = document.querySelector('[data-testid=\"composer-editor\"]'); ed.focus();"
+            " const dt = new DataTransfer(); dt.items.add(new File(['hello from the browser\\n'], 'note.txt', {type: 'text/plain'}));"
+            " ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); return true; })()")
+        js_wait("document.body.innerText.includes('note.txt')", 60)
+        machine.sleep(3)
+        cdp("screenshot", "/tmp/ui-5-attached.png")
+        cdp("click", "document.querySelector('[data-testid=\"composer-editor\"]')")
+        cdp("type", "read the attachment")
+        cdp("key", "Enter")
+        f = machine.wait_until_succeeds(
+            as_user("agent-alpha", "grep -l '^attachment=' /var/lib/agents/alpha/fake-runs/*.log"), timeout=180
+        ).split()[0]
+        rec = dict(l.partition("=")[::2] for l in machine.succeed(as_user("agent-alpha", f"cat {f}")).splitlines())
+        assert rec["attachment"].startswith("/var/lib/t3code/.t3/userdata/attachments/") and rec["attachment-read"] == "ok", rec
+        machine.succeed(as_user("agent-alpha", "rm /var/lib/agents/alpha/fake-mode"))
+        cdp("screenshot", "/tmp/ui-6-attachment-turn.png")
+        for shot in ("ui-1-paired", "ui-2-sent", "ui-3-turn", "ui-4-terminal", "ui-5-attached", "ui-6-attachment-turn"):
             machine.copy_from_vm(f"/tmp/{shot}.png", "")
       '';
     };
