@@ -10,7 +10,7 @@
   };
 
   # peacelily: headless, always-on GPU AI server at home (RTX 5060 Ti 16 GB):
-  # llama-swap, Wyoming STT/TTS, Qdrant, LibreChat, Prometheus + Grafana.
+  # llama-swap, Kokoro TTS (CPU), Qdrant, LibreChat, Prometheus + Grafana.
   # No desktop stack; reach it over SSH (port 7654) or Tailscale SSH.
   # Bring-up: docs/plans/2026-11-24-peacelily-bring-up.md.
   flake.nixosModules.hostPeacelily = {...}: {

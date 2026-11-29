@@ -63,7 +63,7 @@
     # LibreChat and OpenCode titles don't evict the chat model.
     residentModels = ["qwen3-embedding:0.6b" "qwen3-reranker:0.6b" "qwen3.5:4b"];
 
-    kokoroPython = pkgsCuda.python313.withPackages (ps: [
+    kokoroPython = pkgs.python313.withPackages (ps: [
       ps.kokoro
       ps.fastapi
       ps.uvicorn
@@ -83,7 +83,7 @@
 
       app = FastAPI()
 
-      # Load pipeline once at startup (on the GPU: torch is the CUDA build)
+      # Load pipeline once at startup (on the CPU: torch is the CPU build)
       pipeline = KPipeline(lang_code="a")  # "a" = American English
 
       VOICES = [
@@ -162,7 +162,7 @@
           models = {
             # Chat models leave out --gpu-layers so --fit (default on; it skips
             # placement when -ngl or --n-cpu-moe is set) fits them around the
-            # resident group, Whisper and Kokoro, offloading if VRAM runs short.
+            # resident group, offloading if VRAM runs short.
             #
             # OpenCode `qwen-coder`. 9B Q4 (~6.5 GB) + 64k q8_0 KV. Thinking off:
             # on llama.cpp b9190, Qwen3.5 tool calls made inside the thinking
@@ -290,33 +290,14 @@
         serviceConfig.CacheDirectory = "llama.cpp";
       };
 
-      # Wyoming servers bind 0.0.0.0 for Home Assistant / satellites on the
-      # tailnet; the firewall admits their ports on tailscale0 only.
-
-      # --- Wyoming Faster Whisper (STT) ---
-      # turbo (large-v3-turbo) at int8_float16 holds ~1.5 GB of VRAM, so it
-      # fits beside the largest llama-swap model; large-v3 (~3-4 GB) doesn't.
-      services.wyoming.faster-whisper.package = pkgsCuda.wyoming-faster-whisper;
-      services.wyoming.faster-whisper.servers.english = {
-        enable = true;
-        model = "turbo";
-        language = "en";
-        device = "cuda";
-        # "auto" + en adds the sherpa (Parakeet) deps to the package, unused
-        # once a Whisper model is named.
-        sttLibrary = "faster-whisper";
-        extraArgs = ["--compute-type" "int8_float16"];
-        uri = "tcp://0.0.0.0:10300";
-      };
-
-      systemd.services.wyoming-faster-whisper-english.serviceConfig = {
-        Restart = "on-failure";
-        RestartSec = 10;
-        MemoryMax = "16G";
-        MemoryHigh = "14G";
-      };
+      # No speech-to-text here: Pollen/Grove and the dictate clients transcribe
+      # on the device or on butternut's dictation-server, and nothing used the
+      # Wyoming STT/TTS/wake-word servers (no Home Assistant), so they're gone
+      # and their VRAM goes to the models.
 
       # --- Kokoro TTS (OpenAI-compatible /v1/audio/speech) ---
+      # LibreChat's read-aloud. On the CPU: the 82M model is fast enough there,
+      # and the GPU stays for llama-swap (CPU torch, from cache.nixos.org).
       systemd.services.kokoro-tts = {
         description = "Kokoro TTS server";
         after = ["network.target"];
@@ -324,7 +305,6 @@
         environment = {
           # HF model cache
           XDG_CACHE_HOME = "/var/cache/kokoro-tts";
-          PYTORCH_CUDA_ALLOC_CONF = "max_split_size_mb:512";
         };
         serviceConfig = {
           Type = "simple";
@@ -332,36 +312,7 @@
           Restart = "on-failure";
           RestartSec = 10;
           CacheDirectory = "kokoro-tts";
-          # CUDA needs access to GPU devices
-          PrivateDevices = false;
         };
-      };
-
-      # --- Wyoming Piper (TTS) — kept for Home Assistant / Wyoming satellites ---
-      services.wyoming.piper.package = pkgsCuda.wyoming-piper;
-      services.wyoming.piper.servers.english = {
-        enable = true;
-        voice = "en-us-ryan-high";
-        uri = "tcp://0.0.0.0:10200";
-        useCUDA = true;
-      };
-      # The upstream unit keeps PrivateDevices and an empty DeviceAllow even
-      # with useCUDA, which hides the GPU; admit the NVIDIA devices the way
-      # the faster-whisper module does for device = "cuda".
-      systemd.services.wyoming-piper-english.serviceConfig = {
-        PrivateDevices = lib.mkForce false;
-        DeviceAllow = lib.mkForce [
-          "char-nvidia-uvm"
-          "char-nvidia-frontend"
-          "char-nvidia-caps"
-          "char-nvidiactl"
-        ];
-      };
-
-      # --- Wyoming OpenWakeWord ---
-      services.wyoming.openwakeword = {
-        enable = true;
-        uri = "tcp://0.0.0.0:10400";
       };
 
       # --- Qdrant Vector Database ---
@@ -458,8 +409,7 @@
                 voices = ["af_heart" "af_bella" "af_nicole" "af_sarah" "am_adam" "am_michael" "bf_emma" "bm_george"];
               };
             };
-            # No server-side STT: 10300 is the Wyoming protocol (Home
-            # Assistant), not an OpenAI /v1/audio/transcriptions endpoint.
+            # No server-side STT (clients transcribe on the device).
             # LibreChat falls back to the browser's speech recognition
             # (docs/plans/2026-04-03-llama-server-features-guide.md, "STT").
           };
@@ -494,9 +444,6 @@
         9292 # llama-swap (OpenCode: http://peacelily:9292/v1)
         3080 # librechat
         6333 # qdrant (HTTP + dashboard)
-        10200 # piper TTS
-        10300 # whisper STT
-        10400 # openwakeword
       ];
 
       # --- Packages ---
