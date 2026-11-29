@@ -1,9 +1,14 @@
 # Pollen keyboard: UX rethink (layout and drafts)
 
-2026-11-29. Design only, nothing implemented: five layout directions for
-the dictation keyboard's panel, a critique of the panel on this branch
-(`pollen-keyboard-ux-rethink`, after "top row fits a phone held upright"),
-and a recommendation. The user picks; implementation follows.
+2026-11-29. Design: five layout directions for the dictation keyboard's
+panel, a critique of the panel on this branch (`pollen-keyboard-ux-rethink`,
+after "top row fits a phone held upright"), and a recommendation.
+**Chosen by the user 2026-11-29: B (States) with D's draft peek.** The
+implementation plan is `2026-11-29-pollen-keyboard-ux-rethink-plan.md`;
+it moves the peek into the status row (see §4) and settles §7's questions:
+mic centred (no handedness setting yet), the tier chip keeps its word and
+the chip row scrolls at large font scales, `Not now` ships, discarding
+stays in the app.
 
 Read with the to-scale mockups in
 `2026-11-29-pollen-keyboard-ux-rethink.html` (open in a browser: one tab
@@ -495,16 +500,20 @@ that is free).
 
 ## 4. Recommendation
 
-**Pick B (States), and take D's message slot into it** as the row between
-the mic row and the keys: settings chips when idle and no draft is
-pending, the newest draft's peek when one is, the read-only summary while
-active. That is one layout where every row has one job:
+**Pick B (States), and take D's draft peek into it.** The peek goes in
+the **status row**, not in a slot of its own: when idle with a pending
+draft, row 1 shows the newest draft's first line, its age, `Insert` and
+`N drafts ›` instead of "Tap to dictate" (which carries no information),
+so row 3 keeps the settings chips reachable whatever is pending. `Not now`
+in the drafts view hides a draft from the peek until a new one appears.
+Notices ("Copied", errors) take the status row's second line. Every row
+has one job:
 
 | Row | Idle | Active | Done / Kept | Drafts open |
 |---|---|---|---|---|
-| 1 status | "Tap to dictate" · `N drafts ›` | timer · engine, meter | the text / the reason | "Drafts · N" · Close |
+| 1 status | "Tap to dictate" · `N drafts ›`, or the newest draft's peek · Insert · `N drafts ›` | timer · engine, meter | the text / the reason (+ notice) | "Drafts · N" · Not now · Close |
 | 2 mic | centred mic | Cancel · mic · Keep on / Stop waiting · ◌ · After typing | Undo · mic · Copy / Insert · mic · Copy | the list (rows 1–3) |
-| 3 slot | settings chips, or the newest draft peek | summary text | settings chips, or notice | |
+| 3 strip | settings chips | summary text (mic part still tappable) | settings chips | |
 | 4 keys | ⌨ · ⌫ ↵ | greyed | ⌨ · ⌫ ↵ | ⌨ · ⌫ ↵ |
 
 Why B over the others:
@@ -521,7 +530,7 @@ Why B over the others:
   leave the next feature looking for a home in the top row again.
 - Its cost is the lowest of the medium-effort ones: no new model state
   (B alone), one composable per row, and the session untouched.
-- D's slot is cheap to add on top (one `Set<String>` in the IME) and is
+- D's peek is cheap to add on top (one `Set<String>` in the IME) and is
   what makes the drafts flow one tap instead of three.
 
 If the user wants a smaller first step, **A** is the same idea with the
