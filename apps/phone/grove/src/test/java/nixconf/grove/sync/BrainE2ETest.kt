@@ -154,8 +154,9 @@ class BrainE2ETest {
         assertTrue(hidden.hidden)
         assertEquals("hidden", hidden.transcript?.status)
 
-        // Purge: asked here, confirmed on the host, then gone here too.
-        engine().setPurgeWanted(before, true)
+        // Delete everywhere: asked here, confirmed on the host, then gone here too.
+        assertFalse(engine().deleteEverywhere(before))
+        assertTrue(File(root, before).exists())
         assertEquals(PassResult.Done, engine().pass())
         assertTrue(SyncStateStore(stateFile).load().entry(before).brainPurgeRequested)
         admin("purge", before)
