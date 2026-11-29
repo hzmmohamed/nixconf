@@ -168,13 +168,17 @@
     # same DevTools port as the browser test.
     desktopNode = {config, ...}: let
       user = config.preferences.user.name;
+      # Like a desktop login: a session bus and an unlocked keyring (Electron's
+      # safeStorage, which the app's connection catalog needs).
       launcher = pkgs.writeShellScript "t3code-desktop-paired" ''
         export PATH=/etc/profiles/per-user/${user}/bin:/run/current-system/sw/bin:$PATH
+        eval "$(printf ''' | ${pkgs.gnome-keyring}/bin/gnome-keyring-daemon --unlock --components=secrets)"
+        export GNOME_KEYRING_CONTROL
         until tok=$(t3ctl pair --label desktop --ttl 10m 2>/dev/null | sed -n 's/^Token: *//p') && [ -n "$tok" ]; do sleep 2; done
         url="http://127.0.0.1:3773/pair#token=$tok"
         enc=$(printf '%s' "$url" | ${pkgs.jq}/bin/jq -sRr @uri)
         exec t3code-desktop --remote-debugging-port=9222 --ozone-platform=wayland --disable-gpu --no-sandbox \
-          --password-store=basic "t3code://pair?pairingUrl=$enc"
+          --password-store=gnome-libsecret "t3code://pair?pairingUrl=$enc"
       '';
     in {
       virtualisation.memorySize = 5120;
@@ -183,10 +187,11 @@
       hardware.graphics.enable = true;
       environment.systemPackages = [t3cdp];
       preferences.agents.t3code.desktop.enable = true;
+      services.gnome.gnome-keyring.enable = true;
       services.cage = {
         enable = true;
         inherit user;
-        program = toString launcher;
+        program = "${pkgs.dbus}/bin/dbus-run-session -- ${launcher}";
       };
     };
   in {
