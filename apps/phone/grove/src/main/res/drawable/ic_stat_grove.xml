@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Grove's glyph, one colour: the launcher icon's three trees cropped to their 48 x 48 box
+     (plus 2 of margin) for nudge notifications' small icon. Same shapes as
+     ic_launcher_foreground.xml. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="52"
+    android:viewportHeight="52">
+    <group android:translateX="-28"
+        android:translateY="-29">
+        <path
+            android:fillColor="@android:color/white"
+            android:pathData="M32,75h44a2,2 0,0 1,2,2a2,2 0,0 1,-2,2h-44a2,2 0,0 1,-2,-2a2,2 0,0 1,2,-2ZM40,58a1.5,1.5 0,0 1,1.5,1.5v15a1.5,1.5 0,0 1,-1.5,1.5a1.5,1.5 0,0 1,-1.5,-1.5v-15a1.5,1.5 0,0 1,1.5,-1.5ZM68,60a1.5,1.5 0,0 1,1.5,1.5v13a1.5,1.5 0,0 1,-1.5,1.5a1.5,1.5 0,0 1,-1.5,-1.5v-13a1.5,1.5 0,0 1,1.5,-1.5ZM54,46a1.5,1.5 0,0 1,1.5,1.5v27a1.5,1.5 0,0 1,-1.5,1.5a1.5,1.5 0,0 1,-1.5,-1.5v-27a1.5,1.5 0,0 1,1.5,-1.5Z" />
+        <path
+            android:strokeColor="@android:color/white"
+            android:strokeWidth="3"
+            android:pathData="M33,55a7,7 0,1 1,14,0a7,7 0,1 1,-14,0ZM62,57.5a6,6 0,1 1,12,0a6,6 0,1 1,-12,0Z" />
+        <path
+            android:fillColor="@android:color/white"
+            android:pathData="M43,42a11,11 0,1 1,22,0a11,11 0,1 1,-22,0Z" />
+    </group>
+</vector>
