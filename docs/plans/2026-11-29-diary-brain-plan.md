@@ -26,7 +26,7 @@ AES-GCM, ECDSA P-256), `sqlcipher3`, `faster-whisper` 1.2 + PyAV + numpy
   job/run ids, timings; never entry ids, text or language.
 - No network from the service but loopback (`IPAddressDeny=any`); the
   model is a Nix store path.
-- The PDY1 reader is `apps/phone/tools/diary_recover.py`, used as is
+- The PDY1 reader is `apps/phone/grove/tools/diary_recover.py`, used as is
   (symlinked into the package, copied in by the Nix build), not forked.
 - Public repo: no keys, no secrets, no hostnames beyond what's public.
 
@@ -38,7 +38,7 @@ modules/packages/diary-brain.nix         perSystem package (CPU), checks.diary-b
 modules/packages/diary-brain/
   pyproject.toml
   diary_brain/
-    diary_recover.py -> apps/phone/tools/diary_recover.py (symlink; the build copies the file)
+    diary_recover.py -> apps/phone/grove/tools/diary_recover.py (symlink; the build copies the file)
     sealed.py        PDY1 validation, open, re-wrap, append-only check, fingerprints
     auth.py          DIARY-SIG-1 canonical string, verification, enrol codes
     db.py            SQLCipher schema + all queries (one lock)

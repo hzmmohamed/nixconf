@@ -12,7 +12,7 @@
 #                     downloads anything (it has no network).
 #   packages.diary-brain, checks.diary-brain   the CPU build.
 #
-# The PDY1 reader is apps/phone/tools/diary_recover.py and the tests use the
+# The PDY1 reader is apps/phone/grove/tools/diary_recover.py and the tests use the
 # phone's golden fixture: both are symlinks in the source tree, replaced by
 # copies here.
 {lib, ...}: let
@@ -21,8 +21,8 @@
       cp -r ${./diary-brain} $out
       chmod -R u+w $out
       rm $out/diary_brain/diary_recover.py $out/tests/golden
-      cp ${../../apps/phone/tools/diary_recover.py} $out/diary_brain/diary_recover.py
-      cp -r ${../../apps/phone/app/src/test/resources/diary/golden} $out/tests/golden
+      cp ${../../apps/phone/grove/tools/diary_recover.py} $out/diary_brain/diary_recover.py
+      cp -r ${../../apps/phone/grove/src/test/resources/diary/golden} $out/tests/golden
     '';
 
   package = {
