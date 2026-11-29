@@ -527,9 +527,13 @@
         # The thread's run (T3's title generation runs the fake too, from the agent's home).
         # (No nested $(…): the driver's root shell would expand it before runuser.)
         # Only the thread's run has a path here; the title generation's attach run records an empty one.
-        f = machine.wait_until_succeeds(
-            as_user("agent-alpha", "grep -l '^attachment=/' /var/lib/agents/alpha/fake-runs/*.log"), timeout=180
-        ).split()[0]
+        try:
+            f = machine.wait_until_succeeds(
+                as_user("agent-alpha", "grep -l '^attachment=/' /var/lib/agents/alpha/fake-runs/*.log"), timeout=180
+            ).split()[0]
+        except Exception:
+            print(machine.succeed(as_user("agent-alpha", "grep -h '^stdin=\\|^attachment\\|^pwd=' /var/lib/agents/alpha/fake-runs/*.log | cut -c1-700")))
+            raise
         rec = dict(l.partition("=")[::2] for l in machine.succeed(as_user("agent-alpha", f"cat {f}")).splitlines())
         assert rec["pwd"].startswith("/var/lib/t3code/"), rec["pwd"]
         assert rec["attachment"].startswith("/var/lib/t3code/.t3/userdata/attachments/") and rec["attachment-read"] == "ok", rec
