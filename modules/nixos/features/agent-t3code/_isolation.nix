@@ -108,6 +108,60 @@
     '';
   };
 
+  # `agent-login <project> gh|glab [args…]`: the project user's own forge
+  # login (gh: token in its ~/.config/gh/hosts.yml; glab: its config), so
+  # the agent pushes and opens PRs/MRs as itself. The clones are HTTPS and
+  # /etc/gitconfig's credential helpers call gh/glab.
+  agentLogin = pkgs.writeShellApplication {
+    name = "agent-login";
+    runtimeInputs = [pkgs.coreutils];
+    text = ''
+      usage() {
+        echo "usage: agent-login <project> gh|glab [args…]   (projects: ${lib.concatStringsSep " " isoNames})" >&2
+        exit 2
+      }
+      [ "$#" -ge 2 ] || usage
+      case "$1" in
+        ${lib.concatMapStringsSep "\n        " (n: let
+        p = broker.projects.${n};
+      in ''${n}) agent=${p.user} home=${p.home} ;;'')
+      isoNames}
+        *) usage ;;
+      esac
+      case "$2" in
+        gh) cmd=(${lib.getExe pkgs.gh} auth login --web --git-protocol https --insecure-storage) ;;
+        glab) cmd=(${lib.getExe pkgs.glab} auth login) ;;
+        *) usage ;;
+      esac
+      shift 2
+      exec /run/wrappers/bin/doas -u "$agent" env -i HOME="$home" TERM="''${TERM:-xterm}" \
+        PATH=/run/current-system/sw/bin "''${cmd[@]}" "$@"
+    '';
+  };
+
+  # Every skill the owner's Claude has, as one directory the project users'
+  # config dirs link to.
+  skillsDir = pkgs.linkFarm "agent-claude-skills" (lib.mapAttrsToList (name: path: {inherit name path;}) agents.skillDirs);
+
+  # Per project, as its user: the managed hooks/allow rules merged into
+  # <config dir>/settings.json and the guidelines import line in CLAUDE.md
+  # (what the owner's ~/.claude gets from home-manager).
+  claudeSetup = n: let
+    p = broker.projects.${n};
+  in
+    pkgs.writeShellApplication {
+      name = "agent-claude-setup-${n}";
+      runtimeInputs = [agents.claudeSettingsMerge agents.guidelinesImport pkgs.coreutils];
+      text = ''
+        export HOME=${p.home}
+        mkdir -p "$HOME/.config/agents"
+        ln -sfn ${agents.guidelinesFile} "$HOME/.config/agents/guidelines.md"
+        ln -sfn ${skillsDir} ${p.claudeConfigDir}/skills
+        claude-settings-merge ${lib.removePrefix "${p.home}/" p.claudeConfigDir}
+        agent-guidelines-import ${lib.removePrefix "${p.home}/" p.claudeConfigDir}
+      '';
+    };
+
   registerProjects = pkgs.writeShellApplication {
     name = "t3code-register-projects";
     runtimeInputs = [pkgs.coreutils];
@@ -216,25 +270,46 @@ in {
     })
     isoNames;
 
-  systemd.services.t3code-register-projects = lib.mkIf (isoNames != []) {
-    description = "Register T3 Code projects (isolation mode)";
-    after = ["t3code.service"];
-    requires = ["t3code.service"];
-    wantedBy = ["t3code.service"];
-    environment = {
-      HOME = serverHome;
-      T3CODE_HOME = "${serverHome}/.t3";
+  systemd.services =
+    lib.listToAttrs (map (n: let
+      p = broker.projects.${n};
+    in
+      lib.nameValuePair "agent-claude-setup-${n}" {
+        description = "Claude config for project ${n} (hooks, skills, guidelines)";
+        wantedBy = ["multi-user.target"];
+        before = ["t3code.service"];
+        after = ["systemd-tmpfiles-setup.service"];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          User = p.user;
+          Group = p.group;
+          UMask = "0007";
+          ExecStart = lib.getExe (claudeSetup n);
+        };
+      })
+    isoNames)
+    // {
+      t3code-register-projects = lib.mkIf (isoNames != []) {
+        description = "Register T3 Code projects (isolation mode)";
+        after = ["t3code.service"];
+        requires = ["t3code.service"];
+        wantedBy = ["t3code.service"];
+        environment = {
+          HOME = serverHome;
+          T3CODE_HOME = "${serverHome}/.t3";
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          User = config.services.t3code.user;
+          Group = config.services.t3code.group;
+          ExecStart = lib.getExe registerProjects;
+        };
+      };
     };
-    serviceConfig = {
-      Type = "oneshot";
-      User = config.services.t3code.user;
-      Group = config.services.t3code.group;
-      ExecStart = lib.getExe registerProjects;
-    };
-  };
 
   environment.systemPackages =
-    [t3Pair t3Projects projectClone agentClaude]
+    [t3Pair t3Projects projectClone agentClaude agentLogin]
     ++ lib.optional (agents.tailnetDomain != null && remoteT3Hosts != {}) t3Link;
 
   # The owner's T3: the desktop app stays (agent-t3code's desktop branch;

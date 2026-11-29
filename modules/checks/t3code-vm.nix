@@ -24,6 +24,11 @@
     # Stands in for `claude`: records who ran it, then does what the verb says.
     fakeProvider = pkgs.writeShellScript "fake-claude" (builtins.readFile ./t3code-fake-claude.sh);
 
+    # Row 11: the root `tailscale serve` oneshot, with a tailscale that only logs.
+    fakeTailscale = pkgs.writeShellScriptBin "tailscale" ''
+      echo "$*" >> /var/log/fake-tailscale.log
+    '';
+
     policy = binaryPath: {
       schemaVersion = 1;
       organization = "t3code-vm test";
@@ -91,8 +96,13 @@
         script = ''
           for p in alpha beta; do
             d=/var/lib/t3code/projects/$p
+            r=/var/lib/t3code/remotes/$p.git
             mkdir -p "$d"
             [ -d "$d/.git" ] && continue
+            # A bare "origin" the agent may push to (stands in for the forge).
+            mkdir -p "$r"
+            git -C "$r" init -q --bare -b main --shared=group
+            [ "$p" = alpha ] && chgrp -R proj-alpha "$r" && chmod -R g+w "$r"
             git -C "$d" init -q -b main
             git -C "$d" config user.name t3
             git -C "$d" config user.email t3@localhost
@@ -100,6 +110,8 @@
             echo "# $p" > "$d/README.md"
             git -C "$d" add README.md
             git -C "$d" commit -q -m init
+            git -C "$d" remote add origin "$r"
+            git -C "$d" push -q origin main
           done
         '';
       };
@@ -140,6 +152,8 @@
       nodes.machine = {
         imports = [self.nixosModules.t3code common];
         services.t3code.policy = policy "${fakeProvider}";
+        services.t3code.tailscaleServe.enable = true;
+        services.tailscale.package = fakeTailscale;
       };
       testScript = ''
         ${pyCommon}
@@ -161,6 +175,10 @@
         pid = machine.succeed("systemctl show -p MainPID --value t3code.service").strip()
         machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ | grep -q '^XDG_RUNTIME_DIR=/run/user/'")
         machine.fail("journalctl -u t3code.service | grep -q 'Agent scopes are off'")
+
+        # Row 11: the tailnet publication runs as root with the loopback port.
+        machine.wait_for_unit("t3code-tailscale-serve.service")
+        assert "serve --bg --https=443 http://127.0.0.1:3773" in machine.succeed("cat /var/log/fake-tailscale.log")
 
         # The CLI through t3ctl (doas → t3) works; the same token works over HTTP from op's shell.
         tok = machine.succeed(as_user("op", "t3ctl auth session issue --scope orchestration:read --ttl 5m --token-only")).strip()
@@ -201,6 +219,8 @@
           projects.beta = {
             path = "/var/lib/t3code/projects/beta";
             claudeConfigDir = null;
+            # Row 6: a run that outlives its broker is cut short by systemd.
+            runtimeMax = "15s";
           };
         };
         # An attachment T3 would have stored, and an owner-only file next to it.
@@ -292,6 +312,25 @@
         rec = kv(latest_run("/var/lib/agents/beta", "agent-beta"))
         assert rec["user"] == "agent-beta", rec
 
+        # Row 12: the agent pushes its branch to the project's remote from the sandbox.
+        assert "pushed" in machine.succeed(brokered("fake-brokered push one")), "push"
+        machine.succeed(as_user("t3", "git -C /var/lib/t3code/remotes/alpha.git log -1 --format=%s agent-one | grep -q 'agent push'"))
+
+        # Row 6: reliability.
+        # A run that outlives its wrapper/broker ends at RuntimeMaxSec (beta: 15s).
+        machine.succeed("systemd-run --unit=t3-stand-in-beta --uid=t3 --working-directory=/var/lib/t3code/projects/beta -- fake-brokered sleep 300")
+        machine.wait_until_succeeds("systemctl list-units --no-legend 'agent-beta-*' | grep -q service", timeout=30)
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-beta-*' | grep -q service", timeout=60)
+        machine.wait_until_fails("systemctl is-active t3-stand-in-beta.service", timeout=30)
+        # A memory hog past the slice's cap is killed; the server and the broker are untouched.
+        status, _ = machine.execute(brokered("fake-brokered hog 800M"))
+        assert status != 0, status
+        assert machine.succeed("systemctl is-active t3code.service").strip() == "active"
+        assert machine.succeed("systemctl is-active agent-broker.socket").strip() == "active"
+        # The broker socket can be restarted under a running server; the next run works.
+        machine.succeed("systemctl restart agent-broker.socket")
+        assert machine.succeed(brokered("echo again | fake-brokered cat")).strip() == "again"
+
         # 10: a T3 terminal is a shell as the project's user.
         out = machine.succeed(brokered("script -qec 't3-terminal-shell -c \"id -un; tty\"' /dev/null"))
         assert "agent-alpha" in out and "/dev/pts/" in out, out
@@ -308,6 +347,17 @@
         assert machine.succeed(f"stat -c %G {rec['pwd']}").strip() == "proj-alpha"
         machine.succeed(as_user("t3", f"git -C {rec['pwd']} status --porcelain=2"))
         machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+
+        # Row 6: restarting the server while a T3-started run is live cleans the run
+        # (T3's kill reaches the wrapper, the broker sees the EOF and stops the unit).
+        machine.succeed(as_user("agent-alpha", "echo 'sleep 300' > /var/lib/agents/alpha/fake-mode"))
+        machine.succeed(as_user("op", "t3ctl thread start --provider claudeAgent --model claude-sonnet-5 /var/lib/t3code/projects/alpha 'long run'"))
+        machine.wait_until_succeeds("pgrep -u agent-alpha -x sleep", timeout=120)
+        machine.succeed("systemctl restart t3code.service")
+        machine.wait_until_fails("pgrep -u agent-alpha -x sleep", timeout=90)
+        machine.wait_until_fails("systemctl list-units --no-legend 'agent-alpha-*' | grep -q service", timeout=60)
+        machine.succeed(as_user("agent-alpha", "rm /var/lib/agents/alpha/fake-mode"))
+        server_up()
       '';
     };
   };

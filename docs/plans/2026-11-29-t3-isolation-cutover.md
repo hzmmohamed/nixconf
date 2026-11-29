@@ -97,6 +97,15 @@ for p in nixconf routelab-monorepo d_abm; do
 done
 ```
 
+Forge logins for the project users (so agents push and open PRs/MRs as
+themselves; gh keeps the token in the user's `~/.config/gh/hosts.yml`):
+
+```bash
+agent-login nixconf gh
+agent-login routelab-monorepo glab --hostname gitlab.com
+agent-login d_abm gh
+```
+
 ## 5. Re-pair the clients
 
 ```bash
@@ -130,20 +139,18 @@ state (`/var/lib/t3code`, `/var/lib/agents`) stays until removed by hand.
 
 ## Known gaps in this first cut
 
-- **Agents cannot push or open PRs**: the project users have no GitHub or
-  GitLab credentials (open question 3 of the design). Push from T3's git
-  panel (runs as `t3`, with its login) or `t3sh git -C /var/lib/t3code/projects/<name> push`.
-  Per-project tokens for `agent-<name>` are the next step.
+- **Pushing** works two ways: the agent as itself after `agent-login`
+  (its own token), or T3's git panel as `t3` (its login).
 - **Egress is open**: the research doc's layer 4 (allowlisting proxy) is
   not built; the units have `IPAddressAllow=any` so Claude reaches its API.
   Everything else of the sandbox applies (no owner home, no other project,
   0700 state dir hidden, read-only system, private /tmp, caps).
 - **OpenCode threads and Android devices** are off in this mode (stage 1
   features): `allowedDrivers = ["claudeAgent"]`, `devices.android.enable = false`.
-- **Claude hooks** (agent-notify, agent-status, the guidelines import) are
-  merged into the owner's `~/.claude`, not into the agent users' config
-  dirs: no desktop notifications from agent runs yet; the plugins and
-  MCP servers baked into the Claude wrapper still apply.
+- **Claude hooks, skills, guidelines** are set up per project user at boot
+  (`agent-claude-setup-<name>.service`), like the owner's `~/.claude`; the
+  desktop notification hook has no session to notify in a system unit (ntfy
+  still works when configured).
 - **Terminal fallback**: T3 tries the configured terminal shell first and,
   if that spawn fails, falls back to `$SHELL`, `/bin/sh`… as `t3`. Both knobs
   point at the brokered shell, so a thread terminal is the project user's
@@ -153,5 +160,6 @@ state (`/var/lib/t3code`, `/var/lib/agents`) stays until removed by hand.
   fails; artifacts belong under the worktree.
 - **`t3.json` commands and setup scripts** still run as `t3` after
   approval (design open question 2): never approve one you did not write.
-- **Default model instance** is the alphabetically first project
-  (`claude-d_abm`); pick the project's instance when starting a thread.
+- **Default model instance**: `isolation.defaultProject` (else the
+  alphabetically first project); pick the project's instance when starting
+  a thread in another project.

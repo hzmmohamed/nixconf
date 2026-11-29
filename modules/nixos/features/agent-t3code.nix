@@ -66,7 +66,12 @@
     isoInstance = name: "claude-${name}";
     defaultInstance =
       if iso.enable && isoNames != []
-      then isoInstance (lib.head isoNames)
+      then
+        isoInstance (
+          if iso.defaultProject != null
+          then iso.defaultProject
+          else lib.head isoNames
+        )
       else personalInstance.instanceId;
     hmClaude = config.home-manager.users.${user}.programs.claude-code.finalPackage;
 
@@ -569,6 +574,11 @@
           services.agent-broker). Projects are then the clones in
           `isolation.projects`, not preferences.agents.projects
         '';
+        defaultProject = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Project whose Claude instance is the default model selection (null: the alphabetically first).";
+        };
         projects = lib.mkOption {
           type = lib.types.attrsOf (lib.types.submodule ({name, ...}: {
             options = {

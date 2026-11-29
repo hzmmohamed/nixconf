@@ -354,6 +354,17 @@
     };
   in {
     options.preferences.agents = {
+      skillDirs = lib.mkOption {
+        type = lib.types.attrsOf lib.types.path;
+        default = {};
+        description = "Every skill installed for the owner's Claude (name → directory); agent-env adds its own. Other users' config dirs (the isolation mode's project users) link the same set.";
+      };
+      claudeSettingsMerge = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        default = claudeSettingsMerge;
+        description = "`claude-settings-merge [dir…]`: merges the managed keys into $HOME/<dir>/settings.json.";
+      };
       role = lib.mkOption {
         type = lib.types.nullOr (lib.types.enum ["host" "client"]);
         default = null;
@@ -528,6 +539,8 @@
     };
 
     config = {
+      preferences.agents.skillDirs = lib.genAttrs anthropicSkills (n: "${inputs.anthropic-skills}/skills/${n}");
+
       # A copy, not a symlink into the store: Claude warns about managed
       # files that link outside /etc/claude-code.
       environment.etc."claude-code/managed-settings.json" = {

@@ -7,17 +7,26 @@ record() {
 }
 p() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "$n=ok"; else echo "$n=fail"; fi; }
 # The HM claude wrapper prepends flags (--plugin-dir …): dispatch on the first known verb.
+# $HOME/fake-mode (written by the test) overrides it: how T3-started runs behave.
 verb=""
 for a in "$@"; do
-  case "$a" in --version|record|exit|cat|sleep|probe) verb=$a; break ;; esac
+  case "$a" in --version|record|exit|cat|sleep|probe|hog|push) verb=$a; break ;; esac
 done
+if [ -z "$verb" ] && [ -r "$HOME/fake-mode" ]; then
+  set -- $(cat "$HOME/fake-mode")
+  verb=$1
+fi
 while [ "$#" -gt 0 ] && [ "$1" != "$verb" ]; do shift; done
 case "$verb" in
   --version) echo "fake-claude 0.0.0" ;;
   record) record; echo recorded ;;
   exit) exit "$2" ;;
   cat) exec cat ;;
-  sleep) exec sleep "$2" ;;
+  sleep) record; exec sleep "$2" ;;
+  # Past the slice's MemoryMax: tail buffers everything it reads.
+  hog) head -c "${2:-800M}" /dev/zero | tail -c 1 ;;
+  # The agent pushes its branch to the project's remote (its own credentials in reality).
+  push) record; git commit --allow-empty -q -m "agent push" && git push -q origin "HEAD:refs/heads/agent-${2:-branch}" && echo pushed ;;
   probe)
     record
     p write-worktree sh -c 'echo x > ./agent-file && [ "$(stat -c %G ./agent-file)" = proj-alpha ] && stat -c %A ./agent-file | grep -q "^-rw-rw"'

@@ -97,6 +97,12 @@
       default = guidelinesFile;
       description = "Store path of the shared agent guidelines markdown (installed at ~/.config/agents/guidelines.md).";
     };
+    options.preferences.agents.guidelinesImport = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = guidelinesImport;
+      description = "`agent-guidelines-import <dir…>`: appends the guidelines import line to $HOME/<dir>/CLAUDE.md.";
+    };
     options.preferences.agents.devshellWrapper = lib.mkOption {
       type = lib.types.package;
       readOnly = true;
@@ -125,6 +131,8 @@
           '';
         };
       };
+
+      preferences.agents.skillDirs = lib.listToAttrs (map (n: lib.nameValuePair n (./agent-env/skills + "/${n}")) ownSkills);
 
       preferences.agents.claudeHooks = {
         SessionStart = [

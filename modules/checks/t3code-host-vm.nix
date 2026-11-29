@@ -258,6 +258,13 @@
         # The real claude binary starts inside the sandbox (libraries, HOME, config dir).
         out = machine.succeed(as_user("t3", "cd /var/lib/t3code/projects/alpha && agent-brokered ${realClaude}/bin/claude --version 2>&1"))
         assert "Claude Code" in out or out.strip()[0].isdigit(), out
+        # The project user's Claude gets the owner's hooks, skills and guidelines.
+        machine.wait_for_unit("agent-claude-setup-alpha.service")
+        machine.succeed(as_user("agent-alpha", "test -f /var/lib/agents/alpha/claude/settings.json && grep -q agent-notify /var/lib/agents/alpha/claude/settings.json"))
+        machine.succeed(as_user("agent-alpha", "test -d /var/lib/agents/alpha/claude/skills/ui-mockups && grep -q guidelines.md /var/lib/agents/alpha/claude/CLAUDE.md"))
+        # agent-login exists and refuses nonsense (the real login needs a forge).
+        status, out = machine.execute(owner("agent-login alpha nope 2>&1"))
+        assert status == 2 and "usage" in out, (status, out)
         # Pairing code for the desktop app / phone.
         out = machine.succeed(owner("t3-pair test-device 2>&1"))
         assert "Token:" in out or "pair" in out.lower(), out
