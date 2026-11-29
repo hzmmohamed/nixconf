@@ -63,6 +63,9 @@
       ];
 
       networking.hostName = "t3host";
+      # agent-opencode's tailnet publication retries for minutes without a
+      # tailscaled and holds up multi-user.target: not part of this test.
+      systemd.services.opencode-tailscale-serve.wantedBy = lib.mkForce [];
       virtualisation.memorySize = lib.mkDefault 3072;
       virtualisation.diskSize = 8192;
       virtualisation.cores = 2;
