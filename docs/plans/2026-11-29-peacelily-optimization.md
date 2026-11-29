@@ -23,7 +23,29 @@ before any chat model loaded.
 The 35B's speed falls fast with each expert layer moved to the CPU: 104 t/s
 with none, 71 with two, 37 with ten. Its first layers are the expensive ones.
 
-## 2. Applied (PR #27)
+## 2. llama.cpp's CPU backend had no AVX
+
+nixpkgs builds llama.cpp with `GGML_NATIVE=OFF`, and because every Nix build
+sets `SOURCE_DATE_EPOCH`, ggml's CMake then turns *off* every x86 extension
+(`INS_ENB`): the CPU backend ran baseline SSE (its `system_info` line lists no
+AVX). That path computes the 35B's expert layers that `--fit` leaves in RAM.
+`ai-server.nix` now rebuilds b9190 with what the 245K has (AVX, AVX2, FMA,
+F16C, BMI2, AVX-VNNI; no AVX-512) and only sm_120, built on peacelily in a
+few minutes. Same placement, same model files, quiet GPU:
+
+| | old build | AVX build |
+|---|---|---|
+| 35B, 20 expert layers on CPU: decode | 24.6 t/s | **52.9 t/s** |
+| same: prefill 2048 | 865 t/s | 898 t/s |
+| 35B, 30 expert layers on CPU: decode | 17.3 t/s | **43.8 t/s** |
+| 0.6B embedder on the CPU, prefill 512, 6 threads | 102 t/s | **439 t/s** |
+
+Weight repacking (default on) is slightly better than `--no-repack` (52.9 vs
+47.2 t/s decode). With the embedder and reranker also off the GPU (3.1),
+`--fit` keeps more expert layers on the GPU, so the deployed 35B should land
+above 53 t/s (*est*; it was 17 before this report).
+
+## 3. Applied (PR #27)
 
 | change | measured effect |
 |---|---|
@@ -42,9 +64,9 @@ threads on the 35B (6 pinned P-cores were ~20% slower), ngram-simple on the
 35B's current ubatch 512 (the best `--fit` variant: 109 s for the replay
 against 119–160 s).
 
-## 3. For the user to decide
+## 4. For the user to decide
 
-### 3.1 Where the resident models live (the big lever)
+### 4.1 Where the resident models live (applied: B)
 
 | option | 35B decode | cost |
 |---|---|---|
@@ -54,10 +76,13 @@ against 119–160 s).
 | D. the 35B evicts the residents while it runs | 99–131 t/s measured | every title or embedding request evicts the 35B (~3 s reload of the small ones, a 35B reload after). OpenCode asks the 4B for a title each session, so this needs OpenCode's small model pointed elsewhere |
 
 Nothing uses the embedder or reranker yet (Qdrant has no collections), so B
-costs nothing today. Recommendation: **B now**; revisit C after the RAM
-upgrade (2×32 GB, `2026-11-29-peacelily-16gb-ram.md`).
+costs nothing today. **Applied** (the user agreed): both run with the GPU
+hidden (`CUDA_VISIBLE_DEVICES=`), 6 threads, ~1.8 GB of RAM each; with the
+AVX build a short query takes tens of ms and an 800-token chunk ~2 s.
+Revisit C after the RAM upgrade (2×32 GB, `2026-11-29-peacelily-16gb-ram.md`).
+The CPU-side estimates in this table predate the AVX build (section 2).
 
-### 3.2 9B coder with MTP
+### 4.2 9B coder with MTP
 
 `unsloth/Qwen3.5-9B-MTP-GGUF:UD-Q4_K_XL --spec-type draft-mtp
 --spec-draft-n-max 2` (no ngram: the two together corrupt output on b9190):
@@ -66,10 +91,10 @@ VRAM and ~3 GB more host RAM. On the copy-heavy agent replay ngram was
 slightly faster (28 vs 32 s). Worth it for chat-style coding; a wash for
 OpenCode's edit loops. Not applied.
 
-### 3.3 Smaller items
+### 4.3 Smaller items
 
 - `--no-mmap` on the 35B: +16–22% prefill with experts on the CPU, but locks
-  ~3 GB of RAM. Only after 3.1 shrinks the CPU share.
+  ~3 GB of RAM. Only after 4.1 shrinks the CPU share.
 - GPU power limit 150 W: decode is bandwidth-bound, so likely free; prefill
   pins at the 180 W cap and would lose a few % (not measured, needs root).
 - Grafana memory trims (~100–150 MB): live off, no plugin preinstall,
@@ -77,7 +102,7 @@ OpenCode's edit loops. Not applied.
 - Qdrant collection settings when the first one is created: in RAM at this
   size (~0.3 GB for 50k chunks), int8 quantization later.
 
-## 4. Incidents and user steps
+## 5. Incidents and user steps
 
 - **Hard hang at ~10:56**, during a 35B replay with experts split between CPU
   and GPU and VRAM at ~15.4 GB; back at 11:10 (watchdog). Nothing logged (no
@@ -88,7 +113,7 @@ OpenCode's edit loops. Not applied.
 - **Leftovers to remove**: `/var/lib/wyoming` (removed services),
   `~/models` (~37 GB of benchmark downloads), `~/bench`, `~/prefetch-35b.*`.
 
-## 5. Not tested
+## 6. Not tested
 
 Qwen3.8-27B (download cut at 1.8/9.6 GB by the hang), 35B UD-Q3_K_XL,
 Gemma 4 12B, the 9B entries with the vision projector, the reranker on the
