@@ -154,6 +154,10 @@ in {
       isoNames);
     environment =
       {
+        # Thread terminals as the project user. 0.1.9 takes the shell from
+        # $SHELL (its passwd shell otherwise: an unsandboxed bash as t3);
+        # 0.1.13+ reads T3CODE_TERMINAL_SHELL first. Both are set.
+        SHELL = "${broker.wrapperPackage}/bin/t3-terminal-shell";
         T3CODE_TERMINAL_SHELL = "${broker.wrapperPackage}/bin/t3-terminal-shell";
         # transcribe.cpp's libggml-vulkan dlopens libvulkan.so.1.
         LD_LIBRARY_PATH = "${pkgs.vulkan-loader}/lib";

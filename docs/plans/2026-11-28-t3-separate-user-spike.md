@@ -621,5 +621,7 @@ the named check asserts it.
 Rows 3–5 landed with this PR (and found two bugs the module tests had missed: an instance entry
 without `driver` made T3 drop the whole settings file, and T3's title/branch-name generation runs
 `claude` in `/tmp/t3code-claude-*`, which the broker refused until it learned to route such
-scratch runs to the project the config dir names). 6–9 follow in the same file set; 10–12 are
+scratch runs to the project the config dir names). Row 7's first runs found a third: the installed
+0.1.9 has no `T3CODE_TERMINAL_SHELL` (§1.3 cites 0.1.13) and spawns thread terminals with `$SHELL`,
+so the UI terminal silently ran as `t3`; the server environment now sets both. 6–9 follow in the same file set; 10–12 are
 design work, listed so the switch is not called "complete" without a decision on each.
