@@ -24,8 +24,39 @@
       };
     };
 
-    llama-cpp-cuda = pkgsCuda.llama-cpp;
+    # Stays on 26.05's b9190 (2026-05-16): it already has MTP (#22673), and
+    # unstable's 1.0.0 is built against CUDA 13.5 and is past the MTP + --fit
+    # crash range (#24117, b9503+). See docs/plans/2026-11-29-local-ai-on-nixos.md.
+    #
+    # Rebuilt (on peacelily, buildOnTarget) instead of substituted:
+    #   - CPU: with GGML_NATIVE off and SOURCE_DATE_EPOCH set (every Nix
+    #     build), ggml turns off every x86 extension, so the CPU backend ran
+    #     baseline SSE: the 0.6B embedder prefilled ~120 tok/s on 6 cores.
+    #     That path also computes the 35B's experts that --fit leaves in RAM.
+    #     Turned on here: what the Core Ultra 5 245K (Arrow Lake) has, i.e.
+    #     AVX2/FMA/F16C/BMI2 and AVX-VNNI, no AVX-512. Won't run on CPUs
+    #     without them; ai-server is peacelily-only.
+    #   - CUDA: sm_120 only (the RTX 5060 Ti; ggml's own Blackwell default
+    #     is 120a-real) instead of all nine capabilities, to keep the build
+    #     short. Only this derivation: pkgsCuda keeps the default
+    #     capabilities, so torch, CTranslate2 etc. still substitute.
+    llama-cpp-cuda = pkgsCuda.llama-cpp.overrideAttrs (old: {
+      cmakeFlags =
+        map (
+          f:
+            if lib.hasPrefix "-DCMAKE_CUDA_ARCHITECTURES:" f
+            then lib.cmakeFeature "CMAKE_CUDA_ARCHITECTURES" "120a-real"
+            else f
+        )
+        old.cmakeFlags
+        ++ map (isa: lib.cmakeBool "GGML_${isa}" true) ["AVX" "AVX2" "FMA" "F16C" "BMI2" "AVX_VNNI"];
+    });
     llama-server = lib.getExe' llama-cpp-cuda "llama-server";
+
+    # Pure Go, no CUDA: unstable's 268 vs 26.05's 224 (Prometheus /metrics,
+    # peers, -validate). The 26.05 module passes only --listen/--config, and
+    # settings is freeform, so the newer binary drops in.
+    unstable = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system};
 
     # One flag per list element, joined with spaces: rules out the
     # `--no-mmproj--ctx-size` class of bug. Fixed ports instead of llama-swap's
@@ -41,17 +72,43 @@
     # Shared by the chat/coding models: tool calling needs the Jinja chat
     # template (default on llama.cpp 9190; explicit so a version bump can't
     # silently drop it). q8_0 KV halves the cache vs f16 at negligible quality cost.
-    chatFlags = [
+    chatFlagsWith = cacheRam: checkpoints: [
       "--jinja"
       "--flash-attn on"
       "--cache-type-k q8_0"
       "--cache-type-v q8_0"
       "--no-webui"
       "--spec-type ngram-simple"
+      # Prompt cache in host RAM: the default (8 GiB per server, 32
+      # checkpoints per slot) really fills, ~0.7 GB per long conversation
+      # (9B: 7.2 GB after 8). Capped, it stayed ~2.1 GB with the same reuse
+      # and speed (measured on peacelily 2026-11-29).
+      "--cache-ram ${toString cacheRam}"
+      "--ctx-checkpoints ${toString checkpoints}"
     ];
+    chatFlags = chatFlagsWith 1024 8;
 
-    kokoroPython = pkgsCuda.python313.withPackages (ps: [
+    # Resident models kept off the GPU, so the swapped chat model gets all of
+    # it (35B-A3B: ~21 t/s beside the GPU residents, 99-131 t/s alone).
+    # Hiding the GPU (not just --gpu-layers 0) also skips the CUDA context
+    # (128 MiB) and the large-batch offload. Measured on peacelily
+    # 2026-11-29, SSE-only build: 20-50 ms per short query, ~120 tok/s bulk
+    # at 6 threads; the AVX build above should be several times faster.
+    onCpu = {
+      ttl = 0;
+      env = ["CUDA_VISIBLE_DEVICES="];
+    };
+
+    # Kept loaded beside whichever chat model is swapped in (~5 GB together):
+    # embeddings + reranker for Qdrant search, and the title/summary model so
+    # LibreChat and OpenCode titles don't evict the chat model.
+    residentModels = ["qwen3-embedding:0.6b" "qwen3-reranker:0.6b" "qwen3.5:4b"];
+
+    kokoroPython = pkgs.python313.withPackages (ps: [
       ps.kokoro
+      # misaki (Kokoro's G2P) loads this spaCy model and, if missing, tries to
+      # pip-install it at runtime: the service crash-looped without it.
+      ps.spacy-models.en_core_web_sm
       ps.fastapi
       ps.uvicorn
       ps.soundfile
@@ -70,7 +127,7 @@
 
       app = FastAPI()
 
-      # Load pipeline once at startup (on the GPU: torch is the CUDA build)
+      # Load pipeline once at startup (on the CPU: torch is the CPU build)
       pipeline = KPipeline(lang_code="a")  # "a" = American English
 
       VOICES = [
@@ -127,20 +184,34 @@
       # the firewall only admits 9292 on tailscale0 (see "Firewall" below).
       #
       # VRAM budget: RTX 5060 Ti 16 GB (docs/plans/2026-03-28-peacelily-ai-server-design.md).
-      # The embedding model stays resident (~0.5 GB); one chat model is swapped in.
+      # The resident group stays loaded: the title model on the GPU (~3.6 GB),
+      # embeddings and reranker on the CPU (onCpu); one chat model is swapped
+      # in.
       # Models OpenCode uses get --parallel 1 so one session owns the whole window
       # (concurrent requests queue instead of splitting the KV cache).
       services.llama-swap = {
         enable = true;
+        package = unstable.llama-swap;
         listenAddress = "0.0.0.0";
         port = 9292;
         openFirewall = false;
         settings = {
           healthCheckTimeout = 600;
-          ttl = 3600;
+          # Idle chat models unload after an hour (the old top-level `ttl` key
+          # was silently ignored); the resident group sets ttl 0 (never).
+          globalTTL = 3600;
+          # Load the resident group first, so --fit sizes the chat models
+          # around it instead of the small models failing to fit later.
+          hooks.on_startup.preload = residentModels;
 
           models = {
-            # OpenCode `qwen-coder`. 9B Q4 (~6.5 GB) + 64k q8_0 KV fits in 16 GB.
+            # Chat models leave out --gpu-layers so --fit (default on; it skips
+            # placement when -ngl or --n-cpu-moe is set) fits them around the
+            # resident group, offloading if VRAM runs short.
+            #
+            # OpenCode `qwen-coder`. 9B Q4 (~6.5 GB) + 64k q8_0 KV. Thinking off:
+            # on llama.cpp b9190, Qwen3.5 tool calls made inside the thinking
+            # block are dropped (#20837, fixed in 1.1.0 by #32271).
             "qwen3.5:9b-coding" = mkModel 8010 ([
                 "-hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL"
                 "--alias qwen3.5:9b-coding"
@@ -150,18 +221,18 @@
                 "--batch-size 4096"
                 "--ubatch-size 1024"
                 "--threads 14"
-                "--gpu-layers 99"
-                "--reasoning on"
+                "--reasoning off"
               ]
               ++ chatFlags);
+            # The 9B chat entries keep the mmproj (photo captions, Arabic OCR).
+            # `--reasoning` replaces the deprecated enable_thinking kwarg.
             "qwen3.5:9b" = mkModel 8011 ([
                 "-hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL"
                 "--ctx-size 32768"
                 "--batch-size 2048"
                 "--ubatch-size 2048"
-                "--threads 1"
-                "--gpu-layers 99"
-                "--chat-template-kwargs '{\"enable_thinking\":true}'"
+                "--threads 14"
+                "--reasoning on"
               ]
               ++ chatFlags);
             "qwen3.5:9b-nothinker" = mkModel 8012 ([
@@ -169,48 +240,95 @@
                 "--ctx-size 32768"
                 "--batch-size 2048"
                 "--ubatch-size 2048"
-                "--threads 1"
-                "--gpu-layers 99"
-                "--chat-template-kwargs '{\"enable_thinking\":false}'"
+                "--threads 14"
+                "--reasoning off"
               ]
               ++ chatFlags);
-            # OpenCode `qwen-moe`. ~22 GB of weights can't fit in 16 GB VRAM, so
-            # no --gpu-layers: llama.cpp's --fit (default on) places layers and
-            # keeps MoE expert weights on the CPU around the fixed 64k context.
-            "qwen3.5:35b-a3b" = mkModel 8013 ([
-                "-hf unsloth/Qwen3.5-35B-A3B-GGUF:UD-Q4_K_XL"
+            # OpenCode `qwen-moe`, LibreChat's large model. Qwen3.6-35B-A3B
+            # (2026-04) replaces Qwen3.5-35B-A3B at the same size: SWE-bench
+            # Verified 73.4 vs 70.0, Terminal-Bench 2.0 51.5 vs 40.5 (model card).
+            # UD-IQ3_XXS (13.2 GB), not Q4_K_XL (22.9 GB): peacelily has 16 GB
+            # of RAM, and --fit puts whatever misses VRAM in RAM (mmap'd), so Q4
+            # would page experts from NVMe. With the resident group beside it,
+            # ~2-4 GB of experts land in RAM. No MTP: with experts on the CPU it
+            # measured -2% on code, and MTP + --fit crashes (#24117/#28172).
+            # docs/plans/2026-11-29-peacelily-16gb-ram.md. Sampling: the card's
+            # thinking / precise-coding preset.
+            "qwen3.6:35b-a3b" = mkModel 8013 ([
+                "-hf unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ3_XXS"
+                "--no-mmproj"
                 "--ctx-size 65536"
                 "--parallel 1"
                 "--batch-size 2048"
                 "--ubatch-size 512"
                 "--threads 12"
+                "--temp 0.6"
+                "--top-p 0.95"
+                "--top-k 20"
+                "--min-p 0"
               ]
               ++ chatFlags);
+            # Resident (see residentModels): ttl 0 overrides globalTTL.
             # OpenCode `qwen-small` (titles, summaries) and LibreChat titles.
-            "qwen3.5:4b" = mkModel 8014 ([
-                "-hf unsloth/Qwen3.5-4B-GGUF:Q8_0"
-                "--ctx-size 32768"
-                "--batch-size 2048"
-                "--ubatch-size 2048"
-                "--threads 1"
-                "--gpu-layers 99"
+            # Q4_K_M (2.7 GB) instead of Q8_0 to keep the resident set small.
+            # 8k, one slot, ubatch 512: 32k with ubatch 2048 and 4 slots took
+            # 5.5 GB of VRAM and pushed the 9B coder onto the CPU (18-23 t/s
+            # instead of 64-90); titles and tool calls were identical.
+            "qwen3.5:4b" =
+              mkModel 8014 ([
+                  "-hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
+                  "--no-mmproj"
+                  "--ctx-size 8192"
+                  "--parallel 1"
+                  "--batch-size 512"
+                  "--ubatch-size 512"
+                  "--threads 1"
+                  "--gpu-layers 99"
+                  "--reasoning off"
+                ]
+                ++ chatFlagsWith 512 4)
+              // {ttl = 0;};
+            # Replaces embeddinggemma-300M (2k context): 32k context, Arabic
+            # incl. Egyptian on the card. Last-token pooling (also the GGUF's
+            # default). Changing the embedder means re-embedding: switch before
+            # any Qdrant collection is filled. Each input must fit one ubatch
+            # (1024 tokens: chunk diary text below that). On the CPU (onCpu),
+            # ~1.8 GB of RAM; on the GPU this sizing took 1.6 GB of VRAM.
+            "qwen3-embedding:0.6b" =
+              mkModel 8015 [
+                "-hf Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
+                "--embeddings"
+                "--pooling last"
+                "--ctx-size 4096"
+                "--parallel 2"
+                "--batch-size 1024"
+                "--ubatch-size 1024"
+                "--threads 6"
               ]
-              ++ chatFlags);
-            "embeddinggemma:300m" = mkModel 8015 [
-              "-hf ggml-org/embeddinggemma-300M-GGUF"
-              "--embeddings"
-              "--batch-size 2048"
-              "--ubatch-size 2048"
-              "--gpu-layers 99"
-            ];
+              // onCpu;
+            # /v1/rerank for search results. ggml-org's conversion carries the
+            # rank pooling, classifier labels and rerank template; --reranking
+            # implies --embeddings. Query + document must fit one ubatch (1024
+            # tokens). Sized like the embedder, also on the CPU.
+            "qwen3-reranker:0.6b" =
+              mkModel 8016 [
+                "-hf ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF"
+                "--reranking"
+                "--ctx-size 4096"
+                "--parallel 2"
+                "--batch-size 1024"
+                "--ubatch-size 1024"
+                "--threads 6"
+              ]
+              // onCpu;
           };
 
           groups = {
-            embedding = {
+            resident = {
               persistent = true;
               swap = false;
               exclusive = false;
-              members = ["embeddinggemma:300m"];
+              members = residentModels;
             };
           };
         };
@@ -218,47 +336,35 @@
 
       # Give llama-server child processes a writable cache for HF model downloads
       systemd.services.llama-swap = {
+        # The startup preload fetches models with -hf: without the network
+        # up, every resident model failed to start at boot (2026-11-29).
+        wants = ["network-online.target"];
+        after = ["network-online.target"];
         environment = {
           XDG_CACHE_HOME = "/var/cache/llama.cpp";
         };
         serviceConfig.CacheDirectory = "llama.cpp";
       };
 
-      # Wyoming servers bind 0.0.0.0 for Home Assistant / satellites on the
-      # tailnet; the firewall admits their ports on tailscale0 only.
-
-      # --- Wyoming Faster Whisper (STT) ---
-      # turbo (large-v3-turbo) at int8_float16 holds ~1.5 GB of VRAM, so it
-      # fits beside the largest llama-swap model; large-v3 (~3-4 GB) doesn't.
-      services.wyoming.faster-whisper.package = pkgsCuda.wyoming-faster-whisper;
-      services.wyoming.faster-whisper.servers.english = {
-        enable = true;
-        model = "turbo";
-        language = "en";
-        device = "cuda";
-        # "auto" + en adds the sherpa (Parakeet) deps to the package, unused
-        # once a Whisper model is named.
-        sttLibrary = "faster-whisper";
-        extraArgs = ["--compute-type" "int8_float16"];
-        uri = "tcp://0.0.0.0:10300";
-      };
-
-      systemd.services.wyoming-faster-whisper-english.serviceConfig = {
-        Restart = "on-failure";
-        RestartSec = 10;
-        MemoryMax = "16G";
-        MemoryHigh = "14G";
-      };
+      # No speech-to-text here: Pollen/Grove and the dictate clients transcribe
+      # on the device or on butternut's dictation-server, and nothing used the
+      # Wyoming STT/TTS/wake-word servers (no Home Assistant), so they're gone
+      # and their VRAM goes to the models.
 
       # --- Kokoro TTS (OpenAI-compatible /v1/audio/speech) ---
+      # LibreChat's read-aloud. On the CPU: the 82M model is fast enough there,
+      # and the GPU stays for llama-swap (CPU torch, from cache.nixos.org).
       systemd.services.kokoro-tts = {
         description = "Kokoro TTS server";
-        after = ["network.target"];
+        # KPipeline fetches its weights from Hugging Face at startup.
+        wants = ["network-online.target"];
+        after = ["network-online.target"];
         wantedBy = ["multi-user.target"];
         environment = {
           # HF model cache
           XDG_CACHE_HOME = "/var/cache/kokoro-tts";
-          PYTORCH_CUDA_ALLOC_CONF = "max_split_size_mb:512";
+          # Leave most cores to llama.cpp's CPU-side experts.
+          OMP_NUM_THREADS = "4";
         };
         serviceConfig = {
           Type = "simple";
@@ -266,36 +372,8 @@
           Restart = "on-failure";
           RestartSec = 10;
           CacheDirectory = "kokoro-tts";
-          # CUDA needs access to GPU devices
-          PrivateDevices = false;
+          CPUWeight = 50;
         };
-      };
-
-      # --- Wyoming Piper (TTS) — kept for Home Assistant / Wyoming satellites ---
-      services.wyoming.piper.package = pkgsCuda.wyoming-piper;
-      services.wyoming.piper.servers.english = {
-        enable = true;
-        voice = "en-us-ryan-high";
-        uri = "tcp://0.0.0.0:10200";
-        useCUDA = true;
-      };
-      # The upstream unit keeps PrivateDevices and an empty DeviceAllow even
-      # with useCUDA, which hides the GPU; admit the NVIDIA devices the way
-      # the faster-whisper module does for device = "cuda".
-      systemd.services.wyoming-piper-english.serviceConfig = {
-        PrivateDevices = lib.mkForce false;
-        DeviceAllow = lib.mkForce [
-          "char-nvidia-uvm"
-          "char-nvidia-frontend"
-          "char-nvidia-caps"
-          "char-nvidiactl"
-        ];
-      };
-
-      # --- Wyoming OpenWakeWord ---
-      services.wyoming.openwakeword = {
-        enable = true;
-        uri = "tcp://0.0.0.0:10400";
       };
 
       # --- Qdrant Vector Database ---
@@ -355,6 +433,12 @@
       sops.secrets."librechat_jwt_secret".sopsFile = librechatSecrets;
       sops.secrets."librechat_jwt_refresh_secret".sopsFile = librechatSecrets;
 
+      # WiredTiger's cache defaults to 50% of (RAM - 1 GB), ~7.4 GB of
+      # peacelily's 16 GB; LibreChat's data is tiny.
+      services.mongodb.extraConfig = ''
+        storage.wiredTiger.engineConfig.cacheSizeGB: 0.5
+      '';
+
       # --- LibreChat ---
       services.librechat = {
         enable = true;
@@ -368,6 +452,10 @@
         };
         env = {
           HOST = "0.0.0.0"; # firewall: tailscale0 only
+          # The module's enableLocalDB URI names no database, so LibreChat
+          # writes to Mongo's `test` db (nixpkgs#563577; the fix PR closed
+          # unmerged). Data an earlier deploy wrote stays in `test`.
+          MONGO_URI = lib.mkForce "mongodb://localhost:27017/LibreChat";
           # Closed. To create the first account, deploy once with this set to
           # true, register, then set it back to false and redeploy.
           ALLOW_REGISTRATION = false;
@@ -388,8 +476,7 @@
                 voices = ["af_heart" "af_bella" "af_nicole" "af_sarah" "am_adam" "am_michael" "bf_emma" "bm_george"];
               };
             };
-            # No server-side STT: 10300 is the Wyoming protocol (Home
-            # Assistant), not an OpenAI /v1/audio/transcriptions endpoint.
+            # No server-side STT (clients transcribe on the device).
             # LibreChat falls back to the browser's speech recognition
             # (docs/plans/2026-04-03-llama-server-features-guide.md, "STT").
           };
@@ -403,7 +490,7 @@
                   default = [
                     "qwen3.5:9b"
                     "qwen3.5:9b-nothinker"
-                    "qwen3.5:35b-a3b"
+                    "qwen3.6:35b-a3b"
                     "qwen3.5:4b"
                   ];
                 };
@@ -424,9 +511,6 @@
         9292 # llama-swap (OpenCode: http://peacelily:9292/v1)
         3080 # librechat
         6333 # qdrant (HTTP + dashboard)
-        10200 # piper TTS
-        10300 # whisper STT
-        10400 # openwakeword
       ];
 
       # --- Packages ---

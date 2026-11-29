@@ -118,14 +118,14 @@ in {
       lan = null;
       mac = "10:ff:e0:6d:0a:dd"; # enp130s0, Realtek r8169
       sshPort = 7654;
-      hostKey = null; # TODO(user): host key once peacelily is back online
+      hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHF4faT4eXfR735Hmfzoj699vl1mSuDut2XKNAa8qQWR";
       userKey = userKeys.peacelily or null;
       syncthingId = null;
-      roles = ["server" "agent-host" "gpu" "photos"]; # photos: Immich (features/immich.nix)
+      roles = ["server" "agent-host" "gpu" "photos"]; # agent-host: T3 environment (hosts/peacelily/agents.nix); photos: Immich (features/immich.nix)
       tags = ["tag:server" "tag:gpu"];
-      # Wired, 14 cores: `deploy` builds here and substitutes the multi-GB CUDA
-      # closures (llama.cpp, Immich ML) straight from the caches, instead of
-      # butternut fetching them and copying them over Wi-Fi.
+      # Home, mains, unmetered: `deploy peacelily` from a travelling butternut
+      # sends derivations only, and peacelily substitutes (CUDA cache
+      # included) over its own link (llama.cpp, Immich ML). DEPLOY_BUILD_ON=local overrides.
       buildOnTarget = true;
     };
 

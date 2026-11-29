@@ -259,10 +259,10 @@
         # Ids and context sizes match features/ai-server.nix (llama-swap).
         models = {
           "qwen3.5:9b-coding" = model "Qwen3.5 9B coding (64k)" 65536 16384 true;
-          "qwen3.5:35b-a3b" = model "Qwen3.5 35B-A3B (64k)" 65536 16384 true;
+          "qwen3.6:35b-a3b" = model "Qwen3.6 35B-A3B (64k)" 65536 16384 true;
           "qwen3.5:9b" = model "Qwen3.5 9B thinking (32k)" 32768 8192 true;
           "qwen3.5:9b-nothinker" = model "Qwen3.5 9B (32k)" 32768 8192 true;
-          "qwen3.5:4b" = model "Qwen3.5 4B (titles, summaries)" 32768 1024 false;
+          "qwen3.5:4b" = model "Qwen3.5 4B (titles, summaries)" 8192 1024 false;
         };
       };
     };

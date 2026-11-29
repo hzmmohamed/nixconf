@@ -10,13 +10,14 @@
   };
 
   # peacelily: headless GPU AI server at home (RTX 5060 Ti 16 GB):
-  # llama-swap, Wyoming STT/TTS, Qdrant, LibreChat, Prometheus + Grafana,
+  # llama-swap, Kokoro TTS (CPU), Qdrant, LibreChat, Prometheus + Grafana,
   # diary-brain, Immich (photos on https://peacelily.<tailnet>).
   # No desktop stack; reach it over SSH (port 7654) or Tailscale SSH.
   # Powers itself off when idle and is woken with `wake peacelily` (below).
   # Bring-up: docs/plans/2026-11-24-peacelily-bring-up.md.
   flake.nixosModules.hostPeacelily = {
     config,
+    lib,
     pkgs,
     ...
   }: {
@@ -31,6 +32,7 @@
       self.nixosModules.diary-brain
 
       self.nixosModules.sops
+      self.nixosModules.memory-guard
       self.nixosModules.openssh
       self.nixosModules.wifi-home
       self.nixosModules.tailscale
@@ -64,6 +66,18 @@
     # Tagged login via the OAuth client once secrets/shared/tailscale-oauth.yaml
     # exists (tags from the hosts registry); shared auth key until then.
     preferences.tailscale.oauth.enable = true;
+
+    # Per-host sops key: the SSH host key only (its age recipient is
+    # &peacelily in .sops.yaml). The shared master age key never lands here
+    # (docs/plans/2026-11-24-peacelily-bring-up.md §3.2).
+    sops.age = {
+      keyFile = lib.mkForce null;
+      sshKeyPaths = ["/etc/ssh/ssh_host_ed25519_key"];
+    };
+
+    # 16 GB of RAM: zram + systemd-oomd + a capped nix-daemon (memory-guard),
+    # plus a disk swapfile behind zram for nvcc builds next to the services.
+    preferences.memoryGuard.swapfileSize = 8 * 1024;
 
     # Voice diary server (design §11): Grove uploads over the tailnet, Whisper
     # on the GPU. Installed once secrets/peacelily/diary-brain.yaml exists
@@ -106,13 +120,16 @@
       # needs someone at the power button.
       enable = false;
       idleMinutes = 180;
-      t3Port = null;
+      t3Port = config.preferences.agents.t3code.port;
       extraInputs = [pkgs.curl pkgs.jq];
       extraChecks = {
         # A chat/coding model stays loaded for `ttl` after its last request.
+        # The resident group (embedder, reranker, 4B) never unloads, so it
+        # doesn't count as use.
         llama = ''
           n=$(curl -fsS -m 5 http://127.0.0.1:${toString config.services.llama-swap.port}/running 2>/dev/null \
-            | jq '[.running[]? | select(.state != "stopped")] | length' 2>/dev/null || echo 0)
+            | jq --argjson resident '${builtins.toJSON config.services.llama-swap.settings.groups.resident.members}' \
+              '[.running[]? | select(.state != "stopped" and ((.model) as $m | $resident | index($m) | not))] | length' 2>/dev/null || echo 0)
           [ "''${n:-0}" -gt 0 ] && echo "llama-swap: $n model(s) loaded"
         '';
         # Immich working: the app/web UI open or an upload running
@@ -155,6 +172,10 @@
     time.timeZone = "Africa/Cairo";
 
     programs.nix-ld.enable = true;
+
+    # For inspecting the box over SSH (JSON from llama-swap, the NIC's link
+    # speed, Wi-Fi rate); CLAUDE.md assumes jq and python3 on every host.
+    environment.systemPackages = [pkgs.jq pkgs.python3 pkgs.ethtool pkgs.iw];
 
     system.stateVersion = "24.11";
   };

@@ -113,7 +113,7 @@ Each file exports one `flake.nixosModules.<name>`. Hosts pick which ones to impo
 | `nodejs` | Node.js, npm, pnpm | |
 | `cad` | FreeCAD, OpenSCAD | |
 | `ai` | Ollama service, whisper-cpp | |
-| `ai-server` | llama-swap (via upstream llama.cpp flake with CUDA), Wyoming STT/TTS/wakeword, Qdrant, LibreChat | |
+| `ai-server` | llama-swap (nixpkgs llama.cpp with CUDA), Kokoro TTS on the CPU, Qdrant, LibreChat | |
 | `email` | OAuth2 email (Gmail/O365), Thunderbird, aerc TUI, imapnotify desktop notifications, gnome-keyring, PAM integration | |
 | `openrgb` | OpenRGB service + GUI for hardware RGB lighting | |
 | `reticulum` | Reticulum mesh networking, MeshChat launchers | `inputs.reticulum-flake` |
@@ -146,7 +146,7 @@ Each host directory has `configuration.nix` (imports + host-specific config),
 | **butternut** | Sway | ASUS TUF (Intel Alder Lake + RTX 3050), LUKS ext4 | Laptop used as a desktop (broken panel, external monitor, always on AC). NVIDIA PRIME offload with the dGPU kept awake for CUDA, LTS kernel. Split files: `gpu.nix`, `power.nix`, `audio.nix`, `games.nix`, `network.nix`. Home build server for hazel (`nix-builder`: `nix-ssh` via nix.sshServe) and binary cache (nix-serve/harmonia). greetd, email, reticulum, openrgb, gaming |
 | **hazel** | Sway | ThinkPad E14 Gen 2 (i5-1135G7), LUKS NVMe | **Primary device**, carried; 256 GB disk, so builds go to butternut (`nix-builder` client, `deploy` plans the build location). greetd, battery notifications, lan-cache client, remote-deploy |
 | **maple** | None (headless) | Intel laptop, dead screen, LUKS ext4 | Always-on node: SSH, Tailscale, syncthing, nix-serve, docker/k8s CLI. Lid switch ignored, sleep targets disabled, user lingering, journald capped |
-| **peacelily** | None (headless) | Intel, NVIDIA GPU | AI server: llama-swap, Wyoming STT/TTS, Qdrant, LibreChat. Immich (photos, CUDA ML) on tailnet HTTPS `:443`. Not yet redeployed with the current config. Deployed via nixos-anywhere (`scripts/install-host.sh peacelily <ip>`) |
+| **peacelily** | None (headless) | Intel, NVIDIA GPU | AI server: llama-swap, Kokoro TTS (CPU), Qdrant, LibreChat. Immich (photos, CUDA ML) on tailnet HTTPS `:443`. Not yet redeployed with the current config. Deployed via nixos-anywhere (`scripts/install-host.sh peacelily <ip>`) |
 
 **Switching WMs:** Hosts choose their window manager by importing one line:
 ```nix
