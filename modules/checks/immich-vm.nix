@@ -5,29 +5,46 @@
 # has no serve unit without Tailscale, and survives a server restart. Builds Immich + ML + Postgres: run it on butternut.
 #   nix build --no-link -L .#checks.x86_64-linux.immich-vm
 #
-# immich-butternut-config: eval-only, butternut's pilot wiring (Immich 3.x,
-# serve on 8444, externalDomain, serve unit). Fails at eval, naming the
-# condition.
+# immich-peacelily-config: eval-only, peacelily's wiring (Immich 3.x on 443,
+# externalDomain, serve unit, CUDA onnxruntime in the ML closure, GPU devices,
+# the Photos launcher pointing there, butternut's pilot gone). Fails at eval,
+# naming the condition.
 {
   lib,
   self,
   ...
 }: {
   perSystem = {pkgs, ...}: {
-    checks.immich-butternut-config = let
-      c = self.nixosConfigurations.butternut.config;
-      url = "https://butternut.${self.tailnet.domain}:8444";
+    checks.immich-peacelily-config = let
+      c = self.nixosConfigurations.peacelily.config;
+      im = c.services.immich;
+      url = "https://peacelily.${self.tailnet.domain}";
+      # The python onnxruntime sits one level down (via onnx/rapidocr/…);
+      # the CUDA build links cuda_cudart.
+      ml = im.package.machine-learning;
+      ort =
+        lib.findFirst (p: lib.hasInfix "onnxruntime" (p.name or "")) null
+        (lib.concatMap (p: [p] ++ p.propagatedBuildInputs or []) ml.passthru.dependencies);
+      ortCuda = ort != null && lib.any (p: lib.hasInfix "cuda_cudart" (p.name or "")) ort.buildInputs;
+      photosHost = lib.findFirst (n: lib.elem "photos" (self.hosts.${n}.roles or [])) null (lib.attrNames self.hosts);
     in
-      assert lib.assertMsg c.services.immich.enable "butternut: services.immich.enable is not true";
-      assert lib.assertMsg (lib.versions.major c.services.immich.package.version == "3")
-      "butternut: Immich is ${c.services.immich.package.version}, not 3.x";
-      assert lib.assertMsg (c.preferences.immich.tailscaleServePort == 8444)
-      "butternut: preferences.immich.tailscaleServePort is not 8444";
-      assert lib.assertMsg (c.services.immich.settings.server.externalDomain == url)
-      "butternut: server.externalDomain is not ${url}";
+      assert lib.assertMsg im.enable "peacelily: services.immich.enable is not true";
+      assert lib.assertMsg (lib.versions.major im.package.version == "3")
+      "peacelily: Immich is ${im.package.version}, not 3.x";
+      assert lib.assertMsg (c.preferences.immich.tailscaleServePort == 443)
+      "peacelily: preferences.immich.tailscaleServePort is not 443";
+      assert lib.assertMsg (im.settings.server.externalDomain == url)
+      "peacelily: server.externalDomain is not ${url}";
       assert lib.assertMsg (c.systemd.services ? immich-tailscale-serve)
-      "butternut: no immich-tailscale-serve unit";
-        pkgs.runCommand "immich-butternut-config" {} "echo ok > $out";
+      "peacelily: no immich-tailscale-serve unit";
+      assert lib.assertMsg ortCuda "peacelily: Immich ML's onnxruntime is not the CUDA build";
+      assert lib.assertMsg (lib.elem "char-nvidia-uvm" im.accelerationDevices)
+      "peacelily: Immich units can't see the NVIDIA devices";
+      assert lib.assertMsg (!self.nixosConfigurations.butternut.config.services.immich.enable)
+      "butternut: Immich still enabled (the pilot moved to peacelily)";
+      assert lib.assertMsg (photosHost == "peacelily")
+      "hosts-registry: the `photos` role (Photos launcher target) is on ${toString photosHost}, not peacelily";
+        pkgs.runCommand "immich-peacelily-config" {} "echo ok > $out";
 
     checks.immich-vm = pkgs.testers.runNixOSTest {
       name = "immich-vm";

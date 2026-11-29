@@ -13,6 +13,11 @@
   # module wires them: Postgres 17, VectorChord 1.1.1, pgvector 0.8.2 sit
   # inside Immich 3.4's accepted ranges (>=14, >=0.3 <2, >=0.5 <1). The ML
   # service runs `cfg.package.machine-learning`, so it follows the package.
+  # `cuda` swaps only that ML package's onnxruntime for unstable's CUDA build
+  # (default config, so it substitutes from cache.nixos-cuda.org; checked for
+  # the locked rev 2026-11-29: python and C onnxruntime 1.27.1 both there,
+  # only six small python packages build). Immich ML picks the
+  # CUDAExecutionProvider on its own when onnxruntime offers it.
   # Drop the override (disabledModules, imports, package) once the release
   # branch ships >= 3.x (26.11).
   #
@@ -29,6 +34,25 @@
   }: let
     cfg = config.preferences.immich;
     unstable = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system};
+    unstableCuda = import inputs.nixpkgs-unstable {
+      inherit (pkgs.stdenv.hostPlatform) system;
+      config = {
+        allowUnfree = true;
+        cudaSupport = true;
+      };
+    };
+    # passthru only: the server's store path stays the cached one.
+    immichCuda = unstable.immich.overrideAttrs (old: {
+      passthru =
+        old.passthru
+        // {
+          machine-learning = old.passthru.machine-learning.override {
+            python3 = unstable.python3.override {
+              packageOverrides = _: _: {inherit (unstableCuda.python3Packages) onnxruntime;};
+            };
+          };
+        };
+    });
     hostName = config.networking.hostName;
     tailnetName = (self.hosts.${hostName} or {}).tailnetName or hostName;
     port = 2283;
@@ -57,13 +81,6 @@
     };
 
     config = {
-      assertions = [
-        {
-          assertion = !cfg.cuda;
-          message = "preferences.immich.cuda is not implemented yet (phase 3 of docs/plans/2026-11-22-photos-immich-plan.md).";
-        }
-      ];
-
       # Pinned rather than picked by system.stateVersion (butternut's 23.05
       # would get 14, EOL 2026-11): 17 is what VectorChord was checked against
       # above, and the same major on every host keeps the butternut ->
@@ -73,7 +90,18 @@
 
       services.immich = {
         enable = true;
-        package = unstable.immich;
+        package =
+          if cfg.cuda
+          then immichCuda
+          else unstable.immich;
+        # Server and ML units both: PrivateDevices off, these allowed (the
+        # NVIDIA set ai-server admits for Piper).
+        accelerationDevices = lib.mkIf cfg.cuda [
+          "char-nvidia-uvm"
+          "char-nvidia-frontend"
+          "char-nvidia-caps"
+          "char-nvidiactl"
+        ];
         host = "127.0.0.1";
         inherit port;
         openFirewall = false;
