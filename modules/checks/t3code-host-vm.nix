@@ -379,7 +379,7 @@
         assert "ANDROID_HOME=/var/lib/t3code/android/sdk" in env, env
         machine.succeed("id -nG t3 | tr ' ' '\n' | grep -qx kvm")
         # Row 9: a dev server the agent starts is reachable by the server user (the preview browser runs as t3).
-        machine.succeed("systemd-run --unit=t3-stand-in-serve --uid=t3 --working-directory=/var/lib/t3code/projects/alpha -- fake-brokered serve 8077")
+        machine.succeed("systemd-run --unit=t3-stand-in-serve --uid=t3 --working-directory=/var/lib/t3code/projects/alpha -- claude-brokered serve 8077")
         machine.wait_until_succeeds(as_user("t3", "curl -fsS http://127.0.0.1:8077/ >/dev/null"), timeout=60)
         machine.succeed("pgrep -u agent-alpha -f http.server")
         machine.succeed("systemctl stop t3-stand-in-serve.service")

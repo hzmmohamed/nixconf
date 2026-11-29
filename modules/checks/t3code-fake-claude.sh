@@ -30,8 +30,16 @@ case "$verb" in
   attach)
     record
     log=$(ls -t "$HOME/fake-runs"/*.log | head -1)
+    # The Agent SDK first sends a control_request (initialize) and only
+    # streams the user message after the control_response.
     while IFS= read -r -t 60 line; do
-      case "$line" in *'"type":"user"'*) break ;; esac
+      case "$line" in
+        *'"type":"control_request"'*)
+          rid=$(printf '%s' "$line" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$rid"
+          ;;
+        *'"type":"user"'*) break ;;
+      esac
     done
     path=$(printf '%s' "$line" | grep -o 'is saved at: [^]]*' | head -1 | sed 's/^is saved at: //')
     echo "attachment=$path" >> "$log"
