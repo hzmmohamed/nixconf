@@ -121,8 +121,12 @@ in {
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHF4faT4eXfR735Hmfzoj699vl1mSuDut2XKNAa8qQWR";
       userKey = userKeys.peacelily or null;
       syncthingId = null;
-      roles = ["server" "agent-host" "gpu"];
+      roles = ["server" "agent-host" "gpu"]; # agent-host: T3 environment (hosts/peacelily/agents.nix)
       tags = ["tag:server" "tag:gpu"];
+      # Home, mains, unmetered: `deploy peacelily` from a travelling butternut
+      # sends derivations only, and peacelily substitutes (CUDA cache
+      # included) over its own link. DEPLOY_BUILD_ON=local overrides.
+      buildOnTarget = true;
     };
 
     # On-demand EC2 agent host (docs/plans/2026-11-17-aws-agent-host.md).
