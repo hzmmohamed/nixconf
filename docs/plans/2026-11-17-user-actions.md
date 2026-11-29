@@ -732,6 +732,26 @@ built-in profile URL; the phone's resolver may not search the tailnet domain, so
 Later updates are the last item: commit, `build --release`, `publish`, tap "Update" on the phone.
 No butternut redeploy is needed for a new APK.
 
+## Grove signing keys (CI)
+
+Android only installs an update signed with the same key as the installed
+app. Until this runs, CI signs Grove α / Pollen α with a throwaway key per run
+(every new build needs an uninstall, which deletes its entries) and builds no
+real Grove at all. On butternut (needs `gh` logged in):
+
+```fish
+bash apps/phone/grove/tools/grove-signing-keys.sh
+```
+
+It creates Grove's release key and the alpha key under `~/.config/phone-app/`
+(an existing key is never replaced) and stores them as the GitHub secrets
+`GROVE_RELEASE_*` and `POLLEN_ALPHA_*`. Attach the four files it lists to a
+KeePassXC entry ("Phone app signing keys"): **losing the Grove release key
+means uninstalling Grove, and every entry not yet synced, to install the next
+version.** Then re-run the `phone` workflow on main (or push), uninstall the
+old Grove α once, and install Grove from
+https://github.com/hzmmohamed/nixconf/releases/latest.
+
 ## Diary recovery key (Grove)
 
 Second recipient for every sealed diary entry (design doc §5.15), in case the

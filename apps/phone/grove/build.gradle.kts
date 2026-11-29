@@ -27,14 +27,15 @@ android {
         versionName = "0.1." + (providers.gradleProperty("groveVersionName").orNull ?: "dev")
     }
 
-    // Same keys as Pollen (app/build.gradle.kts): -PreleaseStoreFile/-PsigningProperties for
-    // release, -PalphaStoreFile/-PalphaSigningProperties for the CI alpha. One alpha key signs
-    // both apps; they are told apart by application id.
+    // Release: Grove's own key (-PgroveReleaseStoreFile/-PgroveSigningProperties), not
+    // Pollen's, so either app's key can be replaced without touching the other. Alpha: the
+    // same key as Pollen α (-PalphaStoreFile/-PalphaSigningProperties); the two are told
+    // apart by application id.
     fun signingProps(name: String) = providers.gradleProperty(name).orNull?.let { path ->
         Properties().apply { file(path).inputStream().use { load(it) } }
     }
-    val releaseStore = providers.gradleProperty("releaseStoreFile").orNull
-    val releaseProps = signingProps("signingProperties")
+    val releaseStore = providers.gradleProperty("groveReleaseStoreFile").orNull
+    val releaseProps = signingProps("groveSigningProperties")
     val alphaStore = providers.gradleProperty("alphaStoreFile").orNull
     val alphaProps = signingProps("alphaSigningProperties")
     signingConfigs {
