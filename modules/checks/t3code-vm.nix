@@ -201,13 +201,20 @@
 
     checks.t3code-broker = pkgs.testers.runNixOSTest {
       name = "t3code-broker";
-      nodes.machine = {config, ...}: {
+      nodes.machine = {
+        config,
+        lib,
+        ...
+      }: {
         imports = [self.nixosModules.t3code self.nixosModules.agent-broker common];
         services.t3code = {
           policy = policy "${config.services.agent-broker.wrapperPackage}/bin/fake-brokered";
           settings.providerInstances.claudeAgent.config.homePath = "/var/lib/agents/alpha/claude";
           environment.T3CODE_TERMINAL_SHELL = "${config.services.agent-broker.wrapperPackage}/bin/t3-terminal-shell";
         };
+        # The hog probe trips a cgroup OOM on purpose; the test VM's default
+        # (panic on any OOM, to fail fast) would reboot the machine instead.
+        boot.kernel.sysctl."vm.panic_on_oom" = lib.mkForce 0;
         services.agent-broker = {
           enable = true;
           commands.fake = "${fakeProvider}";
