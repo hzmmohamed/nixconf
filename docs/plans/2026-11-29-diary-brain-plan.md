@@ -61,32 +61,32 @@ scripts/diary-brain-key.sh               the user's key ritual (sops, vault)
 ## Tasks
 
 - [x] **1. Docs.** Design §11, protocol spec, this plan.
-- [ ] **2. `sealed.py`** on top of `diary_recover`: strict validation
+- [x] **2. `sealed.py`** on top of `diary_recover`: strict validation
   (header, `brain:<fp>` recipient, every frame authenticates, EOF exactly,
   meta = one frame of JSON with the path's id), `rewrap()` (reference for
   the phone), audio growth check (same key + nonce prefix, frames prefix).
   Tests: golden fixture opened through the recovery recipient, re-wrapped to
   a fresh brain key, tampered/truncated/wrong-recipient files rejected.
-- [ ] **3. `auth.py`**: canonical string, header parsing, ECDSA verify,
+- [x] **3. `auth.py`**: canonical string, header parsing, ECDSA verify,
   clock window, nonce replay (via db), enrol codes (Crockford, normalised).
   Tests: test vector, bad signature, skew, replay, revoked.
-- [ ] **4. `db.py` + `store.py`**: schema v1 (devices, enrol requests,
+- [x] **4. `db.py` + `store.py`**: schema v1 (devices, enrol requests,
   nonces, entries, purged, runs, jobs, transcripts, sentences), a global
   `seq` change counter, crash recovery for jobs. Tests: wrong key can't
   open, no plaintext marker in the file, job requeue after restart.
-- [ ] **5. `audio.py`, `segment.py`, `transcribe.py`, `worker.py`**:
+- [x] **5. `audio.py`, `segment.py`, `transcribe.py`, `worker.py`**:
   in-memory decode, sentence cutting, per-sentence language, runs, retries
   with backoff, hide during a job. Tests: synthetic Opus tone round trip
   (skipped if PyAV can't encode Opus), PCM, segmentation cases, worker with
   a fake model, transcript never in logs.
-- [ ] **6. `api.py`, `admin.py`, `cli.py`, `metrics.py`**: every route of
+- [x] **6. `api.py`, `admin.py`, `cli.py`, `metrics.py`**: every route of
   the protocol, admin socket commands. Tests: full flow over a real socket
   (enrol → approve → upload audio + meta → worker → change feed →
   transcript → hide → purge request → purge), error codes.
-- [ ] **7. Nix**: package (tests in `checkPhase`), pinned model, NixOS
+- [x] **7. Nix**: package (tests in `checkPhase`), pinned model, NixOS
   feature, peacelily wiring (CUDA), `.sops.yaml` rule written by the key
   script, user actions, secrets README.
-- [ ] **8. Verify**: unit tests locally, `nix build .#checks.x86_64-linux.diary-brain`,
+- [x] **8. Verify**: unit tests locally, `nix build .#checks.x86_64-linux.diary-brain`,
   `just check`, `just eval peacelily`. No CUDA build.
 
 ## Choices made while planning (my call)

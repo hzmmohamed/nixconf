@@ -21,6 +21,7 @@ It is NOT stored in this repo.
 | `admin/tailscale-admin.yaml` | `tailscale_admin_oauth` | Tailnet **admin** OAuth client (Policy File, DNS, Feature/Networking Settings, Devices Core, Auth Keys, OAuth Keys; tag tag:provisioner): the OpenTofu provider credential for `infra/tailscale`. **Primary age key only** (`.sops.yaml` rule `secrets/admin/`), no host keys. Written by `scripts/tailscale/store-admin.sh` (docs/plans/2026-11-17-tailnet-as-code.md). Not created yet |
 | `shared/wifi.yaml` | `wifi_env` | Home Wi-Fi PSK for NetworkManager (`wifi-home` feature) |
 | `peacelily/librechat.yaml` | `librechat_creds_key`, `librechat_creds_iv`, `librechat_jwt_secret`, `librechat_jwt_refresh_secret` | LibreChat on peacelily (`ai-server`) |
+| `peacelily/diary-brain.yaml` | `brain_key` (RSA-3072 PEM, the diary entries' `brain:<fp>` recipient), `db_key` (64 hex, SQLCipher) | diary-brain on peacelily (`features/diary-brain.nix`). **Encrypted to peacelily's SSH host key and the offline diary-vault age key only, never the primary key** (`.sops.yaml` block written by `scripts/diary-brain-key.sh`); re-encrypting needs the vault key (`SOPS_AGE_KEY_FILE`). Not created yet |
 | `shared/ai-search.yaml` | `searx_secret_key` | SearXNG (`ai-server`). Referenced but not created yet |
 | `shared/user.yaml` | `user-hashed-password`, `syncthing-gui-password` | Opt-in (`preferences.user.passwordFromSops`, `preferences.syncthing.guiPasswordFromSops`). Not created yet |
 | `atuin.yaml` | `atuin_key` | Atuin shell history sync encryption key |

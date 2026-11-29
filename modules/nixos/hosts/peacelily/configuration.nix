@@ -10,7 +10,8 @@
   };
 
   # peacelily: headless, always-on GPU AI server at home (RTX 5060 Ti 16 GB):
-  # llama-swap, Wyoming STT/TTS, Qdrant, LibreChat, Prometheus + Grafana.
+  # llama-swap, Wyoming STT/TTS, Qdrant, LibreChat, Prometheus + Grafana,
+  # diary-brain.
   # No desktop stack; reach it over SSH (port 7654) or Tailscale SSH.
   # Bring-up: docs/plans/2026-11-24-peacelily-bring-up.md.
   flake.nixosModules.hostPeacelily = {...}: {
@@ -21,6 +22,7 @@
       self.nixosModules.nvidia
       self.nixosModules.ai-server
       self.nixosModules.monitoring
+      self.nixosModules.diary-brain
 
       self.nixosModules.sops
       self.nixosModules.openssh
@@ -54,6 +56,14 @@
     # Tagged login via the OAuth client once secrets/shared/tailscale-oauth.yaml
     # exists (tags from the hosts registry); shared auth key until then.
     preferences.tailscale.oauth.enable = true;
+
+    # Voice diary server (design §11): Grove uploads over the tailnet, Whisper
+    # on the GPU. Installed once secrets/peacelily/diary-brain.yaml exists
+    # (scripts/diary-brain-key.sh).
+    services.diary-brain = {
+      enable = true;
+      cuda = true;
+    };
 
     hardware.cpu.intel.updateMicrocode = true;
 
