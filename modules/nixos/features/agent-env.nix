@@ -97,6 +97,12 @@
       default = guidelinesFile;
       description = "Store path of the shared agent guidelines markdown (installed at ~/.config/agents/guidelines.md).";
     };
+    options.preferences.agents.devshellWrapper = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = agentDevshell;
+      description = "The `agent-devshell` launcher (for wrappers that run providers as other users, e.g. the agent broker's commandPrefix).";
+    };
 
     config = {
       home-manager.users.${user} = {

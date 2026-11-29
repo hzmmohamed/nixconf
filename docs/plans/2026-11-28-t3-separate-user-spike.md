@@ -560,3 +560,18 @@ What the tests corrected in this document:
 Still open from §4, unchanged: `t3.json` commands as `t3`, who pushes, user/home naming, hazel.
 Wiring the hosts (`agent-t3code` on top of `services.t3code`, projects registered with the
 broker, provider logins as `t3`/`agent-<p>`) is the next PR.
+
+## 7. Host wiring (2026-11-29)
+
+`preferences.agents.t3code.isolation` (`modules/nixos/features/agent-t3code/_isolation.nix`) layers the
+two modules onto nixconf's `agent-t3code`: `services.t3code` gets the policy (worktrees dir, the
+`claude-brokered` wrapper as the pinned binary, Claude only), one provider instance per project
+(`claude-<name>`, `homePath` = the project's config dir), the terminal shell and the gh/glab logins of
+`t3`; `services.agent-broker` gets the HM-wrapped Claude as its command, `agent-devshell` as the
+in-unit prefix and one project per clone under `/var/lib/t3code/projects/<name>`. butternut is
+switched on (`hosts/butternut/agents.nix`), hazel is not. Decisions taken for the first cut (open
+questions 1–7): `services.*` for the reusable modules; `t3.json` commands stay a `t3`-level risk
+(2c+2a); nobody but `t3` pushes yet (3); per-project instances in the picker (4); `t3` +
+`/var/lib/t3code` (5); hazel untouched (6); the broker is its own module (7). The egress proxy
+(research §2 layer 4) is still missing, so butternut's units run with `IPAddressAllow=any`. The
+cut-over steps and the known gaps are in `2026-11-29-t3-isolation-cutover.md`.

@@ -37,21 +37,54 @@
 
     preferences.agents = {
       tailnetDomain = "tail1a9f7c.ts.net";
-      # Registered with T3 Code on start (skipped when not checked out).
-      projects = [
-        "${home}/work/tfc/repos/routelab-monorepo"
-        "${home}/work/tfc/repos/d_abm"
-        "${home}/nixconf"
-      ];
+
+      # T3 isolation mode (docs/plans/2026-11-29-t3-isolation-cutover.md):
+      # the server runs as `t3`, each project's Claude as agent-<name> in a
+      # systemd sandbox, on `t3`'s own clones under /var/lib/t3code/projects.
+      # The owner's checkouts under ~ (0700) stay the owner's; agents never
+      # see them. Flip `enable` to false to return to the user service on
+      # ~/.t3 (the old state is kept there).
+      t3code.isolation = {
+        enable = true;
+        projects = let
+          # Agent commits carry the owner's identity (same as the owner's
+          # git today); the Co-Authored-By trailer names the model.
+          git = {
+            name = "Hazem Fahmi";
+            email = "info@transportforcairo.com";
+          };
+        in {
+          nixconf = {
+            remote = "https://github.com/hzmmohamed/nixconf.git";
+            claudeAccount = "personal";
+            broker = {inherit git;};
+          };
+          routelab-monorepo = {
+            remote = "https://gitlab.com/transportforcairo/software/route-lab/routelab-monorepo.git";
+            claudeAccount = "work";
+            broker = {
+              inherit git;
+              # Gradle daemons: the sandbox's 40% default is too tight.
+              limits.memoryMax = "60%";
+            };
+          };
+          d_abm = {
+            remote = "https://github.com/transportforcairo/eg-abm.git";
+            claudeAccount = "work";
+            broker = {inherit git;};
+          };
+        };
+      };
 
       # routelab's Android emulator as a T3 device (KVM, headless; T3 boots
-      # the AVDs from the repo's .android/avd). The SDK comes from routelab's
-      # own mobile shell: `rl-dev-mobile -c t3-android-sdk` once
-      # (docs/plans/2026-11-17-t3-devices-routelab.md).
+      # the AVDs from the repo's .android/avd). Stage 1 only: the emulator
+      # ran as the owner from the owner's checkout; in isolation mode the
+      # device hub would have to run as `t3` on `t3`'s clone (open item in
+      # the cut-over runbook). Off until then.
       t3code.devices.android = let
         routelab = "${home}/work/tfc/repos/routelab-monorepo";
       in {
-        enable = true;
+        enable = false;
         avdHome = "${routelab}/.android/avd";
         userHome = "${routelab}/.android";
       };

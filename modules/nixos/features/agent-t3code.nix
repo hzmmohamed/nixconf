@@ -24,6 +24,14 @@
 # mutable (T3 rewrites them; a store symlink breaks every write): activation
 # only merges a few keys into them.
 #
+# Isolation mode (cfg.isolation.enable, docs/plans/2026-11-28-t3-separate-user-spike.md):
+# the server runs as the `t3` system user (services.t3code) and every Claude
+# run as a per-project user through the agent broker (services.agent-broker).
+# Projects are then `t3`'s own clones under /var/lib/t3code/projects/<name>
+# (`t3-project-clone <name>`), the owner drives the server with `t3ctl` /
+# `t3sh`, and each project's Claude logs in with `agent-claude <name>`.
+# Cut-over runbook: docs/plans/2026-11-29-t3-isolation-cutover.md.
+#
 # Never run `t3 up`, `t3 service install`, `t3 update` or `t3 connect` here.
 {
   inputs,
@@ -37,6 +45,7 @@
     ...
   }: let
     cfg = config.preferences.agents.t3code;
+    iso = cfg.isolation;
     agents = config.preferences.agents;
     user = config.preferences.user.name;
     home = config.users.users.${user}.home;
@@ -47,6 +56,19 @@
     android = cfg.devices.android;
 
     setting = value: locked: {inherit value locked;};
+
+    # Isolation mode: the broker's wrappers, clones and per-project Claude
+    # instances (`claude-<project>`, homePath = the project's config dir).
+    broker = config.services.agent-broker;
+    serverHome = config.services.t3code.home;
+    projectsRoot = "${serverHome}/projects";
+    isoNames = lib.sort lib.lessThan (lib.attrNames iso.projects);
+    isoInstance = name: "claude-${name}";
+    defaultInstance =
+      if iso.enable && isoNames != []
+      then isoInstance (lib.head isoNames)
+      else personalInstance.instanceId;
+    hmClaude = config.home-manager.users.${user}.programs.claude-code.finalPackage;
 
     # One claudeAgent instance per Claude subscription (agent-common).
     claudeInstances = lib.mapAttrs' (_: a: lib.nameValuePair a.instanceId a) agents.claudeAccounts;
@@ -82,10 +104,16 @@
           defaultThreadEnvMode = setting "local" false;
           worktreeSubmodules = setting "none" false;
           automaticGitFetchInterval = setting 300000 false;
-          worktreesDirectory = setting "${home}/.t3/worktrees" true;
+          worktreesDirectory =
+            setting (
+              if iso.enable
+              then broker.worktreesDir
+              else "${home}/.t3/worktrees"
+            )
+            true;
           defaultModelSelection =
             setting {
-              inherit (personalInstance) instanceId;
+              instanceId = defaultInstance;
               model = "claude-opus-5-5";
             }
             false;
@@ -94,7 +122,7 @@
           # is not a valid model id).
           textGenerationModelSelection =
             setting {
-              inherit (personalInstance) instanceId;
+              instanceId = defaultInstance;
               model = "claude-sonnet-5";
             }
             false;
@@ -109,7 +137,7 @@
           # Labs: server-to-server links (`t3-link`). Must be on at both ends.
           linkedEnvironmentsEnabled = setting true false;
         }
-        // lib.optionalAttrs android.enable {
+        // lib.optionalAttrs (android.enable && !iso.enable) {
           enableDeviceSupport = setting true false;
           # Environment-wide default (project-scoped in T3, but project ids
           # are random UUIDs): agents may drive the emulator.
@@ -119,28 +147,40 @@
       limits =
         limitsOff
         // {
-          providers = {
-            allowedDrivers = ["claudeAgent" "opencode"];
-            # Keyed by *driver*: the pin applies to every instance of it
-            # (claudeAgent and claudeWork alike) and recreates the default
-            # `claudeAgent` instance. Only binaryPath/launchArgs/environment
-            # can be pinned; each instance keeps its own homePath.
-            # Stable profile paths: a CLI bump reaches new sessions without
-            # restarting T3. Claude is the claude-code input's build (the
-            # HM wrapper with plugins + MCP), OpenCode the agent-opencode
-            # one; both run through agent-devshell (agent-common) so threads
-            # start inside the project's direnv dev shell when one is ready.
-            instances = {
-              claudeAgent = {
+          providers =
+            if iso.enable
+            then {
+              # OpenCode and devices stay stage 1 (the owner's HM service and
+              # ~/.t3): not in this mode yet. The one pinned binary is the
+              # broker wrapper; the broker decides the project from cwd.
+              allowedDrivers = ["claudeAgent"];
+              instances.claudeAgent = {
                 locked = true;
-                binaryPath = "${userBin}/claude-devshell";
+                binaryPath = "${broker.wrapperPackage}/bin/claude-brokered";
               };
-              opencode = {
-                locked = true;
-                binaryPath = "${userBin}/opencode-devshell";
+            }
+            else {
+              allowedDrivers = ["claudeAgent" "opencode"];
+              # Keyed by *driver*: the pin applies to every instance of it
+              # (claudeAgent and claudeWork alike) and recreates the default
+              # `claudeAgent` instance. Only binaryPath/launchArgs/environment
+              # can be pinned; each instance keeps its own homePath.
+              # Stable profile paths: a CLI bump reaches new sessions without
+              # restarting T3. Claude is the claude-code input's build (the
+              # HM wrapper with plugins + MCP), OpenCode the agent-opencode
+              # one; both run through agent-devshell (agent-common) so threads
+              # start inside the project's direnv dev shell when one is ready.
+              instances = {
+                claudeAgent = {
+                  locked = true;
+                  binaryPath = "${userBin}/claude-devshell";
+                };
+                opencode = {
+                  locked = true;
+                  binaryPath = "${userBin}/opencode-devshell";
+                };
               };
             };
-          };
         };
     };
 
@@ -203,6 +243,15 @@
       '';
     };
 
+    # The local CLI: as the owner against ~/.t3, or as the server user
+    # (`t3ctl`, from services.t3code) in isolation mode.
+    t3Cli =
+      if iso.enable
+      then "/run/current-system/sw/bin/t3ctl"
+      else t3;
+    # (`--base-dir` is a per-subcommand flag; t3ctl sets T3CODE_HOME instead.)
+    baseDirArg = lib.optionalString (!iso.enable) ''--base-dir "$HOME/.t3"'';
+
     # `t3-link <host> [access]`: let this environment's agents launch threads
     # on <host> (one direction; run it on the other side for the reverse).
     # Mints a 5-minute pairing code there over SSH and links with it. Links
@@ -227,7 +276,7 @@
           echo "t3-link: no pairing code from $host (is t3code.service running there?)" >&2
           exit 1
         fi
-        exec ${t3} environment link --base-dir "$HOME/.t3" "$url" \
+        exec ${t3Cli} environment link ${baseDirArg} "$url" \
           --pairing-code "$code" --access "$access"
       '';
     };
@@ -402,6 +451,11 @@
       '';
     };
   in {
+    # The reusable service modules isolation mode layers on (declared here
+    # so the mkIf'd definitions below exist on every host; both are inert
+    # until enabled).
+    imports = [self.nixosModules.t3code self.nixosModules.agent-broker];
+
     options.preferences.agents.t3code = {
       package = lib.mkOption {
         type = lib.types.package;
@@ -508,6 +562,42 @@
         '';
       };
 
+      isolation = {
+        enable = lib.mkEnableOption ''
+          running the server as the `t3` system user and every Claude run as
+          a per-project user through the agent broker (services.t3code +
+          services.agent-broker). Projects are then the clones in
+          `isolation.projects`, not preferences.agents.projects
+        '';
+        projects = lib.mkOption {
+          type = lib.types.attrsOf (lib.types.submodule ({name, ...}: {
+            options = {
+              remote = lib.mkOption {
+                type = lib.types.str;
+                example = "https://github.com/alice/project.git";
+                description = ''
+                  Clone URL for `t3-project-clone ${name}` (HTTPS: the server
+                  user authenticates with its gh/glab login, it has no SSH key).
+                '';
+              };
+              claudeAccount = lib.mkOption {
+                type = lib.types.str;
+                default = "personal";
+                description = "Which Claude subscription to log in with (`agent-claude ${name}`, then /login). Documentation only.";
+              };
+              broker = lib.mkOption {
+                type = lib.types.attrs;
+                default = {};
+                example = lib.literalExpression ''{ limits.memoryMax = "8G"; git.name = "Alice (agent)"; }'';
+                description = "Merged into services.agent-broker.projects.${name} (path and network defaults are set here).";
+              };
+            };
+          }));
+          default = {};
+          description = "Projects in isolation mode: each gets a `t3`-owned clone at <server home>/projects/<name>, user agent-<name>, group proj-<name>.";
+        };
+      };
+
       url = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default =
@@ -520,9 +610,16 @@
     };
 
     config = lib.mkMerge [
-      {environment.etc."t3code/policy.json".source = policyFile;}
+      # In isolation mode services.t3code owns /etc/t3code/policy.json.
+      (lib.mkIf (!(cfg.server.enable && iso.enable)) {
+        environment.etc."t3code/policy.json".source = policyFile;
+      })
 
-      (lib.mkIf cfg.server.enable {
+      (lib.mkIf (cfg.server.enable && iso.enable) (import ./agent-t3code/_isolation.nix {
+        inherit config lib pkgs cfg iso agents user hostName broker serverHome projectsRoot isoNames isoInstance hmClaude serverPolicy browserLink t3Link remoteT3Hosts;
+      }))
+
+      (lib.mkIf (cfg.server.enable && !iso.enable) {
         home-manager.users.${user} = {
           home.packages =
             [

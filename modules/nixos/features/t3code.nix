@@ -54,14 +54,21 @@
       }
       // cfg.environment;
 
+    envArgs = lib.concatStringsSep " " (lib.mapAttrsToList (k: v: "${k}=${lib.escapeShellArg v}") serviceEnv);
+    asServerUser = "/run/wrappers/bin/doas -u ${cfg.user} ${lib.getExe' pkgs.coreutils "env"} -i ${envArgs}";
+
     t3ctl = pkgs.writeShellScriptBin "t3ctl" ''
       # t3ctl <t3 subcommand…>: the T3 CLI as the server user (${cfg.user}).
       # The CLI signs itself in by opening the server's files (0700), so it
       # has to run as that user. Usage: t3ctl pair --label phone; t3ctl auth
       # session list; t3ctl project add <path>; t3ctl thread start <project> "<msg>".
-      exec /run/wrappers/bin/doas -u ${cfg.user} ${lib.getExe' pkgs.coreutils "env"} -i \
-        ${lib.concatStringsSep " " (lib.mapAttrsToList (k: v: "${k}=${lib.escapeShellArg v}") serviceEnv)} \
-        ${t3} "$@"
+      exec ${asServerUser} ${t3} "$@"
+    '';
+    # t3sh [cmd…]: a shell (or one command) as the server user with the
+    # server's environment: `t3sh gh auth login`, `t3sh git -C <clone> status`.
+    t3sh = pkgs.writeShellScriptBin "t3sh" ''
+      if [ "$#" -eq 0 ]; then set -- ${lib.getExe pkgs.bashInteractive} -i; fi
+      exec ${asServerUser} "$@"
     '';
   in {
     options.services.t3code = {
@@ -135,6 +142,11 @@
         default = "";
         description = "Appended to the server user's ~/.gitconfig (core.sharedRepository=group is always set).";
       };
+      preStart = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+        description = "Shell run as the server user before each start (HOME and PATH set like the server's); failures are logged, not fatal.";
+      };
 
       operators = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -203,6 +215,11 @@
         restartTriggers = lib.optional (cfg.policy != {}) policyFile;
         environment = builtins.removeAttrs serviceEnv ["PATH"];
         path = cfg.path ++ [pkgs.coreutils pkgs.git pkgs.bashInteractive "/run/current-system/sw"];
+        preStart = lib.mkIf (cfg.preStart != "") ''
+          (
+          ${cfg.preStart}
+          ) || echo "t3code: preStart failed, starting anyway" >&2
+        '';
         serviceConfig = {
           User = cfg.user;
           Group = cfg.group;
@@ -252,7 +269,7 @@
         '';
       };
 
-      environment.systemPackages = lib.mkIf (cfg.operators != []) [t3ctl];
+      environment.systemPackages = lib.mkIf (cfg.operators != []) [t3ctl t3sh];
       security.doas = lib.mkIf (cfg.operators != []) {
         enable = true;
         extraRules = [
