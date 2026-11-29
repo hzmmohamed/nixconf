@@ -115,7 +115,7 @@ in {
       ts4 = "100.127.239.128";
       lan = null;
       sshPort = 7654;
-      hostKey = null; # TODO(user): host key once peacelily is back online
+      hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHF4faT4eXfR735Hmfzoj699vl1mSuDut2XKNAa8qQWR";
       userKey = userKeys.peacelily or null;
       syncthingId = null;
       roles = ["server" "agent-host" "gpu"];
