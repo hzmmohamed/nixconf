@@ -71,7 +71,7 @@
   # project row in T3. Re-running on an existing clone only re-registers.
   projectClone = pkgs.writeShellApplication {
     name = "t3-project-clone";
-    runtimeInputs = [pkgs.coreutils pkgs.gnugrep pkgs.e2fsprogs];
+    runtimeInputs = [pkgs.coreutils pkgs.gnugrep];
     text = ''
       usage() {
         echo "usage: t3-project-clone <name>   (names: ${lib.concatStringsSep " " isoNames})" >&2
@@ -83,7 +83,9 @@
         *) usage ;;
       esac
       path=${projectsRoot}/$1
-      if [ -e "$path/.git" ]; then
+      # The owner is not in the project group: look as the server user.
+      pinned() { ${t3sh} ${pkgs.e2fsprogs}/bin/lsattr -d "$path/.git/config" 2>/dev/null | cut -d' ' -f1 | grep -q i; }
+      if ${t3sh} test -e "$path/.git"; then
         echo "t3-project-clone: $path is already a clone"
       else
         # The directory exists (tmpfiles: 2770 t3:proj-<name>); git clones
@@ -94,11 +96,10 @@
       # agent-git-pin-<name>.path makes .git/config immutable once the
       # checkout exists (no agent-written remotes, filters or hooks path).
       for _ in $(seq 30); do
-        if lsattr -d "$path/.git/config" 2>/dev/null | cut -d' ' -f1 | grep -q i; then break; fi
+        if pinned; then break; fi
         sleep 1
       done
-      lsattr -d "$path/.git/config" | cut -d' ' -f1 | grep -q i \
-        || echo "t3-project-clone: WARNING $path/.git/config is not pinned (systemctl status agent-git-pin-$1)" >&2
+      pinned || echo "t3-project-clone: WARNING $path/.git/config is not pinned (systemctl status agent-git-pin-$1)" >&2
       ${t3ctl} project add --title "$1" "$path" \
         || echo "t3-project-clone: $path not added (already registered?)"
     '';
