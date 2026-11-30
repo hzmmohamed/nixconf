@@ -23,11 +23,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1795966707,
-        "narHash": "sha256-/5ETOZlcIroPozCcgMu7QUUAQObQTZ/vXhWjmu9lkhg=",
+        "lastModified": 1796038352,
+        "narHash": "sha256-ZM/rDkUwZ0TSQe+iYVbP3Zm6e+SI1ckssDMkKy87ehM=",
         "ref": "refs/heads/main",
-        "rev": "7d19f6bea2bc69671d8395161a7cbfcb10183360",
-        "revCount": 104,
+        "rev": "107669415fdef5ff6e3267b2da02bcc74cb35e8d",
+        "revCount": 106,
         "type": "git",
         "url": "ssh://git@github.com/hzmmohamed/attn"
       },
