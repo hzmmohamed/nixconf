@@ -437,7 +437,7 @@
         machine.wait_for_unit("t3code.service")
         machine.succeed("systemctl restart agent-broker.socket")
         assert machine.succeed("systemctl is-active t3code.service").strip() == "active"
-        server_up()
+        machine.wait_until_succeeds(owner("t3ctl auth session list"), timeout=120)
 
         # ---- reboot: isolation mode is the boot default; everything is still there.
         machine.shutdown()
