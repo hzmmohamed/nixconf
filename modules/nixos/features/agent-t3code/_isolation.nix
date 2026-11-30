@@ -127,11 +127,12 @@
       esac
       name=$1
       shift
-      cd ${projectsRoot}/"$name" 2>/dev/null || cd "$home"
+      # The clone is the project group's (the owner is not in it): enter it
+      # as the agent user, from its home when there is no clone yet.
       exec /run/wrappers/bin/doas -u "$agent" env -i \
         HOME="$home" CLAUDE_CONFIG_DIR="$cfgdir" TERM="''${TERM:-xterm}" \
         PATH=/run/current-system/sw/bin \
-        ${hmClaude}/bin/claude "$@"
+        sh -c 'cd "$1" 2>/dev/null || cd "$HOME"; shift; exec ${hmClaude}/bin/claude "$@"' sh ${projectsRoot}/"$name" "$@"
     '';
   };
 
