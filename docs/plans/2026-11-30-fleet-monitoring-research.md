@@ -75,7 +75,40 @@ maple: Beszel hub + Gatus + ntfy. Every host: Beszel agent, vnstat,
 `IPAccounting`, a data-usage checker (warn → ntfy, event → attn). Each host pings
 an outside dead-man's switch. Grafana stays on peacelily for deep dives only.
 
+## Serverless watcher (owner's direction, 2026-11-30)
+
+Replaces the third-party dead-man's switch: hosts POST a heartbeat (uptime, GB
+today/month, top service) to a Lambda function URL (per-host token in sops, no
+AWS keys on hosts); DynamoDB keeps the latest + short history; an EventBridge
+schedule flags silence or usage over the warn line; the same Lambda serves a
+status page. Free-tier scale. Lives in `infra/aws/` (owner applies). Open: the
+phone push from outside home (ntfy.sh topic, SNS email, SNS SMS).
+
+## Landscape: object-store / serverless metrics
+
+- **Object-store native, still a process**: OpenData Timeseries (SlateDB, MIT,
+  PromQL, remote write, OTLP; single writer per partition, reader separate),
+  GreptimeDB (stateless nodes over S3, OTel), Mimir / Thanos (built for big
+  clusters). Storage is serverless; compute is not: a writer runs somewhere.
+- **Managed serverless**: CloudWatch custom metrics, Amazon Managed Prometheus,
+  Cloudflare Workers Analytics Engine. Pay per sample/query.
+- **DIY**: Lambda + DynamoDB (or SlateDB on S3 with reserved concurrency 1 for
+  its single writer). At a few numbers per host every 5 min, DynamoDB is enough.
+
+Two things that decide it for us:
+
+1. Prometheus is not what costs money here; an always-on box is, and maple is
+   one already (Prometheus/Beszel at this scale: a few hundred MB RAM). What
+   serverless buys is surviving home going dark.
+2. Shipping metrics out of the house spends the metered quota. A heartbeat is
+   KB/day; full-resolution remote write from five hosts is far more. So: detail
+   stays home, only vital signs go to the cloud.
+
 ## Sources
+
+- OpenData Timeseries: https://www.opendata.dev/blog/introducing-timeseries/
+- OpenData architecture: https://opendata-site.vercel.app/docs/overview/architecture
+- Prometheus alternatives (2026): https://simpleobservability.com/blog/prometheus-alternatives
 
 - Beszel vs Netdata vs Uptime Kuma (2026): https://futurepicker.com/en/beszel-vs-netdata-vs-uptime-kuma-lightweight-server-monitoring-2026-en/
 - Homelab monitoring stack overview: https://selfhosting.sh/best/monitoring/
