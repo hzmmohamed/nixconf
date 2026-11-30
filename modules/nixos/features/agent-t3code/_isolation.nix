@@ -421,7 +421,8 @@ in {
       t3code = {
         # Fail closed: without the broker socket every run and terminal
         # would fail (the wrappers exit 126; T3 falls back to another shell
-        # only when the spawn itself fails), so do not start at all. A
+        # only when the spawn itself fails). Starting the server pulls the
+        # socket in; if the socket cannot start, the server does not. A
         # socket restart does not stop the server (Wants, not Requires).
         wants = ["agent-broker.socket"];
         after = ["agent-broker.socket"];

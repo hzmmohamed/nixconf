@@ -428,13 +428,16 @@
         # The owner's own T3 state was not touched by the switch.
         machine.succeed(owner(f"test -d {HOME}/.t3/userdata && ls {HOME}/.t3/worktrees/alpha | grep -q ."))
 
-        # Review R5: the server does not start without the broker socket (ExecCondition),
-        # and a socket restart does not take the server down.
-        machine.succeed("systemctl stop agent-broker.socket && systemctl stop t3code.service")
+        # Review R5: starting the server pulls the broker socket in (Wants); when the
+        # socket cannot start, the server does not (ExecCondition); a socket restart
+        # does not take the server down.
+        machine.succeed("systemctl stop t3code.service agent-broker.socket")
+        machine.succeed("systemctl mask --runtime agent-broker.socket")
         machine.succeed("systemctl start t3code.service || true")
         assert machine.succeed("systemctl is-active t3code.service || true").strip() != "active"
-        machine.succeed("systemctl start agent-broker.socket && systemctl start t3code.service")
+        machine.succeed("systemctl unmask --runtime agent-broker.socket && systemctl start t3code.service")
         machine.wait_for_unit("t3code.service")
+        assert machine.succeed("systemctl is-active agent-broker.socket").strip() == "active"
         machine.succeed("systemctl restart agent-broker.socket")
         assert machine.succeed("systemctl is-active t3code.service").strip() == "active"
         machine.wait_until_succeeds(owner("t3ctl auth session list"), timeout=120)
