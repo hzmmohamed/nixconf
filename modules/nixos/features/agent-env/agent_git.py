@@ -12,7 +12,7 @@ Usage:
     agent-git hook stop           Claude Code Stop hook: sends the agent back
                                   (once) when its worktree has uncommitted work
     agent-git push [--force-with-lease]
-                                  push the current branch to origin (-u);
+                                  push the current branch to origin, set its upstream;
                                   refuses the default branch, detached HEAD and
                                   plain force. Installed as `agent-push` too.
 
@@ -86,6 +86,8 @@ def info(cwd):
             d["ahead"], d["behind"] = int(ahead), int(behind)
     if branch:
         d["upstream"] = _git(cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+        if d["upstream"] is None and _git(cwd, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}"):
+            d["upstream"] = f"origin/{branch}"  # pushed, but no branch.* config (unwritable .git/config)
     return d
 
 
@@ -181,7 +183,7 @@ def _cmd_push(args):
     if _git(cwd, "remote", "get-url", "origin") is None:
         print("agent-push: no 'origin' remote", file=sys.stderr)
         return 2
-    cmd = ["git", "-C", cwd, "push", "-u"]
+    cmd = ["git", "-C", cwd, "push"]
     if lease:
         cmd.append("--force-with-lease")
     cmd += ["origin", f"refs/heads/{branch}:refs/heads/{branch}"]
@@ -192,6 +194,11 @@ def _cmd_push(args):
         return 1
     if rc != 0:
         return rc
+    # The upstream is a convenience (status, `git pull`), set after the push
+    # so a .git/config the agent may not write (T3 isolation mode pins it)
+    # does not fail a push that succeeded.
+    if d["upstream"] is None:
+        _git(cwd, "branch", f"--set-upstream-to=origin/{branch}")
     print(f"agent-push: pushed {branch} to origin")
     if shutil.which("gh"):
         try:

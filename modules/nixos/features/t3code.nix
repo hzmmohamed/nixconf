@@ -44,6 +44,19 @@
       ${cfg.gitconfig}
     '';
 
+    # git's command-level config (what `-c` sets) outranks a repository's
+    # own .git/config: the server's git never runs hooks, fsmonitor or
+    # helpers that a writer of the clone could have planted (gitPins).
+    gitPinEnv = let
+      keys = lib.attrNames cfg.gitPins;
+    in
+      {GIT_CONFIG_COUNT = toString (lib.length keys);}
+      // lib.listToAttrs (lib.concatLists (lib.imap0 (i: k: [
+          (lib.nameValuePair "GIT_CONFIG_KEY_${toString i}" k)
+          (lib.nameValuePair "GIT_CONFIG_VALUE_${toString i}" cfg.gitPins.${k})
+        ])
+        keys));
+
     # Everything the server runs with; t3ctl reproduces it for the CLI.
     serviceEnv =
       {
@@ -52,6 +65,7 @@
         T3CODE_TELEMETRY_ENABLED = "false";
         PATH = lib.makeBinPath (cfg.path ++ [pkgs.coreutils pkgs.git pkgs.bashInteractive]) + ":/run/current-system/sw/bin";
       }
+      // gitPinEnv
       // cfg.environment;
 
     envArgs = lib.concatStringsSep " " (lib.mapAttrsToList (k: v: "${k}=${lib.escapeShellArg v}") serviceEnv);
@@ -142,6 +156,33 @@
         default = [];
         description = "Extra packages on the server's PATH (providers, systemd, gh, …).";
       };
+      etcPolicy = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Install the policy at /etc/t3code/policy.json (off when another T3 server on this host owns that path; the unit sees its own policy either way).";
+      };
+      gitPins = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = {
+          "core.hooksPath" = "/var/empty";
+          "core.fsmonitor" = "false";
+          "core.sshCommand" = "ssh";
+          "core.gitProxy" = "";
+          "core.askPass" = "";
+          "diff.external" = "";
+          "commit.gpgsign" = "false";
+          "tag.gpgsign" = "false";
+          "protocol.ext.allow" = "never";
+        };
+        description = ''
+          git config the server's git runs with at command level
+          (GIT_CONFIG_COUNT/KEY/VALUE), above any repository's own
+          .git/config: a clone shared with other writers (agent users) cannot
+          make the server run their hooks, fsmonitor or external commands.
+          Named keys only (filter/diff drivers keyed by arbitrary names are
+          closed by keeping .git/config itself unwritable, see agent-t3code).
+        '';
+      };
       gitconfig = lib.mkOption {
         type = lib.types.lines;
         default = "";
@@ -177,7 +218,10 @@
       };
       users.groups.${cfg.group} = {};
 
-      environment.etc = lib.mkIf (cfg.policy != {}) {
+      # /etc/t3code/policy.json is the only path T3 reads its managed policy
+      # from: installed there, and bound over it in the unit (so another T3
+      # server on the host, the owner's, can own the /etc path: etcPolicy).
+      environment.etc = lib.mkIf (cfg.policy != {} && cfg.etcPolicy) {
         "t3code/policy.json".source = policyFile;
       };
 
@@ -251,6 +295,7 @@
           TimeoutStopSec = 90;
           ManagedOOMPreference = "avoid";
           NoNewPrivileges = true;
+          BindReadOnlyPaths = lib.optional (cfg.policy != {}) "${policyFile}:/etc/t3code/policy.json";
         };
       };
 

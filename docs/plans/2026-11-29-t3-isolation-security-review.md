@@ -310,6 +310,18 @@ well separated in practice. Keep `keepEnv=false` (it is) and avoid pasting owner
 
 ## 5. Prioritized remediation plan
 
+> Status 2026-11-30: R1-R5 implemented on the branch, each with a VM
+> assertion (`t3code-broker`: address fence with real listeners, private
+> /dev, fail-closed terminal, agent-planted hook not run by `t3sh git`;
+> `t3code-host`: owner out of `proj-*`, immutable `.git/config`, other
+> project's OpenCode address unreachable, server refuses to start without
+> the broker socket). R4 is `network.internet` (the public address space)
+> rather than an Anthropic CIDR list: the API is behind Cloudflare, so the
+> honest fence today is "internet yes, local/tailnet/other loopback no";
+> exfiltration stays open until R8. Note for R4: systemd's filter drops
+> packets at the cgroup egress hook, so a denied address times out rather
+> than failing with EPERM.
+
 P0 = before cut-over; P1 = soon after; P2 = later. Effort S/M/L.
 
 | # | Item | Pri | Effort | File(s) | Proof |

@@ -218,10 +218,13 @@
         services.agent-broker = {
           enable = true;
           commands.fake = "${fakeProvider}";
-          packages = [pkgs.coreutils pkgs.git pkgs.bashInteractive pkgs.curl];
+          packages = [pkgs.coreutils pkgs.git pkgs.bashInteractive pkgs.curl pkgs.python3];
           projects.alpha = {
             path = "/var/lib/t3code/projects/alpha";
             limits.memoryMax = "512M";
+            # What isolation mode gives every project: the internet, not the
+            # LAN/tailnet/other loopback addresses (beta: loopback only).
+            network.internet = true;
             # The test's "forge" is a local bare repo: visible and trusted in
             # the sandbox (a real remote is HTTPS with the agent's own login).
             extraBinds = ["/var/lib/t3code/remotes/alpha.git"];
@@ -230,9 +233,33 @@
           projects.beta = {
             path = "/var/lib/t3code/projects/beta";
             claudeConfigDir = null;
-            # Row 6: a run that outlives its broker is cut short by systemd.
-            runtimeMax = "15s";
+            # Row 6: a run that outlives its broker is cut short by systemd
+            # (long enough for the probe's four 3 s network timeouts).
+            runtimeMax = "40s";
           };
+        };
+        # One listener per address class, on lo: the sandbox's address fence
+        # is proved by what answers (not by the VM having no route).
+        systemd.services.t3code-test-listeners = {
+          wantedBy = ["multi-user.target"];
+          path = [pkgs.iproute2 pkgs.python3];
+          script = ''
+            for a in 1.1.1.1 10.99.0.1 100.100.100.100; do ip addr add "$a/32" dev lo 2>/dev/null || true; done
+            exec python3 - <<'PY'
+            import selectors, socket
+            sel = selectors.DefaultSelector()
+            for addr, port in [("10.99.0.1", 8081), ("100.100.100.100", 8082), ("127.1.0.1", 8083), ("1.1.1.1", 8084)]:
+                s = socket.socket()
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((addr, port))
+                s.listen()
+                sel.register(s, selectors.EVENT_READ)
+            while True:
+                for key, _ in sel.select():
+                    conn, _ = key.fileobj.accept()
+                    conn.close()
+            PY
+          '';
         };
         # An attachment T3 would have stored, and an owner-only file next to it.
         systemd.services.t3code-test-attachment = {
@@ -281,6 +308,17 @@
         assert not bad, f"probes: {bad}\n{out}"
         assert "/agents-alpha.slice/agent-alpha-" in out["cgroup"], out["cgroup"]
         assert out["memory-max"] == str(512 * 1024 * 1024), out["memory-max"]
+        # Network (review R4): the listeners on lo all answer the host, but from
+        # the sandbox only the public address does; the LAN, the tailnet range and
+        # another project's loopback address are dropped (a timeout). Devices
+        # (R3): a private /dev without the VM's disk.
+        machine.wait_for_unit("t3code-test-listeners.service")
+        for a, port in (("10.99.0.1", 8081), ("100.100.100.100", 8082), ("127.1.0.1", 8083), ("1.1.1.1", 8084)):
+            assert machine.succeed(f"HOME=/root PATH=${pkgs.python3}/bin:$PATH ${fakeProvider} net {a} {port}").strip() == "ok", (a, port)
+        assert out["net-public"] == "ok", out
+        assert out["net-private"] == "ETIMEDOUT" and out["net-tailnet"] == "ETIMEDOUT" and out["net-other-loopback"] == "ETIMEDOUT", out
+        machine.succeed("test -e /dev/vda")
+        assert out["dev-disk"] == "fail", out
 
         # 2: stdio passthrough across the UID switch, and exit codes.
         assert machine.succeed(brokered("echo ping | fake-brokered cat")).strip() == "ping"
@@ -320,6 +358,7 @@
         # beta has no Claude: a run there must not get a config dir.
         out = kv(machine.succeed(brokered("fake-brokered probe", cwd="/var/lib/t3code/projects/beta")))
         assert out["config-dir"] == "unset", out
+        assert out["net-public"] == "ETIMEDOUT", out  # beta: loopback only
         rec = kv(latest_run("/var/lib/agents/beta", "agent-beta"))
         assert rec["user"] == "agent-beta", rec
 
@@ -345,6 +384,27 @@
         # 10: a T3 terminal is a shell as the project's user.
         out = machine.succeed(brokered("script -qec 't3-terminal-shell -c \"id -un; tty\"' /dev/null"))
         assert "agent-alpha" in out and "/dev/pts/" in out, out
+        # Review R5: without the broker the terminal shell fails closed (no t3 shell).
+        machine.succeed("systemctl stop agent-broker.socket")
+        status, out = machine.execute(brokered("t3-terminal-shell -c 'id -un' 2>&1"))
+        assert status == 126 and "cannot reach the broker" in out and "agent-broker.socket" in out, (status, out)
+        assert "\nt3\n" not in out and not out.strip().endswith("t3"), out
+        machine.succeed("systemctl start agent-broker.socket")
+
+        # Review F2: a hook the agent plants in the shared clone never runs as t3.
+        # The server's git (t3sh = the service environment) has core.hooksPath
+        # pinned at command level, above the repository's own config.
+        clone = "/var/lib/t3code/projects/alpha"
+        hook = f"{clone}/.git/hooks/post-checkout"
+        # The hook records who ran it (no `$(...)`: the driver's root shell would expand it here).
+        machine.succeed(as_user("agent-alpha", f"echo '#!/bin/sh' > {hook} && echo 'id -un >> {clone}/hook-ran-as' >> {hook} && chmod +x {hook}"))
+        machine.succeed(as_user("agent-alpha", f"git -C {clone} config core.hooksPath {clone}/.git/hooks"))
+        assert machine.succeed(as_user("op", f"t3sh git -C {clone} config core.hooksPath")).strip() == "/var/empty"
+        machine.succeed(as_user("op", f"t3sh git -C {clone} worktree add -q /var/lib/t3code/.t3/worktrees/alpha/wt-hook -b wt-hook"))
+        machine.fail(f"test -e {clone}/hook-ran-as")
+        # The hook itself still works for its author (the agent's own checkout).
+        machine.succeed(as_user("agent-alpha", f"git -C {clone} worktree add -q /var/lib/t3code/.t3/worktrees/alpha/wt-hook2 -b wt-hook2"))
+        assert machine.succeed(f"cat {clone}/hook-ran-as").split() == ["agent-alpha"]
 
         # End to end: a T3 thread (CLI → server → wrapper as t3 → broker → unit).
         machine.succeed(as_user("op", "t3ctl project add /var/lib/t3code/projects/alpha"))

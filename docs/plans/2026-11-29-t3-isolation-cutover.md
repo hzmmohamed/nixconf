@@ -1,10 +1,50 @@
 # T3 isolation mode on butternut: cut-over runbook
 
-> Status 2026-11-29: **not switched on yet.** butternut is the only T3 server.
-> The VM suite (`checks.t3code-user/-broker/-host/-ui/-desktop`, §9 of the
-> design doc) now covers the deploy, the runbook commands, the browser and
-> the desktop app; the switch is `preferences.agents.t3code.isolation.enable
-> = true` in `hosts/butternut/agents.nix`, then these steps.
+> Status 2026-11-30: **alongside mode on butternut** (`isolation.enable =
+> true; alongside = true` in `hosts/butternut/agents.nix`): the isolated
+> server runs next to the owner-user service, which stays the working setup.
+> The VM suite (`checks.t3code-user/-broker/-host/-ui/-desktop/-alongside`,
+> §9 of the design doc) covers the deploy, the runbook commands, the browser,
+> the desktop app and the two servers side by side. The cut-over proper is
+> `alongside = false`, then the steps below.
+
+## Alongside mode (trying it next to the working server)
+
+What runs: the owner's user service as today (127.0.0.1:3773, Tailscale
+:443, the "T3 Code" app paired as before, Android devices) **and** the
+system service as `t3` on 127.0.0.1:3774 (Tailscale :8443) with the agent
+broker, the project users and `t3`'s clones. Each server has its own
+policy: the owner's at `/etc/t3code/policy.json`, the isolated one bound
+over that path inside its unit. The isolated server is reached from a
+second desktop profile, so the default app keeps its pairing:
+
+| | owner's server | isolated server |
+|---|---|---|
+| port / tailnet | 3773 / `https://butternut.<tailnet>/` | 3774 / `https://butternut.<tailnet>:8443/` |
+| pairing code | `t3-pair <label>` | `t3-pair-isolated <label>` |
+| desktop app | "T3 Code" (`t3code-desktop`, `~/.t3`) | "T3 Code (isolated)" (`t3-desktop-isolated`, `~/.t3-isolated`, catalog under `~/.config/t3code-isolated`) |
+| CLI | `t3 …` | `t3ctl …`, `t3sh …`, `t3-projects` |
+| projects | your checkouts (`preferences.agents.projects`) | `t3`'s clones (`t3-project-clone`) |
+
+Deploy, then do §2-4 below for the isolated server (its logins and clones
+are separate from yours), and pair the second app:
+
+```bash
+t3-pair-isolated desktop        # prints the t3code://pair?… link
+t3-desktop-isolated "t3code://pair?pairingUrl=<the link>"   # the default app would take a plain click
+t3-pair-isolated phone          # the phone app: a second environment, port 8443
+```
+
+The two profiles share the keyring (connection catalogs are encrypted by
+gnome-keyring) and the GTK/font settings are read through the portal, so
+the second app looks the same; its `XDG_CONFIG_HOME` is only there to keep
+Electron's user data (and single-instance lock) apart.
+
+Day to day: threads in "T3 Code (isolated)" run on `t3`'s clones as the
+project users; push from them with `agent-push` and continue in your own
+checkout after a `git fetch`. The two servers do not see each other's
+threads. To stop trying: `isolation.enable = false` (the isolated state
+stays under `/var/lib/t3code`, `/var/lib/agents`, `~/.t3-isolated`).
 
 Design: `2026-11-28-t3-separate-user-spike.md`. Modules: `services.t3code`
 (`modules/nixos/features/t3code.nix`), `services.agent-broker`
@@ -30,6 +70,8 @@ Commands the switch installs (all for the owner, on butternut):
 | `t3-pair <label>` | pairing code/QR for the desktop app or a phone |
 | `t3-projects` | the server's registered projects (title, path) |
 | `agent-login <name> gh\|glab` | the project user's own forge login (pushes, PRs/MRs as itself) |
+
+## Cut-over (alongside = false)
 
 ## 0. Before deploying
 
@@ -74,6 +116,19 @@ t3-projects
 Each clone lands in its pre-created `t3:proj-<name>` directory (setgid, group
 rwx by default ACL), so the project's agent user can write to it and to the
 worktrees T3 creates under `/var/lib/t3code/.t3/worktrees/<name>/`.
+
+You are not in `proj-<name>` (an agent must not be able to plant what your
+shell or direnv runs next): read a clone through the server user,
+`t3sh git -C /var/lib/t3code/projects/<name> log`, or as its agent with
+`doas -u agent-<name> …`. Once the checkout exists, `.git/config` is made
+immutable (`agent-git-pin-<name>.service`, `chattr +i`): no agent-written
+remotes, filters or hooks path. To change a remote:
+
+```bash
+doas chattr -i /var/lib/t3code/projects/<name>/.git/config
+t3sh git -C /var/lib/t3code/projects/<name> remote set-url origin <url>
+doas systemctl restart agent-git-pin-<name>.service
+```
 
 ## 4. Log each project's Claude in
 
@@ -150,26 +205,48 @@ state (`/var/lib/t3code`, `/var/lib/agents`) stays until removed by hand.
 
 ## Known gaps in this first cut
 
+(The security review, `2026-11-29-t3-isolation-security-review.md`, ranks
+these; its P0 items R1-R5 are in: owner out of the project groups,
+immutable `.git/config` + command-level git pins for `t3`, `PrivateDevices`,
+no `IPAddressAllow=any`, fail-closed server start.)
+
 - **Pushing** works two ways: the agent as itself after `agent-login`
-  (its own token), or T3's git panel as `t3` (its login).
-- **Egress is open**: the research doc's layer 4 (allowlisting proxy) is
-  not built; the units have `IPAddressAllow=any` so Claude reaches its API.
-  Everything else of the sandbox applies (no owner home, no other project,
-  0700 state dir hidden, read-only system, private /tmp, caps).
+  (its own token), or T3's git panel as `t3` (its login). The agent's
+  `agent-push` sets the upstream after the push, best effort: `.git/config`
+  is read-only for it, so `git push -u` by hand reports an error after a
+  successful push.
+- **Egress is the public internet**, not an allow-list: the research doc's
+  layer 4 (allowlisting proxy) is not built. The sandbox reaches public
+  addresses (Anthropic, forges, caches) and 127.0.0.1, but not the LAN, the
+  tailnet (100.64.0.0/10), link-local or other loopback addresses (other
+  projects' OpenCode servers). A tailnet service a project needs
+  (peacelily's llama-swap) goes in its `broker.network.allow`. What leaves
+  the machine is still unfiltered: a prompt-injected run can exfiltrate.
 - **OpenCode threads** run against the project's own server, which T3 did
   not spawn: such threads have no T3 MCP tools (`delegate_task`,
   `t3_thread_*`); Claude threads keep them. OpenCode 1.x only checks its
-  password on `/api/*`; the per-project loopback address keeps other
-  projects out once egress is no longer `any` (previous point).
+  password on `/api/*`; the per-project loopback address plus the sandbox's
+  address fence keep other projects out.
+- **T3's own MCP tools** (`t3_project_*`, `t3_thread_launch`,
+  `delegate_task`, `t3_environment_link`) run in the server as `t3`, not in
+  the sandbox: a Claude thread can ask T3 to act on any project. `t3` and
+  the agents are one trust domain fenced from you and root; the project
+  split holds for files, processes and loopback addresses, not for what the
+  server does on request (review F4, P1).
 - **Claude hooks, skills, guidelines** are set up per project user at boot
   (`agent-claude-setup-<name>.service`), like the owner's `~/.claude`; the
   desktop notification hook has no session to notify in a system unit (ntfy
-  still works when configured).
-- **Terminal fallback**: T3 tries the configured terminal shell first and,
-  if that spawn fails, falls back to `$SHELL`, `/bin/sh`… as `t3`. Both knobs
-  point at the brokered shell, so a thread terminal is the project user's
-  shell; a broker outage would make the next terminal a `t3` shell. Check
-  with `id -un` in a new terminal after a broker change.
+  still works when configured). The config dir is the agent's: a run can
+  add hooks that outlive it (review F7, same user, P2).
+- **Attachments** are one directory bound read-only into every project's
+  sandbox: project B's agent can read what you pasted into project A
+  (review F6).
+- **Broker outage**: the terminal shell and every run go through the
+  broker wrappers, which exit 126 ("cannot reach the broker") when the
+  socket is down; T3 falls back to another shell only when the spawn itself
+  fails, so nothing runs as `t3`. The server does not start without
+  `agent-broker.socket` (ExecCondition). `doas systemctl restart
+  agent-broker.socket` keeps the server up.
 - **`/tmp` is private** to each run: an `html_preview` of a `/tmp` path
   fails; artifacts belong under the worktree.
 - **`t3.json` commands and setup scripts** still run as `t3` after

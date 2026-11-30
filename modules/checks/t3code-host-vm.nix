@@ -348,9 +348,17 @@
         assert machine.succeed("stat -c %U:%G /var/lib/t3code/projects/alpha").strip() == "t3:proj-alpha"
         machine.succeed(owner("t3-projects | grep -q /var/lib/t3code/projects/alpha"))
         machine.succeed(owner("t3-project-clone alpha 2>&1 | grep -q 'already a clone'"))
-        # The owner is in the project group and reads the clone from the desktop side.
-        machine.succeed(owner("id -nG | tr ' ' '\\n' | grep -qx proj-alpha"))
-        machine.succeed(owner("cat /var/lib/t3code/projects/alpha/README.md"))
+        # Review R1: the owner is NOT in the project group (agent-written content
+        # never runs as the owner); the clone is read through the server user.
+        machine.fail(owner("id -nG | tr ' ' '\\n' | grep -qx proj-alpha"))
+        machine.fail(owner("cat /var/lib/t3code/projects/alpha/README.md"))
+        machine.succeed(owner("t3sh cat /var/lib/t3code/projects/alpha/README.md"))
+        # Review R2: .git/config is immutable once cloned; neither side can write it.
+        machine.wait_for_unit("agent-git-pin-alpha.service")
+        assert "i" in machine.succeed("lsattr -d /var/lib/t3code/projects/alpha/.git/config").split()[0]
+        machine.fail(as_user("agent-alpha", "git -C /var/lib/t3code/projects/alpha config x.y z"))
+        machine.fail(as_user("t3", "git -C /var/lib/t3code/projects/alpha config x.y z"))
+        machine.succeed(owner("t3-project-clone alpha 2>&1 | grep -qv WARNING"))
         # agent-claude: the (fake) Claude as the project user, in its config dir.
         out = machine.succeed(owner("agent-claude alpha --version"))
         assert "fake-claude" in out, out
@@ -379,10 +387,18 @@
         status, _ = machine.execute("curl -fsS http://127.1.0.1:4100/api/info")
         assert status != 0, "the OpenCode server must refuse an unauthenticated /api/info"
         machine.succeed(as_user("t3", "jq -e '.providerInstances[\"opencode-alpha\"].config.serverUrl == \"http://127.1.0.1:4100\"' /var/lib/t3code/.t3/userdata/settings.json"))
+        # Review R4: from inside a sandbox that address is fenced off (packets
+        # dropped: a timeout, where the host gets an answer); 127.0.0.1 is not.
+        assert machine.succeed(as_user("t3", "cd /var/lib/t3code/projects/alpha && claude-brokered net 127.1.0.1 4100")).strip() == "ETIMEDOUT"
+        assert machine.succeed(as_user("t3", "cd /var/lib/t3code/projects/alpha && claude-brokered net 127.0.0.1 3773")).strip() == "ok"
+        # Review R3: no device nodes in the sandbox (the VM's disk is /dev/vda).
+        machine.succeed(as_user("t3", "cd /var/lib/t3code/projects/alpha && claude-brokered probe | grep -qx dev-disk=fail"))
         # Row 10: the Android device hub runs as the server user.
         env = machine.succeed("systemctl show -p Environment --value t3code.service")
         assert "ANDROID_HOME=/var/lib/t3code/android/sdk" in env, env
         machine.succeed("id -nG t3 | tr ' ' '\n' | grep -qx kvm")
+        # The owner fills the SDK dir (t3 group) from the project's dev shell.
+        machine.succeed(owner("touch /var/lib/t3code/android/owner-can-write && rm /var/lib/t3code/android/owner-can-write"))
         # Row 9: a dev server the agent starts is reachable by the server user (the preview browser runs as t3).
         machine.succeed("systemd-run --unit=t3-stand-in-serve --uid=t3 --working-directory=/var/lib/t3code/projects/alpha -- claude-brokered serve 8077")
         machine.wait_until_succeeds(as_user("t3", "curl -fsS http://127.0.0.1:8077/ >/dev/null"), timeout=60)
@@ -412,6 +428,17 @@
         # The owner's own T3 state was not touched by the switch.
         machine.succeed(owner(f"test -d {HOME}/.t3/userdata && ls {HOME}/.t3/worktrees/alpha | grep -q ."))
 
+        # Review R5: the server does not start without the broker socket (ExecCondition),
+        # and a socket restart does not take the server down.
+        machine.succeed("systemctl stop agent-broker.socket && systemctl stop t3code.service")
+        machine.succeed("systemctl start t3code.service || true")
+        assert machine.succeed("systemctl is-active t3code.service || true").strip() != "active"
+        machine.succeed("systemctl start agent-broker.socket && systemctl start t3code.service")
+        machine.wait_for_unit("t3code.service")
+        machine.succeed("systemctl restart agent-broker.socket")
+        assert machine.succeed("systemctl is-active t3code.service").strip() == "active"
+        server_up()
+
         # ---- reboot: isolation mode is the boot default; everything is still there.
         machine.shutdown()
         machine.start()
@@ -426,6 +453,105 @@
         machine.wait_until_fails("systemctl is-active t3code.service", timeout=60)
         machine.wait_until_succeeds(owner_systemctl("is-active t3code.service"), timeout=120)
         wait_owner_project(f"{HOME}/projects/alpha")
+      '';
+    };
+
+    # Alongside mode: the isolated server next to the owner's user service
+    # (its own port, policy, pairing command and desktop profile), the way
+    # butternut can try isolation without giving up the working setup.
+    checks.t3code-alongside = pkgs.testers.runNixOSTest {
+      name = "t3code-alongside";
+      node.pkgsReadOnly = false;
+      nodes.machine = {
+        imports = [node];
+        specialisation.alongside.configuration = {
+          preferences.agents.t3code.isolation.alongside = true;
+          # The launcher entry and the second profile (no window is opened).
+          preferences.agents.t3code.desktop.enable = true;
+        };
+      };
+      testScript = {nodes, ...}: let
+        user = nodes.machine.preferences.user.name;
+        home = nodes.machine.users.users.${user}.home;
+      in ''
+        import json
+
+        USER = "${user}"
+        HOME = "${home}"
+        STAGE0 = "/run/booted-system/specialisation/stage0/bin/switch-to-configuration"
+        ALONGSIDE = "/run/booted-system/specialisation/alongside/bin/switch-to-configuration"
+
+        def as_user(user, cmd):
+            return f"runuser -u {user} -- sh -lc {json.dumps(cmd)}"
+
+        def owner(cmd):
+            return as_user(USER, cmd)
+
+        def owner_systemctl(args):
+            return f"systemctl --user -M {USER}@ {args}"
+
+        def kv(text):
+            out = {}
+            for line in text.splitlines():
+                k, _, v = line.partition("=")
+                out.setdefault(k, v)
+            return out
+
+        def wait_thread_run(home, user, timeout=180):
+            f = machine.wait_until_succeeds(
+                as_user(user, f"grep -l '^pwd=.*/worktrees/' {home}/fake-runs/*.log"), timeout=timeout
+            ).split()[0]
+            return machine.succeed(as_user(user, f"cat {f}"))
+
+        machine.wait_for_unit("multi-user.target")
+        machine.wait_for_unit("t3code-test-fixtures.service")
+
+        # ---- stage0: the owner's user service with its checkout.
+        machine.succeed(f"{STAGE0} test 2>&1 | tail -n 20")
+        machine.wait_until_succeeds(owner_systemctl("is-active t3code.service"), timeout=120)
+        machine.wait_for_open_port(3773)
+
+        # ---- the deploy: alongside. Both servers up, each on its port, with its own policy.
+        print(machine.succeed(f"{ALONGSIDE} test 2>&1 | tail -n 40"))
+        machine.wait_for_unit(f"home-manager-{USER}.service")  # the owner's profile (t3-pair, t3-desktop-isolated)
+        machine.wait_for_unit("t3code.service")
+        machine.wait_for_unit("agent-broker.socket")
+        machine.wait_for_open_port(3774)
+        machine.wait_for_open_port(3773)
+        assert machine.succeed(owner_systemctl("is-active t3code.service")).strip() == "active"
+        assert machine.succeed("systemctl show -p User --value t3code.service").strip() == "t3"
+        machine.succeed("grep -q claude-devshell /etc/t3code/policy.json && ! grep -q claude-brokered /etc/t3code/policy.json")
+        pid = machine.succeed("systemctl show -p MainPID --value t3code.service").strip()
+        machine.succeed(f"nsenter -t {pid} -m cat /etc/t3code/policy.json | grep -q claude-brokered")
+        # The isolated server has no device hub (Android stays on the owner's server).
+        machine.fail("systemctl show -p Environment --value t3code.service | grep -q ANDROID_HOME")
+
+        # ---- the runbook against the isolated server, while the owner's keeps working.
+        machine.wait_until_succeeds(owner("t3ctl auth session list"), timeout=120)
+        machine.succeed(owner("t3-project-clone alpha 2>&1"))
+        machine.succeed(owner("t3-projects | grep -q /var/lib/t3code/projects/alpha"))
+        out = machine.succeed(owner("t3-pair-isolated test-device 2>&1"))
+        assert "Token:" in out or "pair" in out.lower(), out
+        # The owner's own pairing command stays (HM profile; the VM's login shell does not source it).
+        machine.succeed(f"test -x /etc/profiles/per-user/{USER}/bin/t3-pair && test -x /run/current-system/sw/bin/t3-pair-isolated")
+        machine.succeed(owner("t3ctl thread start --provider claude-alpha --model claude-sonnet-5 --worktree main /var/lib/t3code/projects/alpha hello"))
+        rec = kv(wait_thread_run("/var/lib/agents/alpha", "agent-alpha"))
+        assert rec["user"] == "agent-alpha" and rec["pwd"].startswith("/var/lib/t3code/.t3/worktrees/alpha/"), rec
+        machine.succeed(owner(f"T3CODE_HOME={HOME}/.t3 ${t3code}/bin/t3 thread start --provider claudeAgent --model claude-sonnet-5 --worktree main {HOME}/projects/alpha hello"))
+        rec = kv(wait_thread_run(HOME, USER))
+        assert rec["user"] == USER and rec["pwd"].startswith(f"{HOME}/.t3/worktrees/alpha/"), rec
+
+        # ---- the second desktop profile: launcher entry, wrapper, remote-only settings.
+        machine.succeed(f"test -f /etc/profiles/per-user/{USER}/share/applications/t3code-isolated.desktop")
+        machine.succeed(f"grep -q 'Exec=t3-desktop-isolated' /etc/profiles/per-user/{USER}/share/applications/t3code-isolated.desktop")
+        machine.succeed(f"grep -q 'T3CODE_HOME=.*/.t3-isolated' /etc/profiles/per-user/{USER}/bin/t3-desktop-isolated")
+        machine.succeed(owner(f"jq -e '.localEnvironmentEnabled == false' {HOME}/.t3-isolated/userdata/desktop-settings.json"))
+        machine.succeed(owner(f"jq -e '.localEnvironmentEnabled == false' {HOME}/.t3/userdata/desktop-settings.json"))
+
+        # ---- back to stage0: the isolated server goes, the owner's stays.
+        machine.succeed(f"{STAGE0} test 2>&1 | tail -n 20")
+        machine.wait_until_fails("systemctl is-active t3code.service", timeout=60)
+        assert machine.succeed(owner_systemctl("is-active t3code.service")).strip() == "active"
       '';
     };
 

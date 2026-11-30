@@ -64,8 +64,11 @@
     projectsRoot = "${serverHome}/projects";
     isoNames = lib.sort lib.lessThan (lib.attrNames iso.projects);
     isoInstance = name: "claude-${name}";
-    defaultInstance =
-      if iso.enable && isoNames != []
+    # Isolation mode replaces the owner's server (isoOnly) or runs next to
+    # it (iso.alongside: its own port, policy, desktop profile).
+    isoOnly = iso.enable && !iso.alongside;
+    defaultInstanceFor = isoMode:
+      if isoMode && isoNames != []
       then
         isoInstance (
           if iso.defaultProject != null
@@ -104,7 +107,11 @@
       };
     };
 
-    serverPolicy = {
+    # One policy per server mode: the owner's (isoMode = false) and the
+    # isolated server's (true); both exist in alongside mode.
+    mkPolicy = isoMode: let
+      androidHere = android.enable && !(isoMode && iso.alongside);
+    in {
       schemaVersion = 1;
       organization = "nixconf (${user})";
       settings =
@@ -120,14 +127,14 @@
           automaticGitFetchInterval = setting 300000 false;
           worktreesDirectory =
             setting (
-              if iso.enable
+              if isoMode
               then broker.worktreesDir
               else "${home}/.t3/worktrees"
             )
             true;
           defaultModelSelection =
             setting {
-              instanceId = defaultInstance;
+              instanceId = defaultInstanceFor isoMode;
               model = "claude-opus-5-5";
             }
             false;
@@ -136,7 +143,7 @@
           # is not a valid model id).
           textGenerationModelSelection =
             setting {
-              instanceId = defaultInstance;
+              instanceId = defaultInstanceFor isoMode;
               model = "claude-sonnet-5";
             }
             false;
@@ -151,7 +158,7 @@
           # Labs: server-to-server links (`t3-link`). Must be on at both ends.
           linkedEnvironmentsEnabled = setting true false;
         }
-        // lib.optionalAttrs android.enable {
+        // lib.optionalAttrs androidHere {
           enableDeviceSupport = setting true false;
           # Environment-wide default (project-scoped in T3, but project ids
           # are random UUIDs): agents may drive the emulator.
@@ -162,7 +169,7 @@
         limitsOff
         // {
           providers =
-            if iso.enable
+            if isoMode
             then {
               # Claude: the one pinned binary is the broker wrapper; the
               # broker decides the project from cwd. OpenCode: one external
@@ -199,6 +206,9 @@
             };
         };
     };
+
+    serverPolicy = mkPolicy false;
+    isoPolicy = mkPolicy true;
 
     # A desktop-only machine (no server) still keeps the app's update feed off.
     clientPolicy = {
@@ -262,11 +272,11 @@
     # The local CLI: as the owner against ~/.t3, or as the server user
     # (`t3ctl`, from services.t3code) in isolation mode.
     t3Cli =
-      if iso.enable
+      if isoOnly
       then "/run/current-system/sw/bin/t3ctl"
       else t3;
     # (`--base-dir` is a per-subcommand flag; t3ctl sets T3CODE_HOME instead.)
-    baseDirArg = lib.optionalString (!iso.enable) ''--base-dir "$HOME/.t3"'';
+    baseDirArg = lib.optionalString (!isoOnly) ''--base-dir "$HOME/.t3"'';
 
     # `t3-link <host> [access]`: let this environment's agents launch threads
     # on <host> (one direction; run it on the other side for the reverse).
@@ -404,7 +414,7 @@
       name = "t3code-desktop-settings";
       runtimeInputs = [pkgs.jq pkgs.coreutils];
       text = ''
-        f="$HOME/.t3/userdata/desktop-settings.json"
+        f="''${1:-$HOME/.t3/userdata/desktop-settings.json}"
         mkdir -p "$(dirname "$f")"
         cur='{}'
         if [ -e "$f" ]; then
@@ -464,7 +474,7 @@
         fi
         echo "t3-android-sdk: $target -> $sdk"
         ${
-          if iso.enable
+          if isoOnly
           then ''echo "t3-android-sdk: restart the server to pick it up: doas systemctl try-restart t3code.service"''
           else "systemctl --user try-restart t3code.service"
         }
@@ -540,7 +550,7 @@
         sdk = lib.mkOption {
           type = lib.types.str;
           default =
-            if iso.enable
+            if isoOnly
             then "${serverHome}/android/sdk"
             else "${home}/.local/share/t3-android/sdk";
           defaultText = lib.literalExpression ''"''${home}/.local/share/t3-android/sdk", or "''${services.t3code.home}/android/sdk" in isolation mode'';
@@ -598,6 +608,31 @@
           default = null;
           description = "Project whose Claude instance is the default model selection (null: the alphabetically first).";
         };
+        alongside = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Run the isolated server next to the owner's user service instead
+            of replacing it: on `isolation.port`, published on the tailnet on
+            `isolation.tailscalePort`, with its own policy; the owner's
+            server, projects, pairing and desktop app stay as they are. The
+            isolated one is paired from a second desktop profile
+            (`t3-desktop-isolated`, launcher entry "T3 Code (isolated)";
+            `t3-pair-isolated` mints its codes). Android devices stay on the
+            owner's server. For trying isolation mode without giving up the
+            working setup.
+          '';
+        };
+        port = lib.mkOption {
+          type = lib.types.port;
+          default = 3774;
+          description = "Loopback port of the isolated server in alongside mode (else it takes `port`).";
+        };
+        tailscalePort = lib.mkOption {
+          type = lib.types.port;
+          default = 8443;
+          description = "Tailscale Serve HTTPS port of the isolated server in alongside mode (443, 8443 or 10000; the owner's server keeps 443).";
+        };
         projects = lib.mkOption {
           type = lib.types.attrsOf (lib.types.submodule ({name, ...}: {
             options = {
@@ -651,16 +686,19 @@
     };
 
     config = lib.mkMerge [
-      # In isolation mode services.t3code owns /etc/t3code/policy.json.
-      (lib.mkIf (!(cfg.server.enable && iso.enable)) {
+      # In isolation mode services.t3code owns /etc/t3code/policy.json
+      # (alongside: the owner's server keeps it, the isolated unit binds its own).
+      (lib.mkIf (!(cfg.server.enable && isoOnly)) {
         environment.etc."t3code/policy.json".source = policyFile;
       })
 
       (lib.mkIf (cfg.server.enable && iso.enable) (import ./agent-t3code/_isolation.nix {
-        inherit config lib pkgs cfg iso agents user hostName broker serverHome projectsRoot isoNames isoInstance isoOpencode opencodePort opencodeHost hmClaude serverPolicy browserLink t3Link remoteT3Hosts android;
+        inherit config lib pkgs cfg iso agents user hostName broker serverHome projectsRoot isoNames isoInstance isoOpencode opencodePort opencodeHost hmClaude browserLink t3Link remoteT3Hosts desktopSettingsMerge;
+        serverPolicy = isoPolicy;
+        android = android // {enable = android.enable && !iso.alongside;};
       }))
 
-      (lib.mkIf (cfg.server.enable && !iso.enable) {
+      (lib.mkIf (cfg.server.enable && !isoOnly) {
         home-manager.users.${user} = {
           home.packages =
             [

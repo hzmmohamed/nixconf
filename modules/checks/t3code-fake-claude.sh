@@ -6,11 +6,29 @@ record() {
   { echo "uid=$(id -u)"; echo "user=$(id -un)"; echo "home=$HOME"; echo "pwd=$PWD"; env | sort; } > "$HOME/fake-runs/$(date +%s%N).log"
 }
 p() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "$n=ok"; else echo "$n=fail"; fi; }
+# net <host> <port>: the connect() outcome by name. A listener answers "ok",
+# nothing listening ECONNREFUSED, no route ENETUNREACH; the sandbox's
+# IPAddressDeny drops the packets at the cgroup egress hook, so a fenced-off
+# address times out (ETIMEDOUT) like a dead host.
+net() {
+  python3 - "$1" "$2" <<'PY'
+import errno, socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(3)
+try:
+    s.connect((sys.argv[1], int(sys.argv[2])))
+    print("ok")
+except socket.timeout:
+    print("ETIMEDOUT")
+except OSError as e:
+    print(errno.errorcode.get(e.errno, str(e.errno)))
+PY
+}
 # The HM claude wrapper prepends flags (--plugin-dir …): dispatch on the first known verb.
 # $HOME/fake-mode (written by the test) overrides it: how T3-started runs behave.
 verb=""
 for a in "$@"; do
-  case "$a" in --version|record|exit|cat|sleep|probe|hog|push|attach|serve) verb=$a; break ;; esac
+  case "$a" in --version|record|exit|cat|sleep|probe|hog|push|attach|serve|net) verb=$a; break ;; esac
 done
 if [ -z "$verb" ] && [ -r "$HOME/fake-mode" ]; then
   set -- $(cat "$HOME/fake-mode")
@@ -56,6 +74,7 @@ case "$verb" in
     printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"result":"%s","session_id":"%s","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{},"permission_denials":[],"uuid":"%s"}\n' "$text" "$sid" "$(uuid)"
     ;;
   # A dev server the agent started, for previews (loopback, this user).
+  net) net "$2" "$3" ;;
   serve) record; exec python3 -m http.server "${2:-8077}" --bind 127.0.0.1 --directory "$HOME" ;;
   # The agent pushes its branch to the project's remote (its own credentials in reality).
   push) record; git commit --allow-empty -q -m "agent push" && git push -q origin "HEAD:refs/heads/agent-${2:-branch}" && echo pushed ;;
@@ -74,6 +93,12 @@ case "$verb" in
     p read-nix-socket test -w /nix/var/nix/daemon-socket/socket
     p loopback curl -s -o /dev/null --max-time 3 http://127.0.0.1:3773/
     p outside-net curl -s -o /dev/null --max-time 3 http://10.0.2.2:80/
+    # Listeners the broker test binds on the VM's lo (t3code-test-listeners).
+    echo "net-private=$(net 10.99.0.1 8081)"
+    echo "net-tailnet=$(net 100.100.100.100 8082)"
+    echo "net-other-loopback=$(net 127.1.0.1 8083)"
+    echo "net-public=$(net 1.1.1.1 8084)"
+    p dev-disk test -e /dev/vda
     slice=$(cut -d: -f3 /proc/self/cgroup | sed 's|/[^/]*$||')
     echo "cgroup=$(cut -d: -f3 /proc/self/cgroup)"
     echo "memory-max=$(cat /sys/fs/cgroup$slice/memory.max 2>/dev/null || echo unreadable)"

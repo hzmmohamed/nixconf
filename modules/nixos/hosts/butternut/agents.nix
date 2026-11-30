@@ -47,12 +47,14 @@
       # T3 isolation mode (docs/plans/2026-11-29-t3-isolation-cutover.md):
       # the server as `t3`, each project's Claude as agent-<name> in a
       # systemd sandbox, on `t3`'s own clones under /var/lib/t3code/projects.
-      # OFF: butternut is the only T3 server and stays on the owner-user
-      # service until the VM suite (checks.t3code-*) covers the whole
-      # experience. The projects below are declared so the eval keeps
-      # exercising the wiring; `enable = true` is the switch.
+      # ALONGSIDE: butternut is the only T3 server, so the owner-user
+      # service above stays the working setup (port 3773, :443, the "T3
+      # Code" app); the isolated server runs next to it (3774, :8443, the
+      # "T3 Code (isolated)" launcher entry, `t3-pair-isolated`) for trying
+      # it with real work. `alongside = false` is the cut-over.
       t3code.isolation = {
-        enable = false;
+        enable = true;
+        alongside = true;
         projects = let
           # Agent commits carry the owner's identity (same as the owner's
           # git today); the Co-Authored-By trailer names the model.

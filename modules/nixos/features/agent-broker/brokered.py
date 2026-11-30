@@ -35,7 +35,9 @@ def main(argv: list[str]) -> int:
     try:
         sock.connect(path)
     except OSError as e:
-        return _die(f"cannot reach the broker at {path}: {e.strerror}", 126)
+        # Fail closed: nothing runs unbrokered. T3 only falls back to another
+        # shell when the spawn itself fails (ENOENT), not on this exit.
+        return _die(f"cannot reach the broker at {path}: {e.strerror} (is agent-broker.socket active?)", 126)
 
     def on_signal(signum, _frame):
         # Closing the connection is the stop request; the broker does the rest.

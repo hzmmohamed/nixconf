@@ -16,6 +16,14 @@
 #     the clone root and the worktrees subdir (setgid + default ACLs, so the
 #     caller's T3 and the agent can both write), a gitconfig with
 #     `safe.directory` for the caller-owned repos.
+#
+# Network: loopback 127.0.0.1/::1 only by default; `network.internet` adds
+# the public address space (everything but RFC 1918, CGNAT/tailnet, link-
+# local, multicast, other loopback addresses), `network.allow` named
+# extras. "any" is refused: IPAddressAllow= is a union and allow wins, so
+# one `any` would reopen every other project's loopback address and the
+# whole tailnet. Devices: a private minimal /dev unless `devices` lists
+# DeviceAllow= entries.
 {...}: {
   flake.nixosModules.agent-broker = {
     config,
@@ -63,6 +71,65 @@
 
     worktreesSubdir = p: "${cfg.worktreesDir}/${baseNameOf p.path}";
 
+    # The public address space: 0.0.0.0/0 minus 0/8, 10/8, 100.64/10 (CGNAT,
+    # the tailnet), 127/8, 169.254/16, 172.16/12, 192.168/16, 224/4, 240/4;
+    # ::/0 is just 2000::/3 (global unicast). Generated with python's
+    # ipaddress.address_exclude (51 + 1 entries).
+    internetCidrs = [
+      "1.0.0.0/8"
+      "2.0.0.0/7"
+      "4.0.0.0/6"
+      "8.0.0.0/7"
+      "11.0.0.0/8"
+      "12.0.0.0/6"
+      "16.0.0.0/4"
+      "32.0.0.0/3"
+      "64.0.0.0/3"
+      "96.0.0.0/6"
+      "100.0.0.0/10"
+      "100.128.0.0/9"
+      "101.0.0.0/8"
+      "102.0.0.0/7"
+      "104.0.0.0/5"
+      "112.0.0.0/5"
+      "120.0.0.0/6"
+      "124.0.0.0/7"
+      "126.0.0.0/8"
+      "128.0.0.0/3"
+      "160.0.0.0/5"
+      "168.0.0.0/8"
+      "169.0.0.0/9"
+      "169.128.0.0/10"
+      "169.192.0.0/11"
+      "169.224.0.0/12"
+      "169.240.0.0/13"
+      "169.248.0.0/14"
+      "169.252.0.0/15"
+      "169.255.0.0/16"
+      "170.0.0.0/7"
+      "172.0.0.0/12"
+      "172.32.0.0/11"
+      "172.64.0.0/10"
+      "172.128.0.0/9"
+      "173.0.0.0/8"
+      "174.0.0.0/7"
+      "176.0.0.0/4"
+      "192.0.0.0/9"
+      "192.128.0.0/11"
+      "192.160.0.0/13"
+      "192.169.0.0/16"
+      "192.170.0.0/15"
+      "192.172.0.0/14"
+      "192.176.0.0/12"
+      "192.192.0.0/10"
+      "193.0.0.0/8"
+      "194.0.0.0/7"
+      "196.0.0.0/6"
+      "200.0.0.0/5"
+      "208.0.0.0/4"
+      "2000::/3"
+    ];
+
     sandboxProperties = p:
       [
         "UMask=0002"
@@ -92,6 +159,16 @@
         "IPAddressDeny=any"
         "IPAddressAllow=127.0.0.1/32"
         "IPAddressAllow=::1/128"
+      ]
+      ++ lib.optionals p.network.internet (map (a: "IPAddressAllow=${a}") internetCidrs)
+      # No device nodes beyond systemd's minimal set (/dev/null, zero, random,
+      # pts…): /dev/kvm and GPU nodes are world-rw on desktops.
+      ++ (
+        if p.devices == []
+        then ["PrivateDevices=yes"]
+        else ["DevicePolicy=closed"] ++ map (d: "DeviceAllow=${d}") p.devices
+      )
+      ++ [
         # The agent's writable world: its home, the clone, its worktrees.
         "BindPaths=${p.home}"
         "BindPaths=${p.path}"
@@ -202,11 +279,28 @@
           default = [];
           description = "Caller variables forwarded for this project, beyond the base allow-list.";
         };
+        network.internet = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Allow the public address space (model APIs, forges, caches). Not
+            the LAN, the tailnet (100.64.0.0/10), link-local or loopback
+            addresses other than 127.0.0.1/::1: other projects' servers live
+            there. Until an egress proxy exists this is also the exfiltration
+            channel; the research doc's layer 4 narrows it.
+          '';
+        };
         network.allow = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [];
-          example = ["10.0.0.5/32" "100.64.0.0/10"];
-          description = "IPAddressAllow= entries beyond loopback (the egress proxy, named tailnet services).";
+          example = ["100.64.0.5/32"];
+          description = "IPAddressAllow= entries beyond loopback and `internet` (named tailnet services, an egress proxy). \"any\" is refused.";
+        };
+        devices = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [];
+          example = ["/dev/nvidia0 rw" "/dev/nvidiactl rw" "/dev/nvidia-uvm rw"];
+          description = "DeviceAllow= entries for this project; empty means PrivateDevices=yes (a minimal /dev, no KVM, no GPU).";
         };
         limits = {
           memoryMax = lib.mkOption {
@@ -374,6 +468,10 @@
         {
           assertion = cfg.projects == {} || config.users.users ? ${cfg.callerUser};
           message = "services.agent-broker.callerUser (${cfg.callerUser}) is not a declared user";
+        }
+        {
+          assertion = lib.all (p: !(lib.elem "any" p.network.allow)) (lib.attrValues cfg.projects);
+          message = "services.agent-broker: network.allow = [\"any\"] would override the loopback fence (allow wins over deny); use network.internet = true and name the rest";
         }
       ];
 
