@@ -61,9 +61,25 @@
   # the owner's. Its state (desktop-settings, saved environments, logs)
   # lives in ~/.t3-isolated; Electron's own user data (the connection
   # catalog, the single-instance lock) under ~/.config/t3code-isolated.
+  # The app hardcodes its title and Wayland app_id ("T3 Code (Beta)",
+  # com.t3tools.T3Code), so on Sway the wrapper tags its own window by pid
+  # once it appears: a title prefix, a thick border and a mark.
   t3DesktopIsolated = pkgs.writeShellScriptBin "t3-desktop-isolated" ''
-    exec env T3CODE_HOME="${isoDesktopHome}" XDG_CONFIG_HOME="$HOME/.config/t3code-isolated" \
-      ${lib.getExe' cfg.desktop.package "t3code-desktop"} "$@"
+    env T3CODE_HOME="${isoDesktopHome}" XDG_CONFIG_HOME="$HOME/.config/t3code-isolated" \
+      ${lib.getExe' cfg.desktop.package "t3code-desktop"} "$@" &
+    pid=$!
+    if [ -n "''${SWAYSOCK:-}" ]; then
+      (
+        for _ in $(seq 60); do
+          if ${pkgs.sway}/bin/swaymsg -t get_tree | ${lib.getExe pkgs.jq} -e --argjson p "$pid" '.. | objects | select(.pid? == $p)' >/dev/null 2>&1; then
+            ${pkgs.sway}/bin/swaymsg "[pid=$pid] title_format \"ISOLATED · %title\", border pixel 4, mark --add t3-isolated" >/dev/null 2>&1
+            break
+          fi
+          sleep 0.5
+        done
+      ) &
+    fi
+    wait "$pid"
   '';
 
   # `t3-project-clone <name>`: the server user's clone of a configured
@@ -483,7 +499,7 @@ in {
         name = "T3 Code (isolated)";
         genericName = "Coding agent inbox (isolated server)";
         comment = "T3 Code on the isolated server (${toString serverPort})";
-        exec = "t3-desktop-isolated %U";
+        exec = "${lib.getExe t3DesktopIsolated} %U";
         icon = "t3code";
         categories = ["Development"];
         settings.StartupWMClass = "com.t3tools.T3Code";
