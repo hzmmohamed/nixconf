@@ -221,7 +221,12 @@
     name = "t3code-register-projects";
     runtimeInputs = [pkgs.coreutils];
     text = ''
-      sleep 5
+      # Wait for the server to answer: the CLI otherwise starts its own
+      # server and fails on the state dir's lock.
+      for _ in $(seq 60); do
+        ${lib.getExe' cfg.package "t3"} auth session list >/dev/null 2>&1 && break
+        sleep 2
+      done
       # An array, so a single project doesn't trip shellcheck SC2043.
       projects=(${lib.escapeShellArgs (map projectPath isoNames)})
       for p in "''${projects[@]}"; do

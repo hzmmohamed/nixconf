@@ -312,8 +312,13 @@
       runtimeInputs = [pkgs.coreutils];
       text = ''
         # `t3 project add` exits non-zero for an already-registered project,
-        # so failures are reported but never fatal.
-        sleep 5
+        # so failures are reported but never fatal. Wait for the server to
+        # answer first: the CLI otherwise starts its own server and fails on
+        # the state dir's lock.
+        for _ in $(seq 60); do
+          ${t3} auth session list --base-dir "$HOME/.t3" >/dev/null 2>&1 && break
+          sleep 2
+        done
         # An array, so a single project doesn't trip shellcheck SC2043.
         projects=(${lib.escapeShellArgs agents.projects})
         for p in "''${projects[@]}"; do
