@@ -483,7 +483,7 @@ in {
         name = "T3 Code (isolated)";
         genericName = "Coding agent inbox (isolated server)";
         comment = "T3 Code on the isolated server (${toString serverPort})";
-        exec = "t3-desktop-isolated %U";
+        exec = "${lib.getExe t3DesktopIsolated} %U";
         icon = "t3code";
         categories = ["Development"];
         settings.StartupWMClass = "com.t3tools.T3Code";
