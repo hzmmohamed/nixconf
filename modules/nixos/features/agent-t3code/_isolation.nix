@@ -71,8 +71,8 @@
     if [ -n "''${SWAYSOCK:-}" ]; then
       (
         for _ in $(seq 60); do
-          if ${lib.getExe pkgs.sway}msg -t get_tree | ${lib.getExe pkgs.jq} -e --argjson p "$pid" '.. | objects | select(.pid? == $p)' >/dev/null 2>&1; then
-            ${lib.getExe pkgs.sway}msg "[pid=$pid] title_format \"ISOLATED · %title\", border pixel 4, mark --add t3-isolated" >/dev/null 2>&1
+          if ${pkgs.sway}/bin/swaymsg -t get_tree | ${lib.getExe pkgs.jq} -e --argjson p "$pid" '.. | objects | select(.pid? == $p)' >/dev/null 2>&1; then
+            ${pkgs.sway}/bin/swaymsg "[pid=$pid] title_format \"ISOLATED · %title\", border pixel 4, mark --add t3-isolated" >/dev/null 2>&1
             break
           fi
           sleep 0.5
