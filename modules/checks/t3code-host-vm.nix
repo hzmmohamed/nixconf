@@ -312,6 +312,7 @@
 
         machine.wait_for_unit("multi-user.target")
         machine.wait_for_unit("t3code-test-fixtures.service")
+        T3UID = machine.succeed("id -u t3").strip()  # the boot config has the user; stage0 does not
 
         # ---- stage0: today's butternut. The owner's user service, its checkout, a thread.
         machine.succeed(f"{STAGE0} test 2>&1 | tail -n 20")
@@ -329,7 +330,7 @@
         # ---- the deploy: switch to isolation mode. (stage0 has no t3 user: its
         # lingering manager is still shutting down, and the next switch's user
         # activation would trip over it.)
-        machine.wait_until_fails("systemctl list-units --no-legend 'user@994.service' 'user-runtime-dir@994.service' | grep -q .", timeout=60)
+        machine.wait_until_fails(f"systemctl list-units --no-legend 'user@{T3UID}.service' 'user-runtime-dir@{T3UID}.service' | grep -q .", timeout=60)
         out = machine.succeed(f"{ISO} test 2>&1 | tail -n 40")
         print(out)
         machine.wait_for_unit("t3code.service")
@@ -521,6 +522,7 @@
 
         machine.wait_for_unit("multi-user.target")
         machine.wait_for_unit("t3code-test-fixtures.service")
+        T3UID = machine.succeed("id -u t3").strip()  # the boot config has the user; stage0 does not
 
         # ---- stage0: the owner's user service with its checkout.
         machine.succeed(f"{STAGE0} test 2>&1 | tail -n 20")
@@ -528,7 +530,7 @@
         machine.wait_for_open_port(3773)
 
         # ---- the deploy: alongside. Both servers up, each on its port, with its own policy.
-        machine.wait_until_fails("systemctl list-units --no-legend 'user@994.service' 'user-runtime-dir@994.service' | grep -q .", timeout=60)
+        machine.wait_until_fails(f"systemctl list-units --no-legend 'user@{T3UID}.service' 'user-runtime-dir@{T3UID}.service' | grep -q .", timeout=60)
         print(machine.succeed(f"{ALONGSIDE} test 2>&1 | tail -n 40"))
         machine.wait_for_unit(f"home-manager-{USER}.service")  # the owner's profile (t3-pair, t3-desktop-isolated)
         machine.wait_for_unit("t3code.service")
