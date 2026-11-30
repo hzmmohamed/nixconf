@@ -506,6 +506,16 @@
             ).split()[0]
             return machine.succeed(as_user(user, f"cat {f}"))
 
+        def wait_owner_project(path, tries=60):
+            for _ in range(tries):
+                status, out = machine.execute(owner(f"T3CODE_HOME={HOME}/.t3 ${t3code}/bin/t3 auth session issue --scope orchestration:read --ttl 2m --token-only"))
+                if status == 0:
+                    status, out = machine.execute(owner(f"curl -fsS -H 'Authorization: Bearer {out.strip()}' http://127.0.0.1:3773/api/projects"))
+                    if status == 0 and path in out:
+                        return
+                machine.sleep(2)
+            raise Exception(f"the owner's project {path} is not listed: {out}")
+
         machine.wait_for_unit("multi-user.target")
         machine.wait_for_unit("t3code-test-fixtures.service")
 
@@ -540,6 +550,7 @@
         machine.succeed(owner("t3ctl thread start --provider claude-alpha --model claude-sonnet-5 --worktree main /var/lib/t3code/projects/alpha hello"))
         rec = kv(wait_thread_run("/var/lib/agents/alpha", "agent-alpha"))
         assert rec["user"] == "agent-alpha" and rec["pwd"].startswith("/var/lib/t3code/.t3/worktrees/alpha/"), rec
+        wait_owner_project(f"{HOME}/projects/alpha")
         machine.succeed(owner(f"T3CODE_HOME={HOME}/.t3 ${t3code}/bin/t3 thread start --provider claudeAgent --model claude-sonnet-5 --worktree main {HOME}/projects/alpha hello"))
         rec = kv(wait_thread_run(HOME, USER))
         assert rec["user"] == USER and rec["pwd"].startswith(f"{HOME}/.t3/worktrees/alpha/"), rec
