@@ -69,7 +69,10 @@
       // cfg.environment;
 
     envArgs = lib.concatStringsSep " " (lib.mapAttrsToList (k: v: "${k}=${lib.escapeShellArg v}") serviceEnv);
-    asServerUser = "/run/wrappers/bin/doas -u ${cfg.user} ${lib.getExe' pkgs.coreutils "env"} -i ${envArgs}";
+    # From the server's home: the CLI treats its cwd as a workspace (and
+    # makes directories there), and the caller's cwd is usually a place the
+    # server user may not even read.
+    asServerUser = "/run/wrappers/bin/doas -u ${cfg.user} ${lib.getExe' pkgs.coreutils "env"} -i -C ${cfg.home} ${envArgs}";
 
     t3ctl = pkgs.writeShellScriptBin "t3ctl" ''
       # t3ctl <t3 subcommand…>: the T3 CLI as the server user (${cfg.user}).
