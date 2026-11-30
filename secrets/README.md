@@ -13,6 +13,7 @@ It is NOT stored in this repo.
 |------|------|---------|
 | `butternut/syncthing.yaml` | `syncthing/key`, `syncthing/cert` | Syncthing service authentication on butternut |
 | `butternut/nix-serve.yaml` | `nix-serve-secret-key` | Nix binary cache signing key on butternut |
+| `butternut/gitlab-runner.yaml` | `token`, `trusted_token` (optional) | GitLab runner authentication tokens (`glrt-…`) for RouteLab CI on butternut (`features/gitlab-runner.nix`): `token` for the runner `butternut`, `trusted_token` for `butternut-trusted` (`preferences.gitlab-runner.trusted.enable`). Primary key (catch-all rule). Written by `scripts/gitlab-runner/store-token.sh`, which creates the runner in GitLab or resets its token; the token is never printed |
 | `maple/syncthing.yaml` | `syncthing/key`, `syncthing/cert` | Syncthing service authentication on maple |
 | `maple/nix-serve.yaml` | `nix-serve-secret-key` | Nix binary cache signing key on maple |
 | `hazel/syncthing.yaml` | `syncthing/key`, `syncthing/cert` | Syncthing service authentication on hazel |
