@@ -436,10 +436,12 @@
         # socket cannot start, the server does not (ExecCondition); a socket restart
         # does not take the server down.
         machine.succeed("systemctl stop t3code.service agent-broker.socket")
-        machine.succeed("systemctl mask --runtime agent-broker.socket")
+        # A socket that cannot bind (a directory sits at its path): the server must not come up.
+        machine.succeed("rm -f /run/agent-broker/sock && mkdir /run/agent-broker/sock")
         machine.succeed("systemctl start t3code.service || true")
+        assert machine.succeed("systemctl is-active agent-broker.socket || true").strip() != "active"
         assert machine.succeed("systemctl is-active t3code.service || true").strip() != "active"
-        machine.succeed("systemctl unmask --runtime agent-broker.socket && systemctl start t3code.service")
+        machine.succeed("rmdir /run/agent-broker/sock && systemctl reset-failed agent-broker.socket && systemctl start t3code.service")
         machine.wait_for_unit("t3code.service")
         assert machine.succeed("systemctl is-active agent-broker.socket").strip() == "active"
         machine.succeed("systemctl restart agent-broker.socket")
