@@ -24,6 +24,14 @@
 # mutable (T3 rewrites them; a store symlink breaks every write): activation
 # only merges a few keys into them.
 #
+# Isolation mode (cfg.isolation.enable, docs/plans/2026-11-28-t3-separate-user-spike.md):
+# the server runs as the `t3` system user (services.t3code) and every Claude
+# run as a per-project user through the agent broker (services.agent-broker).
+# Projects are then `t3`'s own clones under /var/lib/t3code/projects/<name>
+# (`t3-project-clone <name>`), the owner drives the server with `t3ctl` /
+# `t3sh`, and each project's Claude logs in with `agent-claude <name>`.
+# Cut-over runbook: docs/plans/2026-11-29-t3-isolation-cutover.md.
+#
 # Never run `t3 up`, `t3 service install`, `t3 update` or `t3 connect` here.
 {
   inputs,
@@ -37,6 +45,7 @@
     ...
   }: let
     cfg = config.preferences.agents.t3code;
+    iso = cfg.isolation;
     agents = config.preferences.agents;
     user = config.preferences.user.name;
     home = config.users.users.${user}.home;
@@ -47,6 +56,36 @@
     android = cfg.devices.android;
 
     setting = value: locked: {inherit value locked;};
+
+    # Isolation mode: the broker's wrappers, clones and per-project Claude
+    # instances (`claude-<project>`, homePath = the project's config dir).
+    broker = config.services.agent-broker;
+    serverHome = config.services.t3code.home;
+    projectsRoot = "${serverHome}/projects";
+    isoNames = lib.sort lib.lessThan (lib.attrNames iso.projects);
+    isoInstance = name: "claude-${name}";
+    # Isolation mode replaces the owner's server (isoOnly) or runs next to
+    # it (iso.alongside: its own port, policy, desktop profile).
+    isoOnly = iso.enable && !iso.alongside;
+    defaultInstanceFor = isoMode:
+      if isoMode && isoNames != []
+      then
+        isoInstance (
+          if iso.defaultProject != null
+          then iso.defaultProject
+          else lib.head isoNames
+        )
+      else personalInstance.instanceId;
+    hmClaude = config.home-manager.users.${user}.programs.claude-code.finalPackage;
+    isoOpencode = lib.filter (n: iso.projects.${n}.opencode.enable) isoNames;
+    opencodePort = n:
+      if iso.projects.${n}.opencode ? port && iso.projects.${n}.opencode.port != null
+      then iso.projects.${n}.opencode.port
+      else 4100 + lib.lists.findFirstIndex (x: x == n) 0 isoNames;
+    # Each project's OpenCode server on its own loopback address: OpenCode 1.x
+    # does not check its password on the legacy API, and the agents' sandbox
+    # allows 127.0.0.1 only, so one project's agent cannot drive another's.
+    opencodeHost = n: "127.1.0.${toString (1 + lib.lists.findFirstIndex (x: x == n) 0 isoNames)}";
 
     # One claudeAgent instance per Claude subscription (agent-common).
     claudeInstances = lib.mapAttrs' (_: a: lib.nameValuePair a.instanceId a) agents.claudeAccounts;
@@ -68,7 +107,11 @@
       };
     };
 
-    serverPolicy = {
+    # One policy per server mode: the owner's (isoMode = false) and the
+    # isolated server's (true); both exist in alongside mode.
+    mkPolicy = isoMode: let
+      androidHere = android.enable && !(isoMode && iso.alongside);
+    in {
       schemaVersion = 1;
       organization = "nixconf (${user})";
       settings =
@@ -82,10 +125,16 @@
           defaultThreadEnvMode = setting "local" false;
           worktreeSubmodules = setting "none" false;
           automaticGitFetchInterval = setting 300000 false;
-          worktreesDirectory = setting "${home}/.t3/worktrees" true;
+          worktreesDirectory =
+            setting (
+              if isoMode
+              then broker.worktreesDir
+              else "${home}/.t3/worktrees"
+            )
+            true;
           defaultModelSelection =
             setting {
-              inherit (personalInstance) instanceId;
+              instanceId = defaultInstanceFor isoMode;
               model = "claude-opus-5-5";
             }
             false;
@@ -94,7 +143,7 @@
           # is not a valid model id).
           textGenerationModelSelection =
             setting {
-              inherit (personalInstance) instanceId;
+              instanceId = defaultInstanceFor isoMode;
               model = "claude-sonnet-5";
             }
             false;
@@ -109,7 +158,7 @@
           # Labs: server-to-server links (`t3-link`). Must be on at both ends.
           linkedEnvironmentsEnabled = setting true false;
         }
-        // lib.optionalAttrs android.enable {
+        // lib.optionalAttrs androidHere {
           enableDeviceSupport = setting true false;
           # Environment-wide default (project-scoped in T3, but project ids
           # are random UUIDs): agents may drive the emulator.
@@ -119,30 +168,47 @@
       limits =
         limitsOff
         // {
-          providers = {
-            allowedDrivers = ["claudeAgent" "opencode"];
-            # Keyed by *driver*: the pin applies to every instance of it
-            # (claudeAgent and claudeWork alike) and recreates the default
-            # `claudeAgent` instance. Only binaryPath/launchArgs/environment
-            # can be pinned; each instance keeps its own homePath.
-            # Stable profile paths: a CLI bump reaches new sessions without
-            # restarting T3. Claude is the claude-code input's build (the
-            # HM wrapper with plugins + MCP), OpenCode the agent-opencode
-            # one; both run through agent-devshell (agent-common) so threads
-            # start inside the project's direnv dev shell when one is ready.
-            instances = {
-              claudeAgent = {
+          providers =
+            if isoMode
+            then {
+              # Claude: the one pinned binary is the broker wrapper; the
+              # broker decides the project from cwd. OpenCode: one external
+              # server per project (instance `opencode-<n>`, serverUrl); a
+              # pin on the opencode driver would force serverUrl back to ""
+              # (T3's managedProviders PIN_BYPASS_FIELDS), so none.
+              allowedDrivers = ["claudeAgent"] ++ lib.optional (isoOpencode != []) "opencode";
+              instances.claudeAgent = {
                 locked = true;
-                binaryPath = "${userBin}/claude-devshell";
+                binaryPath = "${broker.wrapperPackage}/bin/claude-brokered";
               };
-              opencode = {
-                locked = true;
-                binaryPath = "${userBin}/opencode-devshell";
+            }
+            else {
+              allowedDrivers = ["claudeAgent" "opencode"];
+              # Keyed by *driver*: the pin applies to every instance of it
+              # (claudeAgent and claudeWork alike) and recreates the default
+              # `claudeAgent` instance. Only binaryPath/launchArgs/environment
+              # can be pinned; each instance keeps its own homePath.
+              # Stable profile paths: a CLI bump reaches new sessions without
+              # restarting T3. Claude is the claude-code input's build (the
+              # HM wrapper with plugins + MCP), OpenCode the agent-opencode
+              # one; both run through agent-devshell (agent-common) so threads
+              # start inside the project's direnv dev shell when one is ready.
+              instances = {
+                claudeAgent = {
+                  locked = true;
+                  binaryPath = "${userBin}/claude-devshell";
+                };
+                opencode = {
+                  locked = true;
+                  binaryPath = "${userBin}/opencode-devshell";
+                };
               };
             };
-          };
         };
     };
+
+    serverPolicy = mkPolicy false;
+    isoPolicy = mkPolicy true;
 
     # A desktop-only machine (no server) still keeps the app's update feed off.
     clientPolicy = {
@@ -203,6 +269,15 @@
       '';
     };
 
+    # The local CLI: as the owner against ~/.t3, or as the server user
+    # (`t3ctl`, from services.t3code) in isolation mode.
+    t3Cli =
+      if isoOnly
+      then "/run/current-system/sw/bin/t3ctl"
+      else t3;
+    # (`--base-dir` is a per-subcommand flag; t3ctl sets T3CODE_HOME instead.)
+    baseDirArg = lib.optionalString (!isoOnly) ''--base-dir "$HOME/.t3"'';
+
     # `t3-link <host> [access]`: let this environment's agents launch threads
     # on <host> (one direction; run it on the other side for the reverse).
     # Mints a 5-minute pairing code there over SSH and links with it. Links
@@ -227,7 +302,7 @@
           echo "t3-link: no pairing code from $host (is t3code.service running there?)" >&2
           exit 1
         fi
-        exec ${t3} environment link --base-dir "$HOME/.t3" "$url" \
+        exec ${t3Cli} environment link ${baseDirArg} "$url" \
           --pairing-code "$code" --access "$access"
       '';
     };
@@ -237,8 +312,13 @@
       runtimeInputs = [pkgs.coreutils];
       text = ''
         # `t3 project add` exits non-zero for an already-registered project,
-        # so failures are reported but never fatal.
-        sleep 5
+        # so failures are reported but never fatal. Wait for the server to
+        # answer first: the CLI otherwise starts its own server and fails on
+        # the state dir's lock.
+        for _ in $(seq 60); do
+          ${t3} auth session list --base-dir "$HOME/.t3" >/dev/null 2>&1 && break
+          sleep 2
+        done
         # An array, so a single project doesn't trip shellcheck SC2043.
         projects=(${lib.escapeShellArgs agents.projects})
         for p in "''${projects[@]}"; do
@@ -246,8 +326,17 @@
             echo "t3code-projects: skipping $p (not checked out here)"
             continue
           fi
-          ${t3} project add --base-dir "$HOME/.t3" --title "$(basename "$p")" "$p" \
-            || echo "t3code-projects: $p not added (already registered?)"
+          # While the server still boots the CLI answers ServerAlreadyRunningError
+          # (it tried to become the server): retry; any other failure is final.
+          for _ in $(seq 60); do
+            if out=$(${t3} project add --base-dir "$HOME/.t3" --title "$(basename "$p")" "$p" 2>&1); then
+              echo "$out"; break
+            fi
+            case "$out" in
+              *ServerAlreadyRunningError*|*ECONNREFUSED*) sleep 2 ;;
+              *) echo "$out"; echo "t3code-projects: $p not added (already registered?)"; break ;;
+            esac
+          done
         done
       '';
     };
@@ -339,7 +428,7 @@
       name = "t3code-desktop-settings";
       runtimeInputs = [pkgs.jq pkgs.coreutils];
       text = ''
-        f="$HOME/.t3/userdata/desktop-settings.json"
+        f="''${1:-$HOME/.t3/userdata/desktop-settings.json}"
         mkdir -p "$(dirname "$f")"
         cur='{}'
         if [ -e "$f" ]; then
@@ -398,10 +487,19 @@
           mv -T "$new" "$target"
         fi
         echo "t3-android-sdk: $target -> $sdk"
-        systemctl --user try-restart t3code.service
+        ${
+          if isoOnly
+          then ''echo "t3-android-sdk: restart the server to pick it up: doas systemctl try-restart t3code.service"''
+          else "systemctl --user try-restart t3code.service"
+        }
       '';
     };
   in {
+    # The reusable service modules isolation mode layers on (declared here
+    # so the mkIf'd definitions below exist on every host; both are inert
+    # until enabled).
+    imports = [self.nixosModules.t3code self.nixosModules.agent-broker];
+
     options.preferences.agents.t3code = {
       package = lib.mkOption {
         type = lib.types.package;
@@ -465,8 +563,12 @@
         enable = lib.mkEnableOption "T3 device support with this host's Android emulator (KVM)";
         sdk = lib.mkOption {
           type = lib.types.str;
-          default = "${home}/.local/share/t3-android/sdk";
-          description = "ANDROID_HOME for the server; `t3-android-sdk` fills it from a project's dev shell.";
+          default =
+            if isoOnly
+            then "${serverHome}/android/sdk"
+            else "${home}/.local/share/t3-android/sdk";
+          defaultText = lib.literalExpression ''"''${home}/.local/share/t3-android/sdk", or "''${services.t3code.home}/android/sdk" in isolation mode'';
+          description = "ANDROID_HOME for the server; `t3-android-sdk` fills it from a project's dev shell (writable by the owner: the server user's group).";
         };
         avdHome = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
@@ -508,6 +610,84 @@
         '';
       };
 
+      isolation = {
+        enable = lib.mkEnableOption ''
+          running the server as the `t3` system user and every Claude run as
+          a per-project user through the agent broker (services.t3code +
+          services.agent-broker). Projects are then the clones in
+          `isolation.projects`, not preferences.agents.projects
+        '';
+        defaultProject = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Project whose Claude instance is the default model selection (null: the alphabetically first).";
+        };
+        alongside = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Run the isolated server next to the owner's user service instead
+            of replacing it: on `isolation.port`, published on the tailnet on
+            `isolation.tailscalePort`, with its own policy; the owner's
+            server, projects, pairing and desktop app stay as they are. The
+            isolated one is paired from a second desktop profile
+            (`t3-desktop-isolated`, launcher entry "T3 Code (isolated)";
+            `t3-pair-isolated` mints its codes). Android devices stay on the
+            owner's server. For trying isolation mode without giving up the
+            working setup.
+          '';
+        };
+        port = lib.mkOption {
+          type = lib.types.port;
+          default = 3774;
+          description = "Loopback port of the isolated server in alongside mode (else it takes `port`).";
+        };
+        tailscalePort = lib.mkOption {
+          type = lib.types.port;
+          default = 8443;
+          description = "Tailscale Serve HTTPS port of the isolated server in alongside mode (443, 8443 or 10000; the owner's server keeps 443).";
+        };
+        projects = lib.mkOption {
+          type = lib.types.attrsOf (lib.types.submodule ({name, ...}: {
+            options = {
+              remote = lib.mkOption {
+                type = lib.types.str;
+                example = "https://github.com/alice/project.git";
+                description = ''
+                  Clone URL for `t3-project-clone ${name}` (HTTPS: the server
+                  user authenticates with its gh/glab login, it has no SSH key).
+                '';
+              };
+              claudeAccount = lib.mkOption {
+                type = lib.types.str;
+                default = "personal";
+                description = "Which Claude subscription to log in with (`agent-claude ${name}`, then /login). Documentation only.";
+              };
+              broker = lib.mkOption {
+                type = lib.types.attrs;
+                default = {};
+                example = lib.literalExpression ''{ limits.memoryMax = "8G"; git.name = "Alice (agent)"; }'';
+                description = "Merged into services.agent-broker.projects.${name} (path and network defaults are set here).";
+              };
+              opencode = {
+                enable = lib.mkOption {
+                  type = lib.types.bool;
+                  default = true;
+                  description = "An `opencode serve` as this project's user (T3 instance `opencode-${name}`, attached by URL; such a session has no T3 MCP tools: T3 only injects them into servers it spawns).";
+                };
+                port = lib.mkOption {
+                  type = lib.types.nullOr lib.types.port;
+                  default = null;
+                  description = "Loopback port of this project's OpenCode server (null: 4100 + its index in the sorted project names).";
+                };
+              };
+            };
+          }));
+          default = {};
+          description = "Projects in isolation mode: each gets a `t3`-owned clone at <server home>/projects/<name>, user agent-<name>, group proj-<name>.";
+        };
+      };
+
       url = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default =
@@ -520,9 +700,19 @@
     };
 
     config = lib.mkMerge [
-      {environment.etc."t3code/policy.json".source = policyFile;}
+      # In isolation mode services.t3code owns /etc/t3code/policy.json
+      # (alongside: the owner's server keeps it, the isolated unit binds its own).
+      (lib.mkIf (!(cfg.server.enable && isoOnly)) {
+        environment.etc."t3code/policy.json".source = policyFile;
+      })
 
-      (lib.mkIf cfg.server.enable {
+      (lib.mkIf (cfg.server.enable && iso.enable) (import ./agent-t3code/_isolation.nix {
+        inherit config lib pkgs cfg iso agents user hostName broker serverHome projectsRoot isoNames isoInstance isoOpencode opencodePort opencodeHost hmClaude browserLink t3Link remoteT3Hosts desktopSettingsMerge;
+        serverPolicy = isoPolicy;
+        android = android // {enable = android.enable && !iso.alongside;};
+      }))
+
+      (lib.mkIf (cfg.server.enable && !isoOnly) {
         home-manager.users.${user} = {
           home.packages =
             [

@@ -44,12 +44,57 @@
         "${home}/nixconf"
       ];
 
+      # T3 isolation mode (docs/plans/2026-11-29-t3-isolation-cutover.md):
+      # the server as `t3`, each project's Claude as agent-<name> in a
+      # systemd sandbox, on `t3`'s own clones under /var/lib/t3code/projects.
+      # ALONGSIDE: butternut is the only T3 server, so the owner-user
+      # service above stays the working setup (port 3773, :443, the "T3
+      # Code" app); the isolated server runs next to it (3774, :8443, the
+      # "T3 Code (isolated)" launcher entry, `t3-pair-isolated`) for trying
+      # it with real work. `alongside = false` is the cut-over.
+      t3code.isolation = {
+        enable = true;
+        alongside = true;
+        projects = let
+          # Agent commits carry the owner's identity (same as the owner's
+          # git today); the Co-Authored-By trailer names the model.
+          git = {
+            name = "Hazem Fahmi";
+            email = "info@transportforcairo.com";
+          };
+        in {
+          nixconf = {
+            remote = "https://github.com/hzmmohamed/nixconf.git";
+            claudeAccount = "personal";
+            broker = {inherit git;};
+          };
+          routelab-monorepo = {
+            remote = "https://gitlab.com/transportforcairo/software/route-lab/routelab-monorepo.git";
+            claudeAccount = "work";
+            broker = {
+              inherit git;
+              # Gradle daemons: the sandbox's 40% default is too tight.
+              limits.memoryMax = "60%";
+            };
+          };
+          d_abm = {
+            remote = "https://github.com/transportforcairo/eg-abm.git";
+            claudeAccount = "work";
+            broker = {inherit git;};
+          };
+        };
+      };
+
       # routelab's Android emulator as a T3 device (KVM, headless; T3 boots
       # the AVDs from the repo's .android/avd). The SDK comes from routelab's
       # own mobile shell: `rl-dev-mobile -c t3-android-sdk` once
-      # (docs/plans/2026-11-17-t3-devices-routelab.md).
+      # (docs/plans/2026-11-17-t3-devices-routelab.md). In isolation mode
+      # the device hub runs as `t3` on `t3`'s clone.
       t3code.devices.android = let
-        routelab = "${home}/work/tfc/repos/routelab-monorepo";
+        routelab =
+          if config.preferences.agents.t3code.isolation.enable
+          then "/var/lib/t3code/projects/routelab-monorepo"
+          else "${home}/work/tfc/repos/routelab-monorepo";
       in {
         enable = true;
         avdHome = "${routelab}/.android/avd";
