@@ -502,7 +502,9 @@ in {
         exec = "${lib.getExe t3DesktopIsolated} %U";
         icon = "t3code";
         categories = ["Development"];
-        settings.StartupWMClass = "com.t3tools.T3Code";
+        # Not the app's real app_id: launchers that focus a running instance
+        # by class would otherwise raise the main app instead of starting this.
+        settings.StartupWMClass = "t3code-isolated";
       };
       # Remote-only for this profile too: it must not spawn a server on ~/.t3-isolated.
       home.activation.t3codeIsolatedDesktopSettings = {
