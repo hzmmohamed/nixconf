@@ -87,7 +87,12 @@
       dockerPullPolicy = "if-not-present";
       # Anonymous paths: per-protection Docker volumes, kept between jobs.
       # /builds keeps the clone and node_modules (GIT_CLEAN_FLAGS keeps them),
-      # /ci-cache the pnpm store and turbo cache.
+      # /ci-cache the pnpm store and turbo cache. "Per protection" holds only
+      # with the project's "separate caches for protected branches" ON: the
+      # runner also marks a job protected when one of its `cache:` keys ends
+      # in `-protected`, and only GitLab's `-non_protected` suffix on
+      # unprotected refs' keys stops a merge request claiming main's volumes
+      # (routelab ci/scripts/gitlab-setup.sh sets ci_separated_caches=true).
       dockerVolumes = ["/builds" "/cache" "/ci-cache"];
       environmentVariables = {
         PNPM_STORE_DIR = "/ci-cache/pnpm-store";
@@ -101,6 +106,14 @@
         (flag "docker-memory-swap" "10g")
         (flag "docker-cpus" "8")
         (flag "docker-shm-size" "536870912")
+        # Public resolvers: the host's (MagicDNS, the LAN router) are behind
+        # the egress filter, and Docker's embedded DNS forwards from the
+        # container's namespace.
+        (flag "docker-dns" "1.1.1.1")
+        (flag "docker-dns" "9.9.9.9")
+        # No raw sockets (ARP/source spoofing on the bridge).
+        (flag "docker-cap-drop" "NET_RAW")
+        (flag "docker-security-opt" "no-new-privileges:true")
       ];
     };
   in {
@@ -151,7 +164,6 @@
                   registrationFlags =
                     common.registrationFlags
                     ++ [
-                      (flag "docker-security-opt" "no-new-privileges:true")
                       (flag "docker-services-security-opt" "no-new-privileges:true")
                       # Services here are databases (PostGIS for test-db, gql-schema).
                       (flag "docker-service-memory" "3g")
@@ -166,12 +178,18 @@
                 common
                 // {
                   description = "butternut-trusted";
+                  # dind's TLS client certificates, shared with the job (.docker
+                  # in routelab ci/rules.yml reads /certs/client).
+                  dockerVolumes = common.dockerVolumes ++ ["/certs/client"];
                   authenticationTokenConfigFile = config.sops.templates."gitlab-runner-trusted.env".path;
                   registrationFlags =
                     common.registrationFlags
                     ++ [
-                      # Privileged services, and only Docker-in-Docker images:
-                      # the job container itself stays unprivileged.
+                      # Privileged services, and only Docker-in-Docker images.
+                      # The job container stays unprivileged, but it drives
+                      # that daemon, so a job here is root on butternut in
+                      # effect: only merged code on protected refs may run here
+                      # (protect `v*` tags, Maintainers only, before enabling).
                       (flag "docker-services_privileged" "true")
                       (flag "docker-allowed-privileged-services" "docker:*-dind")
                       (flag "docker-service-memory" "6g")
@@ -190,6 +208,7 @@
             MemoryHigh = "11G";
             MemoryMax = "12G";
             CPUQuota = "1200%";
+            TasksMax = 8192;
           };
         };
 
@@ -205,24 +224,40 @@
             Type = "oneshot";
             RemainAfterExit = true;
           };
+          # An existing network must be ours: the egress filter keys on the
+          # bridge name. The label tells the owner what it is.
           script = ''
-            docker network inspect ${network} >/dev/null 2>&1 ||
+            if docker network inspect ${network} >/dev/null 2>&1; then
+              got=$(docker network inspect -f '{{index .Options "com.docker.network.bridge.name"}} {{range .IPAM.Config}}{{.Subnet}}{{end}}' ${network})
+              if [ "$got" != "${bridge} ${subnet}" ]; then
+                echo "network ${network} is '$got', expected '${bridge} ${subnet}': remove it (docker network rm ${network})" >&2
+                exit 1
+              fi
+            else
               docker network create --driver bridge --subnet ${subnet} \
+                --label org.nixconf.purpose=gitlab-runner \
                 -o com.docker.network.bridge.name=${bridge} ${network}
+            fi
           '';
         };
 
         # Egress: public internet only. Raw PREROUTING sees every packet from
-        # the bridge (container to container too, via br_netfilter), so the
-        # subnet itself is let through first. iptables backend (nftables off).
+        # the bridge (container to container too, via br_netfilter) before
+        # Docker's DNAT, so the host's own addresses (the gateway, ports the
+        # owner publishes) are dropped first, then the subnet is let through.
+        # A blanket DROP holds while the chain is rebuilt on a firewall reload.
+        # iptables backend (nftables off).
         networking.firewall.extraCommands = ''
+          iptables -w -t raw -I PREROUTING -i ${bridge} -j DROP
           iptables -w -t raw -N gitlab-ci-pre 2>/dev/null || iptables -w -t raw -F gitlab-ci-pre
           iptables -w -t raw -D PREROUTING -i ${bridge} -j gitlab-ci-pre 2>/dev/null || true
           iptables -w -t raw -I PREROUTING -i ${bridge} -j gitlab-ci-pre
+          iptables -w -t raw -A gitlab-ci-pre -m addrtype --dst-type LOCAL -j DROP
           iptables -w -t raw -A gitlab-ci-pre -d ${subnet} -j RETURN
           for net in ${toString blocked}; do
             iptables -w -t raw -A gitlab-ci-pre -d "$net" -j DROP
           done
+          while iptables -w -t raw -D PREROUTING -i ${bridge} -j DROP 2>/dev/null; do :; done
           ip6tables -w -t raw -D PREROUTING -i ${bridge} -j DROP 2>/dev/null || true
           ip6tables -w -t raw -I PREROUTING -i ${bridge} -j DROP
           # The host's own services, on the bridge's gateway address.
@@ -230,17 +265,18 @@
           iptables -w -I nixos-fw -i ${bridge} -j DROP
         '';
         networking.firewall.extraStopCommands = ''
+          while iptables -w -t raw -D PREROUTING -i ${bridge} -j DROP 2>/dev/null; do :; done
           iptables -w -t raw -D PREROUTING -i ${bridge} -j gitlab-ci-pre 2>/dev/null || true
           ip6tables -w -t raw -D PREROUTING -i ${bridge} -j DROP 2>/dev/null || true
           iptables -w -D nixos-fw -i ${bridge} -j DROP 2>/dev/null || true
         '';
 
         # Cleanup, weekly: the runner's own stopped containers and networks
-        # (`clear-docker-cache prune` filters on the runner's label), dangling
-        # images, CI images but the two newest, helper images of older runner
+        # (`clear-docker-cache prune` filters on the runner's label), CI images
+        # but the two newest, helper images of older runner
         # versions. The cache volumes stay; they are dropped only when the
-        # disk runs low (below 100 GB free). Nothing else of the owner's
-        # Docker is touched.
+        # disk runs low (below 100 GB free). The owner's own images,
+        # containers and volumes are not touched.
         systemd.services.gitlab-runner-cleanup = {
           description = "Prune GitLab CI images and, when the disk is low, its volumes";
           after = ["docker.service"];
@@ -252,7 +288,6 @@
             runner = config.services.gitlab-runner.package;
           in ''
             ${runner}/bin/clear-docker-cache prune
-            docker image prune -f
             docker image ls registry.gitlab.com/transportforcairo/software/route-lab/routelab-monorepo/ci \
               --format '{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}' |
               sort -r | tail -n +3 | cut -f2 | xargs -r docker image rm || true

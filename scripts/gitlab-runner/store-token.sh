@@ -20,9 +20,12 @@
 #              rebuild deploys the new token.
 #
 # features/gitlab-runner.nix consumes the file; rebuild butternut afterwards.
+# Don't run it under `bash -x` or with glab's debug variables: they would echo
+# the token.
 set -euo pipefail
 
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+cd "$REPO" # sops finds .sops.yaml from here (--filename-override is relative)
 PROJECT="transportforcairo/software/route-lab/routelab-monorepo"
 ENC=${PROJECT//\//%2F}
 HOST=${GITLAB_RUNNER_HOST:-butternut}
