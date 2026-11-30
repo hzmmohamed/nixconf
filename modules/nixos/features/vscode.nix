@@ -19,8 +19,8 @@
     #   nix-prefetch-url "https://anthropic.gallery.vsassets.io/_apis/public/gallery/publisher/anthropic/extension/claude-code/<version>/assetbyname/Microsoft.VisualStudio.Services.VSIXPackage?targetPlatform=linux-x64"
     claudeVersion = inputs.claude-code.packages.${pkgs.stdenv.hostPlatform.system}.claude-code.version;
     vsixPin = {
-      version = "2.1.282";
-      hash = "sha256-AIchLRsTIDmXnSw2oGJ30ZdYb2IaSgnD1xTfGeLA/bw=";
+      version = "2.1.332";
+      hash = "sha256-bOVAP7LU448KLQzmg+FYX3Ad2E2N0FDeVjEdm+xa2mE=";
       arch = "linux-x64";
     };
     claude-code-extension = assert lib.assertMsg (claudeVersion == vsixPin.version)
