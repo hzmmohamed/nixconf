@@ -234,8 +234,15 @@
           echo "t3code-register-projects: skipping $p (not cloned yet: t3-project-clone $(basename "$p"))"
           continue
         fi
-        ${lib.getExe' cfg.package "t3"} project add --title "$(basename "$p")" "$p" \
-          || echo "t3code-register-projects: $p not added (already registered?)"
+        for _ in $(seq 60); do
+          if out=$(${lib.getExe' cfg.package "t3"} project add --title "$(basename "$p")" "$p" 2>&1); then
+            echo "$out"; break
+          fi
+          case "$out" in
+            *ServerAlreadyRunningError*|*ECONNREFUSED*) sleep 2 ;;
+            *) echo "$out"; echo "t3code-register-projects: $p not added (already registered?)"; break ;;
+          esac
+        done
       done
     '';
   };

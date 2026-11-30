@@ -326,8 +326,17 @@
             echo "t3code-projects: skipping $p (not checked out here)"
             continue
           fi
-          ${t3} project add --base-dir "$HOME/.t3" --title "$(basename "$p")" "$p" \
-            || echo "t3code-projects: $p not added (already registered?)"
+          # While the server still boots the CLI answers ServerAlreadyRunningError
+          # (it tried to become the server): retry; any other failure is final.
+          for _ in $(seq 60); do
+            if out=$(${t3} project add --base-dir "$HOME/.t3" --title "$(basename "$p")" "$p" 2>&1); then
+              echo "$out"; break
+            fi
+            case "$out" in
+              *ServerAlreadyRunningError*|*ECONNREFUSED*) sleep 2 ;;
+              *) echo "$out"; echo "t3code-projects: $p not added (already registered?)"; break ;;
+            esac
+          done
         done
       '';
     };

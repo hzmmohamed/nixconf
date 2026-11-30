@@ -326,7 +326,10 @@
         assert rec["user"] == USER, rec
         assert rec["pwd"].startswith(f"{HOME}/.t3/worktrees/alpha/"), rec["pwd"]
 
-        # ---- the deploy: switch to isolation mode.
+        # ---- the deploy: switch to isolation mode. (stage0 has no t3 user: its
+        # lingering manager is still shutting down, and the next switch's user
+        # activation would trip over it.)
+        machine.wait_until_fails("systemctl list-units --no-legend 'user@994.service' 'user-runtime-dir@994.service' | grep -q .", timeout=60)
         out = machine.succeed(f"{ISO} test 2>&1 | tail -n 40")
         print(out)
         machine.wait_for_unit("t3code.service")
@@ -525,6 +528,7 @@
         machine.wait_for_open_port(3773)
 
         # ---- the deploy: alongside. Both servers up, each on its port, with its own policy.
+        machine.wait_until_fails("systemctl list-units --no-legend 'user@994.service' 'user-runtime-dir@994.service' | grep -q .", timeout=60)
         print(machine.succeed(f"{ALONGSIDE} test 2>&1 | tail -n 40"))
         machine.wait_for_unit(f"home-manager-{USER}.service")  # the owner's profile (t3-pair, t3-desktop-isolated)
         machine.wait_for_unit("t3code.service")
