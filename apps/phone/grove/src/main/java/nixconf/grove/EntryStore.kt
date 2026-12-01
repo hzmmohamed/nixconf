@@ -110,8 +110,8 @@ class EntryStore(
      */
     private val sealing: MutableSet<File> = ConcurrentHashMap.newKeySet()
 
-    /** Test seam: runs in [OpenEntry.dropAudio] just before audio.pdy is deleted (what sync could see then). */
-    internal var beforeAudioDrop: (String) -> Unit = {}
+    /** Test seam: runs in [OpenEntry.dropAudio] once audio.pdy is deleted, before meta says so (what sync could see then). */
+    internal var afterAudioDelete: (String) -> Unit = {}
 
     /** Test seam: lets a test inject a stream that fails partway through a write. Production default. */
     internal var openAudioStream: (File) -> FileOutputStream = { f -> FileOutputStream(f) }
@@ -507,9 +507,9 @@ class EntryStore(
             audioWriter = null
             synchronized(metaLock) {
                 val file = File(dir, AUDIO_FILE)
-                beforeAudioDrop(entry.id)
                 if (file.exists() && !file.delete()) throw IOException("cannot delete $file")
                 fsyncDir(dir)
+                afterAudioDelete(entry.id)
                 update { it.copy(state = State.Done, durationMs = 0, levels = emptyList(), marks = emptyList(), codecConfig = null) }
             }
             if (activeId == entry.id) activeId = null

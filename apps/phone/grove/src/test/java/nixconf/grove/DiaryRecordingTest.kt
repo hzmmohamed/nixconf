@@ -490,10 +490,10 @@ class DiaryRecordingTest {
         rec.start()
         audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
         rec.mark()
-        // Right before the audio goes: still the active entry (sync skips it), never finished
-        // with its audio on disk.
+        // As the audio goes: still the active entry (sync skips it), never finished with its
+        // audio on disk.
         var seen: Pair<String?, State>? = null
-        store.beforeAudioDrop = { seen = store.activeId to store.openForRead(it, device.private).entry.state }
+        store.afterAudioDelete = { seen = store.activeId to store.openForRead(it, device.private).entry.state }
         rec.cancel()
 
         assertEquals(paper.entry.id to State.Recording, seen)
@@ -506,6 +506,38 @@ class DiaryRecordingTest {
         assertEquals(emptyList<Long>(), entry.marks)
         assertEquals(1, entry.photos.size)
         assertEquals(emptyList<ByteArray>(), framesOf(store, entry.id))
+    }
+
+    @Test
+    fun a_failed_audio_drop_keeps_the_photos_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        val paper = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        val photo = paper.addPhoto(byteArrayOf(1, 2, 3), PhotoRole.page, PhotoSource.camera, 10, 20, null)
+        val id = paper.entry.id
+
+        assertTrue(rec.begin(RecTarget.Into(paper)))
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        // The audio file is gone, then the meta write saying so fails.
+        store.afterAudioDelete = { throw IOException("meta write fails (test)") }
+        rec.cancel()
+
+        val state = rec.state.value
+        assertTrue("not Discarded: $state", state is RecState.Failed)
+        assertEquals(FailReason.Cancel, (state as RecState.Failed).reason)
+        assertEquals(id, state.entryId)
+        assertEquals(null, store.activeId)
+        // Kept: the entry, its photo listed and readable; no audio file posing as the recording.
+        val dir = File(tmp.root, id)
+        assertTrue(dir.isDirectory)
+        assertFalse(File(dir, "audio.pdy").exists())
+        val listed = store.list(device.private).single { it.id == id }.entry!!
+        assertEquals(listOf(photo.id), listed.photos.map { it.id })
+        assertEquals(State.Interrupted, listed.state) // the normal recovery for a recording with no writer
+        assertArrayEquals(byteArrayOf(1, 2, 3), store.openForRead(id, device.private).readPhoto(photo.id))
+        assertEquals(emptyList<ByteArray>(), framesOf(store, id))
     }
 
     @Test

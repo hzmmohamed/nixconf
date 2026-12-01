@@ -109,6 +109,7 @@
     <string name="diary_error_mic_body">Another app may be using the microphone. Nothing was saved.</string>
     <string name="diary_error_background_body">Grove couldn’t get the microphone from the background. Nothing was saved.</string>
     <string name="diary_error_stopped_title">Recording stopped</string>
+    <string name="diary_error_cancel_body">The reading couldn’t be removed. The entry and its photos are kept; it shows as interrupted.</string>
     <string name="diary_error_storage_body">The phone’s storage is full. The recording is saved up to here.</string>
     <string name="diary_error_encoder_body">The audio encoder failed. The recording is saved up to here.</string>
 

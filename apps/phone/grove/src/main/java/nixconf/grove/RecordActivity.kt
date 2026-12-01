@@ -695,7 +695,7 @@ class RecordActivity : ComponentActivity() {
      */
     @Composable
     private fun ErrorScreen(reason: FailReason, onRetry: () -> Unit, onClose: () -> Unit) {
-        val stopped = reason == FailReason.Storage || reason == FailReason.Encoder
+        val stopped = reason == FailReason.Storage || reason == FailReason.Encoder || reason == FailReason.Cancel
         val body = when (reason) {
             FailReason.Start -> R.string.diary_error_start_body
             FailReason.NoKey -> R.string.diary_error_no_key_body
@@ -703,6 +703,7 @@ class RecordActivity : ComponentActivity() {
             FailReason.Background -> R.string.diary_error_background_body
             FailReason.Storage -> R.string.diary_error_storage_body
             FailReason.Encoder -> R.string.diary_error_encoder_body
+            FailReason.Cancel -> R.string.diary_error_cancel_body
         }
         Screen(scroll = false) {
             TopLine(locked = false, input = null)

@@ -31,7 +31,7 @@ sealed interface RecState {
  * stays the fixed English text logs and tests read). [Storage] and [Encoder] stop a recording
  * that was running, so what came before is kept; the others never got an entry going.
  */
-enum class FailReason { Start, NoKey, Mic, Storage, Encoder, Background }
+enum class FailReason { Start, NoKey, Mic, Storage, Encoder, Background, Cancel }
 
 private const val SAMPLE_RATE = 16000
 
@@ -44,6 +44,7 @@ private const val STORAGE_FAILED_MESSAGE = "Storage is full: the recording was s
 private const val ENCODER_FAILED_MESSAGE = "Recording stopped: the audio encoder failed"
 private const val START_FAILED_MESSAGE = "Could not start a diary entry"
 private const val MIC_FAILED_MESSAGE = "Could not start the microphone"
+private const val CANCEL_FAILED_MESSAGE = "The cancelled reading could not be removed; the entry is kept"
 
 /**
  * What [DiaryRecording.start] records into: a new spoken entry (every capture entry point), a
@@ -363,7 +364,10 @@ class DiaryRecording(
         // entry is still the active one, never finished with audio first - in between, sync
         // would see a Done entry with audio and could send the brain what the user cancelled.
         val dropInto = synchronized(lock) { discardOnStop && (target as? RecTarget.Into)?.entry === entry }
-        if (dropInto && dropCancelledAudio(entry, enc)) return
+        if (dropInto) {
+            dropCancelledAudio(entry, enc)
+            return
+        }
         try {
             bytes?.let { entry.appendAudio(it) }
             val durationMs = samplesWritten * 1000 / SAMPLE_RATE
@@ -393,24 +397,40 @@ class DiaryRecording(
     }
 
     // [stop] for a [cancel] into a photos entry: drops the audio (activeId held until it is
-    // gone) and reports it Discarded but kept. False if that failed: [stop] then saves the
-    // recording after all, as a failed delete does.
-    private fun dropCancelledAudio(entry: EntryStore.OpenEntry, enc: AudioEncoder): Boolean {
-        try {
+    // gone) and reports it Discarded but kept. If that fails, the entry and its photos are still
+    // kept, never deleted and never "saved" from a half-dropped audio file: activeId is let go
+    // and the meta stays as it is on disk (Recording, which every reader reports as
+    // Interrupted - the normal recovery for a recording with no live writer), reported Failed
+    // with [FailReason.Cancel]. The audio is gone unless deleting the file itself failed.
+    private fun dropCancelledAudio(entry: EntryStore.OpenEntry, enc: AudioEncoder) {
+        val id = entry.entry.id
+        val dropped = try {
             entry.dropAudio()
+            true
         } catch (e: Exception) {
-            DiaryLog.w("entry ${entry.entry.id}: cancel could not drop the audio, kept: ${e.javaClass.simpleName}")
-            return false
+            DiaryLog.w("entry $id: cancel could not drop the audio, entry kept: ${e.javaClass.simpleName}")
+            if (store.activeId == id) store.activeId = null
+            false
         }
         synchronized(lock) { open = null; activeEncoder = null }
-        enc.close()
-        mutableState.value = RecState.Discarded(entry.entry.id, kept = true)
-        return true
+        try {
+            enc.close()
+        } catch (e: RuntimeException) {
+            DiaryLog.w("entry $id: closing the encoder after a cancel failed: ${e.javaClass.simpleName}")
+        }
+        mutableState.value = if (dropped) RecState.Discarded(id, kept = true) else RecState.Failed(id, CANCEL_FAILED_MESSAGE, FailReason.Cancel)
     }
 
-    // [stop]'s last step for a [cancel]: true once [id] is deleted and reported Discarded.
+    // [stop]'s last step for a [cancel]: true once [id] is deleted and reported Discarded. Never
+    // deletes a paper entry its photos made ([RecTarget.Into]): that one only loses its audio,
+    // in [dropCancelledAudio].
     private fun discardCancelled(id: String): Boolean = try {
-        store.discard(id).also { if (it) mutableState.value = RecState.Discarded(id) }
+        if ((synchronized(lock) { target } as? RecTarget.Into)?.entry?.entry?.id == id) {
+            DiaryLog.w("entry $id: a photos entry is never deleted by a cancel")
+            false
+        } else {
+            store.discard(id).also { if (it) mutableState.value = RecState.Discarded(id) }
+        }
     } catch (e: Exception) {
         DiaryLog.w("entry $id: cancel could not delete it, kept: ${e.javaClass.simpleName}")
         false
