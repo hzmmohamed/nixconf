@@ -361,7 +361,9 @@ def recover_entry(entry_dir: Path, private_key, out_root: Path, warn) -> bool:
         except Exception as e:  # noqa: BLE001 - one bad photo must not stop the rest
             meta_warn(f"{photo_path.name} unreadable ({e})")
             continue
-        # The phone writes exactly one frame per photo (EntryStore.addPhotoTo) and reads no other shape.
+        # The phone writes exactly one frame per photo (EntryStore.addPhotoTo). Recovery is more
+        # lenient than the phone's read: 1-3 stray bytes after that frame (a cut length prefix)
+        # only warn in iter_frames and the photo is kept; a second frame or more bytes skip it.
         if len(frames) != 1 or trailing:
             meta_warn(f"{photo_path.name}: expected exactly one frame, skipped")
             continue

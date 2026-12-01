@@ -62,14 +62,13 @@ import nixconf.grove.R
 import nixconf.grove.WrapUp
 import nixconf.grove.WriteDraft
 import nixconf.grove.WriteStage
-import nixconf.grove.recordedOn
 import nixconf.grove.wordCount
 
 /**
  * Write (design system §7): close · "New entry" · Save (ink, faint until there's text), a
  * hairline, the editor above the keyboard; closing with text asks "Discard this entry?"
  * inline (Discard / Keep writing), system Back the same; Save seals the entry and shows the
- * typed wrap-up ("Saved · 38 words", mood, words, About when?, Done). The flow is
+ * typed wrap-up ("Saved · 38 words", mood, words, Done). The flow is
  * [WriteDraft]'s; [onLeave] pops the page.
  */
 @Composable
@@ -190,8 +189,8 @@ private fun Editor(
 }
 
 /**
- * After Save: "Saved" with when and how many words, then the same mood, words and "About
- * when?" as after a recording, and Done. Back is Done; leaving the screen (Home, screen off)
+ * After Save: "Saved" with when and how many words, then the same mood and words as after a
+ * recording, and Done. Back is Done; leaving the screen (Home, screen off)
  * writes the choice too. Nothing chosen writes nothing.
  */
 @Composable

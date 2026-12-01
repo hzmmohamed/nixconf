@@ -466,8 +466,8 @@ class RecordActivity : ComponentActivity() {
 
     /**
      * Wrap-up A: the ink check and "Saved · m:ss" with when and where, then the optional mood
-     * scale, words and "About when?" (Today preselected), Discard (only for a very short
-     * recording that never left the phone, D4) and Done. Back is Done; leaving (Home, screen
+     * scale and words, Discard (only for a very short recording that never left the phone, D4)
+     * and Done. Back is Done; leaving (Home, screen
      * off) writes the choice too ([flushWrapUp]). Nothing chosen writes nothing.
      */
     @Composable

@@ -80,7 +80,6 @@ import nixconf.core.ui.Tone
 import nixconf.core.ui.TopBar
 import nixconf.core.ui.TranscriptLine
 import nixconf.core.ui.Waveform
-import nixconf.grove.About
 import nixconf.grove.Entry
 import nixconf.grove.EntryStore
 import nixconf.grove.GroveServices
@@ -105,8 +104,8 @@ private const val WAVE_BARS = 48
 
 /**
  * Entry B Docked player (design system §7): the weekday date with "21:12 · 3:24" in the top
- * bar, Change day and Hide in its overflow; the meta chips (mood, about, Edit), which Edit
- * turns into the wrap-up's mood and "About when?" in a card; then, for a recording, its
+ * bar, Hide (and Delete everywhere) in its overflow; the meta chips (mood, about, Edit), which
+ * Edit turns into the wrap-up's mood and words in a card; then, for a recording, its
  * transcript from diary-brain following the docked player, or before there is one the whole
  * entry's waveform and "No transcript yet…"; for a typed entry, its text in the reading size.
  */

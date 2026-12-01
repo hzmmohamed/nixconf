@@ -127,7 +127,6 @@ fun Entry.sortKey(): String {
     return "$date|${recordedAt.toString().padStart(19, '0')}"
 }
 
-/** The local day [Entry.recordedAt] fell on, in the zone it was recorded in. */
 /**
  * The day this entry belongs to in the journal and the week strip: the day it was recorded,
  * except a paper entry, which belongs to the day it was written. Null for a paper entry with
@@ -136,6 +135,7 @@ fun Entry.sortKey(): String {
 fun Entry.journalDay(): LocalDate? =
     if (kind != Kind.paper) recordedOn() else writtenOn?.takeIf { it.precision == Precision.day }?.fromDate
 
+/** The local day [Entry.recordedAt] fell on, in the zone it was recorded in. */
 fun Entry.recordedOn(): LocalDate = Instant.ofEpochMilli(recordedAt).atZone(ZoneId.of(zone)).toLocalDate()
 
 /**
