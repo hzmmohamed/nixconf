@@ -50,6 +50,21 @@ object Ulid {
         return String(chars)
     }
 
+    /**
+     * The ms timestamp [id] starts with; null if it isn't a ULID. An entry's id is its
+     * directory name, plaintext already, so reading its start time back reveals nothing new.
+     */
+    fun timeOf(id: String): Long? {
+        if (id.length != 26) return null
+        var t = 0L
+        for (c in id.take(10)) {
+            val v = ALPHABET.indexOf(c)
+            if (v < 0) return null
+            t = (t shl 5) or v.toLong()
+        }
+        return t
+    }
+
     // 80 bits of randomness -> 16 base32 chars (exact fit, 5 bits each).
     private fun encodeRandom(bytes: ByteArray): String {
         val chars = CharArray(16)

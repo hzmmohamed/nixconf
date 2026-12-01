@@ -18,6 +18,7 @@ import nixconf.core.audio.AudioSource
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.BeforeClass
@@ -148,6 +149,31 @@ private class ReentrantStopAudioSource : AudioSource {
         stopCalls++
         running = false
         onStop?.also { onStop = null }?.invoke()
+    }
+}
+
+/** Runs [onStart] / [onStop] (once each) from inside [start] / [stop]: lands a tap mid-pause or mid-resume. */
+private class HookAudioSource : AudioSource {
+    override val level = MutableStateFlow(0f)
+    override var onLost: (() -> Unit)? = null
+    private var sink: PcmSink? = null
+    var running = false
+    var onStart: (() -> Unit)? = null
+    var onStop: (() -> Unit)? = null
+
+    override fun start(out: PcmSink, tap: ((ShortArray, Int) -> Unit)?) {
+        sink = out
+        running = true
+        onStart?.also { onStart = null }?.invoke()
+    }
+
+    override fun stop() {
+        running = false
+        onStop?.also { onStop = null }?.invoke()
+    }
+
+    fun push(samples: ShortArray) {
+        sink?.write(samples, samples.size)
     }
 }
 
@@ -1251,5 +1277,92 @@ class DiaryRecordingTest {
         assertFalse(rec.resume(id))
         assertEquals(RecState.Idle, rec.state.value)
         assertFalse(audio.running)
+    }
+
+    private fun pausedWithHook(store: EntryStore, audio: HookAudioSource): Pair<DiaryRecording, String> {
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(sine(sampleRate))
+        return rec to id
+    }
+
+    @Test
+    fun a_stop_during_a_pause_is_queued_and_saves() {
+        val keys = InMemoryResumeKeys()
+        val store = store(keys)
+        val audio = HookAudioSource()
+        val (rec, id) = pausedWithHook(store, audio)
+        audio.onStop = { rec.stop() } // the notification's Stop while the pause drains
+        assertTrue(rec.pause(PauseReason.User))
+        assertEquals(RecState.Saved(id, 1000), rec.state.value)
+        assertFalse(keys.has(id))
+    }
+
+    @Test
+    fun a_cancel_during_a_pause_is_queued_and_discards() {
+        val keys = InMemoryResumeKeys()
+        val store = store(keys)
+        val audio = HookAudioSource()
+        val (rec, id) = pausedWithHook(store, audio)
+        audio.onStop = { rec.cancel() }
+        assertTrue(rec.pause(PauseReason.User))
+        assertEquals(RecState.Discarded(id), rec.state.value)
+        assertTrue(store.list(device.private).isEmpty())
+    }
+
+    @Test
+    fun a_stop_during_a_resume_is_queued_and_saves() {
+        val keys = InMemoryResumeKeys()
+        val store = store(keys)
+        val audio = HookAudioSource()
+        val (rec, id) = pausedWithHook(store, audio)
+        assertTrue(rec.pause(PauseReason.User))
+        audio.onStart = { rec.stop() } // Stop while the microphone reopens
+        assertTrue(rec.resume(id))
+        assertEquals(RecState.Saved(id, 1000), rec.state.value)
+        assertFalse(audio.running)
+    }
+
+    @Test
+    fun a_cancel_during_a_resume_is_queued_and_discards() {
+        val keys = InMemoryResumeKeys()
+        val store = store(keys)
+        val audio = HookAudioSource()
+        val (rec, id) = pausedWithHook(store, audio)
+        assertTrue(rec.pause(PauseReason.User))
+        audio.onStart = { rec.cancel() }
+        assertTrue(rec.resume(id))
+        assertEquals(RecState.Discarded(id), rec.state.value)
+        assertTrue(store.list(device.private).isEmpty())
+    }
+
+    @Test
+    fun a_pause_here_knows_when_it_paused() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        assertNull(rec.pausedAt)
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(sine(sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        assertTrue(rec.pause(PauseReason.User))
+        assertEquals(now, rec.pausedAt)
+        assertTrue(rec.resume(id))
+        assertNull(rec.pausedAt)
+    }
+
+    @Test
+    fun a_paused_entry_found_at_start_has_no_pause_time() {
+        // After a kill the moment it stopped isn't known (and its meta is sealed): none.
+        val keys = InMemoryResumeKeys()
+        val storeA = store(keys)
+        val audio = FakeAudioSource()
+        val recA = DiaryRecording(storeA, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        recA.start()
+        audio.push(sine(2 * sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        val recB = DiaryRecording(store(keys), FakeAudioSource(), { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        recB.recoverPaused()
+        assertNull(recB.pausedAt)
     }
 }

@@ -139,4 +139,43 @@ class RecordStageTest {
         assertEquals(stage, decodeStage(kind, payload))
         assertEquals(Stage.Recording, decodeStage("paused", "garbled"))
     }
+
+    @Test
+    fun a_launch_while_an_entry_is_paused() {
+        // Nothing paused: a new recording, whatever opened the screen.
+        assertEquals(PausedLaunch.New, pausedLaunch(paused = false, fromNotification = false, action = null))
+        assertEquals(PausedLaunch.New, pausedLaunch(paused = false, fromNotification = true, action = PausedAction.Resume))
+        // Record (tile, widget, Home, a nudge, paper) while one is paused: resume it or start new?
+        assertEquals(PausedLaunch.Ask, pausedLaunch(paused = true, fromNotification = false, action = null))
+        // The paused notification's body: the paused entry itself.
+        assertEquals(PausedLaunch.Show, pausedLaunch(paused = true, fromNotification = true, action = null))
+        // Its Resume / Stop (when they need the unlock), and Home's Resume: straight to that.
+        assertEquals(PausedLaunch.Resume, pausedLaunch(paused = true, fromNotification = true, action = PausedAction.Resume))
+        assertEquals(PausedLaunch.Stop, pausedLaunch(paused = true, fromNotification = true, action = PausedAction.Stop))
+        assertEquals(PausedLaunch.Resume, pausedLaunch(paused = true, fromNotification = false, action = PausedAction.Resume))
+    }
+
+    @Test
+    fun paused_copy_follows_the_reason() {
+        assertEquals(PausedBody.You, pausedBody(PauseReason.User, needsKey = false, refused = false))
+        assertEquals(PausedBody.MicTaken, pausedBody(PauseReason.MicTaken, needsKey = false, refused = false))
+        assertEquals(PausedBody.Closed, pausedBody(PauseReason.Crash, needsKey = true, refused = false))
+        // A pause in an earlier process needs the unlock too, whatever paused it then.
+        assertEquals(PausedBody.Closed, pausedBody(PauseReason.User, needsKey = true, refused = false))
+        // A Resume or Stop that didn't go through says so, over any reason.
+        assertEquals(PausedBody.Refused, pausedBody(PauseReason.User, needsKey = false, refused = true))
+        assertEquals(PausedBody.Refused, pausedBody(PauseReason.Crash, needsKey = true, refused = true))
+        assertEquals(PausedBody.You, pausedBody(null, needsKey = false, refused = false))
+    }
+
+    @Test
+    fun the_mic_taker_is_named_when_android_can_tell() {
+        assertEquals(MicTaker.App("Signal"), micTaker(appLabel = "Signal", inCall = false))
+        assertEquals(MicTaker.App("Signal"), micTaker(appLabel = "Signal", inCall = true))
+        // A phone call holds the mic (AudioManager's mode says so, no permission needed).
+        assertEquals(MicTaker.Call, micTaker(appLabel = null, inCall = true))
+        // Otherwise Android doesn't say who: "another app".
+        assertEquals(MicTaker.Unknown, micTaker(appLabel = null, inCall = false))
+        assertEquals(MicTaker.Unknown, micTaker(appLabel = "  ", inCall = false))
+    }
 }

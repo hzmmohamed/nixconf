@@ -10,6 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
@@ -23,11 +26,25 @@ import nixconf.grove.ui.DiaryActivity
  * What quiet mode decides from (spec §3 goals 4-6, §5): DND access [granted], the user's
  * "quiet while capturing" setting [enabled], a DND that isn't Grove's already on
  * ([userFilterActive]), and whether Grove's own rule is on because Grove turned it on ([owned],
- * persisted, so it survives a kill).
+ * persisted, so it survives a kill). [ruleOn] is whether Android reports that rule on now
+ * ([QuietRule.on]): owned but off means the user ended it from the DND tile.
  */
-data class QuietState(val granted: Boolean, val enabled: Boolean, val userFilterActive: Boolean, val owned: Boolean)
+data class QuietState(val granted: Boolean, val enabled: Boolean, val userFilterActive: Boolean, val owned: Boolean, val ruleOn: Boolean = owned)
 
-enum class QuietAction { None, Activate, Deactivate }
+/** What the quiet chip reads ([QuietMode.view]); the chip itself is CaptureChipsLogic.quiet. */
+data class QuietView(
+    val enabled: Boolean = true,
+    val granted: Boolean = false,
+    val userDnd: Boolean = false,
+    val paused: Boolean = false,
+    val ruleOn: Boolean = false,
+)
+
+/**
+ * What quiet mode does next. [Settle]: the last capture ended; quiet goes off once
+ * [QuietSessions.END_GRACE_MS] pass with no capture begun ([QuietSessions.settle]).
+ */
+enum class QuietAction { None, Activate, Deactivate, Settle }
 
 /**
  * The rules, pure (QuietTest). Grove only ever turns off what it turned on ([QuietState.owned]),
@@ -36,8 +53,10 @@ enum class QuietAction { None, Activate, Deactivate }
  * off): the phone is never left silent.
  */
 object QuietPolicy {
+    // Owned but reported off (ended from the DND tile): switched on again. Switching an
+    // already-on rule on is harmless, so this errs that way; only the end is guarded by owned.
     fun onCaptureStart(s: QuietState): QuietAction =
-        if (s.granted && s.enabled && !s.userFilterActive && !s.owned) QuietAction.Activate else QuietAction.None
+        if (s.granted && s.enabled && !s.userFilterActive && !(s.owned && s.ruleOn)) QuietAction.Activate else QuietAction.None
 
     fun onCaptureEnd(s: QuietState): QuietAction = if (s.owned) QuietAction.Deactivate else QuietAction.None
 
@@ -87,6 +106,23 @@ fun liftingQuietOnCrash(previous: Thread.UncaughtExceptionHandler?, lift: () -> 
         previous?.uncaughtException(thread, error)
     }
 
+/**
+ * Whether Grove's rule is on as Android reports it (L1: [QuietMode.active] used to mean only
+ * "owned"), pure (QuietTest). [ruleState] is the rule's own state on API 35+
+ * (`getAutomaticZenRuleState`), null before; then the interruption filter stands in
+ * ([filterAll]: back to "all", so the rule is off). Right after Grove switched it on
+ * ([sinceActivateMs] under [SETTLE_MS]) Android may not report it yet: on.
+ */
+object QuietRule {
+    const val SETTLE_MS = 2_000L
+
+    fun on(owned: Boolean, ruleState: Boolean?, filterAll: Boolean, sinceActivateMs: Long?): Boolean = when {
+        !owned -> false
+        sinceActivateMs != null && sinceActivateMs < SETTLE_MS -> true
+        else -> ruleState ?: !filterAll
+    }
+}
+
 /** What is capturing: a recording, the Write screen, the paper loop. They can overlap. */
 enum class CaptureKind { Spoken, Typed, Paper }
 
@@ -94,10 +130,19 @@ enum class CaptureKind { Spoken, Typed, Paper }
  * The capture sessions live now and the mid-session switch ([paused], the record screen's
  * chip), pure (QuietTest). Quiet starts with the first capture and ends with the last; a
  * [begin] or [end] of a kind already in (or not in) the set is a repeat and does nothing.
- * [paused] lasts until the last capture ends.
+ *
+ * The last [end] doesn't turn quiet off at once (L2): it returns [QuietAction.Settle], and
+ * [settle], [END_GRACE_MS] later, does, unless a capture began meanwhile. A rotation (the
+ * screen's session ends and begins again) or the paper loop handing over to the record
+ * screen then neither blinks the rule off and on nor forgets [paused], which lasts until
+ * quiet has really ended. Nothing captures during the grace, so the failsafes (app start,
+ * watchdog, crash) still lift an owned rule.
  */
 class QuietSessions {
     private val live = mutableSetOf<CaptureKind>()
+
+    /** The last capture ended; [settle] hasn't run yet. */
+    private var ending = false
 
     var paused = false
         private set
@@ -105,14 +150,35 @@ class QuietSessions {
     val capturing: Boolean get() = live.isNotEmpty()
 
     fun begin(kind: CaptureKind, s: QuietState): QuietAction {
-        if (!live.add(kind) || paused) return QuietAction.None
+        if (!live.add(kind)) return QuietAction.None
+        ending = false
+        if (paused) return QuietAction.None
         return QuietPolicy.onCaptureStart(s)
     }
 
     fun end(kind: CaptureKind, s: QuietState): QuietAction {
         if (!live.remove(kind) || live.isNotEmpty()) return QuietAction.None
+        ending = true
+        return QuietAction.Settle
+    }
+
+    /** The grace after the last [end] ran out: quiet off (what Grove owns), the switch forgotten. */
+    fun settle(s: QuietState): QuietAction {
+        if (!ending || capturing) return QuietAction.None
+        ending = false
         paused = false
         return QuietPolicy.onCaptureEnd(s)
+    }
+
+    /**
+     * Android's report of the rule: Grove's rule seen off while owned and capturing means the
+     * user ended it from the DND tile, which counts as the chip's "off" (so a rotation doesn't
+     * switch it back on). True if that changed [paused].
+     */
+    fun observe(owned: Boolean, ruleOn: Boolean): Boolean {
+        if (!capturing || !owned || ruleOn || paused) return false
+        paused = true
+        return true
     }
 
     /** The chip: [off] true switches quiet off for the rest of this session, false back on. Only mid-session. */
@@ -125,6 +191,11 @@ class QuietSessions {
     fun appStart(s: QuietState): QuietAction = QuietPolicy.onAppStart(s, capturing)
 
     fun appStart(owned: Boolean): QuietAction = QuietPolicy.onAppStart(owned, capturing)
+
+    companion object {
+        /** How long the last end waits for a capture to begin again (a rotation, a handoff). */
+        const val END_GRACE_MS = 2_000L
+    }
 }
 
 /**
@@ -161,12 +232,25 @@ class QuietMode(context: Context) {
         migrateToDeviceStorage()
     }
 
-    private val mutableActive = MutableStateFlow(owned())
+    private val mutableActive = MutableStateFlow(false)
     private val mutablePaused = MutableStateFlow(false)
     private val mutableCapturing = MutableStateFlow(false)
+    private val mutableView = MutableStateFlow(QuietView())
 
-    /** Grove's rule is on (Grove turned it on): the record screen's chip shows quiet. */
+    /** When Grove last switched its rule on ([SystemClock.elapsedRealtime]); see [QuietRule.SETTLE_MS]. */
+    private var activatedAt: Long? = null
+
+    private val main = Handler(Looper.getMainLooper())
+    private val settleLater = Runnable { synchronized(this) { perform(sessions.settle(state())) } }
+
+    /**
+     * Grove's rule is on as Android reports it ([QuietRule.on]), not just owned: ended from the
+     * DND tile, it reads off. Brought up to date by [refresh].
+     */
     val active: StateFlow<Boolean> = mutableActive.asStateFlow()
+
+    /** What the capture chips show (CaptureChips.kt), brought up to date by [refresh] and every change here. */
+    val view: StateFlow<QuietView> = mutableView.asStateFlow()
 
     /** Quiet switched off for this session by the chip ([setPaused]). */
     val paused: StateFlow<Boolean> = mutablePaused.asStateFlow()
@@ -175,6 +259,13 @@ class QuietMode(context: Context) {
     val capturing: StateFlow<Boolean> = mutableCapturing.asStateFlow()
 
     fun granted(): Boolean = nm.isNotificationPolicyAccessGranted
+
+    /** Whether the first capture's "Silence the phone?" ask was answered (once, ever). */
+    var accessAsked: Boolean
+        get() = prefs.getBoolean(KEY_ACCESS_ASKED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_ACCESS_ASKED, value).apply()
+        }
 
     /** Android's "Do Not Disturb access" screen, for the first-run prompt. */
     fun requestAccessIntent(): Intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
@@ -189,7 +280,36 @@ class QuietMode(context: Context) {
     /** A DND that isn't Grove's is on (the user's own, or another app's). */
     fun userFilterActive(): Boolean = !owned() && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
 
-    fun state(): QuietState = QuietState(granted(), enabled, userFilterActive(), owned())
+    fun state(): QuietState {
+        val owned = owned()
+        return QuietState(granted(), enabled, userFilterActive(), owned, ruleOn(owned))
+    }
+
+    // [QuietRule.on] from Android's report: the rule's own state on API 35+, else the filter.
+    private fun ruleOn(owned: Boolean): Boolean {
+        if (!owned) return false
+        val since = activatedAt?.let { SystemClock.elapsedRealtime() - it }
+        val ruleState = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            try {
+                devicePrefs.getString(KEY_RULE_ID, null)?.let { nm.getAutomaticZenRuleState(it) == Condition.STATE_TRUE }
+            } catch (e: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        return QuietRule.on(owned, ruleState, nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL, since)
+    }
+
+    /**
+     * Reads Android's state again (the capture screens call it on resume, on a DND change and
+     * every few seconds): the rule seen off while capturing is the user's "off" ([QuietSessions.observe]).
+     */
+    fun refresh() = synchronized(this) {
+        val owned = owned()
+        sessions.observe(owned, ruleOn(owned))
+        publish()
+    }
 
     /** A capture of [kind] started (repeats do nothing). */
     fun begin(kind: CaptureKind) = synchronized(this) {
@@ -219,7 +339,7 @@ class QuietMode(context: Context) {
             step = QuietWatchdog.afterLift(owned())
         }
         if (step == WatchdogStep.Rearm) armWatchdog() else cancelWatchdog()
-        mutableCapturing.value = sessions.capturing
+        publish()
     }
 
     /** The crash handler's call: Grove's rule off if Grove owns it (a crash ends every capture). */
@@ -235,6 +355,7 @@ class QuietMode(context: Context) {
             // Armed before the rule goes on: a kill right after still has something to lift it.
             armWatchdog()
             nm.setAutomaticZenRuleState(id, Condition(CONDITION, RULE_NAME, Condition.STATE_TRUE))
+            activatedAt = SystemClock.elapsedRealtime()
             true
         } catch (e: Exception) {
             DiaryLog.w("quiet: not activated: ${e.javaClass.simpleName}")
@@ -278,10 +399,30 @@ class QuietMode(context: Context) {
         when (action) {
             QuietAction.Activate -> activate()
             QuietAction.Deactivate -> deactivate()
+            // The last capture ended: off once the grace passes with nothing begun again.
+            QuietAction.Settle -> {
+                main.removeCallbacks(settleLater)
+                main.postDelayed(settleLater, QuietSessions.END_GRACE_MS)
+            }
             QuietAction.None -> Unit
         }
+        publish()
+    }
+
+    private fun publish() {
+        val owned = owned()
+        val ruleOn = ruleOn(owned)
+        mutableActive.value = ruleOn
         mutablePaused.value = sessions.paused
         mutableCapturing.value = sessions.capturing
+        mutableView.value = QuietView(
+            // The setting is credential-encrypted: a locked boot's failsafe must not read it.
+            enabled = !context.getSystemService(UserManager::class.java).isUserUnlocked || enabled,
+            granted = granted(),
+            userDnd = !owned && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL,
+            paused = sessions.paused,
+            ruleOn = ruleOn,
+        )
     }
 
     private fun owned(): Boolean = devicePrefs.getBoolean(KEY_OWNED, false)
@@ -289,7 +430,7 @@ class QuietMode(context: Context) {
     // commit(), not apply(): on disk before the rule is switched on, and only cleared after it is off.
     private fun setOwned(value: Boolean) {
         devicePrefs.edit().putBoolean(KEY_OWNED, value).commit()
-        mutableActive.value = value
+        if (!value) activatedAt = null
     }
 
     private fun watchdogIntent(): PendingIntent = PendingIntent.getBroadcast(
@@ -368,6 +509,7 @@ class QuietMode(context: Context) {
 
         /** Settings key for [enabled]. */
         const val KEY_ENABLED = "quietWhileCapturing"
+        private const val KEY_ACCESS_ASKED = "quietAccessAsked"
         private const val KEY_RULE_ID = "quietRuleId"
         private const val KEY_OWNED = "quietOwned"
         private val CONDITION: Uri = Uri.parse("condition://nixconf.grove/quiet")

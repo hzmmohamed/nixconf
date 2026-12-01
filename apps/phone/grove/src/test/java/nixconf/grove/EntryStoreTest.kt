@@ -29,6 +29,16 @@ private class FailingAfterWrites(file: File, private val failOnCall: Int) : File
     override fun write(b: ByteArray) = write(b, 0, b.size)
 }
 
+/** Counts [close]: a stream a refused resume opened must not leak. */
+private class ClosingCounted(file: File, append: Boolean) : FileOutputStream(file, append) {
+    var closed = false
+
+    override fun close() {
+        closed = true
+        super.close()
+    }
+}
+
 class EntryStoreTest {
     companion object {
         // 2048 bits keeps the suite fast; production uses 3072 (enforced in Task 6).
@@ -994,6 +1004,33 @@ class EntryStoreTest {
         // Stopping still works.
         storeB.finishPaused(id, device.private)
         assertFalse(keys.has(id))
+    }
+
+    @Test
+    fun a_refused_resume_closes_the_audio_stream_it_opened() {
+        // The stream is opened before the tail is checked: a refusal (here the last frame won't
+        // authenticate) must close it, not leave one fd per tap on a corrupted entry.
+        val keys = InMemoryResumeKeys()
+        val storeA = storeWith(keys)
+        val open = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        for (i in 0 until 2) open.appendAudio("chunk-$i".toByteArray())
+        val file = audioFile(id)
+        val bytes = file.readBytes()
+        bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0x5a).toByte()
+        file.writeBytes(bytes)
+
+        val storeB = storeWith(keys)
+        val opened = mutableListOf<ClosingCounted>()
+        storeB.openAudioStream = { f, append -> ClosingCounted(f, append).also { opened += it } }
+        try {
+            storeB.resume(id, device.private)
+            fail("resume must refuse a tail that won't authenticate")
+        } catch (e: NotResumable) {
+            // expected
+        }
+        assertEquals(1, opened.size)
+        assertTrue("the refused resume's stream is closed", opened.single().closed)
     }
 
     @Test

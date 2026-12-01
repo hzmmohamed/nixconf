@@ -122,3 +122,60 @@ fun decodeStage(kind: String, payload: String?): Stage = when (kind) {
     KIND_ERROR -> Stage.Error(FailReason.entries.firstOrNull { it.name == payload } ?: FailReason.Start)
     else -> Stage.Recording
 }
+
+/** What a paused entry's notification Resume / Stop (when they need the unlock) or Home's Resume asks the record screen to do. */
+enum class PausedAction { Resume, Stop }
+
+/**
+ * What the record screen does at launch about a paused entry. [New]: nothing paused, record.
+ * [Ask]: "Resume the paused entry, or save it and start new?". [Show]: the paused screen.
+ * [Resume] / [Stop]: that, at once (with the unlock first if it needs one).
+ */
+enum class PausedLaunch { New, Ask, Show, Resume, Stop }
+
+/**
+ * Pure (RecordStageTest): Record from anywhere (tile, widget, Home, a nudge, paper) while an
+ * entry is paused asks; the paused notification's body shows it; its actions and Home's
+ * Resume ([action]) do theirs.
+ */
+fun pausedLaunch(paused: Boolean, fromNotification: Boolean, action: PausedAction?): PausedLaunch = when {
+    !paused -> PausedLaunch.New
+    action == PausedAction.Resume -> PausedLaunch.Resume
+    action == PausedAction.Stop -> PausedLaunch.Stop
+    fromNotification -> PausedLaunch.Show
+    else -> PausedLaunch.Ask
+}
+
+/**
+ * Which line the paused screen and notification carry (decision.md: reason-specific copy).
+ * [You]: "Paused at 21:44". [MicTaken]: another app (or a call) took the microphone. [Closed]:
+ * Grove was closed (or paused in an earlier process): no length, unlock to resume or stop.
+ * [Refused]: a Resume or Stop didn't go through (L3).
+ */
+enum class PausedBody { You, MicTaken, Closed, Refused }
+
+fun pausedBody(reason: PauseReason?, needsKey: Boolean, refused: Boolean): PausedBody = when {
+    refused -> PausedBody.Refused
+    needsKey || reason == PauseReason.Crash -> PausedBody.Closed
+    reason == PauseReason.MicTaken -> PausedBody.MicTaken
+    else -> PausedBody.You
+}
+
+/** Who took the microphone, as far as Android says. */
+sealed interface MicTaker {
+    data class App(val name: String) : MicTaker
+    data object Call : MicTaker
+    data object Unknown : MicTaker
+}
+
+/**
+ * [appLabel] when Android names the app (it doesn't to ordinary apps today: a recording's
+ * client package is system-only, so this is null unless that changes); else a phone call when
+ * the audio mode says one is on ([inCall]); else "another app".
+ */
+fun micTaker(appLabel: String?, inCall: Boolean): MicTaker = when {
+    !appLabel.isNullOrBlank() -> MicTaker.App(appLabel.trim())
+    inCall -> MicTaker.Call
+    else -> MicTaker.Unknown
+}
+

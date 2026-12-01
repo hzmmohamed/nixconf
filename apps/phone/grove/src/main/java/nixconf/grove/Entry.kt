@@ -154,3 +154,10 @@ fun Entry.recordedOn(): LocalDate = Instant.ofEpochMilli(recordedAt).atZone(Zone
  * never written - showing "0:00" would read as an empty recording, not an interrupted one).
  */
 fun Entry.totalDurationMs(): Long? = durationMs.takeIf { it > 0 }
+
+/**
+ * The [pauses] worth drawing on a recording [durationMs] long: inside it, once each, in order.
+ * Pause then Stop leaves an offset equal to the length (nothing after it), and 0 would be a
+ * gap before anything was said.
+ */
+fun pauseMarks(pauses: List<Long>, durationMs: Long): List<Long> = pauses.filter { it in 1 until durationMs }.distinct().sorted()

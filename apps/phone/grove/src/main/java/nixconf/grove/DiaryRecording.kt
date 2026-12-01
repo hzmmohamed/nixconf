@@ -172,6 +172,7 @@ class DiaryRecording(
         if ((mutableState.value as? RecState.Paused)?.entryId != id) return
         pausedHere = null
         pauseReason = null
+        pausedAt = null
         mutableState.value = RecState.Idle
         DiaryLog.i("entry $id: gone while paused")
     }
@@ -254,6 +255,10 @@ class DiaryRecording(
 
     /** Why the current [RecState.Paused] is; null when not paused. */
     @Volatile var pauseReason: PauseReason? = null
+        private set
+
+    /** When a pause in this process happened ([now]); null when not paused, and after a kill (not known). */
+    @Volatile var pausedAt: Long? = null
         private set
 
     /** The paused entry, if any: [begin] refuses while there is one (one paused entry at a time). */
@@ -610,6 +615,7 @@ class DiaryRecording(
             activeEncoder = null
             pausedHere = PausedHere(entry.entry.id, samplesWritten, levels)
             pauseReason = reason
+            pausedAt = now()
             mutableState.value = RecState.Paused(entry.entry.id, offsetMs)
         }
         DiaryLog.i("entry ${entry.entry.id}: paused (${reason.name}) at $offsetMs ms")
@@ -715,6 +721,7 @@ class DiaryRecording(
             if (open === reopened) mutableState.value = RecState.Recording(entryId, now() - samples * 1000 / SAMPLE_RATE, 0f)
             pausedHere = null
             pauseReason = null
+            pausedAt = null
             pendingStop.also { pendingStop = false }
         }
         DiaryLog.i("entry $entryId: resumed at ${samples * 1000 / SAMPLE_RATE} ms")
@@ -743,6 +750,7 @@ class DiaryRecording(
         synchronized(lock) {
             if (mutableState.value != RecState.Idle) return null
             pauseReason = PauseReason.Crash
+            pausedAt = null
             mutableState.value = RecState.Paused(id, 0)
         }
         DiaryLog.i("entry $id: found paused at start")
@@ -787,6 +795,7 @@ class DiaryRecording(
         synchronized(lock) {
             pausedHere = null
             pauseReason = null
+            pausedAt = null
             stopping = false
             mutableState.value = next
         }

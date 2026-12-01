@@ -288,7 +288,19 @@ class EntryStore(
                     val file = File(dir, AUDIO_FILE)
                     if (file.isFile) {
                         val out = openAudioStream.invoke(file, true)
-                        open.attachAudio(out, resumeWriter(id, out, file, secret, noncePrefix))
+                        // Not attached yet, so open.close() below wouldn't close it: a refusal
+                        // (NotResumable, a read error) closes it here.
+                        val writer = try {
+                            resumeWriter(id, out, file, secret, noncePrefix)
+                        } catch (e: Exception) {
+                            try {
+                                out.close()
+                            } catch (ignored: IOException) {
+                                // Refused already: nothing more to do with this stream.
+                            }
+                            throw e
+                        }
+                        open.attachAudio(out, writer)
                     }
                     open.update { it.copy(state = State.Recording) }
                     return open

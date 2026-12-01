@@ -1,5 +1,6 @@
 package nixconf.grove
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,5 +25,13 @@ class UlidTest {
         for (i in 1 until ids.size) {
             assertTrue(ids[i - 1] < ids[i])
         }
+    }
+
+    @Test
+    fun time_of_reads_the_timestamp_back() {
+        val ms = 1_795_000_123_456L
+        assertEquals(ms, Ulid.timeOf(Ulid.next(ms)))
+        assertEquals(null, Ulid.timeOf("not-a-ulid"))
+        assertEquals(null, Ulid.timeOf(""))
     }
 }

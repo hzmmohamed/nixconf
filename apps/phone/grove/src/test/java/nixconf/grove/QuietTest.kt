@@ -10,7 +10,7 @@ import org.junit.Test
 // user had turned on themselves.
 class QuietTest {
     private val ready = QuietState(granted = true, enabled = true, userFilterActive = false, owned = false)
-    private val on = ready.copy(owned = true)
+    private val on = ready.copy(owned = true, ruleOn = true)
 
     @Test
     fun activates_on_start_when_granted_and_enabled() {
@@ -99,8 +99,10 @@ class QuietTest {
         assertEquals(QuietAction.None, s.begin(CaptureKind.Spoken, on))
         assertEquals(QuietAction.None, s.end(CaptureKind.Typed, on))
         assertTrue(s.capturing)
-        assertEquals(QuietAction.Deactivate, s.end(CaptureKind.Spoken, on))
+        // The last end waits out the grace (a rotation, a handoff), then turns quiet off.
+        assertEquals(QuietAction.Settle, s.end(CaptureKind.Spoken, on))
         assertFalse(s.capturing)
+        assertEquals(QuietAction.Deactivate, s.settle(on))
     }
 
     @Test
@@ -110,8 +112,11 @@ class QuietTest {
         assertEquals(QuietAction.None, s.end(CaptureKind.Spoken, on))
         assertEquals(QuietAction.Activate, s.begin(CaptureKind.Spoken, ready))
         assertEquals(QuietAction.None, s.begin(CaptureKind.Spoken, on))
-        assertEquals(QuietAction.Deactivate, s.end(CaptureKind.Spoken, on))
+        assertEquals(QuietAction.Settle, s.end(CaptureKind.Spoken, on))
+        assertEquals(QuietAction.Deactivate, s.settle(on))
         assertEquals(QuietAction.None, s.end(CaptureKind.Spoken, ready))
+        // A settle with no end waiting does nothing.
+        assertEquals(QuietAction.None, s.settle(on))
     }
 
     @Test
@@ -132,7 +137,9 @@ class QuietTest {
         // The pause lasts the session only.
         s.setPaused(true, on)
         s.end(CaptureKind.Typed, ready)
-        assertEquals(QuietAction.None, s.end(CaptureKind.Spoken, ready))
+        assertEquals(QuietAction.Settle, s.end(CaptureKind.Spoken, ready))
+        assertTrue("kept through the grace", s.paused)
+        assertEquals(QuietAction.None, s.settle(ready))
         assertFalse(s.paused)
         assertEquals(QuietAction.Activate, s.begin(CaptureKind.Spoken, ready))
     }
@@ -143,7 +150,92 @@ class QuietTest {
         val s = QuietSessions()
         s.begin(CaptureKind.Spoken, ready)
         s.setPaused(true, on)
-        assertEquals(QuietAction.Deactivate, s.end(CaptureKind.Spoken, on))
+        assertEquals(QuietAction.Settle, s.end(CaptureKind.Spoken, on))
+        assertEquals(QuietAction.Deactivate, s.settle(on))
+    }
+
+    @Test
+    fun a_rotation_keeps_quiet_on_without_a_blink() {
+        // The screen's session ends and begins again within the grace: nothing is switched.
+        val s = QuietSessions()
+        assertEquals(QuietAction.Activate, s.begin(CaptureKind.Typed, ready))
+        assertEquals(QuietAction.Settle, s.end(CaptureKind.Typed, on))
+        assertEquals(QuietAction.None, s.begin(CaptureKind.Typed, on))
+        assertTrue(s.capturing)
+        // The grace running out later finds a capture again: nothing to do.
+        assertEquals(QuietAction.None, s.settle(on))
+        assertTrue(s.capturing)
+    }
+
+    @Test
+    fun a_rotation_keeps_the_users_off_choice() {
+        val s = QuietSessions()
+        s.begin(CaptureKind.Typed, ready)
+        assertEquals(QuietAction.Deactivate, s.setPaused(true, on))
+        assertEquals(QuietAction.Settle, s.end(CaptureKind.Typed, ready))
+        // Back within the grace: still off, and it stays off.
+        assertEquals(QuietAction.None, s.begin(CaptureKind.Typed, ready))
+        assertTrue(s.paused)
+        assertEquals(QuietAction.None, s.settle(ready))
+        assertTrue(s.paused)
+    }
+
+    @Test
+    fun the_paper_loop_handing_over_to_the_recording_keeps_quiet() {
+        val s = QuietSessions()
+        assertEquals(QuietAction.Activate, s.begin(CaptureKind.Paper, ready))
+        // The loop's screen stops as the record screen covers it; the recording opens the mic.
+        assertEquals(QuietAction.Settle, s.end(CaptureKind.Paper, on))
+        assertEquals(QuietAction.None, s.begin(CaptureKind.Spoken, on))
+        assertEquals(QuietAction.None, s.settle(on))
+    }
+
+    @Test
+    fun the_grace_is_short() {
+        assertTrue(QuietSessions.END_GRACE_MS in 1_000L..3_000L)
+    }
+
+    @Test
+    fun the_failsafes_hold_through_the_grace() {
+        // Nothing captures while an end waits out its grace: an app start, the watchdog and a
+        // crash all still lift what Grove owns.
+        val s = QuietSessions()
+        s.begin(CaptureKind.Spoken, ready)
+        s.end(CaptureKind.Spoken, on)
+        assertEquals(QuietAction.Deactivate, s.appStart(owned = true))
+        assertEquals(WatchdogStep.Lift, QuietWatchdog.onFire(owned = true, capturing = s.capturing))
+    }
+
+    @Test
+    fun the_rule_state_is_read_not_assumed() {
+        // Not Grove's: never on as far as the chip goes.
+        assertFalse(QuietRule.on(owned = false, ruleState = true, filterAll = false, sinceActivateMs = null))
+        // API 35+: the rule's own state. The user ended it from the DND tile: off.
+        assertFalse(QuietRule.on(owned = true, ruleState = false, filterAll = false, sinceActivateMs = null))
+        assertTrue(QuietRule.on(owned = true, ruleState = true, filterAll = false, sinceActivateMs = null))
+        // API 31-34: the interruption filter back to "all" means the rule is off.
+        assertFalse(QuietRule.on(owned = true, ruleState = null, filterAll = true, sinceActivateMs = null))
+        assertTrue(QuietRule.on(owned = true, ruleState = null, filterAll = false, sinceActivateMs = null))
+        // Just switched on: Android may not report it yet.
+        assertTrue(QuietRule.on(owned = true, ruleState = false, filterAll = true, sinceActivateMs = 300))
+        assertFalse(QuietRule.on(owned = true, ruleState = false, filterAll = true, sinceActivateMs = QuietRule.SETTLE_MS))
+    }
+
+    @Test
+    fun a_rule_the_user_ended_counts_as_switched_off() {
+        val s = QuietSessions()
+        s.begin(CaptureKind.Typed, ready)
+        // Seen off while still owned: the user ended it from the DND tile.
+        assertTrue(s.observe(owned = true, ruleOn = false))
+        assertTrue(s.paused)
+        // A rotation afterwards doesn't switch it back on behind the user's back.
+        s.end(CaptureKind.Typed, on.copy(ruleOn = false))
+        assertEquals(QuietAction.None, s.begin(CaptureKind.Typed, on.copy(ruleOn = false)))
+        // The chip turns it back on: owned already, but the rule is off, so it is switched on.
+        assertEquals(QuietAction.Activate, s.setPaused(false, on.copy(ruleOn = false)))
+        // On and owned: nothing to notice; not capturing: nothing either.
+        assertFalse(s.observe(owned = true, ruleOn = true))
+        assertFalse(QuietSessions().observe(owned = true, ruleOn = false))
     }
 
     @Test
