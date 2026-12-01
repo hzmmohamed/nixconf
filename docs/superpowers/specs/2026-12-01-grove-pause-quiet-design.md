@@ -81,7 +81,7 @@ device key can recover it.
 When pausing, Grove wraps the entry's audio file key with an extra Android
 Keystore key that needs no fingerprint, is device-bound and can't be
 exported. On resume, it unwraps it and keeps appending frames to the same
-`audio.pdy`. The resume key is deleted on stop or cancel.
+`audio.pdy`. The resume key is written when the audio file is created, not at pause, so that a crash is resumable too, and it is deleted on stop or cancel (a planning-time refinement).
 - For: one audio file, so playback, transcription, export, recovery and
   the brain protocol all stay unchanged. The brain already accepts audio
   that grows.
