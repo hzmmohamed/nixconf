@@ -157,6 +157,11 @@
             assertion = cfg.models ? ${cfg.model};
             message = "services.diary-brain.model (${cfg.model}) is not in services.diary-brain.models.";
           }
+          {
+            # Grove seals a photo as one frame of up to 4 MiB plus the PDY1 header (recipients).
+            assertion = cfg.maxPhotoBytes >= 4 * 1024 * 1024 + 64 * 1024;
+            message = "services.diary-brain.maxPhotoBytes (${toString cfg.maxPhotoBytes}) must be at least 4 MiB + 64 KiB (4259840): Grove's photos are up to one 4 MiB frame plus the header, and smaller limits refuse them.";
+          }
         ];
         warnings = lib.optional (!present) ''
           diary-brain: secrets/${hostName}/diary-brain.yaml does not exist yet, so the
