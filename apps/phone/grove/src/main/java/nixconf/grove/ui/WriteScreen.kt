@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -221,7 +222,8 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
     var shown by remember(handle) { mutableStateOf(handle?.entry) }
     val thumbs = remember(handle) { mutableStateMapOf<String, Thumb>() }
     var capturing by rememberSaveable(savedId) { mutableStateOf(false) }
-    var adding by remember { mutableStateOf(false) }
+    // Picker preparations and seal batches in flight (they can overlap).
+    var adding by remember { mutableIntStateOf(0) }
     var addMenu by remember { mutableStateOf(false) }
     var photoMessage by remember { mutableStateOf<String?>(null) }
     val addFailedMessage = stringResource(R.string.diary_photo_add_failed)
@@ -231,7 +233,7 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
         val entry = handle ?: return
         photoMessage = if (notKept) notKeptMessage else null
         if (shots.isEmpty()) return
-        adding = true
+        adding++
         // The app's scope: a batch that has started finishes even if the screen goes.
         app.scope.launch {
             val added = mutableListOf<Pair<String, Shot>>()
@@ -243,18 +245,18 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
             }
             for ((id, shot) in added) shot.thumb?.let { thumbs[id] = Thumb.Ready(it) }
             shown = entry.entry
-            adding = false
+            adding--
             if (added.isNotEmpty()) app.entriesChanged()
         }
     }
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(GALLERY_PICK_MAX)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        adding = true
+        adding++
         scope.launch {
             val shots = withContext(Dispatchers.Default) {
                 uris.map { galleryShot(context, it) }
             }
-            adding = false
+            adding--
             addShots(shots.filterNotNull(), notKept = shots.any { it == null })
         }
     }
@@ -329,7 +331,7 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
                 })
             }
             val withPhotos = shown?.takeIf { it.photos.isNotEmpty() }
-            if (handle != null && (withPhotos != null || adding)) {
+            if (handle != null && (withPhotos != null || adding > 0)) {
                 PhotoStrip(
                     withPhotos ?: handle.entry,
                     load = { thumbs[it] ?: Thumb.Loading },
@@ -341,7 +343,7 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
                         val p = m.measure(c.copy(maxWidth = c.maxWidth + 2 * gutter))
                         layout(c.maxWidth, p.height) { p.place(-gutter, 0) }
                     },
-                    busy = adding,
+                    busy = adding > 0,
                     addMenu = menu,
                 )
             } else if (handle != null) {

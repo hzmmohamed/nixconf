@@ -470,6 +470,44 @@ class EntryStoreTest {
     }
 
     @Test
+    fun two_read_handles_never_drop_each_others_photos() {
+        // A screen reopened mid-batch holds a second ReadEntry on the same entry: every write
+        // re-reads meta, so neither handle's stale copy unlists the other's photos or brings a
+        // removed one back.
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo", active = false)
+        open.finish(0)
+        val id = open.entry.id
+        val a = store.openForRead(id, device.private)
+        val b = store.openForRead(id, device.private)
+
+        val p1 = a.addPhoto(jpeg, PhotoRole.photo, PhotoSource.camera, 1, 1, null)
+        val p2 = b.addPhoto(jpeg, PhotoRole.photo, PhotoSource.gallery, 1, 1, null)
+        assertEquals(listOf(p1, p2), store.openForRead(id, device.private).entry.photos)
+        val p3 = a.addPhoto(jpeg, PhotoRole.photo, PhotoSource.camera, 1, 1, null)
+        assertEquals(listOf(p1, p2, p3), store.openForRead(id, device.private).entry.photos)
+
+        b.removePhoto(p1.id)
+        a.addPhoto(jpeg, PhotoRole.photo, PhotoSource.camera, 1, 1, null).also { p4 ->
+            assertEquals(listOf(p2, p3, p4), store.openForRead(id, device.private).entry.photos)
+            assertEquals(listOf(p2, p3, p4), a.entry.photos)
+        }
+        // A stale handle removing what the other already removed: still removed, nothing else lost.
+        a.removePhoto(p1.id)
+        assertFalse(store.openForRead(id, device.private).entry.photos.any { it.id == p1.id })
+
+        // A mood edit through a handle that never saw these photos keeps them all.
+        val stale = store.openForRead(id, device.private)
+        val p5 = a.addPhoto(jpeg, PhotoRole.photo, PhotoSource.camera, 1, 1, null)
+        stale.update { it.copy(mood = Mood(scale = 4)) }
+        val after = store.openForRead(id, device.private).entry
+        assertEquals(4, after.mood?.scale)
+        assertTrue(after.photos.any { it.id == p5.id })
+        assertEquals(4, after.photos.size)
+        assertEquals(after.photos.map { it.id }.sorted(), photoFiles(id).map { it.removePrefix("photo-").removeSuffix(".pdy") }.sorted())
+    }
+
+    @Test
     fun openForRead_sweeps_stray_photo_temps() {
         // A crash mid-seal leaves photo-<id>.pdy.tmp (ciphertext nothing lists): opening the
         // entry removes it. Other temps (meta's, a rewrap's) and real photos stay.

@@ -193,11 +193,13 @@ class EntryStore(
      */
     fun openForRead(id: String, privateKey: PrivateKey): ReadEntry {
         val dir = File(root, id)
-        val entry = readMeta(dir, privateKey)
-        val reported = if (entry.state == State.Recording && id != activeId) entry.copy(state = State.Interrupted) else entry
         sweepPhotoTemps(dir)
-        return ReadEntry(reported, dir, privateKey)
+        return ReadEntry(reported(id, readMeta(dir, privateKey)), dir, privateKey)
     }
+
+    /** An entry stored Recording with no live writer ([id] != [activeId]) reads as Interrupted. */
+    private fun reported(id: String, entry: Entry): Entry =
+        if (entry.state == State.Recording && id != activeId) entry.copy(state = State.Interrupted) else entry
 
     /**
      * Deletes `photo-<ULID>.pdy.tmp` leftovers of a seal cut off by a crash (ciphertext nothing
@@ -503,15 +505,21 @@ class EntryStore(
             }
         }
 
+        /** Meta as it is on disk now (under [metaLock]), reported like [openForRead] does. */
+        private fun fresh(): Entry = reported(dir.name, readMeta(dir, privateKey))
+
         /**
-         * Applies [f] to the in-memory entry and re-seals meta from the result, atomically. No
-         * private key needed. The in-memory [entry] is only replaced *after* [writeMeta]
-         * succeeds - a failed write (NoRecipients, storage full, ...) must leave the in-memory
-         * copy exactly where it was, never ahead of what's actually on disk.
+         * Applies [f] to meta *as it is on disk now* and re-seals the result, atomically: under
+         * [metaLock], meta is re-read (so this needs the private key, i.e. the unlock window)
+         * and [f] applied to that, never to this handle's possibly stale copy. Two handles on
+         * one entry (a screen reopened while an earlier handle's photo batch still runs) then
+         * never drop each other's photos or bring a removed one back. The in-memory [entry] is
+         * replaced only *after* [writeMeta] succeeds - a failed write (NoRecipients, storage
+         * full, ...) leaves it where it was, never ahead of what's on disk.
          */
         fun update(f: (Entry) -> Entry) {
             synchronized(metaLock) {
-                val updated = f(entry)
+                val updated = f(fresh())
                 writeMeta(dir, updated)
                 entry = updated
             }
@@ -540,7 +548,7 @@ class EntryStore(
             addPhotoTo(dir, ::update, jpeg, role, source, width, height, takenAt)
 
         /** Unlists photo [photoId], then deletes its file (see [EntryStore.removePhotoFrom]). */
-        fun removePhoto(photoId: String) = removePhotoFrom(dir, { entry }, ::update, photoId)
+        fun removePhoto(photoId: String) = removePhotoFrom(dir, ::fresh, ::update, photoId)
     }
 }
 

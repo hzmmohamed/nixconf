@@ -233,7 +233,8 @@ internal fun EntryScreen(
                 }
             }
             if (readEntry === read) {
-                for ((photo, shot) in added) thumbs[photo.id] = shot.thumb?.let { Thumb.Ready(it) } ?: Thumb.Loading
+                // No thumbnail of its own: left unset, so the thumbnail effect decrypts it.
+                for ((photo, shot) in added) shot.thumb?.let { thumbs[photo.id] = Thumb.Ready(it) }
                 entrySnapshot = read.entry
             }
             if (added.isNotEmpty()) app.entriesChanged()
@@ -399,13 +400,17 @@ internal fun EntryScreen(
 
     val removeFailedMessage = stringResource(R.string.diary_photo_remove_failed)
     fun removePhoto(photo: Photo) {
+        val at = entrySnapshot?.photos?.indexOfFirst { it.id == photo.id } ?: -1
         scope.launch {
             val ok = diaryIo(onRequestUnlock, { actionFailed = removeFailedMessage }) { readEntry?.removePhoto(photo.id) }
             readEntry?.let { entrySnapshot = it.entry }
             if (ok != null) {
                 thumbs.remove(photo.id)
                 app.entriesChanged()
-                if (entrySnapshot?.photos.isNullOrEmpty()) viewing = null
+                // The viewer stays open on the neighbour (the next one, or the one before the
+                // last); it closes only when none are left.
+                val left = entrySnapshot?.photos.orEmpty()
+                viewing = left.getOrNull(at.coerceIn(0, (left.size - 1).coerceAtLeast(0)))?.id
             }
         }
     }

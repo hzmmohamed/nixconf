@@ -218,7 +218,14 @@ internal fun CameraScreen(
             Dispatchers.Default.asExecutor(),
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
-                    val shot = prepareFromCapture(image)?.let { Shot(it, PhotoSource.camera, thumbnail(it.jpeg)?.asImageBitmap()) }
+                    // Anything unexpected here is a shot not kept, never a crash or a stuck shutter.
+                    val shot = try {
+                        prepareFromCapture(image)?.let { Shot(it, PhotoSource.camera, thumbnail(it.jpeg)?.asImageBitmap()) }
+                    } catch (e: Exception) {
+                        DiaryLog.w("capture not kept: ${e.javaClass.simpleName}")
+                        image.close()
+                        null
+                    }
                     scope.launch {
                         busy = false
                         accept(shot)
