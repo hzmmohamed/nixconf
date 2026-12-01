@@ -9,7 +9,9 @@ import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import kotlinx.serialization.json.Json
 import nixconf.grove.DiaryLog
+import nixconf.grove.PHOTO_FILE
 import nixconf.grove.length
+import nixconf.grove.photoFileName
 import nixconf.grove.readHeader
 import nixconf.grove.wholeFramesEnd
 
@@ -36,7 +38,21 @@ class LocalScan(private val root: File, private val brainId: () -> String?) {
             id,
             stamp(File(dir, META_FILE), e?.metaStamp, brain, wholeFrames = false),
             stamp(File(dir, AUDIO_FILE), e?.audioStamp, brain, wholeFrames = true),
+            photos(dir, e, brain),
         )
+    }
+
+    /**
+     * Every sealed `photo-<id>.pdy` (written whole by a rename: sent as is). Meta's `photos`
+     * list is sealed and this scan holds no key, so the files themselves are the list; one left
+     * by a crash before its meta write goes too, and the brain drops it with the next stored meta.
+     */
+    private fun photos(dir: File, e: EntrySync?, brain: String?): Map<String, FileStamp> {
+        val names = dir.list()?.filter { PHOTO_FILE.matches(it) }.orEmpty()
+        return names.mapNotNull { name ->
+            val photoId = name.removePrefix("photo-").removeSuffix(".pdy")
+            stamp(File(dir, name), e?.photoStamps?.get(photoId), brain, wholeFrames = false)?.let { photoId to it }
+        }.toMap()
     }
 
     private fun stamp(file: File, cached: FileStamp?, brain: String?, wholeFrames: Boolean): FileStamp? {
@@ -66,6 +82,8 @@ class LocalScan(private val root: File, private val brainId: () -> String?) {
     }
 
     fun ids(): Set<String> = root.listFiles { f -> f.isDirectory }?.map { it.name }?.toSet().orEmpty()
+
+    fun openPhoto(id: String, photoId: String): FileChannel = FileChannel.open(File(File(root, id), photoFileName(photoId)).toPath(), StandardOpenOption.READ)
 
     fun open(id: String, file: String): FileChannel = FileChannel.open(File(File(root, id), if (file == FILE_AUDIO) AUDIO_FILE else META_FILE).toPath(), StandardOpenOption.READ)
 }
@@ -166,6 +184,7 @@ class SyncEngine(
         state = store.load()
         if (state.unpaired) return PassResult.Unpaired
         return try {
+            checkPhotos()
             upload()
             readFeed()
             // The feed can show a copy the phone didn't know of (a lost answer) that a purge
@@ -184,6 +203,13 @@ class SyncEngine(
                 failed("${e.status} ${e.code}")
             }
         }
+    }
+
+    /** Once a pass, until the brain says yes: an update of the brain turns photo uploads on. */
+    private fun checkPhotos() {
+        if (state.photosSupported == true) return
+        val supported = client.brainInfo().maxPhotoBytes != null
+        if (supported != state.photosSupported) save(state.copy(photosSupported = supported))
     }
 
     private fun failed(why: String): PassResult {
@@ -215,7 +241,9 @@ class SyncEngine(
         var out = s
         for (l in locals) {
             val e = out.entry(l.id)
-            if (e.metaStamp != l.meta || e.audioStamp != l.audio) out = out.with(l.id) { it.copy(metaStamp = l.meta, audioStamp = l.audio) }
+            if (e.metaStamp != l.meta || e.audioStamp != l.audio || e.photoStamps != l.photos) {
+                out = out.with(l.id) { it.copy(metaStamp = l.meta, audioStamp = l.audio, photoStamps = l.photos) }
+            }
         }
         return out
     }
@@ -224,6 +252,9 @@ class SyncEngine(
         when (task) {
             is UploadTask.Audio -> scan.open(task.id, FILE_AUDIO).use { ch ->
                 UploadOutcome.Stored(client.putAudio(task.id, FileRangeBody(ch, task.stamp.sendLength)))
+            }
+            is UploadTask.Photo -> scan.openPhoto(task.id, task.photoId).use { ch ->
+                UploadOutcome.Stored(client.putPhoto(task.id, task.photoId, FileRangeBody(ch, task.stamp.sendLength)))
             }
             is UploadTask.Meta -> scan.open(task.id, FILE_META).use { ch ->
                 UploadOutcome.Stored(client.putMeta(task.id, task.rev, FileRangeBody(ch, task.stamp.sendLength)))
@@ -234,15 +265,16 @@ class SyncEngine(
             }
         }
     } catch (e: BrainError) {
-        outcomeOf(e) ?: throw e
+        outcomeOf(task, e) ?: throw e
     }
 
     /** The answers that settle this one task; null for those that end the pass (auth, 5xx, 429). */
-    private fun outcomeOf(e: BrainError): UploadOutcome? = when {
+    private fun outcomeOf(task: UploadTask, e: BrainError): UploadOutcome? = when {
+        task is UploadTask.Photo && e.status == 404 -> UploadOutcome.Unsupported
         e.code == "stale_rev" -> UploadOutcome.StaleRev(e.long("stored_rev") ?: 0)
         e.code == "rev_conflict" -> UploadOutcome.RevConflict(e.long("stored_rev") ?: 0)
         e.status == 410 -> UploadOutcome.Purged
-        e.code == "not_prefix" || e.status == 413 || e.status == 422 || e.status == 404 -> UploadOutcome.Rejected(e.code)
+        e.code == "not_prefix" || e.code == "immutable" || e.status == 413 || e.status == 422 || e.status == 404 -> UploadOutcome.Rejected(e.code)
         e.status == 400 && e.code == "bad_request" -> UploadOutcome.Rejected(e.code)
         else -> null
     }

@@ -22,7 +22,8 @@ fun testSigner(): DeviceSigner {
  * crypto checks of the real one (it doesn't open files; tests/test_http.py covers that), but it
  * does verify every signature, body hash and nonce, so the client's signing is exercised on
  * every call. [offline] makes the next calls fail like an unreachable host; [fail5xx] like a
- * failing brain; [reject] answers a 422 code for an entry's file.
+ * failing brain; [reject] answers a 422 code for an entry's file (`photo-<id>` for a photo);
+ * [photoRoute] false plays a brain from before photos (§5.5: no route, no `max_photo_bytes`).
  */
 class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.genKeyPair()) : Transport {
     val fingerprint: String = RecoveryKey.fingerprint(brainKeys.public)
@@ -32,6 +33,7 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
     var offline = 0
     var fail5xx = 0
     val reject = HashMap<Pair<String, String>, String>()
+    var photoRoute = true
 
     val devices = HashMap<String, ByteArray>() // device id -> SPKI
     val pending = HashMap<String, Pair<ByteArray, String>>() // device id -> (SPKI, code)
@@ -41,6 +43,7 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
 
     val meta = HashMap<String, Stored>()
     val audio = HashMap<String, Stored>()
+    val photos = HashMap<Pair<String, String>, Stored>() // (entry id, photo id)
     val hidden = HashMap<String, Boolean>()
     val purgeRequested = HashSet<String>()
     val purged = HashSet<String>()
@@ -86,7 +89,7 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
         val query = request.target.substringAfter('?', "").split('&').filter { it.isNotEmpty() }.associate { it.substringBefore('=') to it.substringAfter('=') }
         if (request.method == "GET" && path == "/v1/brain") {
             val pem = RecoveryKey.toPem(brainKeys.public).replace("\n", "\\n")
-            return json(200, """{"api":1,"recipient_id":"$recipientId","fingerprint":"$fingerprint","public_key_pem":"$pem","max_meta_bytes":1048576,"max_audio_bytes":268435456}""")
+            return json(200, """{"api":1,"recipient_id":"$recipientId","fingerprint":"$fingerprint","public_key_pem":"$pem","max_meta_bytes":1048576,"max_audio_bytes":268435456${if (photoRoute) ""","max_photo_bytes":8388608""" else ""}}""")
         }
         val device = request.headers[DiarySig.H_DEVICE] ?: return error(401, "bad_signature")
         if (request.method == "POST" && path == "/v1/enrol") {
@@ -106,6 +109,10 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
         }
         val spki = devices[device] ?: return error(401, "unknown_device")
         checkSignature(request, body, spki)?.let { return it }
+        Regex("/v1/entries/([0-9A-Z]{26})/photos/([0-9A-Z]{26})").matchEntire(path)?.takeIf { photoRoute && request.method == "PUT" }?.let { pm ->
+            val (eid, pid) = pm.destructured
+            return if (eid in purged) error(410, "purged") else putPhoto(eid, pid, body)
+        }
         val m = Regex("/v1/entries/([0-9A-Z]{26})(/[a-z-]+)?").matchEntire(path)
         val id = m?.groupValues?.get(1)
         val sub = m?.groupValues?.get(2).orEmpty()
@@ -135,6 +142,7 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
     fun purge(id: String) {
         meta.remove(id)
         audio.remove(id)
+        photos.keys.removeAll { it.first == id }
         transcripts.remove(id)
         purgeRequested.remove(id)
         purged += id
@@ -175,6 +183,19 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
             bump(id)
         }
         return json(200, """{"entry_id":"$id","file":"audio","result":"$result","sha256":"$sha","size":${body.size}}""")
+    }
+
+    private fun putPhoto(id: String, photoId: String, body: ByteArray): HttpResponse {
+        reject[id to "photo-$photoId"]?.let { return error(422, it) }
+        val sha = DiarySig.sha256Hex(body)
+        val old = photos[id to photoId]
+        val result = when {
+            old == null -> "stored"
+            old.bytes.contentEquals(body) -> "unchanged"
+            else -> return error(409, "immutable")
+        }
+        if (result == "stored") photos[id to photoId] = Stored(body)
+        return json(200, """{"entry_id":"$id","file":"photo","photo_id":"$photoId","result":"$result","sha256":"$sha","size":${body.size}}""")
     }
 
     private fun putMeta(id: String, rev: Long, body: ByteArray): HttpResponse {

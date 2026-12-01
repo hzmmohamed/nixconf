@@ -219,6 +219,9 @@
         <item quantity="other">%1$d entries · %2$s</item>
     </plurals>
     <string name="diary_sync_last_synced">Last synced</string>
+    <!-- Photos not on the brain yet; or the brain predates photos (protocol §5.4) and they wait for its update. -->
+    <string name="diary_sync_photos">Photos</string>
+    <string name="diary_sync_photos_brain_update">Brain needs an update</string>
     <string name="diary_sync_never">Never</string>
     <string name="diary_sync_when">%1$s %2$s</string>
     <string name="diary_sync_transcribed">Transcribed</string>

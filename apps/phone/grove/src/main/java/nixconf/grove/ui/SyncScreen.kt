@@ -355,6 +355,12 @@ private fun StatusStep(app: GroveServices, view: SyncView, onForget: () -> Unit)
                 pluralStringResource(R.plurals.diary_sync_entries_size, s.waiting, s.waiting, SyncText.size(s.waitingBytes, LocalConfiguration.current.locales[0]))
             },
         )
+        if (s.photosWaiting > 0) {
+            Fact(
+                stringResource(R.string.diary_sync_photos),
+                if (s.brainNeedsUpdate) stringResource(R.string.diary_sync_photos_brain_update) else pluralStringResource(R.plurals.diary_sync_waiting, s.photosWaiting, s.photosWaiting),
+            )
+        }
         Fact(stringResource(R.string.diary_sync_last_synced), view.lastSyncedAt?.let { whenText(it) } ?: stringResource(R.string.diary_sync_never))
         Fact(stringResource(R.string.diary_sync_transcribed), stringResource(R.string.diary_sync_of, s.transcribed, s.transcribable))
         Fact(stringResource(R.string.diary_sync_route), stringResource(R.string.diary_sync_route_tailscale))
