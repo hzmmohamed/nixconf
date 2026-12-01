@@ -8,6 +8,10 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 import nixconf.grove.About
+import nixconf.grove.Precision
+import nixconf.grove.Season
+import nixconf.grove.WrittenOn
+import nixconf.grove.fromDate
 
 /**
  * Grove's dates, times and durations (design system §3, §5 `DayHeader`): names in the UI
@@ -59,6 +63,42 @@ object GroveFormat {
         null -> null
         is About.Day -> LocalDate.parse(about.date).takeIf { it != recordedOn }?.let { shortDate(it, today, locale) }
         is About.Range -> shortDate(LocalDate.parse(about.from), today, locale) + " – " + shortDate(LocalDate.parse(about.to), today, locale)
+    }
+
+    /**
+     * When a paper entry was written: "14 Mar 2019", "Mar 2019", "Spring 2019" ("Winter
+     * 2019/20" across the year boundary), "2019"; "~" in front when the user guessed.
+     */
+    fun writtenOn(
+        w: WrittenOn,
+        today: LocalDate,
+        locale: Locale,
+        seasonName: (Season) -> String = ::englishSeasonName,
+    ): String {
+        val from = w.fromDate
+        val text = when (w.precision) {
+            Precision.day -> from.format(formatter("d MMM yyyy", locale))
+            Precision.month -> from.format(formatter("MMM yyyy", locale))
+            Precision.season -> {
+                val season = when (from.monthValue) {
+                    in 3..5 -> Season.spring
+                    in 6..8 -> Season.summer
+                    in 9..11 -> Season.autumn
+                    else -> Season.winter
+                }
+                val year = if (season == Season.winter) "%d/%02d".format(Locale.ROOT, from.year, (from.year + 1) % 100) else "${from.year}"
+                "${seasonName(season)} $year"
+            }
+            Precision.year -> "${from.year}"
+        }
+        return if (w.guess) "~$text" else text
+    }
+
+    private fun englishSeasonName(s: Season): String = when (s) {
+        Season.spring -> "Spring"
+        Season.summer -> "Summer"
+        Season.autumn -> "Autumn"
+        Season.winter -> "Winter"
     }
 
     /** "Thursday". */

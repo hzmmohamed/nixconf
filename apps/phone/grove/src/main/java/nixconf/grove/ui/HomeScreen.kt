@@ -236,7 +236,7 @@ private fun JournalRow(entry: Entry, today: LocalDate, onClick: () -> Unit) {
 
 @Composable
 private fun kindLabel(kind: Kind): String = when (kind) {
-    Kind.spoken -> stringResource(R.string.diary_kind_spoken)
+    Kind.spoken, Kind.paper -> stringResource(R.string.diary_kind_spoken)
     Kind.typed -> stringResource(R.string.diary_kind_typed)
 }
 
