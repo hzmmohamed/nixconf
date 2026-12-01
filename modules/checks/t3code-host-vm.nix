@@ -330,6 +330,10 @@
         # ---- the deploy: switch to isolation mode. (stage0 has no t3 user: its
         # lingering manager is still shutting down, and the next switch's user
         # activation would trip over it.)
+        # logind decides UserStopDelaySec (10 s) after t3's last session closes; if
+        # linger-users hasn't removed the linger file by then (a slow runner), the
+        # manager is kept and nothing re-checks. Stop it ourselves.
+        machine.succeed(f"loginctl terminate-user {T3UID} || true")
         machine.wait_until_fails(f"systemctl list-units --no-legend 'user@{T3UID}.service' 'user-runtime-dir@{T3UID}.service' | grep -q .", timeout=60)
         out = machine.succeed(f"{ISO} test 2>&1 | tail -n 40")
         print(out)
@@ -532,6 +536,10 @@
         machine.wait_for_open_port(3773)
 
         # ---- the deploy: alongside. Both servers up, each on its port, with its own policy.
+        # logind decides UserStopDelaySec (10 s) after t3's last session closes; if
+        # linger-users hasn't removed the linger file by then (a slow runner), the
+        # manager is kept and nothing re-checks. Stop it ourselves.
+        machine.succeed(f"loginctl terminate-user {T3UID} || true")
         machine.wait_until_fails(f"systemctl list-units --no-legend 'user@{T3UID}.service' 'user-runtime-dir@{T3UID}.service' | grep -q .", timeout=60)
         print(machine.succeed(f"{ALONGSIDE} test 2>&1 | tail -n 40"))
         machine.wait_for_unit(f"home-manager-{USER}.service")  # the owner's profile (t3-pair, t3-desktop-isolated)
@@ -565,7 +573,7 @@
 
         # ---- the second desktop profile: launcher entry, wrapper, remote-only settings.
         machine.succeed(f"test -f /etc/profiles/per-user/{USER}/share/applications/t3code-isolated.desktop")
-        machine.succeed(f"grep -q 'Exec=t3-desktop-isolated' /etc/profiles/per-user/{USER}/share/applications/t3code-isolated.desktop")
+        machine.succeed(f"grep -qE 'Exec=/nix/store/[^ ]+/bin/t3-desktop-isolated( |$)' /etc/profiles/per-user/{USER}/share/applications/t3code-isolated.desktop")
         machine.succeed(f"grep -q 'T3CODE_HOME=.*/.t3-isolated' /etc/profiles/per-user/{USER}/bin/t3-desktop-isolated")
         machine.succeed(owner(f"jq -e '.localEnvironmentEnabled == false' {HOME}/.t3-isolated/userdata/desktop-settings.json"))
         machine.succeed(owner(f"jq -e '.localEnvironmentEnabled == false' {HOME}/.t3/userdata/desktop-settings.json"))

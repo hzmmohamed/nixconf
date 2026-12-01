@@ -116,8 +116,21 @@
         sleep 1
       done
       pinned || echo "t3-project-clone: WARNING $path/.git/config is not pinned (systemctl status agent-git-pin-$1)" >&2
-      ${t3ctl} project add --title "$1" "$path" \
-        || echo "t3-project-clone: $path not added (already registered?)"
+      # Right after a (re)start the server holds its state dir before it
+      # listens; the CLI then tries to be the server and gets
+      # ServerAlreadyRunningError. Retry that, as t3code-register-projects does.
+      for _ in $(seq 60); do
+        if out=$(${t3ctl} project add --title "$1" "$path" 2>&1); then
+          echo "$out"; exit 0
+        fi
+        case "$out" in
+          *ServerAlreadyRunningError*|*ECONNREFUSED*) sleep 2 ;;
+          *) echo "$out"; echo "t3-project-clone: $path not added (already registered?)"; exit 0 ;;
+        esac
+      done
+      echo "$out" >&2
+      echo "t3-project-clone: $path not added: the server did not come up" >&2
+      exit 1
     '';
   };
 
