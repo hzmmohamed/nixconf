@@ -487,7 +487,11 @@ class NudgeReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            Intent.ACTION_BOOT_COMPLETED -> Nudges.rearm(context)
+            Intent.ACTION_BOOT_COMPLETED -> {
+                Nudges.rearm(context)
+                // Quiet mode's failsafe (spec §5): nothing captures right after a boot.
+                QuietMode.failsafe(context)
+            }
             Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED -> Nudges.rearm(context, recompute = true)
         }
     }

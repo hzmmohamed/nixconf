@@ -49,6 +49,7 @@ import nixconf.core.ui.Space
 import nixconf.core.ui.StatusBlock
 import nixconf.core.ui.Tone
 import nixconf.core.ui.TopBar
+import nixconf.grove.CaptureKind
 import nixconf.grove.Codec
 import nixconf.grove.DiaryJson
 import nixconf.grove.DiaryLog
@@ -99,6 +100,11 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
     // Shots of this entry that couldn't be sealed: said on the date step and Saved, where the
     // user is (not behind the record screen).
     var notKept by rememberSaveable { mutableIntStateOf(0) }
+
+    // Quiet mode for the whole loop (spec §3 goal 6), entered to left; its reading aloud is a
+    // recording on top (CaptureKind.Spoken), which holds quiet once the record screen covers this
+    // one (the loop's own session pauses while Grove's Home activity is in the background).
+    QuietWhileCapturing(app.quiet, CaptureKind.Paper)
 
     fun dispatch(event: PaperEvent) {
         flow = PaperFlow.next(flow, event)

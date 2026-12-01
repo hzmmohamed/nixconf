@@ -9,6 +9,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import nixconf.core.audio.Recorder
 import nixconf.grove.sync.BrainSync
@@ -53,6 +55,13 @@ class GroveServices private constructor(context: Context) {
         zone = { ZoneId.systemDefault().id },
         now = System::currentTimeMillis,
     )
+
+    /**
+     * Quiet mode (spec §3 goals 4-6): Grove's own DND rule while anything captures. The
+     * recording is hooked up here (below); Write and the paper loop call [QuietMode.begin] /
+     * [QuietMode.end] themselves.
+     */
+    val quiet = QuietMode(context)
 
     /** The words the wrap-up offers (D3). */
     val moodWords = MoodWords(context)
@@ -101,6 +110,17 @@ class GroveServices private constructor(context: Context) {
         // paused, not Interrupted (spec §3 goal 1). Found without the device key (file checks
         // only), here, before any entry point can begin() a new recording past it.
         recording.recoverPaused()
+        // Quiet mode's failsafe (spec §5), next to recoverPaused for the same reason: nothing is
+        // live at this point (Idle or Paused), so a rule Grove still owns was left on by a kill.
+        quiet.failsafe()
+        // Spoken capture is quiet while the microphone is open: from Recording (start, resume)
+        // until Paused, Saved, Discarded or Failed. On the transition only, as Recording
+        // re-emits for every level update.
+        scope.launch {
+            recording.state.map { it is RecState.Recording }.distinctUntilChanged().collect {
+                if (it) quiet.begin(CaptureKind.Spoken) else quiet.end(CaptureKind.Spoken)
+            }
+        }
         scope.launch {
             recording.state.collect { if (it is RecState.Saved || it is RecState.Discarded) entriesChanged() }
         }

@@ -193,6 +193,8 @@ class DiaryService : Service() {
 
     override fun onDestroy() {
         stateJob?.cancel()
+        // Teardown ends quiet too (spec §5), in case the state never left Recording.
+        app.quiet.end(CaptureKind.Spoken)
         MicRoute.release(audioManager())
         app.micInput.value = MicInput.Phone
         stopForeground(STOP_FOREGROUND_REMOVE)

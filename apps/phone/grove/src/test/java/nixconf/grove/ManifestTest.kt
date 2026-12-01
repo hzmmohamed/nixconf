@@ -25,6 +25,13 @@ class ManifestTest {
     }
 
     @Test
+    fun declares_notification_policy_for_quiet_mode() {
+        // QuietMode: isNotificationPolicyAccessGranted is false (and the DND access screen
+        // doesn't list Grove) without it.
+        assertTrue(permissions().contains("android.permission.ACCESS_NOTIFICATION_POLICY"))
+    }
+
+    @Test
     fun network_only_for_sync() {
         // INTERNET is for diary-brain (sync/), ACCESS_NETWORK_STATE for SyncWorker's constraint.
         // Nothing else that reaches out (no location, contacts, accounts).
