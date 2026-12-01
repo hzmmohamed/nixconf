@@ -1,0 +1,100 @@
+<!--
+  report card (report skill): a multi-part result shown inline in the T3 Code
+  thread with html_render. Edit only the REPORT object; the script draws the
+  card. T3 theme variables only; no page background, no outer card.
+  The card keeps one height: parts are tabs, and the open part scrolls inside
+  its pane, so nothing is cut off when a finding is unfolded.
+-->
+<style>
+  .rp { display: grid; gap: 10px; font-size: 14px; line-height: 1.4; }
+  .rp-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .rp-status { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: 2px 8px; border-radius: 99px; border: 1px solid currentColor; }
+  .rp-status.done { color: var(--success); } .rp-status.needs-you { color: var(--warning); } .rp-status.stopped { color: var(--destructive); }
+  .rp-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .rp-outcome { margin: 0; }
+  .rp-you { border: 1px solid var(--warning); border-radius: var(--radius); padding: 10px 12px; background: var(--card); }
+  .rp-you h3 { margin: 0 0 4px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--warning); }
+  .rp-you ul { margin: 0; padding-inline-start: 18px; } .rp-you code { font-family: var(--font-mono); font-size: 12px; }
+  .rp-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(120px, 1fr); gap: 6px; overflow-x: auto; }
+  .rp-tab { text-align: start; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; cursor: pointer; }
+  .rp-tab[aria-selected="true"] { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+  .rp-tab b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rp-counts { display: flex; gap: 8px; font-size: 12px; color: var(--muted-foreground); margin-top: 2px; }
+  .rp-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-inline-end: 3px; }
+  .high { background: var(--destructive); } .medium { background: var(--warning); } .low { background: var(--muted-foreground); } .ok { background: var(--success); }
+  .rp-pane { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); height: 300px; overflow-y: auto; padding: 4px 12px 8px; }
+  .rp-sum { color: var(--muted-foreground); margin: 8px 0; }
+  .rp-pane details { border-top: 1px solid var(--border); }
+  .rp-pane summary { cursor: pointer; padding: 7px 0; list-style: none; display: flex; gap: 8px; align-items: baseline; }
+  .rp-pane summary::-webkit-details-marker { display: none; }
+  .rp-pane summary .rp-dot { flex: none; transform: translateY(-1px); }
+  .rp-pane summary::after { content: "+"; margin-inline-start: auto; color: var(--muted-foreground); }
+  .rp-pane details[open] > summary::after { content: "–"; }
+  .rp-pane details.plain > summary { cursor: default; } .rp-pane details.plain > summary::after { content: ""; }
+  .rp-detail { margin: 0 0 10px 16px; color: var(--muted-foreground); white-space: pre-wrap; }
+  .rp-foot { color: var(--muted-foreground); font-size: 12px; margin: 0; }
+</style>
+<div class="rp" id="rp"></div>
+<script>
+// REPORT: the only part to edit.
+//   status   "done" | "needs-you" | "stopped"  (same as the message's status line)
+//   outcome  one or two sentences: what is true now
+//   needsYou what the user must decide or do, each ≤ 20 words (omit when empty)
+//   parts    one per subagent, page or topic; items sorted by level, each text ≤ 15 words;
+//            detail (optional) is what unfolds: evidence, where, the fix. level: high | medium | low | ok
+//   verified one line: how the result was checked
+const REPORT = {
+  status: "done",
+  title: "UX audit: three pages",
+  outcome: "All three pages audited. 2 problems block a first-time user; 9 smaller ones.",
+  needsYou: ["Decide: fix the two blockers now in this thread, or file them?"],
+  parts: [
+    { name: "Sign-in", summary: "Works, but the error state is silent.", items: [
+      { level: "high", text: "A wrong code shows no message; the form just clears", detail: "signin.tsx:88 swallows the error.\nFix: show the server's message under the field." },
+      { level: "low", text: "Code field is not marked one-time-code for autofill" },
+    ] },
+    { name: "Projects list", summary: "Clear. Two small snags.", items: [
+      { level: "medium", text: "Empty state has no way to create a project", detail: "The create tile only renders when the list has items." },
+      { level: "ok", text: "Search, sort and keyboard focus all behave" },
+    ] },
+    { name: "Settings", summary: "One blocker.", items: [
+      { level: "high", text: "Save is below the fold at 1280 px with no sticky bar", detail: "Users change a field and leave; nothing is saved and nothing says so." },
+    ] },
+  ],
+  verified: "Each page opened in the running app at 1280 and 390 px.",
+};
+
+(() => {
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const order = ["high", "medium", "low", "ok"], root = document.getElementById("rp");
+  const head = el("div", "rp-head");
+  head.append(el("span", "rp-status " + REPORT.status, REPORT.status.replace("-", " ")), el("h2", "", REPORT.title));
+  root.append(head, el("p", "rp-outcome", REPORT.outcome));
+  if (REPORT.needsYou?.length) {
+    const you = el("div", "rp-you"), ul = el("ul");
+    REPORT.needsYou.forEach(t => ul.append(el("li", "", t)));
+    you.append(el("h3", "", "Needs you"), ul); root.append(you);
+  }
+  const tabs = el("div", "rp-tabs"), pane = el("div", "rp-pane");
+  const show = i => {
+    [...tabs.children].forEach((t, k) => t.setAttribute("aria-selected", k === i));
+    const part = REPORT.parts[i]; pane.replaceChildren(); pane.scrollTop = 0;
+    if (part.summary) pane.append(el("p", "rp-sum", part.summary));
+    [...part.items].sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level)).forEach(it => {
+      const d = el("details", it.detail ? "" : "plain"), s = el("summary");
+      s.append(el("span", "rp-dot " + it.level), el("span", "", it.text)); d.append(s);
+      if (it.detail) d.append(el("p", "rp-detail", it.detail)); else d.addEventListener("click", e => e.preventDefault());
+      pane.append(d);
+    });
+  };
+  REPORT.parts.forEach((part, i) => {
+    const t = el("button", "rp-tab"), c = el("div", "rp-counts");
+    t.append(el("b", "", part.name));
+    order.forEach(l => { const n = part.items.filter(it => it.level === l).length; if (n) { const s = el("span"); s.append(el("span", "rp-dot " + l), String(n)); c.append(s); } });
+    t.append(c); t.onclick = () => show(i); tabs.append(t);
+  });
+  if (REPORT.parts.length > 1) root.append(tabs);
+  root.append(pane); show(0);
+  if (REPORT.verified) root.append(el("p", "rp-foot", "Verified: " + REPORT.verified));
+})();
+</script>

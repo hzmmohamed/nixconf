@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FEATURE — design review, round 1</title>
+<!--
+  ui-mockups review page (skill v2). Copy this file to design/<feature>/<feature>.html.
+  Keep the structure and the data-* hooks: check.py and the script below read them.
+  Replace everything in CAPITALS and the example content.
+-->
+<style>
+/* kit:start — paste design/_kit/kit.css here verbatim (the app's tokens and
+   components, under .app). Never edit between these markers in a page:
+   edit the kit, then re-paste. */
+.app { font: 14px/1.4 system-ui, sans-serif; background: #fff; color: #111; }
+/* kit:end */
+
+/* review:start — the review chrome. It is not the app: it uses only --rv-*
+   tokens, so nobody mistakes it for a design proposal. */
+:root {
+  color-scheme: light dark;
+  --rv-bg: light-dark(#f6f6f4, #161615); --rv-card: light-dark(#fff, #1f1f1e);
+  --rv-ink: light-dark(#1b1b1a, #ececea); --rv-dim: light-dark(#6b6b68, #a3a39f);
+  --rv-line: light-dark(#dededa, #343432); --rv-mark: light-dark(#0b6e4f, #5fd0a8);
+  --rv-mark-bg: light-dark(#e3f4ec, #12382c); --rv-warn: light-dark(#9a5b00, #e7b25a);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--rv-bg); color: var(--rv-ink); font: 15px/1.45 system-ui, sans-serif; }
+.rv-wrap { max-width: 1280px; margin: 0 auto; padding: 0 16px 64px; }
+.rv-top { position: sticky; top: 0; z-index: 10; background: var(--rv-bg); border-bottom: 1px solid var(--rv-line); }
+.rv-top .rv-wrap { padding-bottom: 0; }
+.rv-title { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; padding: 10px 0 4px; }
+.rv-title h1 { font-size: 17px; margin: 0; }
+.rv-title span { color: var(--rv-dim); font-size: 13px; }
+.rv-nav { display: flex; gap: 2px; overflow-x: auto; }
+.rv-nav a { padding: 8px 12px; color: var(--rv-dim); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; font-size: 14px; }
+.rv-nav a[aria-current] { color: var(--rv-ink); border-color: var(--rv-ink); font-weight: 600; }
+.rv-nav a.rec::after { content: " ★"; color: var(--rv-mark); }
+.rv-view { display: none; padding-top: 20px; }
+.rv-view.on, body.all .rv-view { display: block; }
+h2 { font-size: 15px; margin: 24px 0 8px; }
+.rv-lede { color: var(--rv-dim); max-width: 70ch; margin: 0 0 16px; }
+
+/* Decide */
+.rv-q { background: var(--rv-card); border: 1px solid var(--rv-line); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+.rv-q h3 { margin: 0 0 10px; font-size: 15px; }
+.rv-q h3 b { color: var(--rv-dim); font-weight: 600; margin-inline-end: 6px; }
+.rv-q[data-status="decided"] { opacity: .65; }
+.rv-q[data-status="agent"] { border-style: dashed; }
+.rv-q[data-status="agent"] h3::after { content: " · picked while you were away"; color: var(--rv-warn); font-weight: 400; font-size: 13px; }
+.rv-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.rv-opts label { display: flex; gap: 8px; align-items: center; border: 1px solid var(--rv-line); border-radius: 8px; padding: 8px 12px; cursor: pointer; min-height: 44px; }
+.rv-opts label:has(input:checked) { border-color: var(--rv-ink); box-shadow: inset 0 0 0 1px var(--rv-ink); }
+.rv-opts label.rec { background: var(--rv-mark-bg); }
+.rv-opts small { color: var(--rv-dim); }
+.rv-tag { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--rv-mark); }
+.rv-why { margin: 10px 0 0; max-width: 75ch; }
+.rv-why b { color: var(--rv-mark); }
+.rv-principle { display: inline-block; font-size: 12px; border: 1px solid var(--rv-line); border-radius: 99px; padding: 1px 8px; margin-inline-start: 4px; color: var(--rv-dim); }
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--rv-dim); font-size: 14px; padding: 4px 0; }
+details[open] > summary { color: var(--rv-ink); }
+.rv-answer { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: center; background: var(--rv-card); border: 1px solid var(--rv-line); border-radius: 10px; padding: 10px 12px; margin-top: 16px; }
+.rv-answer output { flex: 1; font: 14px ui-monospace, monospace; user-select: all; }
+.rv-answer button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--rv-ink); background: var(--rv-ink); color: var(--rv-bg); cursor: pointer; }
+
+/* Compare */
+.rv-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.rv-strip figure { margin: 0; }
+.rv-strip figcaption { font-size: 13px; padding: 6px 2px; }
+.rv-matrix { width: 100%; border-collapse: collapse; background: var(--rv-card); border: 1px solid var(--rv-line); font-size: 14px; }
+.rv-matrix th, .rv-matrix td { text-align: start; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--rv-line); }
+.rv-matrix thead th.rec { background: var(--rv-mark-bg); }
+.rv-matrix td.best { font-weight: 600; }
+.rv-matrix td.worst { color: var(--rv-warn); }
+.rv-scroll { overflow-x: auto; }
+
+/* Frames: drawn at real size, scaled down to fit, never scrolled sideways */
+.rv-frame { position: relative; overflow: hidden; border: 1px solid var(--rv-line); border-radius: 8px; background: var(--rv-card); }
+.rv-frame > .app { position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; overflow: hidden; }
+.rv-diff { outline: 2px dashed var(--rv-mark); outline-offset: 2px; } /* what differs from Now / from the other variants */
+.rv-states { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+.rv-states button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 99px; border: 1px solid var(--rv-line); background: none; color: var(--rv-dim); cursor: pointer; }
+.rv-states button[aria-pressed="true"] { background: var(--rv-ink); color: var(--rv-bg); border-color: var(--rv-ink); }
+.rv-state { display: none; } .rv-state.on, body.all .rv-state { display: block; }
+.rv-notes { max-width: 75ch; }
+/* review:end */
+</style>
+</head>
+<body>
+
+<header class="rv-top"><div class="rv-wrap">
+  <div class="rv-title"><h1>FEATURE</h1><span>Round 1 · 2 decisions open · design system: PATH/TO/TOKENS</span></div>
+  <!-- One tab per view. Order: Decide, Compare, each variant (decision number + letter), Appendix.
+       class="rec" on recommended variants. No "All" tab: #all exists for screenshots only. -->
+  <nav class="rv-nav">
+    <a href="#decide">Decide</a><a href="#compare">Compare</a>
+    <a href="#Now">Now</a><a href="#1A" class="rec">1A Rail</a><a href="#1B">1B Tabs</a>
+    <a href="#appendix">Appendix</a>
+  </nav>
+</div></header>
+
+<main class="rv-wrap">
+
+<!-- DECIDE: the page opens here. Everything the owner must answer, nothing else.
+     One .rv-q per decision. Visible text per decision: question, options, one why line.
+     The rest sits in <details>. -->
+<section class="rv-view" id="decide">
+  <p class="rv-lede">ONE SENTENCE: what this screen is for and what changed since last round.</p>
+
+  <!-- data-status: open | decided (by the user, earlier round) | agent (picked while the user was away) -->
+  <article class="rv-q" data-q="1" data-status="open">
+    <h3><b>1</b>How does the reviewer move between waiting items?</h3>
+    <div class="rv-opts">
+      <label class="rec"><input type="radio" name="q1" value="A"><span><b>1A</b> Rail <small>· 2 days</small></span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q1" value="B"><span><b>1B</b> Tabs <small>· 1 day</small></span></label>
+    </div>
+    <!-- REQUIRED. ≤ 25 words, then one or two named principles. -->
+    <p class="rv-why" data-why><b>Why 1A:</b> the queue stays visible while an item is open, so the next step is seen, not remembered.
+      <span class="rv-principle">Recognition over recall</span><span class="rv-principle">Visibility of system status</span></p>
+    <details><summary>What 1A gives up, and why not 1B</summary>
+      <ul class="rv-notes">
+        <li><b>1A gives up:</b> 240 px of map width at 1280.</li>
+        <li><b>Not 1B:</b> the count of waiting items is hidden behind a tab (out of sight, forgotten).</li>
+      </ul>
+    </details>
+  </article>
+
+  <article class="rv-q" data-q="2" data-status="open">
+    <h3><b>2</b>Hold an accepted item for 8 seconds so it can be undone?</h3>
+    <div class="rv-opts">
+      <label class="rec"><input type="radio" name="q2" value="yes"><span>Yes</span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q2" value="no"><span>No, record at once</span></label>
+    </div>
+    <p class="rv-why" data-why><b>Why yes:</b> a mis-click costs a correction event otherwise; undo is cheaper than confirm.
+      <span class="rv-principle">Error recovery over confirmation</span></p>
+  </article>
+
+  <!-- Decided in earlier rounds: keep one line each, collapsed. -->
+  <details><summary>Already decided (0)</summary><ul class="rv-notes"></ul></details>
+
+  <div class="rv-answer"><output id="rv-answer">Pick above, then paste this in the chat</output><button id="rv-copy">Copy</button></div>
+</section>
+
+<!-- COMPARE: the same key screen of every variant side by side (filled by the
+     script from frames marked data-key), then a criteria matrix: 3–6 rows, the
+     differences that matter most first, ≤ 8 words a cell. -->
+<section class="rv-view" id="compare">
+  <!-- A decision with drawn variants gets a strip and a matrix. A yes/no decision
+       with nothing drawn gets one line: where to see each answer. -->
+  <h2>1 · Moving between items</h2>
+  <div class="rv-strip" data-strip="1"></div>
+  <div class="rv-scroll"><table class="rv-matrix">
+    <thead><tr><th></th><th>Now</th><th class="rec">1A Rail ★</th><th>1B Tabs</th></tr></thead>
+    <tbody>
+      <tr><th>Sees what is waiting</th><td class="worst">No, leaves the page</td><td class="best">Always</td><td>One tab away</td></tr>
+      <tr><th>Clicks to next item</th><td class="worst">3</td><td class="best">1</td><td>2</td></tr>
+      <tr><th>Map width at 1280</th><td class="best">1280</td><td>1040</td><td class="best">1280</td></tr>
+      <tr><th>Cost</th><td>—</td><td>2 days</td><td class="best">1 day</td></tr>
+    </tbody>
+  </table></div>
+  <h2>2 · Undo after accepting</h2>
+  <p class="rv-notes">Yes: see <a href="#1A/active">1A, Active</a>. No: nothing is drawn.</p>
+</section>
+
+<!-- NOW: the current app, drawn the same way, so Compare can show it first.
+     data-decision lists the decision whose strip it joins. -->
+<section class="rv-view" id="Now" data-decision="1">
+  <p class="rv-lede">Now · what the app does today, in one line.</p>
+  <div class="rv-state on" data-state="active">
+    <div class="rv-frame" data-w="1440" data-h="900" data-key><div class="app">…</div></div>
+  </div>
+</section>
+
+<!-- ONE VIEW PER VARIANT. id = decision number + letter, stable across rounds.
+     First line (.rv-lede): name · idea in ≤ 15 words · rough cost.
+     States: only those where this variant differs from the others or from Now;
+     write "Same as 1A" instead of redrawing. data-key marks the frame Compare shows.
+     data-w/data-h: the real size of the screen in CSS px. A state has a link: #1A/empty.
+     data-crop="x,y,w,h" on the key frame (optional): the region that carries the
+     difference, for the chat card's thumbnail (thumbs.py; #frame/1A shows it alone).
+     Mark what differs from Now with class="rv-diff" (in SVG: a dashed ring stroked var(--rv-mark)). -->
+<section class="rv-view" id="1A" data-decision="1">
+  <p class="rv-lede"><b>1A Rail</b> · the queue stays in a rail beside the open item · 2 days</p>
+  <div class="rv-states"><button data-state="active">Active</button><button data-state="empty">Empty</button></div>
+  <div class="rv-state" data-state="active">
+    <div class="rv-frame" data-w="1440" data-h="900" data-key><div class="app">REAL SCREEN, BUILT FROM KIT CLASSES</div></div>
+  </div>
+  <div class="rv-state" data-state="empty">
+    <div class="rv-frame" data-w="1440" data-h="900"><div class="app">…</div></div>
+  </div>
+  <details><summary>Notes (3)</summary><ul class="rv-notes"><li>…</li></ul></details>
+</section>
+
+<section class="rv-view" id="1B" data-decision="1">
+  <p class="rv-lede"><b>1B Tabs</b> · queue and item are two tabs of one panel · 1 day</p>
+  <div class="rv-states"><button data-state="active">Active</button></div>
+  <div class="rv-state" data-state="active">
+    <div class="rv-frame" data-w="1440" data-h="900" data-key><div class="app">…</div></div>
+  </div>
+  <p class="rv-notes">Empty: same as 1A.</p>
+</section>
+
+<!-- APPENDIX: everything an implementer needs and the owner does not: tokens used,
+     limits per region, findings, engineering notes. All collapsed. -->
+<section class="rv-view" id="appendix">
+  <details><summary>Design system used</summary><p class="rv-notes">Tokens: PATH. Components mirrored: Button, Badge, Tabs… Gaps found: …</p></details>
+  <details><summary>Regions and their limits</summary><p class="rv-notes">…</p></details>
+  <details><summary>For engineering</summary><p class="rv-notes">…</p></details>
+</section>
+
+</main>
+
+<script>
+(() => {
+  const $ = (s, r = document) => [...r.querySelectorAll(s)];
+  const views = $(".rv-view"), links = $(".rv-nav a");
+
+  // Frames are drawn at real size and scaled to the width available.
+  const fit = (root = document, crop = false) => $(".rv-frame", root).forEach(f => {
+    const w = +f.dataset.w, h = +f.dataset.h, app = f.firstElementChild;
+    if (!f.clientWidth) return;
+    const [cx, cy, cw, ch] = crop && f.dataset.crop ? f.dataset.crop.split(",").map(Number) : [0, 0, w, h];
+    const k = Math.min(crop ? 2 : 1, f.clientWidth / cw);
+    app.style.width = w + "px"; app.style.height = h + "px";
+    app.style.transform = `translate(${-cx * k}px, ${-cy * k}px) scale(${k})`; f.style.height = ch * k + "px";
+  });
+
+  // #frame/1A: that variant's key frame alone (cropped to data-crop), for thumbs.py.
+  if (location.hash.startsWith("#frame/")) {
+    const key = document.getElementById(decodeURIComponent(location.hash.slice(7)))?.querySelector(".rv-frame[data-key]");
+    if (key) {
+      key.style.cssText = "border:0;border-radius:0"; document.body.style.margin = 0;
+      document.body.replaceChildren(key); fit(document, true);
+      document.title = key.getBoundingClientRect().height; return;
+    }
+  }
+
+  // Compare: clone each variant's key frame into its decision's strip.
+  $("[data-strip]").forEach(strip => {
+    $(`.rv-view[data-decision="${strip.dataset.strip}"]`).forEach(v => {
+      const key = v.querySelector(".rv-frame[data-key]"); if (!key) return;
+      const fig = document.createElement("figure"), a = document.createElement("a");
+      a.href = "#" + v.id; a.append(key.cloneNode(true));
+      const cap = document.createElement("figcaption");
+      cap.textContent = links.find(l => l.hash === "#" + v.id)?.textContent ?? v.id;
+      fig.append(a, cap); strip.append(fig);
+    });
+  });
+
+  // State switcher inside a variant.
+  views.forEach(v => {
+    const btns = $(".rv-states button", v), states = $(".rv-state", v);
+    const show = name => {
+      btns.forEach(b => b.setAttribute("aria-pressed", b.dataset.state === name));
+      states.forEach(s => s.classList.toggle("on", s.dataset.state === name)); fit(v);
+    };
+    btns.forEach(b => b.onclick = () => show(b.dataset.state));
+    v.rvShow = show;
+    if (states[0]) show(states[0].dataset.state);
+  });
+
+  // Views by hash. Default: Decide. #all stacks everything (screenshots, print).
+  const route = () => {
+    const [id, state] = (decodeURIComponent(location.hash.slice(1)) || "decide").split("/");
+    document.body.classList.toggle("all", id === "all");
+    views.forEach(v => { v.classList.toggle("on", v.id === id); if (v.id === id && state) v.rvShow?.(state); });
+    links.forEach(l => l.hash === "#" + id ? l.setAttribute("aria-current", "page") : l.removeAttribute("aria-current"));
+    fit(); scrollTo(0, 0);
+  };
+  addEventListener("hashchange", route); addEventListener("resize", () => fit()); route();
+
+  // The answer line: what the owner pastes back into the chat.
+  const out = document.getElementById("rv-answer");
+  const compose = () => {
+    const parts = $(".rv-q").map(q => {
+      const c = q.querySelector("input:checked"); if (!c) return null;
+      return /^[A-Z]$/.test(c.value) ? q.dataset.q + c.value : `${q.dataset.q}:${c.value}`;
+    }).filter(Boolean);
+    if (parts.length) out.textContent = parts.join(" ");
+  };
+  $(".rv-q input").forEach(i => i.onchange = compose);
+  document.getElementById("rv-copy").onclick = e => {
+    navigator.clipboard?.writeText(out.textContent).then(() => { e.target.textContent = "Copied"; }, () => {});
+    getSelection().selectAllChildren(out);
+  };
+})();
+</script>
+</body>
+</html>

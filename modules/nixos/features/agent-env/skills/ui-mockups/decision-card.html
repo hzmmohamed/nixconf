@@ -1,0 +1,87 @@
+<!--
+  ui-mockups decision card (skill v2): the inline summary shown in the T3 Code
+  thread with html_render, in place of a text summary. Same ids, labels and
+  order as the page's Decide view. T3 theme variables only (--card, --border,
+  --primary, --success, --muted-foreground, --radius…); no page background,
+  no outer card, no title banner. Aim for under 700 px tall at 360 px wide.
+
+  Thumbnails: run thumbs.py and put its <img> tags (absolute paths; T3 inlines
+  them) in the decision's .dc-strip, in the options' order, Now first. Crop
+  the key frames (data-crop) to the region that differs: a whole 1440 px
+  screen at 160 px says nothing.
+
+  Away mode (the agent already picked): add `checked` to the picked input and
+  class="dc-picked" to the .dc-q; the why line starts "Picked while you were away:".
+-->
+<style>
+  .dc { display: grid; gap: 10px; font-size: 14px; line-height: 1.4; }
+  .dc-q { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; background: var(--card); }
+  .dc-q h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .dc-q h3 b { color: var(--muted-foreground); margin-inline-end: 6px; }
+  .dc-strip { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin: 0 0 8px; }
+  .dc-strip figure { margin: 0; }
+  .dc-strip img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); }
+  .dc-strip figcaption { font-size: 11px; color: var(--muted-foreground); padding-top: 2px; }
+  .dc-strip figure.rec img { border-color: var(--success); box-shadow: 0 0 0 1px var(--success); }
+  .dc-picked { border-style: dashed; }
+  .dc-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dc-opts label { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+  .dc-opts input { accent-color: var(--primary); margin: 0; }
+  .dc-opts label:has(input:checked) { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+  .dc-opts small { color: var(--muted-foreground); }
+  .dc-rec { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--success); }
+  .dc-why { margin: 8px 0 0; color: var(--muted-foreground); }
+  .dc-why i { font-style: normal; white-space: nowrap; border: 1px solid var(--border); border-radius: 99px; padding: 0 7px; font-size: 12px; }
+  .dc-answer { display: flex; gap: 8px; align-items: center; border: 1px dashed var(--border); border-radius: var(--radius); padding: 8px 10px; }
+  .dc-answer output { flex: 1; font-family: var(--font-mono); user-select: all; }
+  .dc-answer button { font: inherit; padding: 6px 12px; border: 0; border-radius: var(--radius); background: var(--primary); color: var(--primary-foreground); cursor: pointer; }
+</style>
+
+<div class="dc">
+  <!-- One .dc-q per OPEN decision, at most five. Options in the page's order;
+       the recommended one carries .dc-rec. Why: ≤ 20 words + named principle. -->
+  <div class="dc-q" data-q="1">
+    <h3><b>1</b>How does the reviewer move between waiting items?</h3>
+    <div class="dc-strip">
+      <figure><img src="/ABS/design/FEATURE/thumbs/Now.png" alt="Now"><figcaption>Now</figcaption></figure>
+      <figure class="rec"><img src="/ABS/design/FEATURE/thumbs/1A.png" alt="1A"><figcaption>1A Rail</figcaption></figure>
+      <figure><img src="/ABS/design/FEATURE/thumbs/1B.png" alt="1B"><figcaption>1B Tabs</figcaption></figure>
+    </div>
+    <div class="dc-opts">
+      <label><input type="radio" name="q1" value="A"><span><b>1A</b> Rail <small>2 d</small></span><span class="dc-rec">Rec</span></label>
+      <label><input type="radio" name="q1" value="B"><span><b>1B</b> Tabs <small>1 d</small></span></label>
+    </div>
+    <p class="dc-why">The queue stays visible while an item is open. <i>Recognition over recall</i></p>
+  </div>
+
+  <div class="dc-q" data-q="2">
+    <h3><b>2</b>Hold an accepted item 8 s so it can be undone?</h3>
+    <div class="dc-opts">
+      <label><input type="radio" name="q2" value="yes"><span>Yes</span><span class="dc-rec">Rec</span></label>
+      <label><input type="radio" name="q2" value="no"><span>No</span></label>
+    </div>
+    <p class="dc-why">Undo is cheaper than a confirm step on every item. <i>Error recovery</i></p>
+  </div>
+
+  <div class="dc-answer"><output id="dc-out">Tap your picks, then paste this as your reply</output><button id="dc-copy">Copy</button></div>
+</div>
+
+<script>
+(() => {
+  const out = document.getElementById("dc-out");
+  const qs = [...document.querySelectorAll(".dc-q")];
+  const picked = new Map(qs.map(q => [q, q.querySelector("input:checked")?.value]));
+  const compose = () => {
+    const parts = qs.map(q => {
+      const c = q.querySelector("input:checked"); if (!c || c.value === picked.get(q)) return null; // unchanged agent picks are not answers
+      return /^[A-Z]$/.test(c.value) ? q.dataset.q + c.value : `${q.dataset.q}:${c.value}`;
+    }).filter(Boolean);
+    if (parts.length) out.textContent = parts.join(" ");
+  };
+  qs.forEach(q => q.querySelectorAll("input").forEach(i => i.onchange = compose));
+  document.getElementById("dc-copy").onclick = e => {
+    navigator.clipboard?.writeText(out.textContent).then(() => { e.target.textContent = "Copied"; }, () => {});
+    getSelection().selectAllChildren(out);
+  };
+})();
+</script>

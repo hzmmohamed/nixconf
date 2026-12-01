@@ -83,6 +83,63 @@ branch is merged. This overrides any default to "commit only when asked".
 - A brief gives exact paths, verified facts and decisions already made;
   the child's last message is its report.
 
+## Ending a turn
+
+The user runs many threads at once and reads the thread list, not every
+thread: a thread that stops must say truthfully why.
+
+- Before you stop, compare the request with what exists. If asked-for
+  work remains and nothing blocks it, do it now. "Next steps" you could
+  take yourself are work, not a report; a long conversation is not a
+  reason to stop.
+- Begin the final message with one status line, alone on its line:
+  - `Done.` Everything asked is delivered and verified.
+  - `Needs you: <the one thing>.` You cannot go further without them.
+  - `Stopped: <why>.` Part is delivered; say what remains.
+
+## Asking the user
+
+In T3 Code the thread list shows "waiting for input" only when a tool
+is waiting. A question written in a message shows as "done".
+
+- An answer you cannot continue without: the question tool (Claude
+  `AskUserQuestion`, OpenCode `question`, Codex `request_user_input`).
+  First do everything that does not depend on the answer; then ask;
+  then carry on from the answer in the same turn.
+- One decision per question, at most four. Each must stand alone (the
+  user may see only the dialog): say what you found, name the options,
+  put your recommendation first and mark it. When a card or page shows
+  the same decisions, use its numbers and labels.
+- A password, token, PIN or login: T3's `request_secret`, never chat.
+- A choice you can make and undo is not a question: make it, say so.
+- Away (below): no question tool at all.
+
+## Reporting
+
+One task, one report. The report is for deciding, not for reading.
+
+- While subagents or delegates return one by one, write at most one
+  line each ("audit 2 of 3 back"). Summarise once, at the end, across
+  all of them; never one summary per subagent.
+- Order: the status line; the outcome in one or two lines; what the
+  user must decide or do; then findings, most consequential first;
+  how it was verified last. Nothing the user must act on sits below
+  something they can skip.
+- A report with several parts, more than about eight findings, or a
+  comparison: in T3 Code load the `report` skill and show it as an
+  inline card with the detail folded; the message under it stays
+  under six lines. Elsewhere: a short table, detail by link.
+
+## Attended or away
+
+The user is attended unless they say otherwise. They are **away** when
+they say so ("I'm leaving", "don't wait for me", "hands-off", "decide
+yourself") or start with `/away`: load the `away` skill and follow it.
+In short: decide what you would have asked, finish the whole task, never
+call the question tool, and report the decisions at the end. Away
+outranks any skill step that waits for the user. It lasts for that task;
+their next message means they are back unless it says otherwise.
+
 ## Working with the user
 
 - Steps only the user can run (privileges, logins, deploys): paste-ready
