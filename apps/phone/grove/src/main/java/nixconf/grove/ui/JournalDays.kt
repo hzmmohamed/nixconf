@@ -7,6 +7,7 @@ import nixconf.grove.Precision
 import nixconf.grove.WrittenOn
 import nixconf.grove.journalDay
 import nixconf.grove.recordedOn
+import nixconf.grove.fromDate
 import nixconf.grove.toDate
 
 // Home A Journal's list, as plain code (JVM tests): entries grouped under their journal day
@@ -30,6 +31,13 @@ sealed interface JournalGroup {
     data class NeedsDate(val entries: List<Entry>) : JournalGroup
 }
 
+/** A stable, unique LazyColumn key for the group's header (a guessed period is its own group). */
+fun JournalGroup.key(): String = when (this) {
+    is JournalGroup.Day -> "day:$date"
+    is JournalGroup.Period -> "period:${writtenOn.from}:${writtenOn.to}:${writtenOn.precision}:${writtenOn.guess}"
+    is JournalGroup.NeedsDate -> "needsdate"
+}
+
 /**
  * [entries] without the hidden ones, grouped: undated paper first, then everything newest
  * first. A period is placed by its end date, ahead of a day on that same date.
@@ -51,7 +59,10 @@ fun journalGroups(entries: List<Entry>, today: LocalDate): List<JournalGroup> {
                 is JournalGroup.Period -> g.writtenOn.toDate
                 is JournalGroup.NeedsDate -> LocalDate.MAX
             }
-        }.thenBy { if (it is JournalGroup.Period) 0 else 1 },
+        }.thenBy { if (it is JournalGroup.Period) 0 else 1 }
+            // Periods ending on the same date: the more precise (later start) first, known before guessed.
+            .thenByDescending { (it as? JournalGroup.Period)?.writtenOn?.fromDate ?: LocalDate.MIN }
+            .thenBy { (it as? JournalGroup.Period)?.writtenOn?.guess ?: false },
     )
     return (if (needsDate.isEmpty()) emptyList() else listOf(JournalGroup.NeedsDate(needsDate))) + ordered
 }

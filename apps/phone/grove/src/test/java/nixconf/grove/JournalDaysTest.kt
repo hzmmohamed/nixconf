@@ -8,6 +8,7 @@ import nixconf.grove.ui.GroveFormat
 import nixconf.grove.ui.excerptOf
 import nixconf.grove.ui.JournalGroup
 import nixconf.grove.ui.journalGroups
+import nixconf.grove.ui.key
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -103,6 +104,20 @@ class JournalDaysTest {
     fun paper_without_written_on_sorts_by_recorded_time() {
         val e = paper("u", null)
         assertEquals("${e.recordedOn()}|${e.recordedAt.toString().padStart(19, '0')}", e.sortKey())
+    }
+
+    @Test
+    fun guessed_period_is_its_own_group_with_a_unique_key() {
+        val known = WrittenOns.season(2019, Season.spring)
+        val guessed = WrittenOns.season(2019, Season.spring, guess = true)
+        val year = WrittenOns.year(2019)
+        val groups = journalGroups(listOf(paper("g", guessed), paper("k", known), paper("y", WrittenOns.month(2019, 5))), today)
+            .filter { it !is JournalGroup.Day || it.date.year == 2019 }
+        val periods = groups.filterIsInstance<JournalGroup.Period>()
+        // Same end date (31 May): shorter span first, then known before guessed.
+        assertEquals(listOf(WrittenOns.month(2019, 5), known, guessed), periods.map { it.writtenOn })
+        assertEquals(groups.size, groups.map { it.key() }.toSet().size)
+        assertEquals(false, year.guess)
     }
 
     @Test

@@ -195,7 +195,7 @@ private fun Journal(
         for (group in days) {
             when (group) {
                 is JournalGroup.Day -> {
-                    item(key = "day:${group.date}") { DayHeader(GroveFormat.dayHeader(group.date, today, locale, todayLabel, yesterdayLabel)) }
+                    item(key = group.key()) { DayHeader(GroveFormat.dayHeader(group.date, today, locale, todayLabel, yesterdayLabel)) }
                     if (group.readInToday.isNotEmpty()) {
                         item(key = "readin:${group.date}") {
                             val n = group.readInToday.size
@@ -210,11 +210,11 @@ private fun Journal(
                     items(group.entries, key = { it.id }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
                 }
                 is JournalGroup.Period -> {
-                    item(key = "period:${group.writtenOn.from}:${group.writtenOn.to}") { DayHeader(GroveFormat.writtenOn(group.writtenOn, today, locale)) }
+                    item(key = group.key()) { DayHeader(GroveFormat.writtenOn(group.writtenOn, today, locale)) }
                     items(group.entries, key = { "period:${it.id}" }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
                 }
                 is JournalGroup.NeedsDate -> {
-                    item(key = "needsdate") { DayHeader(needsDateLabel) }
+                    item(key = group.key()) { DayHeader(needsDateLabel) }
                     items(group.entries, key = { "needsdate:${it.id}" }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
                 }
             }
