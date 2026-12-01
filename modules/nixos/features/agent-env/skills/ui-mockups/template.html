@@ -47,6 +47,8 @@ h2 { font-size: 15px; margin: 24px 0 8px; }
 .rv-q h3 { margin: 0 0 10px; font-size: 15px; }
 .rv-q h3 b { color: var(--rv-dim); font-weight: 600; margin-inline-end: 6px; }
 .rv-q[data-status="decided"] { opacity: .65; }
+.rv-q[data-status="agent"] { border-style: dashed; }
+.rv-q[data-status="agent"] h3::after { content: " · picked while you were away"; color: var(--rv-warn); font-weight: 400; font-size: 13px; }
 .rv-opts { display: flex; flex-wrap: wrap; gap: 8px; }
 .rv-opts label { display: flex; gap: 8px; align-items: center; border: 1px solid var(--rv-line); border-radius: 8px; padding: 8px 12px; cursor: pointer; min-height: 44px; }
 .rv-opts label:has(input:checked) { border-color: var(--rv-ink); box-shadow: inset 0 0 0 1px var(--rv-ink); }
@@ -107,6 +109,7 @@ details[open] > summary { color: var(--rv-ink); }
 <section class="rv-view" id="decide">
   <p class="rv-lede">ONE SENTENCE: what this screen is for and what changed since last round.</p>
 
+  <!-- data-status: open | decided (by the user, earlier round) | agent (picked while the user was away) -->
   <article class="rv-q" data-q="1" data-status="open">
     <h3><b>1</b>How does the reviewer move between waiting items?</h3>
     <div class="rv-opts">
@@ -175,6 +178,8 @@ details[open] > summary { color: var(--rv-ink); }
      States: only those where this variant differs from the others or from Now;
      write "Same as 1A" instead of redrawing. data-key marks the frame Compare shows.
      data-w/data-h: the real size of the screen in CSS px. A state has a link: #1A/empty.
+     data-crop="x,y,w,h" on the key frame (optional): the region that carries the
+     difference, for the chat card's thumbnail (thumbs.py; #frame/1A shows it alone).
      Mark what differs from Now with class="rv-diff" (in SVG: a dashed ring stroked var(--rv-mark)). -->
 <section class="rv-view" id="1A" data-decision="1">
   <p class="rv-lede"><b>1A Rail</b> · the queue stays in a rail beside the open item · 2 days</p>
@@ -213,13 +218,24 @@ details[open] > summary { color: var(--rv-ink); }
   const views = $(".rv-view"), links = $(".rv-nav a");
 
   // Frames are drawn at real size and scaled to the width available.
-  const fit = (root = document) => $(".rv-frame", root).forEach(f => {
+  const fit = (root = document, crop = false) => $(".rv-frame", root).forEach(f => {
     const w = +f.dataset.w, h = +f.dataset.h, app = f.firstElementChild;
     if (!f.clientWidth) return;
-    const k = Math.min(1, f.clientWidth / w);
+    const [cx, cy, cw, ch] = crop && f.dataset.crop ? f.dataset.crop.split(",").map(Number) : [0, 0, w, h];
+    const k = Math.min(crop ? 2 : 1, f.clientWidth / cw);
     app.style.width = w + "px"; app.style.height = h + "px";
-    app.style.transform = `scale(${k})`; f.style.height = h * k + "px";
+    app.style.transform = `translate(${-cx * k}px, ${-cy * k}px) scale(${k})`; f.style.height = ch * k + "px";
   });
+
+  // #frame/1A: that variant's key frame alone (cropped to data-crop), for thumbs.py.
+  if (location.hash.startsWith("#frame/")) {
+    const key = document.getElementById(decodeURIComponent(location.hash.slice(7)))?.querySelector(".rv-frame[data-key]");
+    if (key) {
+      key.style.cssText = "border:0;border-radius:0"; document.body.style.margin = 0;
+      document.body.replaceChildren(key); fit(document, true);
+      document.title = key.getBoundingClientRect().height; return;
+    }
+  }
 
   // Compare: clone each variant's key frame into its decision's strip.
   $("[data-strip]").forEach(strip => {

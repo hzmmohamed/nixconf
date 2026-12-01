@@ -137,9 +137,12 @@ The reply is the same decision, smaller. In order:
 
 1. **In T3 Code:** fill `decision-card.html` with the open decisions
    (same numbers, labels, order and recommendation as Decide; at most
-   five; one principle each, the one that decides) and show it with
-   `html_preview`, then `html_render`, passing the card as `html`. The
-   card replaces the text summary.
+   five; one principle each, the one that decides). Give each drawn
+   decision its thumbnails: mark the region that differs on every key
+   frame with `data-crop="x,y,w,h"` (the same region on each variant),
+   run `python3 <skill dir>/thumbs.py <page>` and put its `<img>` tags
+   in the card. Show the card with `html_preview`, then `html_render`,
+   passing it as `html`. The card replaces the text summary.
 2. **The link**, by absolute path:
    `[<feature>.html](/abs/path/design/<feature>/<feature>.html)`.
 3. **At most three lines of text:** what the round covers, and anything
@@ -166,6 +169,21 @@ one line each, open questions, and tokens marked `NEW` to add to the
 app. Then implement (or plan) against the page, using the real
 components the kit mirrors, and check the running app against the page
 before handing back.
+
+## When the user is away
+
+The user said they are away or hands-off (the `away` skill, or their own
+words). Their instruction outranks the "no app code until the user
+picks" gate. Do everything above, then pick for them:
+
+- Take your recommended option for every decision. In Decide, set the
+  decision's `data-status="agent"` and add `checked` to the picked input.
+- Write `decision.md` now, headed "Picked by the agent on <date>, not
+  yet confirmed", then implement against the page.
+- Order the work so a different pick stays cheap: shared parts first,
+  the variant-specific part last and in its own commit.
+- The final message carries the card with the picks pre-selected
+  (`dc-picked`): the user changes one by replying `1B`.
 
 ## Per-project AGENTS.md snippet
 

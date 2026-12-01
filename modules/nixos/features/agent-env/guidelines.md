@@ -83,6 +83,33 @@ branch is merged. This overrides any default to "commit only when asked".
 - A brief gives exact paths, verified facts and decisions already made;
   the child's last message is its report.
 
+## Ending a turn
+
+The user runs many threads at once and reads the thread list, not every
+thread: a thread that stops must say truthfully why.
+
+- Before you stop, compare the request with what exists. If asked-for
+  work remains and nothing blocks it, do it now. "Next steps" you could
+  take yourself are work, not a report; a long conversation is not a
+  reason to stop.
+- Begin the final message with one status line, alone on its line:
+  - `Done.` Everything asked is delivered and verified.
+  - `Needs you: <the one thing>.` You cannot go further without them.
+  - `Stopped: <why>.` Part is delivered; say what remains.
+- Attended, and you need an answer to continue: ask with the question
+  tool (Claude: `AskUserQuestion`), which marks the thread as waiting.
+  A question at the end of a message looks like "done" in the list.
+
+## Attended or away
+
+The user is attended unless they say otherwise. They are **away** when
+they say so ("I'm leaving", "don't wait for me", "hands-off", "decide
+yourself") or start with `/away`: load the `away` skill and follow it.
+In short: decide what you would have asked, finish the whole task, never
+call the question tool, and report the decisions at the end. Away
+outranks any skill step that waits for the user. It lasts for that task;
+their next message means they are back unless it says otherwise.
+
 ## Working with the user
 
 - Steps only the user can run (privileges, logins, deploys): paste-ready
