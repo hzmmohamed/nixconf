@@ -106,11 +106,13 @@ sees on their phone.
    {"api": 1, "recipient_id": "brain:ab12cd34ef567890",
     "fingerprint": "ab12 cd34 ef56 7890",
     "public_key_pem": "-----BEGIN PUBLIC KEY-----\n…",
-    "max_meta_bytes": 1048576, "max_audio_bytes": 268435456}
+    "max_meta_bytes": 1048576, "max_audio_bytes": 268435456,
+    "max_photo_bytes": 8388608}
    ```
    Grove MUST check that `recipient_id` is `brain:` + the fingerprint of
    `public_key_pem` (and that the key is RSA ≥ 3072), and shows the
-   fingerprint.
+   fingerprint. `max_photo_bytes` is newer (§5.5): a brain without it doesn't
+   take photos yet.
 2. **Ask to enrol.** Grove generates its P-256 key and sends
    `POST /v1/enrol`, signed with that (not yet enrolled) key, body
    ```json
@@ -149,7 +151,8 @@ phone: pair the new install (new key, new `device_id`), then
 
 ## 5. Uploading entries
 
-Entries are **entry-id-addressed**: `/v1/entries/{entry_id}/{meta|audio}`,
+Entries are **entry-id-addressed**: `/v1/entries/{entry_id}/{meta|audio}`
+and `/v1/entries/{entry_id}/photos/{photo_id}`,
 `entry_id` the 26-character ULID of the entry directory
 (`^[0-9A-HJKMNP-TV-Z]{26}$`). The bodies are the entry files byte for byte
 as `EntryStore` writes them (PDY1, `EntryCipher.kt`). The brain stores them
@@ -225,18 +228,52 @@ A typed entry has no audio: upload meta only.
 
 ### 5.4 Queue rules for Grove
 
-- One upload at a time, oldest entry first; audio before meta for the same
-  entry.
+- One upload at a time, oldest entry first; for the same entry audio, then
+  photos (in meta's `photos` order), then meta.
+- **Photos never hold meta back**: a photo that fails or is refused is
+  retried on its own by these rules, and meta goes up regardless (it carries
+  hide and edits). The brain accepts a meta listing photos it doesn't hold.
 - Retry 5xx and network errors with backoff (30 s doubling to 1 h); never
   retry a 4xx except `401 clock_skew` (once, §3) and `429`.
 - `410 purged`: stop uploading that entry for good (§7).
 - `422` codes are bugs or a missing re-wrap: keep the entry queued, show a
   count in Settings, don't loop. Grove applies the same to `409 not_prefix`,
-  `413` and `400 bad_request`: a 4xx is remembered for those exact bytes
+  `409 immutable`, `413` and `400 bad_request`: a 4xx is remembered for
+  those exact bytes
   (SHA-256) and the file is tried again only once it changes (a re-wrap, a
   new meta).
 - A lost answer is harmless: Grove re-sends the same bytes with the same
   `rev` and gets `unchanged`.
+- `404` on the photo route (a brain older than §5.5, no `max_photo_bytes`
+  in `GET /v1/brain`): keep the photos queued, still upload meta, never drop
+  them.
+
+### 5.5 `PUT /v1/entries/{id}/photos/{photo_id}`
+
+Body: `photo-<photo_id>.pdy` byte for byte (≤ `max_photo_bytes`, default
+8 MiB). `photo_id` is the photo's ULID (the same alphabet as entry ids,
+`400 bad_request` otherwise), as listed in meta's `photos[*].id`. The brain
+checks: PDY1 header, a `brain:` recipient it can unwrap, role 4 (`photo`),
+**exactly one** frame that authenticates and ends at EOF, and a plaintext
+that starts with the JPEG SOI marker `FF D8 FF` (`422 bad_file` otherwise).
+
+Photos are immutable once uploaded. Against what is stored:
+
+| Stored | Result |
+|---|---|
+| nothing | `200 stored` |
+| same SHA-256 | `200 unchanged` |
+| same file key, nonce prefix and frame bytes, different header (a re-wrap, §5.1) | `200 stored` (replaces it), the same rule as audio |
+| anything else | `409 immutable` |
+
+Response body:
+`{"entry_id", "file": "photo", "photo_id", "result", "sha256", "size"}`.
+
+A photo may arrive before the entry's meta (photos go up first, §5.4);
+it is kept as a file only and doesn't show in §6.1. When a stored meta no
+longer lists a photo id in `photos` (a missing or non-list `photos` lists
+none), the brain deletes that photo's file. Hide keeps photos, as it keeps
+audio; purge deletes them (§7). The brain doesn't look inside photos yet.
 
 ## 6. Reading back
 
@@ -299,14 +336,14 @@ background). The plaintext JSON never touches disk.
 
 - **Hide / unhide**: edit meta (`hidden: true/false`) and upload it as
   usual. On hide the brain drops the entry's transcripts and pending jobs
-  (derived, rebuildable) and keeps the sealed files; on unhide it
+  (derived, rebuildable) and keeps the sealed files (photos included); on unhide it
   transcribes again.
 - **Purge** (rare, §5.16): Grove can only *ask*:
   `POST /v1/entries/{id}/purge-request` (empty body) → `202`;
   `DELETE /v1/entries/{id}/purge-request` withdraws it. The owner confirms
   on the host: `doas diary-brain purge list`, then
   `doas diary-brain purge confirm <entry_id>`. That deletes the sealed
-  files, transcripts and jobs, keeps only a tombstone (id and time), and
+  files (meta, audio and every photo), transcripts and jobs, keeps only a tombstone (id and time), and
   any later upload of that id gets `410 purged`. Grove sees `purged: true`
   in §6.1 and then deletes its local copy if the user asked for the purge
   on the phone.
@@ -335,8 +372,9 @@ re-run.
 | 404 | `not_found` / `hidden` | nothing there / entry hidden |
 | 409 | `already_enrolled` | §4.2: this key is enrolled already |
 | 409 | `rev_conflict`, `stale_rev`, `not_prefix` | §5.2, §5.3 |
+| 409 | `immutable` | §5.5: a different photo is stored under that id |
 | 410 | `purged` | §7 |
-| 413 | `too_large` | over `max_meta_bytes` / `max_audio_bytes` |
+| 413 | `too_large` | over `max_meta_bytes` / `max_audio_bytes` / `max_photo_bytes` |
 | 422 | `bad_file` | not a valid PDY1 file of that role |
 | 422 | `wrong_recipient` | no `brain:<fp>` recipient that unwraps |
 | 422 | `entry_mismatch` | meta `id` ≠ path id |

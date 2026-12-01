@@ -76,6 +76,7 @@
       compute_type = cfg.computeType;
       idle_unload_s = cfg.idleUnloadSec;
       max_audio_bytes = cfg.maxAudioBytes;
+      max_photo_bytes = cfg.maxPhotoBytes;
       public_url = "https://${tailnetName}.${self.tailnet.domain}:${toString cfg.tailscaleServePort}";
     });
   in {
@@ -141,6 +142,11 @@
         type = lib.types.ints.positive;
         default = 256 * 1024 * 1024;
         description = "Largest audio.pdy accepted in one upload.";
+      };
+      maxPhotoBytes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 8 * 1024 * 1024;
+        description = "Largest photo-<id>.pdy accepted in one upload.";
       };
     };
 

@@ -3,7 +3,8 @@
 The reader itself is apps/phone/grove/tools/diary_recover.py, used unchanged (the
 package carries it as diary_recover.py). On top of it, what a server needs:
 strict validation of an upload (every frame authenticates, nothing trails),
-the brain's own recipient by exact id, the append-only rule for audio, and
+the brain's own recipient by exact id, the append-only rule for audio, the
+immutable rule for photos, and
 re-wrapping a file to an extra recipient - the reference for the phone's
 backfill (protocol §5.1).
 """
@@ -25,6 +26,8 @@ MAGIC = pdy1.MAGIC
 ROLE_META = pdy1.ROLE_META
 ROLE_AUDIO = pdy1.ROLE_AUDIO
 ROLE_TRANSCRIPT = 3  # Grove's sealed transcript cache (protocol §6.2); the brain never writes it
+ROLE_PHOTO = pdy1.ROLE_PHOTO
+JPEG_SOI = b"\xff\xd8\xff"
 OAEP = pdy1.OAEP  # SHA-256 / MGF1-SHA-256: recovery and brain recipients
 KEY_BYTES = 32
 NONCE_PREFIX_BYTES = 4
@@ -148,12 +151,31 @@ def open_meta(data: bytes, private_key, recipient_id: str, entry_id: str) -> tup
     return meta, opened
 
 
+def open_photo(data: bytes, private_key, recipient_id: str) -> Opened:
+    """A photo file: exactly one frame, a JPEG (protocol §5.5)."""
+    opened = open_sealed(data, private_key, recipient_id, ROLE_PHOTO)
+    if len(opened.frames) != 1:
+        raise BadFile(f"photo has {len(opened.frames)} frames, expected 1")
+    if not opened.frames[0].startswith(JPEG_SOI):
+        raise BadFile("photo is not a JPEG")
+    return opened
+
+
+def _same_key(old: Opened, new: Opened) -> bool:
+    return old.secret == new.secret and old.header.nonce_prefix == new.header.nonce_prefix
+
+
+def same_frames(old: Opened, new: Opened) -> bool:
+    """True if [new] is [old] re-wrapped: same file key, nonce prefix and frame bytes (header may differ)."""
+    return _same_key(old, new) and new.body == old.body
+
+
 def extends(old: Opened, new: Opened) -> bool:
     """True if [new] is [old] grown: same file key and nonce prefix, old frames a byte prefix.
 
     The header may differ (a re-wrap adds a recipient); the frames may not.
     """
-    return old.secret == new.secret and old.header.nonce_prefix == new.header.nonce_prefix and new.body.startswith(old.body)
+    return _same_key(old, new) and new.body.startswith(old.body)
 
 
 def whole_frames(data: bytes) -> bytes:

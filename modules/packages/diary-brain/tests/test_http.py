@@ -2,6 +2,7 @@
 change feed, transcripts, hide, purge, and the error codes Grove branches on."""
 
 import base64
+import dataclasses
 import http.client
 import io
 import json
@@ -14,6 +15,7 @@ import unittest
 import helpers
 
 from diary_brain import admin, api, auth, now_ms, sealed
+from diary_brain.config import Config
 from diary_brain.api import MetricsServer, Server
 from diary_brain.service import Brain
 from diary_brain.transcribe import Transcriber
@@ -326,6 +328,133 @@ class ProtocolTest(unittest.TestCase):
         feed = phone.request("GET", "/v1/entries")[1]["entries"]
         self.assertEqual([(eid, True)], [(e["entry_id"], e["purged"]) for e in feed])
         self.assertEqual(0, self.h.brain.db.counts()["transcripts"])
+
+    # --- photos (§5.5) ----------------------------------------------------------
+
+    def put_photo(self, phone, eid, pid, data):
+        return phone.request("PUT", f"/v1/entries/{eid}/photos/{pid}", data)
+
+    def photo_files(self, eid):
+        d = os.path.join(self.h.env.config.entries_dir, eid)
+        return sorted(f for f in os.listdir(d) if f.startswith("photo-")) if os.path.isdir(d) else []
+
+    def test_brain_info_has_max_photo_bytes(self):
+        body = self.anon.request("GET", "/v1/brain", sign=False)[1]
+        self.assertEqual(1 << 20, body["max_photo_bytes"])  # helpers.make_env's limit
+        default = next(f.default for f in dataclasses.fields(Config) if f.name == "max_photo_bytes")
+        self.assertEqual(8 << 20, default)
+
+    def test_photo_upload(self):
+        phone = self.h.pair()
+        eid, pid = helpers.new_entry_id(), helpers.new_entry_id()
+        data = helpers.seal_photo()
+        status, body, _ = self.put_photo(phone, eid, pid, data)
+        self.assertEqual(200, status)
+        self.assertEqual(
+            {"entry_id": eid, "file": "photo", "photo_id": pid, "result": "stored", "sha256": sealed.sha256_hex(data), "size": len(data)}, body
+        )
+        self.assertEqual("unchanged", self.put_photo(phone, eid, pid, data)[1]["result"])
+        path = os.path.join(self.h.env.config.entries_dir, eid, f"photo-{pid}.pdy")
+        with open(path, "rb") as f:
+            self.assertEqual(data, f.read())
+        self.assertEqual(0o600, stat.S_IMODE(os.stat(path).st_mode))
+        self.assertEqual("bad_request", self.put_photo(phone, eid, "not-a-ulid", data)[1]["error"])
+        self.assertEqual("bad_request", self.put_photo(phone, "not-an-id", pid, data)[1]["error"])
+        c = http.client.HTTPConnection("127.0.0.1", self.h.metrics.server_address[1])
+        c.request("GET", "/metrics")
+        text = c.getresponse().read().decode()
+        self.assertIn('diary_brain_uploads_total{file="photo",result="stored"} 1', text)
+        self.assertIn('diary_brain_uploads_total{file="photo",result="unchanged"} 1', text)
+        self.assertNotIn(pid, self.log.getvalue())
+
+    def test_photo_is_immutable(self):
+        phone = self.h.pair()
+        eid, pid = helpers.new_entry_id(), helpers.new_entry_id()
+        first = helpers.seal_photo()
+        self.put_photo(phone, eid, pid, first)
+        status, body, _ = self.put_photo(phone, eid, pid, helpers.seal_photo())
+        self.assertEqual((409, "immutable"), (status, body["error"]))
+        with open(os.path.join(self.h.env.config.entries_dir, eid, f"photo-{pid}.pdy"), "rb") as f:
+            self.assertEqual(first, f.read())
+
+    def test_photo_rewrap_is_stored(self):
+        phone = self.h.pair()
+        eid, pid = helpers.new_entry_id(), helpers.new_entry_id()
+        first = helpers.seal_photo()
+        self.put_photo(phone, eid, pid, first)
+        extra = helpers.rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key()
+        wrapped = sealed.rewrap(first, helpers.brain_key(), "brain:", {"recovery:extra": extra})
+        self.assertNotEqual(first, wrapped)
+        self.assertEqual("stored", self.put_photo(phone, eid, pid, wrapped)[1]["result"])
+        self.assertEqual("unchanged", self.put_photo(phone, eid, pid, wrapped)[1]["result"])
+        self.assertEqual("stored", self.put_photo(phone, eid, pid, first)[1]["result"])  # the header may change back too
+
+    def test_photo_not_jpeg_rejected(self):
+        phone = self.h.pair()
+        eid, pid = helpers.new_entry_id(), helpers.new_entry_id()
+        jpeg = helpers.fake_jpeg()
+        bad = {
+            "not a jpeg": helpers.seal_photo(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64),
+            "empty frame": helpers.seal_photo(b""),
+            "two frames": sealed.seal([jpeg, jpeg], sealed.ROLE_PHOTO, helpers.recipients()),
+            "audio role": helpers.seal_audio([jpeg]),
+            "not pdy1": b"PDY1 not really",
+        }
+        for why, data in bad.items():
+            status, body, _ = self.put_photo(phone, eid, pid, data)
+            self.assertEqual((422, "bad_file"), (status, body["error"]), why)
+        golden = (helpers.GOLDEN_ENTRY / "audio.pdy").read_bytes()
+        self.assertEqual("wrong_recipient", self.put_photo(phone, eid, pid, golden)[1]["error"])
+        self.assertEqual([], self.photo_files(eid))
+
+    def test_photo_too_large(self):
+        phone = self.h.pair()
+        status, body, _ = self.put_photo(phone, helpers.new_entry_id(), helpers.new_entry_id(), b"x" * ((1 << 20) + 1))
+        self.assertEqual((413, "too_large"), (status, body["error"]))
+
+    def test_meta_drops_unlisted_photos(self):
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        a, b, c = (helpers.new_entry_id() for _ in range(3))
+        for pid in (a, b, c):
+            self.assertEqual("stored", self.put_photo(phone, eid, pid, helpers.seal_photo())[1]["result"])
+        m = helpers.meta(eid, kind="paper", codec=None, photos=helpers.photos(a, b))
+        self.put_meta(phone, eid, helpers.seal_meta(m), 1)
+        self.assertEqual(sorted([f"photo-{a}.pdy", f"photo-{b}.pdy"]), self.photo_files(eid))
+        # malformed items are ignored, not fatal; only well-formed ids keep a photo
+        m["photos"] = [{"id": b}, "junk", {"id": 7}, None, {}]
+        self.assertEqual("stored", self.put_meta(phone, eid, helpers.seal_meta(m), 2)[1]["result"])
+        self.assertEqual([f"photo-{b}.pdy"], self.photo_files(eid))
+        # a stale meta (409) deletes nothing
+        self.put_photo(phone, eid, c, helpers.seal_photo())
+        self.assertEqual(409, self.put_meta(phone, eid, helpers.seal_meta(helpers.meta(eid)), 1)[0])
+        self.assertEqual(sorted([f"photo-{b}.pdy", f"photo-{c}.pdy"]), self.photo_files(eid))
+        # hide keeps photos
+        m["photos"] = helpers.photos(b, c)
+        m["hidden"] = True
+        self.put_meta(phone, eid, helpers.seal_meta(m), 3)
+        self.assertEqual(sorted([f"photo-{b}.pdy", f"photo-{c}.pdy"]), self.photo_files(eid))
+        # no `photos` at all, or not a list: none listed
+        m.pop("photos")
+        self.put_meta(phone, eid, helpers.seal_meta(m), 4)
+        self.assertEqual([], self.photo_files(eid))
+        self.put_photo(phone, eid, a, helpers.seal_photo())
+        m["photos"] = {"id": a}
+        self.put_meta(phone, eid, helpers.seal_meta(m), 5)
+        self.assertEqual([], self.photo_files(eid))
+        self.assertTrue(os.path.exists(os.path.join(self.h.env.config.entries_dir, eid, "meta.pdy")))
+
+    def test_purge_removes_photos(self):
+        phone = self.h.pair()
+        eid, pid = helpers.new_entry_id(), helpers.new_entry_id()
+        self.put_photo(phone, eid, pid, helpers.seal_photo())
+        self.put_meta(phone, eid, helpers.seal_meta(helpers.meta(eid, kind="paper", codec=None, photos=helpers.photos(pid))), 1)
+        self.assertEqual([f"photo-{pid}.pdy"], self.photo_files(eid))
+        self.h.call("purge", entry_id=eid)
+        self.assertFalse(os.path.exists(os.path.join(self.h.env.config.entries_dir, eid)))
+        status, body, _ = self.put_photo(phone, eid, pid, helpers.seal_photo())
+        self.assertEqual((410, "purged"), (status, body["error"]))
+        self.assertFalse(os.path.exists(os.path.join(self.h.env.config.entries_dir, eid)))
 
     def test_change_feed_pages(self):
         phone = self.h.pair()
