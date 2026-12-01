@@ -444,6 +444,36 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual([], self.photo_files(eid))
         self.assertTrue(os.path.exists(os.path.join(self.h.env.config.entries_dir, eid, "meta.pdy")))
 
+    def test_meta_retry_prunes_after_a_failed_prune(self):
+        """An `unchanged` meta (the phone retrying) prunes too: a prune that failed after the
+        meta was stored, or an orphan photo uploaded since, goes with the retry."""
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        a, b = helpers.new_entry_id(), helpers.new_entry_id()
+        for pid in (a, b):
+            self.put_photo(phone, eid, pid, helpers.seal_photo())
+        data = helpers.seal_meta(helpers.meta(eid, kind="paper", codec=None, photos=helpers.photos(a)))
+        store = self.h.brain.store
+        real = store.delete_photo
+
+        def failing(entry_id, photo_id):
+            raise OSError("disk went away")
+
+        store.delete_photo = failing
+        try:
+            status = self.put_meta(phone, eid, data, 1)[0]
+        finally:
+            store.delete_photo = real
+        self.assertGreaterEqual(status, 500)
+        self.assertEqual(sorted([f"photo-{a}.pdy", f"photo-{b}.pdy"]), self.photo_files(eid))
+        status, body, _ = self.put_meta(phone, eid, data, 1)
+        self.assertEqual((200, "unchanged"), (status, body["result"]))
+        self.assertEqual([f"photo-{a}.pdy"], self.photo_files(eid))
+        # an orphan uploaded after the meta goes with the next retry too
+        self.put_photo(phone, eid, b, helpers.seal_photo())
+        self.assertEqual("unchanged", self.put_meta(phone, eid, data, 1)[1]["result"])
+        self.assertEqual([f"photo-{a}.pdy"], self.photo_files(eid))
+
     def test_purge_removes_photos(self):
         phone = self.h.pair()
         eid, pid = helpers.new_entry_id(), helpers.new_entry_id()

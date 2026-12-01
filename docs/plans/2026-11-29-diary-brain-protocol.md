@@ -229,10 +229,13 @@ A typed entry has no audio: upload meta only.
 ### 5.4 Queue rules for Grove
 
 - One upload at a time, oldest entry first; for the same entry audio, then
-  photos (in meta's `photos` order), then meta.
+  photos (in photo id order: ULIDs, so capture order), then meta.
 - **Photos never hold meta back**: a photo that fails or is refused is
   retried on its own by these rules, and meta goes up regardless (it carries
-  hide and edits). The brain accepts a meta listing photos it doesn't hold.
+  hide and edits): after a 5xx or network error on a photo, the pass skips
+  that entry's other photos, still sends its meta, then backs off. The brain
+  accepts a meta listing photos it doesn't hold. Grove doesn't send a photo
+  larger than `max_photo_bytes`; it stays counted as waiting.
 - Retry 5xx and network errors with backoff (30 s doubling to 1 h); never
   retry a 4xx except `401 clock_skew` (once, §3) and `429`.
 - `410 purged`: stop uploading that entry for good (§7).
@@ -270,9 +273,10 @@ Response body:
 `{"entry_id", "file": "photo", "photo_id", "result", "sha256", "size"}`.
 
 A photo may arrive before the entry's meta (photos go up first, §5.4);
-it is kept as a file only and doesn't show in §6.1. When a stored meta no
-longer lists a photo id in `photos` (a missing or non-list `photos` lists
-none), the brain deletes that photo's file. Hide keeps photos, as it keeps
+it is kept as a file only and doesn't show in §6.1. When a meta upload
+answered `stored` or `unchanged` doesn't list a photo id in `photos` (a
+missing or non-list `photos` lists none), the brain deletes that photo's
+file; a `409` deletes nothing. Hide keeps photos, as it keeps
 audio; purge deletes them (§7). The brain doesn't look inside photos yet.
 
 ## 6. Reading back
@@ -336,17 +340,17 @@ background). The plaintext JSON never touches disk.
 
 - **Hide / unhide**: edit meta (`hidden: true/false`) and upload it as
   usual. On hide the brain drops the entry's transcripts and pending jobs
-  (derived, rebuildable) and keeps the sealed files (photos included); on unhide it
-  transcribes again.
+  (derived, rebuildable) and keeps the sealed files (photos included); on
+  unhide it transcribes again.
 - **Purge** (rare, §5.16): Grove can only *ask*:
   `POST /v1/entries/{id}/purge-request` (empty body) → `202`;
   `DELETE /v1/entries/{id}/purge-request` withdraws it. The owner confirms
   on the host: `doas diary-brain purge list`, then
   `doas diary-brain purge confirm <entry_id>`. That deletes the sealed
-  files (meta, audio and every photo), transcripts and jobs, keeps only a tombstone (id and time), and
-  any later upload of that id gets `410 purged`. Grove sees `purged: true`
-  in §6.1 and then deletes its local copy if the user asked for the purge
-  on the phone.
+  files (meta, audio and every photo), transcripts and jobs, keeps only a
+  tombstone (id and time), and any later upload of that id gets
+  `410 purged`. Grove sees `purged: true` in §6.1 and then deletes its
+  local copy if the user asked for the purge on the phone.
 
 ## 8. Runs (server side, for context)
 

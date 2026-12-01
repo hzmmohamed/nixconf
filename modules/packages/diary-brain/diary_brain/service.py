@@ -188,7 +188,8 @@ class Brain:
             except db.Conflict as e:
                 self.metrics.inc("diary_brain_uploads_total", file="meta", result="conflict")
                 raise ApiError(409, e.code, **e.extra) from e
-            if result == "stored":
+            # `unchanged` too: a retry after a prune that failed (or a photo left since) still prunes.
+            if result in ("stored", "unchanged"):
                 self._prune_photos(entry_id, meta)
         self.metrics.inc("diary_brain_uploads_total", file="meta", result=result)
         if result == "stored":
@@ -260,7 +261,7 @@ class Brain:
             return False
 
     def _prune_photos(self, entry_id: str, meta: dict):
-        """After a stored meta (under photo_lock): photos it no longer lists are deleted."""
+        """After a stored or unchanged meta (under photo_lock): photos it doesn't list are deleted."""
         listed = meta.get("photos")
         keep = {p["id"] for p in listed if isinstance(p, dict) and isinstance(p.get("id"), str)} if isinstance(listed, list) else set()
         for pid in self.store.photo_ids(entry_id) - keep:
