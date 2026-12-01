@@ -1,6 +1,7 @@
 package nixconf.grove
 
 import android.content.Context
+import androidx.compose.ui.graphics.ImageBitmap
 import java.io.File
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +71,13 @@ class GroveServices private constructor(context: Context) {
      * waits under "Needs a date".
      */
     @Volatile var paperEntry: EntryStore.OpenEntry? = null
+
+    /**
+     * The paper loop's photos being sealed into a new entry: kept here, not in the screen, so
+     * the activity being recreated mid-seal (the camera's orientation lock lifting) finds the
+     * result and moves on, instead of an empty camera and an orphaned entry.
+     */
+    val paperSeals = PaperSeals<ImageBitmap>()
 
     /** How the paper loop's last reading ended, set by RecordActivity, taken by the loop. */
     val paperRead = MutableStateFlow<PaperRead?>(null)

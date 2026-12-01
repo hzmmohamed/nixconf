@@ -31,7 +31,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nixconf.core.R as CoreR
 import nixconf.core.ui.Banner
 import nixconf.core.ui.Border
@@ -49,14 +51,17 @@ import nixconf.core.ui.Tone
 import nixconf.core.ui.TopBar
 import nixconf.grove.Codec
 import nixconf.grove.DiaryJson
+import nixconf.grove.DiaryLog
 import nixconf.grove.GroveServices
 import nixconf.grove.Kind
+import nixconf.grove.PaperSeal
 import nixconf.grove.PhotoRole
 import nixconf.grove.R
 import nixconf.grove.RecState
 import nixconf.grove.RecordActivity
 import nixconf.grove.State
 import nixconf.grove.WrittenOn
+import nixconf.grove.needsUnlock
 import nixconf.grove.totalDurationMs
 
 private val PaperFlowSaver = listSaver<PaperFlowState, String>(save = { it.encode() }, restore = { PaperFlowState.decode(it) })
@@ -85,14 +90,15 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
     var pages by rememberSaveable { mutableIntStateOf(0) }
     // The shots' thumbnails, in memory only (plaintext): gone with the process, never saved.
     val thumbs = remember { mutableStateListOf<ImageBitmap>() }
-    var creating by remember { mutableStateOf(false) }
+    // The shots being sealed into a new entry: held by [GroveServices.paperSeals], so it
+    // survives the activity being recreated meanwhile (a turned phone).
+    val seal by app.paperSeals.state.collectAsState()
+    val creating = seal is PaperSeal.Sealing
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // Shots of this entry that couldn't be sealed: said on the date step and Saved, where the
     // user is (not behind the record screen).
     var notKept by rememberSaveable { mutableIntStateOf(0) }
-    // False once the loop is left: a seal still finishing then doesn't move it on.
-    var open by remember { mutableStateOf(true) }
 
     fun dispatch(event: PaperEvent) {
         flow = PaperFlow.next(flow, event)
@@ -108,7 +114,8 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
 
     fun leave() {
         dispatch(PaperEvent.Abandon)
-        open = false
+        // A seal still finishing then doesn't move the loop on; its entry waits under "Needs a date".
+        app.paperSeals.cancel()
         app.paperEntry = null
         onLeave()
     }
@@ -119,32 +126,49 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
 
     // Step 1 done: the shots make the entry (Kind.paper, Done until a recording resumes it) and
     // are sealed into it, in the app's scope so a batch that has started finishes, before the
-    // record screen opens: a failure is said here, with the page count right.
+    // record screen opens: a failure is said here, with the page count right. The result goes
+    // to [GroveServices.paperSeals], never to this composition, which may be gone by then.
     fun startEntry(shots: List<Shot>) {
-        if (shots.isEmpty() || creating) return
-        creating = true
+        if (shots.isEmpty()) return
+        val token = app.paperSeals.begin() ?: return
         app.scope.launch {
-            val entry = diaryIo(onRequestUnlock, { error = pagesFailed }) {
-                app.store.create(Kind.paper, Codec.opus, ZoneId.systemDefault().id, active = false, state = State.Done)
+            var failure: Exception? = null
+            val entry = withContext(Dispatchers.IO) {
+                try {
+                    app.store.create(Kind.paper, Codec.opus, ZoneId.systemDefault().id, active = false, state = State.Done)
+                } catch (e: Exception) {
+                    DiaryLog.w("paper entry not made: ${e.javaClass.simpleName}")
+                    failure = e
+                    null
+                }
             }
             if (entry == null) {
-                creating = false
+                app.paperSeals.finish(token, PaperSeal.Failed(needsUnlock(failure)))
                 return@launch
             }
             val kept = mutableListOf<Shot>()
             for (shot in shots) {
                 val p = shot.prepared
-                diaryIo(onRequestUnlock, {}) { entry.addPhoto(p.jpeg, PhotoRole.page, shot.source, p.width, p.height, p.takenAt) }
+                diaryIo(onRequestUnlock = {}, onFailure = {}) { entry.addPhoto(p.jpeg, PhotoRole.page, shot.source, p.width, p.height, p.takenAt) }
                     ?.let { kept += shot }
             }
             app.entriesChanged()
-            creating = false
-            if (!open) return@launch
-            app.paperEntry = entry
-            dispatch(PaperEvent.Shots(entry.entry.id))
-            pages = kept.size
-            notKept = shots.size - kept.size
-            thumbs.addAll(kept.mapNotNull { it.thumb })
+            val sealed = PaperSeal.Sealed(entry.entry.id, kept.size, shots.size - kept.size, kept.mapNotNull { it.thumb })
+            if (app.paperSeals.finish(token, sealed)) app.paperEntry = entry
+        }
+    }
+    // The seal's result, whichever composition started it: on to Read aloud, or what went wrong.
+    LaunchedEffect(seal) {
+        when (val s = app.paperSeals.take()) {
+            is PaperSeal.Sealed -> {
+                if (flow.step != PaperStep.Photos) return@LaunchedEffect
+                dispatch(PaperEvent.Shots(s.entryId))
+                pages = s.kept
+                notKept = s.notKept
+                thumbs.addAll(s.thumbs)
+            }
+            is PaperSeal.Failed -> if (s.needsUnlock) onRequestUnlock() else error = pagesFailed
+            else -> Unit
         }
     }
 
@@ -201,7 +225,7 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
         dispatch(PaperEvent.ReadDone(id, LocalDate.now()))
     }
 
-    BackHandler(enabled = step != PaperStep.Photos) { leave() }
+    BackHandler(enabled = step != PaperStep.Photos || creating) { leave() }
 
     val entryNo = saved + 1
     when (step) {
@@ -225,19 +249,27 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
                 onSkip = { dispatch(PaperEvent.SkipPhotos) },
             )
         }
-        PaperStep.Read -> ReadStep(
-            subtitle = stringResource(R.string.diary_paper_step, entryNo, 2),
-            error = error,
-            onStart = {
-                // After a process restart the photos entry's handle is gone: reading again
-                // would make a second entry, so say where this one waits instead.
-                if (flow.entryId != null && app.paperEntry?.entry?.id != flow.entryId) error = lost else readAttempt++
-            },
-            // Not while a reading into this entry is still going: its Stop brings the loop on.
-            onSkip = flow.entryId?.takeIf { recState !is RecState.Starting && recState !is RecState.Recording }
-                ?.let { id -> { dispatch(PaperEvent.ReadDone(id, LocalDate.now())) } },
-            onClose = ::leave,
-        )
+        PaperStep.Read -> {
+            // A reading into the photos entry that failed partway left its audio, which may
+            // already be on the brain (immutable there): no second reading, only going on.
+            val failedAudio = remember(flow.entryId, recState) {
+                val id = flow.entryId
+                id != null && app.paperEntry?.takeIf { it.entry.id == id }?.hasAudio() == true
+            }
+            ReadStep(
+                subtitle = stringResource(R.string.diary_paper_step, entryNo, 2),
+                error = error,
+                onStart = if (failedAudio) null else ({
+                    // After a process restart the photos entry's handle is gone: reading again
+                    // would make a second entry, so say where this one waits instead.
+                    if (flow.entryId != null && app.paperEntry?.entry?.id != flow.entryId) error = lost else readAttempt++
+                }),
+                // Not while a reading into this entry is still going: its Stop brings the loop on.
+                onSkip = flow.entryId?.takeIf { recState !is RecState.Starting && recState !is RecState.Recording }
+                    ?.let { id -> { dispatch(PaperEvent.ReadDone(id, LocalDate.now())) } },
+                onClose = ::leave,
+            )
+        }
         PaperStep.WrittenOn -> {
             val value = flow.writtenOn ?: return
             WrittenOnScreen(
@@ -300,11 +332,11 @@ private fun NotKeptBanner(count: Int, modifier: Modifier = Modifier) {
 
 /**
  * Step 2 as DiaryActivity shows it: behind the record screen, and what is left when it closed
- * without a result (a failure, Back): start the reading again, go on without one (when photos
- * made the entry), or close.
+ * without a result (a failure, Back): start the reading again (no [onStart] once a failed
+ * reading left audio), go on without one (when photos made the entry), or close.
  */
 @Composable
-private fun ReadStep(subtitle: String, error: String?, onStart: () -> Unit, onSkip: (() -> Unit)?, onClose: () -> Unit) {
+private fun ReadStep(subtitle: String, error: String?, onStart: (() -> Unit)?, onSkip: (() -> Unit)?, onClose: () -> Unit) {
     Screen(
         topBar = {
             TopBar(
@@ -324,8 +356,13 @@ private fun ReadStep(subtitle: String, error: String?, onStart: () -> Unit, onSk
                 title = stringResource(R.string.diary_paper_read_title),
                 body = stringResource(R.string.diary_paper_read_body),
             ) {
-                InkButton(stringResource(R.string.diary_paper_read_start), onClick = onStart, icon = CoreR.drawable.ic_mic)
-                if (onSkip != null) QuietButton(stringResource(R.string.diary_paper_read_skip), onClick = onSkip)
+                if (onStart != null) {
+                    InkButton(stringResource(R.string.diary_paper_read_start), onClick = onStart, icon = CoreR.drawable.ic_mic)
+                    if (onSkip != null) QuietButton(stringResource(R.string.diary_paper_read_skip), onClick = onSkip)
+                } else if (onSkip != null) {
+                    // The only way on: the main action.
+                    InkButton(stringResource(R.string.diary_paper_read_skip), onClick = onSkip)
+                }
             }
         }
     }
