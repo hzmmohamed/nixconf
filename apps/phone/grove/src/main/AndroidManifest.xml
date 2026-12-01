@@ -117,6 +117,25 @@
             </intent-filter>
         </receiver>
 
+        <!-- Quiet mode's failsafes (QuietMode): the watchdog alarm while Grove's "Diary" DND rule
+             is on (explicit component, inexact: no exact-alarm permission), and the boot one.
+             QuietBootReceiver is the only direct-boot-aware component: it runs before the first
+             unlock (an unattended reboot mid-session must not mute the morning alarm) and
+             touches only device-protected storage. -->
+        <receiver
+            android:name=".QuietWatchdogReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".QuietBootReceiver"
+            android:directBootAware="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Settings -> Export sealed entries: the zip goes out through the share sheet. -->
         <provider
             android:name="androidx.core.content.FileProvider"

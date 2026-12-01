@@ -1,11 +1,17 @@
 package nixconf.grove
 
+import android.app.AlarmManager
 import android.app.AutomaticZenRule
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
+import android.os.SystemClock
+import android.os.UserManager
 import android.provider.Settings
 import android.service.notification.Condition
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,8 +42,34 @@ object QuietPolicy {
     fun onCaptureEnd(s: QuietState): QuietAction = if (s.owned) QuietAction.Deactivate else QuietAction.None
 
     /** The failsafe: any Grove start (app, service, boot) with nothing capturing ends an owned rule. */
-    fun onAppStart(s: QuietState, capturing: Boolean): QuietAction =
-        if (s.owned && !capturing) QuietAction.Deactivate else QuietAction.None
+    fun onAppStart(s: QuietState, capturing: Boolean): QuietAction = onAppStart(s.owned, capturing)
+
+    /** [onAppStart] from [owned] alone: all it needs, and all a locked boot can read (device-protected storage). */
+    fun onAppStart(owned: Boolean, capturing: Boolean): QuietAction =
+        if (owned && !capturing) QuietAction.Deactivate else QuietAction.None
+}
+
+/** What quiet's watchdog alarm does when it fires. */
+enum class WatchdogStep { Lift, Rearm, Lapse }
+
+/**
+ * The watchdog (pure, QuietTest): a kill the crash handler never sees (low memory, an ANR kill, a
+ * native crash) leaves the rule on with nothing to restart Grove. So while Grove owns the rule an
+ * inexact alarm fires every [INTERVAL_MS]: in a dead process's place a fresh one starts, where
+ * nothing captures, and the rule goes off; while a capture is live it just comes back later.
+ */
+object QuietWatchdog {
+    /** Inexact (setAndAllowWhileIdle, no exact-alarm permission): Doze may stretch it a little. */
+    const val INTERVAL_MS = 15 * 60_000L
+
+    fun onFire(owned: Boolean, capturing: Boolean): WatchdogStep = when {
+        !owned -> WatchdogStep.Lapse
+        capturing -> WatchdogStep.Rearm
+        else -> WatchdogStep.Lift
+    }
+
+    /** A lift that failed leaves the rule owned (see [QuietMode.deactivate]): try again at the next fire. */
+    fun afterLift(stillOwned: Boolean): WatchdogStep = if (stillOwned) WatchdogStep.Rearm else WatchdogStep.Lapse
 }
 
 /**
@@ -91,6 +123,8 @@ class QuietSessions {
     }
 
     fun appStart(s: QuietState): QuietAction = QuietPolicy.onAppStart(s, capturing)
+
+    fun appStart(owned: Boolean): QuietAction = QuietPolicy.onAppStart(owned, capturing)
 }
 
 /**
@@ -102,7 +136,11 @@ class QuietSessions {
  *
  * Kill-safety: [KEY_OWNED] is committed (synchronously) *before* the rule is switched on and
  * cleared only *after* it is switched off, so a kill at any point leaves owned=true at worst,
- * and the next Grove start's [failsafe] turns it off. Never owned=false with the rule on.
+ * and the next Grove start's [failsafe] turns it off. Never owned=false with the rule on. What
+ * makes that next start happen: the [QuietWatchdog] alarm while owned, and [QuietBootReceiver]
+ * after a reboot - before the first unlock, so owned and the rule id are kept in
+ * device-protected storage ([QUIET_PREFS]); only the [enabled] setting stays in the
+ * credential-encrypted "diary" prefs, read only when a capture starts.
  *
  * One instance per process ([GroveServices.quiet]); everything is synchronized on it. Calls
  * are binder calls and tiny prefs commits, cheap enough for the main thread.
@@ -110,8 +148,18 @@ class QuietSessions {
 class QuietMode(context: Context) {
     private val context = context.applicationContext
     private val nm = this.context.getSystemService(NotificationManager::class.java)
-    private val prefs = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** Credential-encrypted: [enabled] only. Never touched before the first unlock. */
+    private val prefs by lazy { this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+
+    /** Device-protected: owned and the rule id, readable in direct boot ([QuietBootReceiver]). */
+    private val devicePrefs: SharedPreferences =
+        this.context.createDeviceProtectedStorageContext().getSharedPreferences(QUIET_PREFS, Context.MODE_PRIVATE)
     private val sessions = QuietSessions()
+
+    init {
+        migrateToDeviceStorage()
+    }
 
     private val mutableActive = MutableStateFlow(owned())
     private val mutablePaused = MutableStateFlow(false)
@@ -160,7 +208,18 @@ class QuietMode(context: Context) {
 
     /** Any Grove start: an owned rule with nothing capturing (Grove was killed while quiet) goes off. */
     fun failsafe() = synchronized(this) {
-        perform(sessions.appStart(state()))
+        perform(sessions.appStart(owned()))
+    }
+
+    /** The watchdog alarm fired ([QuietWatchdogReceiver]): see [QuietWatchdog]. */
+    fun watchdog() = synchronized(this) {
+        var step = QuietWatchdog.onFire(owned(), sessions.capturing)
+        if (step == WatchdogStep.Lift) {
+            deactivate()
+            step = QuietWatchdog.afterLift(owned())
+        }
+        if (step == WatchdogStep.Rearm) armWatchdog() else cancelWatchdog()
+        mutableCapturing.value = sessions.capturing
     }
 
     /** The crash handler's call: Grove's rule off if Grove owns it (a crash ends every capture). */
@@ -173,6 +232,8 @@ class QuietMode(context: Context) {
         try {
             val id = ruleId()
             setOwned(true)
+            // Armed before the rule goes on: a kill right after still has something to lift it.
+            armWatchdog()
             nm.setAutomaticZenRuleState(id, Condition(CONDITION, RULE_NAME, Condition.STATE_TRUE))
             true
         } catch (e: Exception) {
@@ -184,7 +245,16 @@ class QuietMode(context: Context) {
 
     /** Switches Grove's rule off, then clears owned. */
     fun deactivate(): Unit = synchronized(this) {
-        val id = prefs.getString(KEY_RULE_ID, null)
+        try {
+            deactivateRule()
+        } finally {
+            // Still owned (the switch-off failed): the watchdog (re)armed, to try again.
+            if (owned()) armWatchdog() else cancelWatchdog()
+        }
+    }
+
+    private fun deactivateRule() {
+        val id = devicePrefs.getString(KEY_RULE_ID, null)
         if (id == null) {
             setOwned(false)
             return
@@ -214,12 +284,55 @@ class QuietMode(context: Context) {
         mutableCapturing.value = sessions.capturing
     }
 
-    private fun owned(): Boolean = prefs.getBoolean(KEY_OWNED, false)
+    private fun owned(): Boolean = devicePrefs.getBoolean(KEY_OWNED, false)
 
     // commit(), not apply(): on disk before the rule is switched on, and only cleared after it is off.
     private fun setOwned(value: Boolean) {
-        prefs.edit().putBoolean(KEY_OWNED, value).commit()
+        devicePrefs.edit().putBoolean(KEY_OWNED, value).commit()
         mutableActive.value = value
+    }
+
+    private fun watchdogIntent(): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        0,
+        Intent(context, QuietWatchdogReceiver::class.java),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    // Inexact, and allowed in Doze: no exact-alarm permission. Best effort: quiet goes on
+    // without it (the start-up and boot failsafes still stand).
+    private fun armWatchdog() {
+        try {
+            context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + QuietWatchdog.INTERVAL_MS,
+                watchdogIntent(),
+            )
+        } catch (e: Exception) {
+            DiaryLog.w("quiet: watchdog not armed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun cancelWatchdog() {
+        try {
+            context.getSystemService(AlarmManager::class.java).cancel(watchdogIntent())
+        } catch (e: Exception) {
+            DiaryLog.w("quiet: watchdog not cancelled: ${e.javaClass.simpleName}")
+        }
+    }
+
+    // Owned and the rule id lived in the credential-encrypted "diary" prefs before: moved once,
+    // the first time this runs unlocked (a locked boot just waits for that).
+    private fun migrateToDeviceStorage() {
+        if (devicePrefs.getBoolean(KEY_MIGRATED, false)) return
+        if (!context.getSystemService(UserManager::class.java).isUserUnlocked) return
+        val old = prefs
+        val edit = devicePrefs.edit()
+        if (old.getBoolean(KEY_OWNED, false)) edit.putBoolean(KEY_OWNED, true)
+        val oldId = old.getString(KEY_RULE_ID, null)
+        if (oldId != null && !devicePrefs.contains(KEY_RULE_ID)) edit.putString(KEY_RULE_ID, oldId)
+        edit.putBoolean(KEY_MIGRATED, true).commit()
+        old.edit().remove(KEY_OWNED).remove(KEY_RULE_ID).apply()
     }
 
     private fun ruleGone(id: String): Boolean = try {
@@ -230,7 +343,7 @@ class QuietMode(context: Context) {
 
     // The rule's id, creating the rule when there is none yet or the user deleted it.
     private fun ruleId(): String {
-        prefs.getString(KEY_RULE_ID, null)?.let { if (nm.getAutomaticZenRule(it) != null) return it }
+        devicePrefs.getString(KEY_RULE_ID, null)?.let { if (nm.getAutomaticZenRule(it) != null) return it }
         val rule = AutomaticZenRule(
             RULE_NAME,
             null,
@@ -241,12 +354,16 @@ class QuietMode(context: Context) {
             true,
         )
         val id = nm.addAutomaticZenRule(rule)
-        prefs.edit().putString(KEY_RULE_ID, id).commit()
+        devicePrefs.edit().putString(KEY_RULE_ID, id).commit()
         return id
     }
 
     companion object {
         private const val PREFS = "diary"
+
+        /** Device-protected prefs file: [KEY_OWNED], [KEY_RULE_ID]. */
+        private const val QUIET_PREFS = "quiet"
+        private const val KEY_MIGRATED = "migrated"
         private const val RULE_NAME = "Diary"
 
         /** Settings key for [enabled]. */
@@ -255,9 +372,39 @@ class QuietMode(context: Context) {
         private const val KEY_OWNED = "quietOwned"
         private val CONDITION: Uri = Uri.parse("condition://nixconf.grove/quiet")
 
-        /** The boot receiver's failsafe: this process's instance if there is one, else a fresh one (nothing captures). */
+        /** The receivers' failsafe: this process's instance if there is one, else a fresh one (nothing captures). */
         fun failsafe(context: Context) {
-            (GroveServices.ifRunning()?.quiet ?: QuietMode(context)).failsafe()
+            instance(context).failsafe()
+        }
+
+        /** [QuietWatchdogReceiver]'s call, on the same instance as [failsafe]. */
+        fun watchdog(context: Context) {
+            instance(context).watchdog()
+        }
+
+        // A fresh instance touches device-protected storage only (safe before the first unlock).
+        private fun instance(context: Context): QuietMode = GroveServices.ifRunning()?.quiet ?: QuietMode(context)
+    }
+}
+
+/** Quiet's watchdog alarm ([QuietWatchdog]): explicit-component only, never exported. */
+class QuietWatchdogReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        QuietMode.watchdog(context)
+    }
+}
+
+/**
+ * Quiet's failsafe after a reboot (spec §5), at LOCKED_BOOT_COMPLETED - before the first
+ * unlock, so a reboot mid-session can't leave the morning alarm muted until someone unlocks -
+ * and at BOOT_COMPLETED. Direct-boot aware: it must touch nothing credential-encrypted (no
+ * "diary" prefs, no [EntryStore], no [GroveServices]); [QuietMode.failsafe] on a fresh
+ * instance reads device-protected storage only.
+ */
+class QuietBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED -> QuietMode.failsafe(context)
         }
     }
 }

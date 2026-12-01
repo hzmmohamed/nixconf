@@ -466,6 +466,8 @@ object Nudges {
 /** The alarm firing ([Nudges.ACTION_FIRE]) or the notification's own Later button ([Nudges.ACTION_LATER]). */
 class NudgeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Any Grove start is a chance to lift a quiet rule a kill left on (spec §5).
+        QuietMode.failsafe(context)
         val kind = intent.getStringExtra(Nudges.EXTRA_KIND) ?: return
         when (intent.action) {
             Nudges.ACTION_FIRE -> Nudges.fire(context, kind)
@@ -490,9 +492,13 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED -> {
                 Nudges.rearm(context)
                 // Quiet mode's failsafe (spec §5): nothing captures right after a boot.
+                // QuietBootReceiver already ran it before the unlock; again is harmless.
                 QuietMode.failsafe(context)
             }
-            Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED -> Nudges.rearm(context, recompute = true)
+            Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED -> {
+                Nudges.rearm(context, recompute = true)
+                QuietMode.failsafe(context)
+            }
         }
     }
 }

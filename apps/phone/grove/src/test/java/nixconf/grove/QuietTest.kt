@@ -153,4 +153,39 @@ class QuietTest {
         s.begin(CaptureKind.Paper, ready)
         assertEquals(QuietAction.None, s.appStart(on))
     }
+
+    @Test
+    fun watchdog_lifts_a_rule_nothing_captures_for() {
+        // A kill the crash handler never saw (low memory, ANR, native crash): the alarm starts a
+        // fresh process, where nothing captures, so the rule goes off.
+        assertEquals(WatchdogStep.Lift, QuietWatchdog.onFire(owned = true, capturing = false))
+        // Still recording (or writing): try again later.
+        assertEquals(WatchdogStep.Rearm, QuietWatchdog.onFire(owned = true, capturing = true))
+        // Grove owns nothing (it ended, the chip switched it off, the user's own DND): stop.
+        assertEquals(WatchdogStep.Lapse, QuietWatchdog.onFire(owned = false, capturing = false))
+        assertEquals(WatchdogStep.Lapse, QuietWatchdog.onFire(owned = false, capturing = true))
+    }
+
+    @Test
+    fun watchdog_retries_a_lift_that_failed() {
+        assertEquals(WatchdogStep.Rearm, QuietWatchdog.afterLift(stillOwned = true))
+        assertEquals(WatchdogStep.Lapse, QuietWatchdog.afterLift(stillOwned = false))
+    }
+
+    @Test
+    fun watchdog_fires_within_a_quarter_hour() {
+        assertTrue(QuietWatchdog.INTERVAL_MS in 5 * 60_000L..15 * 60_000L)
+    }
+
+    @Test
+    fun failsafe_decides_from_owned_alone() {
+        // The locked-boot failsafe can't read the setting (credential-encrypted): it needs none.
+        assertEquals(QuietAction.Deactivate, QuietPolicy.onAppStart(owned = true, capturing = false))
+        assertEquals(QuietAction.None, QuietPolicy.onAppStart(owned = true, capturing = true))
+        assertEquals(QuietAction.None, QuietPolicy.onAppStart(owned = false, capturing = false))
+        val s = QuietSessions()
+        assertEquals(QuietAction.Deactivate, s.appStart(owned = true))
+        s.begin(CaptureKind.Typed, ready)
+        assertEquals(QuietAction.None, s.appStart(owned = true))
+    }
 }
