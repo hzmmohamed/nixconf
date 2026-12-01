@@ -1,30 +1,31 @@
 # phone-app — body of the `phone-app` package (modules/packages/phone-app.nix,
 # which prepends android_home, java_home, aapt2, sherpa_aar, vad_assets, adb). Not a
 # standalone script. Runs Gradle on apps/phone/ of the repo the current
-# directory is in: two apps, Pollen (:app, the dictation keyboard) and Grove
-# (:grove, the voice diary), and the library both use (:core).
+# directory is in: three apps, Pollen (:app, the dictation keyboard), Grove
+# (:grove, the voice diary) and Prune (:prune, notification-category cleanup),
+# and the library they use (:core).
 
 # Served by dictation-server's phone profile (preferences.dictation-server.phone).
 state=/var/lib/phone-profile
 
 usage() {
   cat >&2 <<EOF
-usage: phone-app build [--release | --alpha] [--force] [pollen | grove | all] [-- <gradle args>]
+usage: phone-app build [--release | --alpha] [--force] [pollen | grove | prune | all] [-- <gradle args>]
        phone-app test [--force] [-- <gradle args>]
-       phone-app install [pollen | grove]
+       phone-app install [pollen | grove | prune]
        phone-app publish
 
   pollen     the default: Pollen (nixconf.phone), APKs under apps/phone/app/build/outputs/apk/
   grove      Grove (nixconf.grove), APKs under apps/phone/grove/build/outputs/apk/
-  all        both
+  prune      Prune (nixconf.prune), APKs under apps/phone/prune/build/outputs/apk/
+  all        all three
   build      debug APK → …/apk/debug/<app|grove>-debug.apk
-  --release  signed with ~/.config/phone-app/release.jks (Pollen) or grove-release.jks
-             (Grove) → …/apk/release/<app|grove>-release.apk
-  --alpha    "Pollen α" / "Grove α" (nixconf.phone.alpha / nixconf.grove.alpha, install
-             next to the real apps), signed with ~/.config/phone-app/alpha.jks if present
-             (one key for both), else the debug key → …/apk/alpha/<app|grove>-alpha.apk
-             (what CI builds)
-  test       JVM unit tests and Android lint of every module (app, core, grove)
+  --release  signed with ~/.config/phone-app/release.jks (Pollen), grove-release.jks
+             (Grove) or prune-release.jks (Prune) → …/apk/release/<module>-release.apk
+  --alpha    "Pollen α" / "Grove α" / "Prune α" (<id>.alpha, installs next to the real
+             app), signed with ~/.config/phone-app/alpha.jks if present (one key for
+             all), else the debug key → …/apk/alpha/<module>-alpha.apk (what CI builds)
+  test       JVM unit tests and Android lint of every module (app, core, grove, prune)
   install    adb install -r the release APK (else the debug one) to the phone on USB
   publish    copy Pollen's release APK to $state/app/ and point app.json at it
              (Pollen's in-app update picks it up; no redeploy). Grove has no
@@ -51,7 +52,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --release) release=1 ;;
     --alpha) alpha=1 ;;
-    pollen | grove | all) which=$1 ;;
+    pollen | grove | prune | all) which=$1 ;;
     --force) force=1 ;;
     --)
       shift
@@ -76,9 +77,14 @@ guard() {
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside the nixconf repo"
 [ -f "$root/apps/phone/settings.gradle.kts" ] || die "$root/apps/phone is not the phone app"
 # Gradle module per app; its APK for a build type (debug, release, alpha).
-module() { if [ "$1" = grove ]; then echo grove; else echo app; fi; }
+module() {
+  case "$1" in
+    grove | prune) echo "$1" ;;
+    *) echo app ;;
+  esac
+}
 apk() { echo "$root/apps/phone/$(module "$1")/build/outputs/apk/$2/$(module "$1")-$2.apk"; }
-apps() { if [ "$which" = all ]; then echo pollen grove; else echo "$which"; fi; }
+apps() { if [ "$which" = all ]; then echo pollen grove prune; else echo "$which"; fi; }
 release_apk=$(apk pollen release)
 
 # Signing inputs, outside git (back them up in the vault: a lost key means
@@ -91,6 +97,9 @@ alpha_props=$signing_dir/alpha.properties
 # Grove's release key is its own (apps/phone/grove/tools/grove-signing-keys.sh).
 grove_keystore=$signing_dir/grove-release.jks
 grove_props=$signing_dir/grove-signing.properties
+# Prune's too (none yet: a release build of Prune needs both files).
+prune_keystore=$signing_dir/prune-release.jks
+prune_props=$signing_dir/prune-signing.properties
 
 run_gradle() {
   export ANDROID_HOME=$android_home ANDROID_SDK_ROOT=$android_home JAVA_HOME=$java_home
@@ -105,15 +114,18 @@ run_gradle() {
 # Each app has its own version line. Pollen: versionCode = the repo's commit
 # count, versionName = short rev (+ -dirty). Grove: versionCode = the count of
 # commits touching Grove (its module and :core), versionName = <base in
-# grove/build.gradle.kts>.<that count>-<short rev>.
+# grove/build.gradle.kts>.<that count>-<short rev>. Prune: the same, over
+# apps/phone/prune and :core.
 version_args() {
-  local code name grove_code
+  local code name grove_code prune_code
   code=$(git -C "$root" rev-list --count HEAD)
   name=$(git -C "$root" rev-parse --short HEAD)
   [ -z "$(git -C "$root" status --porcelain)" ] || name=$name-dirty
   grove_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/grove apps/phone/core)
+  prune_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/prune apps/phone/core)
   echo "-PversionCode=$code" "-PversionName=$name" \
-    "-PgroveVersionCode=$grove_code" "-PgroveVersionName=$grove_code-$name"
+    "-PgroveVersionCode=$grove_code" "-PgroveVersionName=$grove_code-$name" \
+    "-PpruneVersionCode=$prune_code" "-PpruneVersionName=$prune_code-$name"
 }
 
 # Gradle tasks: assemble<Type> for each selected app.
@@ -125,9 +137,16 @@ tasks() {
 need_signing() {
   local a
   for a in $(apps); do
-    [ "$a" = grove ] || continue
-    [ -f "$grove_keystore" ] && [ -f "$grove_props" ] && continue
-    die "build --release grove needs $grove_keystore and $grove_props: run apps/phone/grove/tools/grove-signing-keys.sh once"
+    case "$a" in
+      grove)
+        [ -f "$grove_keystore" ] && [ -f "$grove_props" ] && continue
+        die "build --release grove needs $grove_keystore and $grove_props: run apps/phone/grove/tools/grove-signing-keys.sh once"
+        ;;
+      prune)
+        [ -f "$prune_keystore" ] && [ -f "$prune_props" ] && continue
+        die "build --release prune needs $prune_keystore and $prune_props (as Grove's, with alias prune)"
+        ;;
+    esac
   done
   [[ " $(apps) " == *" pollen "* ]] || return 0
   [ -f "$keystore" ] && [ -f "$signing_props" ] && return
@@ -162,6 +181,9 @@ case "$cmd" in
       if [ -f "$grove_keystore" ] && [ -f "$grove_props" ]; then
         release_signing+=("-PgroveReleaseStoreFile=$grove_keystore" "-PgroveSigningProperties=$grove_props")
       fi
+      if [ -f "$prune_keystore" ] && [ -f "$prune_props" ]; then
+        release_signing+=("-PpruneReleaseStoreFile=$prune_keystore" "-PpruneSigningProperties=$prune_props")
+      fi
       run_gradle $(tasks Release) $(version_args) "${release_signing[@]}"
       type=release
     elif [ "$alpha" = 1 ]; then
@@ -184,15 +206,19 @@ case "$cmd" in
     guard
     # --continue: one module's failures don't hide another's results. Lint errors fail the run:
     # a missing permission there was a crash on the phone (Grove's unlock prompt).
-    run_gradle --continue :app:testDebugUnitTest :core:testDebugUnitTest :grove:testDebugUnitTest \
-      :app:lintDebug :core:lintDebug :grove:lintDebug
+    run_gradle --continue :app:testDebugUnitTest :core:testDebugUnitTest :grove:testDebugUnitTest :prune:testDebugUnitTest \
+      :app:lintDebug :core:lintDebug :grove:lintDebug :prune:lintDebug
     ;;
   install)
-    [ "$which" != all ] || die "install one app at a time: pollen or grove"
+    [ "$which" != all ] || die "install one app at a time: pollen, grove or prune"
     apk=$(apk "$which" release)
     [ -f "$apk" ] || apk=$(apk "$which" debug)
     [ -f "$apk" ] || die "no APK yet: run 'phone-app build $which' first"
-    if [ "$which" = grove ]; then id=nixconf.grove data="its diary entries"; else id=nixconf.phone data="the app's drafts"; fi
+    case "$which" in
+      grove) id=nixconf.grove data="its diary entries" ;;
+      prune) id=nixconf.prune data="its change log (restore the categories first)" ;;
+      *) id=nixconf.phone data="the app's drafts" ;;
+    esac
     echo "phone-app: installing $apk"
     "$adb" install -r "$apk" ||
       die "adb install failed; a build signed with another key needs 'adb uninstall $id' first (that deletes $data)"

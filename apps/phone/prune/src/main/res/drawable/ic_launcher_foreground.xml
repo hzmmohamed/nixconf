@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Prune launcher icon: a stem with one leaf kept (the ink) and a pruned side shoot with two cut marks. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path
+        android:strokeColor="@color/paper_fg"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,78L54,36M54,58L66,46M54,50L44,43" />
+    <path
+        android:fillColor="@color/paper_accent"
+        android:pathData="M66,46C66,36 74,32 80,32C80,40 76,46 66,46Z" />
+    <path
+        android:strokeColor="@color/paper_fg"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M38,40L42,36M38,46L46,46" />
+</vector>
