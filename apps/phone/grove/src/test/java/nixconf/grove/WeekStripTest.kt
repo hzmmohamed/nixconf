@@ -79,4 +79,22 @@ class WeekStripTest {
         assertEquals(5, days.last().scale)
         assertEquals(2, days.last().entries) // still counted as an entry, just not in the mean
     }
+
+    private fun paperEntry(written: LocalDate, id: String): Entry {
+        val recordedAt = today.atStartOfDay(zone).toInstant().toEpochMilli() + 10 * 3_600_000L
+        return Entry(id = id, recordedAt = recordedAt, zone = zone.id, kind = Kind.paper, codec = Codec.opus, writtenOn = WrittenOns.day(written))
+    }
+
+    @Test
+    fun paper_counts_on_written_day() {
+        val days = weekStrip(listOf(paperEntry(today.minusDays(1), "p")), today, zone)
+        assertEquals(1, days.single { it.date == today.minusDays(1) }.entries)
+        assertEquals(0, days.single { it.date == today }.entries)
+    }
+
+    @Test
+    fun digitizing_does_not_fill_today() {
+        val entries = (1..3).map { paperEntry(LocalDate.of(2019, 3, it), "p$it") }
+        assertEquals(0, weekStrip(entries, today, zone).single { it.date == today }.entries)
+    }
 }

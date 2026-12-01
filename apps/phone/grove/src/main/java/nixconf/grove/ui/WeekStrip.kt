@@ -6,7 +6,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import nixconf.core.ui.MoodSteps
@@ -14,6 +13,7 @@ import nixconf.core.ui.WeekDay
 import nixconf.core.ui.WeekStrip
 import nixconf.grove.Entry
 import nixconf.grove.R
+import nixconf.grove.journalDay
 
 /**
  * One day of the week strip: [scale] is the mean (rounded half up) of that day's recorded
@@ -23,11 +23,12 @@ import nixconf.grove.R
 data class StripDay(val date: LocalDate, val scale: Int?, val entries: Int)
 
 /**
- * The 7 days ending [today] (oldest first). Each entry is counted on the local date of its
- * own [Entry.recordedAt] in its own [Entry.zone] - never by [Entry.about]: a backfilled entry
- * about a long-past day still counts for the day it was actually spoken into the phone (the
- * strip is about how *this* week felt to record, not what it was about - the entry's own mood
- * stays with the entry). Hidden entries never count, in the mean or in the count.
+ * The 7 days ending [today] (oldest first). Each entry is counted on its [journalDay]: the
+ * local date of its [Entry.recordedAt] in its own [Entry.zone] - never by [Entry.about], so a
+ * backfilled entry about a long-past day still counts for the day it was spoken into the
+ * phone - except a paper entry, which counts on the day it was written (and not at all when
+ * that is only a period or unknown, so digitizing old pages never fills today). Hidden
+ * entries never count, in the mean or in the count.
  *
  * The mean only ever counts a [Mood] whose [Mood.source] is "user" - model guesses (the field
  * exists for them, per Entry.kt's doc, but nothing produces one yet) must never silently pull
@@ -37,7 +38,7 @@ data class StripDay(val date: LocalDate, val scale: Int?, val entries: Int)
  * pins the 7-day window, and every entry carries the zone it needs to find its own day.
  */
 fun weekStrip(entries: List<Entry>, today: LocalDate, @Suppress("UNUSED_PARAMETER") zone: ZoneId): List<StripDay> {
-    val byDay = entries.filter { !it.hidden }.groupBy(::entryLocalDate)
+    val byDay = entries.filter { !it.hidden }.filter { it.journalDay() != null }.groupBy { it.journalDay()!! }
     return (6 downTo 0).map { daysBack ->
         val date = today.minusDays(daysBack.toLong())
         val dayEntries = byDay[date].orEmpty()
@@ -46,9 +47,6 @@ fun weekStrip(entries: List<Entry>, today: LocalDate, @Suppress("UNUSED_PARAMETE
         StripDay(date, scale, dayEntries.size)
     }
 }
-
-private fun entryLocalDate(entry: Entry): LocalDate =
-    Instant.ofEpochMilli(entry.recordedAt).atZone(ZoneId.of(entry.zone)).toLocalDate()
 
 /** Mean of [sum]/[n] (both positive), rounded half up: 3 and 4 (sum 7, n 2) -> 3.5 -> 4. */
 private fun roundHalfUp(sum: Int, n: Int): Int = (2 * sum + n) / (2 * n)

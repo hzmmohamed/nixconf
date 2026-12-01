@@ -116,7 +116,8 @@ val DiaryJson: Json = Json {
  * "about" date first, newest-recorded first within a date.
  */
 fun Entry.sortKey(): String {
-    val date = when (val about = about) {
+    val paperDay = if (kind == Kind.paper) (writtenOn?.from ?: recordedOn().toString()) else null
+    val date = paperDay ?: when (val about = about) {
         is About.Day -> about.date
         is About.Range -> about.from
         null -> recordedOn().toString()
@@ -127,6 +128,14 @@ fun Entry.sortKey(): String {
 }
 
 /** The local day [Entry.recordedAt] fell on, in the zone it was recorded in. */
+/**
+ * The day this entry belongs to in the journal and the week strip: the day it was recorded,
+ * except a paper entry, which belongs to the day it was written. Null for a paper entry with
+ * no written-on date or only a period (month, season, year).
+ */
+fun Entry.journalDay(): LocalDate? =
+    if (kind != Kind.paper) recordedOn() else writtenOn?.takeIf { it.precision == Precision.day }?.fromDate
+
 fun Entry.recordedOn(): LocalDate = Instant.ofEpochMilli(recordedAt).atZone(ZoneId.of(zone)).toLocalDate()
 
 /**

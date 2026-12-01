@@ -6,7 +6,8 @@ import java.time.ZoneId
 import java.util.Locale
 import nixconf.grove.ui.GroveFormat
 import nixconf.grove.ui.excerptOf
-import nixconf.grove.ui.journalDays
+import nixconf.grove.ui.JournalGroup
+import nixconf.grove.ui.journalGroups
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -22,7 +23,7 @@ class JournalDaysTest {
 
     @Test
     fun groups_by_recorded_day_newest_first() {
-        val days = journalDays(listOf(at(28, 13, 30), at(29, 8, 5), at(26, 9, 48), at(29, 21, 12), at(28, 23, 2)))
+        val days = journalGroups(listOf(at(28, 13, 30), at(29, 8, 5), at(26, 9, 48), at(29, 21, 12), at(28, 23, 2)), today).map { it as JournalGroup.Day }
         assertEquals(listOf(LocalDate.of(2026, 11, 29), LocalDate.of(2026, 11, 28), LocalDate.of(2026, 11, 26)), days.map { it.date })
         assertEquals(listOf("29-21-12", "29-8-5"), days[0].entries.map { it.id })
         assertEquals(listOf("28-23-2", "28-13-30"), days[1].entries.map { it.id })
@@ -30,7 +31,7 @@ class JournalDaysTest {
 
     @Test
     fun about_doesnt_move_an_entry_and_hidden_ones_are_left_out() {
-        val days = journalDays(listOf(at(26, 20, 15, about = About.Day("2026-11-25")), at(27, 22, 40, hidden = true)))
+        val days = journalGroups(listOf(at(26, 20, 15, about = About.Day("2026-11-25")), at(27, 22, 40, hidden = true)), today).map { it as JournalGroup.Day }
         assertEquals(listOf(LocalDate.of(2026, 11, 26)), days.map { it.date })
     }
 
@@ -38,8 +39,70 @@ class JournalDaysTest {
     fun the_day_is_the_one_where_it_was_recorded() {
         // 23:30 in Cairo is already the next day in Tokyo: each entry keeps its own zone's day.
         val tokyo = ZoneId.of("Asia/Tokyo")
-        val days = journalDays(listOf(at(28, 23, 30), at(28, 23, 30, zoneId = tokyo)))
+        val days = journalGroups(listOf(at(28, 23, 30), at(28, 23, 30, zoneId = tokyo)), today).map { it as JournalGroup.Day }
         assertEquals(listOf(LocalDate.of(2026, 11, 28)), days.map { it.date })
+    }
+
+    private fun paper(id: String, writtenOn: WrittenOn?, recordedDay: Int = 29): Entry {
+        val recordedAt = LocalDateTime.of(2026, 11, recordedDay, 10, 0).atZone(zone).toInstant().toEpochMilli()
+        return Entry(id = id, recordedAt = recordedAt, zone = zone.id, kind = Kind.paper, codec = Codec.opus, writtenOn = writtenOn)
+    }
+
+    @Test
+    fun paper_entry_sits_on_written_day() {
+        val groups = journalGroups(listOf(paper("p", WrittenOns.day(LocalDate.of(2019, 3, 14)))), today)
+        val day = groups.filterIsInstance<JournalGroup.Day>().single { it.date == LocalDate.of(2019, 3, 14) }
+        assertEquals(listOf("p"), day.entries.map { it.id })
+        assertEquals(emptyList<Entry>(), groups.filterIsInstance<JournalGroup.Day>().filter { it.date == today }.flatMap { it.entries })
+    }
+
+    @Test
+    fun period_group_sorts_at_period_end() {
+        val spring = WrittenOns.season(2019, Season.spring)
+        val groups = journalGroups(
+            listOf(
+                paper("d1", WrittenOns.day(LocalDate.of(2019, 6, 2))),
+                paper("per", spring),
+                paper("d2", WrittenOns.day(LocalDate.of(2019, 5, 30))),
+            ),
+            today,
+        )
+        val tail = groups.filter { it !is JournalGroup.Day || it.date.year == 2019 }
+        assertEquals(listOf(LocalDate.of(2019, 6, 2)), (tail[0] as JournalGroup.Day).let { listOf(it.date) })
+        assertEquals(spring, (tail[1] as JournalGroup.Period).writtenOn)
+        assertEquals(LocalDate.of(2019, 5, 30), (tail[2] as JournalGroup.Day).date)
+    }
+
+    @Test
+    fun period_comes_before_a_day_on_its_end_date() {
+        val groups = journalGroups(listOf(paper("d", WrittenOns.day(LocalDate.of(2019, 5, 31))), paper("per", WrittenOns.season(2019, Season.spring))), today)
+        val tail = groups.filter { it !is JournalGroup.Day || it.date.year == 2019 }
+        assertEquals(listOf(true, true), listOf(tail[0] is JournalGroup.Period, tail[1] is JournalGroup.Day))
+    }
+
+    @Test
+    fun undated_paper_goes_to_needs_a_date() {
+        val groups = journalGroups(listOf(paper("u", null), at(29, 8)), today)
+        val first = groups.first() as JournalGroup.NeedsDate
+        assertEquals(listOf("u"), first.entries.map { it.id })
+        assertEquals(today, (groups[1] as JournalGroup.Day).date)
+    }
+
+    @Test
+    fun read_in_today_row() {
+        val old1 = paper("a", WrittenOns.day(LocalDate.of(2019, 3, 14)))
+        val old2 = paper("b", WrittenOns.year(2018))
+        val fresh = paper("c", WrittenOns.day(today))
+        val groups = journalGroups(listOf(old1, old2, fresh), today)
+        val day = groups.filterIsInstance<JournalGroup.Day>().single { it.date == today }
+        assertEquals(setOf("a", "b"), day.readInToday.map { it.id }.toSet())
+        assertEquals(listOf("c"), day.entries.map { it.id })
+    }
+
+    @Test
+    fun paper_without_written_on_sorts_by_recorded_time() {
+        val e = paper("u", null)
+        assertEquals("${e.recordedOn()}|${e.recordedAt.toString().padStart(19, '0')}", e.sortKey())
     }
 
     @Test

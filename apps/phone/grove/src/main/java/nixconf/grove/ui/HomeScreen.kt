@@ -65,7 +65,7 @@ import nixconf.grove.unreadableCount
 /**
  * Home A Journal (design system §7): "Grove" with Settings in the top bar; the key banner;
  * then the week strip and "This week · N entries" over the entries grouped by the day they
- * were recorded ([journalDays]), or a status block when there's nothing to list (first run,
+ * were recorded ([journalGroups]), or a status block when there's nothing to list (first run,
  * locked, failed). The Record + Write bar stays at the bottom whatever the list's state:
  * capture never needs the key. Search joins the top bar with D3 (nothing to search yet).
  */
@@ -87,7 +87,7 @@ internal fun HomeScreen(
     val today = LocalDate.now(zone)
     val listed = (homeState as? HomeLoadState.Loaded)?.listed.orEmpty()
     val visible = remember(listed) { listed.mapNotNull { it.entry }.filter { !it.hidden } }
-    val days = remember(visible) { journalDays(visible) }
+    val days = remember(visible) { journalGroups(visible, today) }
     val week = remember(visible, today) { weekStrip(visible, today, zone) }
     // Up here, not in the list: it keeps its place while the list is briefly gone (reloading
     // after the screen was off) as well as under an entry and back (saved with the page).
@@ -167,7 +167,7 @@ private fun UnreadableBanner(count: Int) {
 private fun Journal(
     week: List<StripDay>,
     today: LocalDate,
-    days: List<JournalDay>,
+    days: List<JournalGroup>,
     unreadable: Int,
     onOpenEntry: (String) -> Unit,
     state: LazyListState,
@@ -176,6 +176,7 @@ private fun Journal(
     val locale = LocalConfiguration.current.locales[0]
     val todayLabel = stringResource(R.string.diary_today)
     val yesterdayLabel = stringResource(R.string.diary_yesterday)
+    val needsDateLabel = stringResource(R.string.diary_needs_date)
     val count = week.sumOf { it.entries }
     LazyColumn(modifier.fillMaxWidth(), state = state) {
         if (unreadable > 0) item(key = "unreadable") { UnreadableBanner(unreadable) }
@@ -191,9 +192,32 @@ private fun Journal(
                 )
             }
         }
-        for (day in days) {
-            item(key = "day:${day.date}") { DayHeader(GroveFormat.dayHeader(day.date, today, locale, todayLabel, yesterdayLabel)) }
-            items(day.entries, key = { it.id }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
+        for (group in days) {
+            when (group) {
+                is JournalGroup.Day -> {
+                    item(key = "day:${group.date}") { DayHeader(GroveFormat.dayHeader(group.date, today, locale, todayLabel, yesterdayLabel)) }
+                    if (group.readInToday.isNotEmpty()) {
+                        item(key = "readin:${group.date}") {
+                            val n = group.readInToday.size
+                            Text(
+                                pluralStringResource(R.plurals.diary_paper_read_in, n, n),
+                                Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.xs),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    items(group.entries, key = { it.id }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
+                }
+                is JournalGroup.Period -> {
+                    item(key = "period:${group.writtenOn.from}:${group.writtenOn.to}") { DayHeader(GroveFormat.writtenOn(group.writtenOn, today, locale)) }
+                    items(group.entries, key = { "period:${it.id}" }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
+                }
+                is JournalGroup.NeedsDate -> {
+                    item(key = "needsdate") { DayHeader(needsDateLabel) }
+                    items(group.entries, key = { "needsdate:${it.id}" }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
+                }
+            }
         }
         item(key = "end") { Spacer(Modifier.height(Space.m)) }
     }

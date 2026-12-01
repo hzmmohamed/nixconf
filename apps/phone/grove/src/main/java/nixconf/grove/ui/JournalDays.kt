@@ -2,23 +2,59 @@ package nixconf.grove.ui
 
 import java.time.LocalDate
 import nixconf.grove.Entry
+import nixconf.grove.Kind
+import nixconf.grove.Precision
+import nixconf.grove.WrittenOn
+import nixconf.grove.journalDay
 import nixconf.grove.recordedOn
+import nixconf.grove.toDate
 
-// Home A Journal's list, as plain code (JVM tests): entries grouped under the day they were
-// recorded, newest day and newest entry first. What an entry is *about* shows on its row
-// ("about Wed 25 Nov"), not by moving it to another day: the list reads as a log of when you
-// spoke or wrote, the same days as the week strip above it.
+// Home A Journal's list, as plain code (JVM tests): entries grouped under their journal day
+// (see journalDay), newest day and newest entry first. Spoken and typed entries sit on the day
+// they were recorded; a paper entry sits on the day it was written, or in a period group when
+// only a month, season or year is known, or under "needs a date" when it has none. What an
+// entry is *about* shows on its row ("about Wed 25 Nov"), not by moving it to another day.
 
-/** One day group: its header's [date] and its [entries], newest first. */
-data class JournalDay(val date: LocalDate, val entries: List<Entry>)
+/** One block of Home's list. */
+sealed interface JournalGroup {
+    /**
+     * A day's header and [entries], newest first. [readInToday] are paper entries recorded on
+     * this day (only ever today) but written elsewhere: they also appear in their own group.
+     */
+    data class Day(val date: LocalDate, val entries: List<Entry>, val readInToday: List<Entry> = emptyList()) : JournalGroup
 
-/** [entries] without the hidden ones, by recorded day (newest first), newest first within a day. */
-fun journalDays(entries: List<Entry>): List<JournalDay> =
-    entries.filter { !it.hidden }
-        .sortedByDescending { it.recordedAt }
-        .groupBy { it.recordedOn() }
-        .map { (date, list) -> JournalDay(date, list) }
-        .sortedByDescending { it.date }
+    /** Paper entries known only to a month, season or year. */
+    data class Period(val writtenOn: WrittenOn, val entries: List<Entry>) : JournalGroup
+
+    /** Paper entries with no written-on date yet. */
+    data class NeedsDate(val entries: List<Entry>) : JournalGroup
+}
+
+/**
+ * [entries] without the hidden ones, grouped: undated paper first, then everything newest
+ * first. A period is placed by its end date, ahead of a day on that same date.
+ */
+fun journalGroups(entries: List<Entry>, today: LocalDate): List<JournalGroup> {
+    val visible = entries.filter { !it.hidden }.sortedByDescending { it.recordedAt }
+    val needsDate = visible.filter { it.kind == Kind.paper && it.writtenOn == null }
+    val periods = visible.filter { it.kind == Kind.paper && it.writtenOn != null && it.writtenOn.precision != Precision.day }
+        .groupBy { it.writtenOn!! }
+        .map { (w, list) -> JournalGroup.Period(w, list) }
+    val readIn = visible.filter { it.kind == Kind.paper && it.recordedOn() == today && it.journalDay() != today }
+    val days = visible.filter { it.journalDay() != null }.groupBy { it.journalDay()!! }.toMutableMap()
+    if (readIn.isNotEmpty()) days.putIfAbsent(today, emptyList())
+    val dated = days.map { (date, list) -> JournalGroup.Day(date, list, if (date == today) readIn else emptyList()) } + periods
+    val ordered = dated.sortedWith(
+        compareByDescending<JournalGroup> { g ->
+            when (g) {
+                is JournalGroup.Day -> g.date
+                is JournalGroup.Period -> g.writtenOn.toDate
+                is JournalGroup.NeedsDate -> LocalDate.MAX
+            }
+        }.thenBy { if (it is JournalGroup.Period) 0 else 1 },
+    )
+    return (if (needsDate.isEmpty()) emptyList() else listOf(JournalGroup.NeedsDate(needsDate))) + ordered
+}
 
 /**
  * A typed entry's one-line excerpt on Home (D7): its first line with text, trimmed; null when

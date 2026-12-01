@@ -149,6 +149,11 @@
         <item quantity="one">This week · %d entry</item>
         <item quantity="other">This week · %d entries</item>
     </plurals>
+    <string name="diary_needs_date">Needs a date</string>
+    <plurals name="diary_paper_read_in">
+        <item quantity="one">%d paper entry read in</item>
+        <item quantity="other">%d paper entries read in</item>
+    </plurals>
     <string name="diary_about_meta">about %1$s</string>
     <string name="diary_locked_body">Recording works while locked.</string>
     <string name="diary_load_failed_body">Recording and Write still work, and Settings → Export.</string>
