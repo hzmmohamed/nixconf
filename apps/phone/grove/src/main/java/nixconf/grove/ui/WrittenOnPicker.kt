@@ -107,6 +107,7 @@ internal fun WrittenOnScreen(
     leading: @Composable (() -> Unit)? = null,
     hint: String? = null,
     banner: @Composable () -> Unit = {},
+    enabled: Boolean = true,
 ) {
     val locale = LocalConfiguration.current.locales[0]
     val label = writtenOnLabel(value)
@@ -144,14 +145,14 @@ internal fun WrittenOnScreen(
         }
         PrecisionChips(value.precision, onPick = { onChange(value.withPrecision(it)) })
         key(value.precision) {
-            Wheels(value, onChange, Modifier.padding(top = Space.l, start = Space.gutter, end = Space.gutter))
+            Wheels(value, onChange, enabled, Modifier.padding(top = Space.l, start = Space.gutter, end = Space.gutter))
         }
         HorizontalDivider(Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.m), color = GroveTheme.colors.hairline)
         val guessLabel = stringResource(R.string.diary_guess)
         Row(
             Modifier
                 .fillMaxWidth()
-                .toggleable(value = value.guess, role = Role.Switch, onValueChange = { onChange(value.copy(guess = it)) })
+                .toggleable(value = value.guess, enabled = enabled, role = Role.Switch, onValueChange = { onChange(value.copy(guess = it)) })
                 .padding(horizontal = Space.gutter, vertical = Space.m),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Space.l),
@@ -161,7 +162,7 @@ internal fun WrittenOnScreen(
                 val example = GroveFormat.writtenOn(WrittenOns.season(2019, Season.spring, guess = true), LocalDate.now(), locale, seasonNames())
                 Text(stringResource(R.string.diary_guess_hint, example), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            GroveSwitch(value.guess, onCheckedChange = null)
+            GroveSwitch(value.guess, onCheckedChange = null, enabled = enabled)
         }
         if (hint != null) {
             Text(
@@ -198,7 +199,7 @@ private fun precisionLabel(p: Precision): String = stringResource(
 
 /** The wheels for [value]'s precision, side by side: day · month · year, month · year, season · year, or year. */
 @Composable
-private fun Wheels(value: WrittenOn, onChange: (WrittenOn) -> Unit, modifier: Modifier = Modifier) {
+private fun Wheels(value: WrittenOn, onChange: (WrittenOn) -> Unit, enabled: Boolean, modifier: Modifier = Modifier) {
     val locale = LocalConfiguration.current.locales[0]
     val thisYear = LocalDate.now().year
     val years = (thisYear - YEARS_BACK..thisYear).toList()
@@ -223,35 +224,35 @@ private fun Wheels(value: WrittenOn, onChange: (WrittenOn) -> Unit, modifier: Mo
                 Precision.day -> {
                     val length = YearMonth.of(from.year, from.monthValue).lengthOfMonth()
                     key(length) {
-                        Wheel((1..length).map { "$it" }, from.dayOfMonth - 1, dayLabel, Modifier.weight(1f)) {
+                        Wheel((1..length).map { "$it" }, from.dayOfMonth - 1, dayLabel, Modifier.weight(1f), enabled) {
                             onChange(WrittenOns.dayIn(from.year, from.monthValue, it + 1, guess))
                         }
                     }
-                    Wheel(months, from.monthValue - 1, monthLabel, Modifier.weight(1f)) {
+                    Wheel(months, from.monthValue - 1, monthLabel, Modifier.weight(1f), enabled) {
                         onChange(WrittenOns.dayIn(from.year, it + 1, from.dayOfMonth, guess))
                     }
-                    Wheel(yearLabels, yearIndex(from.year), yearLabel, Modifier.weight(1f)) {
+                    Wheel(yearLabels, yearIndex(from.year), yearLabel, Modifier.weight(1f), enabled) {
                         onChange(WrittenOns.dayIn(years[it], from.monthValue, from.dayOfMonth, guess))
                     }
                 }
                 Precision.month -> {
-                    Wheel(months, from.monthValue - 1, monthLabel, Modifier.weight(1f)) { onChange(WrittenOns.month(from.year, it + 1, guess)) }
-                    Wheel(yearLabels, yearIndex(from.year), yearLabel, Modifier.weight(1f)) { onChange(WrittenOns.month(years[it], from.monthValue, guess)) }
+                    Wheel(months, from.monthValue - 1, monthLabel, Modifier.weight(1f), enabled) { onChange(WrittenOns.month(from.year, it + 1, guess)) }
+                    Wheel(yearLabels, yearIndex(from.year), yearLabel, Modifier.weight(1f), enabled) { onChange(WrittenOns.month(years[it], from.monthValue, guess)) }
                 }
                 Precision.season -> {
                     val (y, s) = WrittenOns.seasonOf(from)
                     val names = seasonNames()
-                    Wheel(SeasonOrder.map(names), SeasonOrder.indexOf(s), seasonLabel, Modifier.weight(1f)) {
+                    Wheel(SeasonOrder.map(names), SeasonOrder.indexOf(s), seasonLabel, Modifier.weight(1f), enabled) {
                         onChange(WrittenOns.season(y, SeasonOrder[it], guess))
                     }
                     // A winter's year is "2019/20": the wheel says so while winter is picked.
                     key(s == Season.winter) {
-                        Wheel(years.map { GroveFormat.seasonYear(it, s) }, yearIndex(y), yearLabel, Modifier.weight(1f)) {
+                        Wheel(years.map { GroveFormat.seasonYear(it, s) }, yearIndex(y), yearLabel, Modifier.weight(1f), enabled) {
                             onChange(WrittenOns.season(years[it], s, guess))
                         }
                     }
                 }
-                Precision.year -> Wheel(yearLabels, yearIndex(from.year), yearLabel, Modifier.weight(1f)) { onChange(WrittenOns.year(years[it], guess)) }
+                Precision.year -> Wheel(yearLabels, yearIndex(from.year), yearLabel, Modifier.weight(1f), enabled) { onChange(WrittenOns.year(years[it], guess)) }
             }
         }
     }
@@ -264,7 +265,7 @@ private fun Wheels(value: WrittenOn, onChange: (WrittenOn) -> Unit, modifier: Mo
  * "[label], [selected item]" and each row is a button.
  */
 @Composable
-private fun Wheel(items: List<String>, selected: Int, label: String, modifier: Modifier = Modifier, onSelect: (Int) -> Unit) {
+private fun Wheel(items: List<String>, selected: Int, label: String, modifier: Modifier = Modifier, enabled: Boolean = true, onSelect: (Int) -> Unit) {
     val state = rememberLazyListState(initialFirstVisibleItemIndex = selected.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
     val scope = rememberCoroutineScope()
     val fling = rememberSnapFlingBehavior(state)
@@ -286,6 +287,7 @@ private fun Wheel(items: List<String>, selected: Int, label: String, modifier: M
         modifier.height(WheelItem * WHEEL_ROWS).semantics { contentDescription = described },
         state = state,
         flingBehavior = fling,
+        userScrollEnabled = enabled,
         contentPadding = PaddingValues(vertical = WheelItem * (WHEEL_ROWS / 2)),
     ) {
         itemsIndexed(items) { i, text ->
@@ -295,7 +297,7 @@ private fun Wheel(items: List<String>, selected: Int, label: String, modifier: M
                 Modifier
                     .fillMaxWidth()
                     .height(WheelItem)
-                    .clickable(role = Role.Button) { scope.launch { state.animateScrollToItem(i) } }
+                    .clickable(enabled = enabled, role = Role.Button) { scope.launch { state.animateScrollToItem(i) } }
                     .semantics { if (i == selected) stateDescription = text }
                     .padding(top = if (distance == 0) 8.dp else 10.dp),
                 style = MaterialTheme.typography.bodyLarge.copy(

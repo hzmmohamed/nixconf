@@ -427,7 +427,8 @@ internal fun EntryScreen(
             onChange = { draftJson = DiaryJson.encodeToString(WrittenOn.serializer(), it) },
             onBack = ::close,
             subtitle = title,
-            previous = entry.writtenOn,
+            // No "same as the last page" here: there is no last page, only this entry's own date.
+            previous = null,
             bottom = {
                 Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = Space.m, bottom = Space.l)) {
                     InkButton(stringResource(R.string.diary_save), onClick = {
@@ -586,7 +587,8 @@ internal fun EntryScreen(
             }
         } else if (paper && !spoken) {
             Text(
-                stringResource(R.string.diary_photos_only),
+                // Still being read in (the loop's recording into it hasn't stopped): not "photos only".
+                stringResource(if (entry.state == State.Recording) R.string.diary_paper_reading_in else R.string.diary_photos_only),
                 Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.xs, bottom = Space.xl),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -151,9 +151,23 @@ class RecordActivity : ComponentActivity() {
         // retry that works once it is. Repeating this on every onResume would otherwise nag.
         if (!micGranted) askMic.launch(Manifest.permission.RECORD_AUDIO)
         dismissNudgeNotificationIfRecording(this.intent)
-        paper = paperOf(this.intent)
+        // Restored first: a paper mode kept across a notification tap isn't in the intent.
+        paper = if (savedInstanceState?.containsKey(STATE_PAPER) == true) paperFrom(savedInstanceState) else paperOf(this.intent)
         setContent { GroveTheme { Root() } }
     }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val p = paper
+        outState.putBoolean(STATE_PAPER, p != null)
+        if (p != null) {
+            outState.putString(EXTRA_PAPER_ENTRY, p.entryId)
+            outState.putString(EXTRA_PAPER_CAPTION, p.caption)
+        }
+    }
+
+    private fun paperFrom(state: Bundle): PaperLaunch? =
+        if (!state.getBoolean(STATE_PAPER)) null else PaperLaunch(state.getString(EXTRA_PAPER_ENTRY), state.getString(EXTRA_PAPER_CAPTION).orEmpty())
 
     override fun onResume() {
         super.onResume()
@@ -720,6 +734,7 @@ class RecordActivity : ComponentActivity() {
         const val SOURCE_PAPER = "paper"
         const val EXTRA_PAPER_ENTRY = "paper_entry"
         const val EXTRA_PAPER_CAPTION = "paper_caption"
+        private const val STATE_PAPER = "paper"
 
         // One PendingIntent request code per source, and the source in the Intent's data URI
         // too (not just the extra, which doesn't factor into Intent/PendingIntent identity) -

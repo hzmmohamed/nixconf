@@ -285,7 +285,7 @@ private fun JournalRow(entry: Entry, today: LocalDate, onClick: () -> Unit, inRe
         if (total != null) add(MetaSegment(GroveFormat.duration(total)))
         if (pagesText != null) add(MetaSegment(pagesText))
         if (entry.state == State.Interrupted) add(MetaSegment(interrupted, warning = true))
-        if (paper && total == null && entry.state != State.Interrupted) add(MetaSegment(noRecording, warning = true))
+        if (paper && total == null && entry.state == State.Done) add(MetaSegment(noRecording, warning = true))
         entry.mood?.words?.takeIf { it.isNotEmpty() }?.let { add(MetaSegment(it.joinToString(", "))) }
         if (about != null) add(MetaSegment(about))
     }

@@ -110,6 +110,9 @@ class EntryStore(
      */
     private val sealing: MutableSet<File> = ConcurrentHashMap.newKeySet()
 
+    /** Test seam: runs in [OpenEntry.dropAudio] just before audio.pdy is deleted (what sync could see then). */
+    internal var beforeAudioDrop: (String) -> Unit = {}
+
     /** Test seam: lets a test inject a stream that fails partway through a write. Production default. */
     internal var openAudioStream: (File) -> FileOutputStream = { f -> FileOutputStream(f) }
 
@@ -485,6 +488,7 @@ class EntryStore(
                 if (activeId == entry.id) activeId = null
                 throw e
             }
+            audioOut?.let { closeQuietly(it) }
             audioOut = null
             audioWriter = null
             failed = false
@@ -493,14 +497,19 @@ class EntryStore(
         /**
          * Drops the audio (the paper loop's cancelled reading, when photos keep the entry):
          * closes and deletes audio.pdy and clears what described it (duration, levels, marks,
-         * codec config), leaving the entry Done.
+         * codec config), leaving the entry Done. [activeId] is cleared last, only once the
+         * audio is gone, so sync never sees the audio on a finished entry; on a failure it is
+         * left for [finish] to clear.
          */
         fun dropAudio() {
             audioOut?.let { closeQuietly(it) }
             audioOut = null
             audioWriter = null
             synchronized(metaLock) {
-                File(dir, AUDIO_FILE).delete()
+                val file = File(dir, AUDIO_FILE)
+                beforeAudioDrop(entry.id)
+                if (file.exists() && !file.delete()) throw IOException("cannot delete $file")
+                fsyncDir(dir)
                 update { it.copy(state = State.Done, durationMs = 0, levels = emptyList(), marks = emptyList(), codecConfig = null) }
             }
             if (activeId == entry.id) activeId = null

@@ -88,6 +88,11 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
     var creating by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // Shots of this entry that couldn't be sealed: said on the date step and Saved, where the
+    // user is (not behind the record screen).
+    var notKept by rememberSaveable { mutableIntStateOf(0) }
+    // False once the loop is left: a seal still finishing then doesn't move it on.
+    var open by remember { mutableStateOf(true) }
 
     fun dispatch(event: PaperEvent) {
         flow = PaperFlow.next(flow, event)
@@ -95,12 +100,15 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
         if (flow.step == PaperStep.Photos) {
             thumbs.clear()
             pages = 0
+            notKept = 0
             app.paperEntry = null
         }
         error = null
     }
 
     fun leave() {
+        dispatch(PaperEvent.Abandon)
+        open = false
         app.paperEntry = null
         onLeave()
     }
@@ -109,8 +117,9 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
     val saveFailed = stringResource(R.string.diary_paper_save_failed)
     val lost = stringResource(R.string.diary_paper_lost)
 
-    // Step 1 done: the shots make the entry (Kind.paper, Done until a recording resumes it), and
-    // are sealed into it in the app's scope, so a batch that has started finishes.
+    // Step 1 done: the shots make the entry (Kind.paper, Done until a recording resumes it) and
+    // are sealed into it, in the app's scope so a batch that has started finishes, before the
+    // record screen opens: a failure is said here, with the page count right.
     fun startEntry(shots: List<Shot>) {
         if (shots.isEmpty() || creating) return
         creating = true
@@ -118,24 +127,31 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
             val entry = diaryIo(onRequestUnlock, { error = pagesFailed }) {
                 app.store.create(Kind.paper, Codec.opus, ZoneId.systemDefault().id, active = false, state = State.Done)
             }
-            creating = false
-            if (entry == null) return@launch
-            app.paperEntry = entry
-            dispatch(PaperEvent.Shots(entry.entry.id))
-            pages = shots.size
-            thumbs.addAll(shots.mapNotNull { it.thumb })
-            diaryIo(onRequestUnlock, { error = pagesFailed }) {
-                for (shot in shots) {
-                    val p = shot.prepared
-                    entry.addPhoto(p.jpeg, PhotoRole.page, shot.source, p.width, p.height, p.takenAt)
-                }
+            if (entry == null) {
+                creating = false
+                return@launch
+            }
+            val kept = mutableListOf<Shot>()
+            for (shot in shots) {
+                val p = shot.prepared
+                diaryIo(onRequestUnlock, {}) { entry.addPhoto(p.jpeg, PhotoRole.page, shot.source, p.width, p.height, p.takenAt) }
+                    ?.let { kept += shot }
             }
             app.entriesChanged()
+            creating = false
+            if (!open) return@launch
+            app.paperEntry = entry
+            dispatch(PaperEvent.Shots(entry.entry.id))
+            pages = kept.size
+            notKept = shots.size - kept.size
+            thumbs.addAll(kept.mapNotNull { it.thumb })
         }
     }
 
-    // Step 3: writes the written-on (Save, or Save, next), then moves on.
+    // Step 3: writes the written-on (Save, or Save, next), then moves on. The event carries the
+    // value written; picks are blocked while it is on its way ([busy]).
     fun save(event: PaperEvent) {
+        if (busy) return
         val w = PaperFlow.saves(flow, event) ?: return
         val handle = app.paperEntry?.takeIf { it.entry.id == flow.entryId }
         if (handle == null) {
@@ -217,35 +233,41 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
                 // would make a second entry, so say where this one waits instead.
                 if (flow.entryId != null && app.paperEntry?.entry?.id != flow.entryId) error = lost else readAttempt++
             },
-            onSkip = flow.entryId?.let { id -> { dispatch(PaperEvent.ReadDone(id, LocalDate.now())) } },
+            // Not while a reading into this entry is still going: its Stop brings the loop on.
+            onSkip = flow.entryId?.takeIf { recState !is RecState.Starting && recState !is RecState.Recording }
+                ?.let { id -> { dispatch(PaperEvent.ReadDone(id, LocalDate.now())) } },
             onClose = ::leave,
         )
         PaperStep.WrittenOn -> {
             val value = flow.writtenOn ?: return
             WrittenOnScreen(
                 value = value,
-                onChange = { dispatch(PaperEvent.Pick(it)) },
+                onChange = { if (!busy) dispatch(PaperEvent.Pick(it)) },
+                enabled = !busy,
                 onBack = ::leave,
                 subtitle = stringResource(R.string.diary_paper_step, entryNo, 3),
                 previous = flow.previous,
                 leading = thumbs.firstOrNull()?.let { t -> { PhotoTile(Thumb.Ready(t), 40.dp, 56.dp) } },
                 hint = if (flow.previous == null) stringResource(R.string.diary_written_on_today_hint) else null,
-                banner = { error?.let { Banner(it, Tone.Error, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.m)) } },
+                banner = {
+                    error?.let { Banner(it, Tone.Error, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.m)) }
+                    NotKeptBanner(notKept)
+                },
                 bottom = {
                     Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = Space.m, bottom = Space.l), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                         if (PaperFlow.canSaveNext(flow)) {
                             // C's one tap: the date matches the entry before, so straight on to the next page.
-                            PaperButton(stringResource(R.string.diary_save), onClick = { save(PaperEvent.Save) }, enabled = !busy, large = true)
+                            PaperButton(stringResource(R.string.diary_save), onClick = { save(PaperEvent.Save(value)) }, enabled = !busy, large = true)
                             InkButton(
                                 stringResource(R.string.diary_save_next),
-                                onClick = { save(PaperEvent.SaveNext) },
+                                onClick = { save(PaperEvent.SaveNext(value)) },
                                 modifier = Modifier.weight(1f),
                                 icon = CoreR.drawable.ic_photo_camera,
                                 enabled = !busy,
                                 large = true,
                             )
                         } else {
-                            InkButton(stringResource(R.string.diary_save), onClick = { save(PaperEvent.Save) }, modifier = Modifier.weight(1f), enabled = !busy, large = true)
+                            InkButton(stringResource(R.string.diary_save), onClick = { save(PaperEvent.Save(value)) }, modifier = Modifier.weight(1f), enabled = !busy, large = true)
                         }
                     }
                 },
@@ -258,10 +280,22 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
             thumbs = thumbs,
             sessionCount = saved,
             sessionShared = if (mixed) null else flow.writtenOn,
+            notKept = notKept,
             onNext = { dispatch(PaperEvent.NextEntry) },
             onDone = ::leave,
         )
     }
+}
+
+/** Shots of this entry that couldn't be sealed ([count] > 0): add them later from the entry. */
+@Composable
+private fun NotKeptBanner(count: Int, modifier: Modifier = Modifier) {
+    if (count <= 0) return
+    Banner(
+        pluralStringResource(R.plurals.diary_paper_pages_not_kept, count, count),
+        Tone.Warning,
+        modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.m),
+    )
 }
 
 /**
@@ -309,6 +343,7 @@ private fun SavedStep(
     thumbs: List<ImageBitmap>,
     sessionCount: Int,
     sessionShared: WrittenOn?,
+    notKept: Int,
     onNext: () -> Unit,
     onDone: () -> Unit,
 ) {
@@ -329,6 +364,7 @@ private fun SavedStep(
             }
         },
     ) {
+        NotKeptBanner(notKept, Modifier.padding(top = Space.l))
         Column(Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.xl)) {
             SavedHeader(
                 if (total != null) stringResource(R.string.diary_saved, GroveFormat.duration(total)) else stringResource(R.string.diary_saved_typed),

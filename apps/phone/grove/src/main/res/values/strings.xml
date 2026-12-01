@@ -412,4 +412,9 @@
     <string name="diary_paper_save_failed">The date wasn’t saved. Try again.</string>
     <string name="diary_paper_pages_failed">The photos weren’t kept. Try again.</string>
     <string name="diary_paper_lost">This entry can’t be dated from here any more. It waits under “Needs a date” on Home.</string>
+    <plurals name="diary_paper_pages_not_kept">
+        <item quantity="one">%d photo wasn’t kept. Add it later from the entry’s Add photo.</item>
+        <item quantity="other">%d photos weren’t kept. Add them later from the entry’s Add photo.</item>
+    </plurals>
+    <string name="diary_paper_reading_in">Being read aloud now. The recording shows here once it’s stopped.</string>
 </resources>

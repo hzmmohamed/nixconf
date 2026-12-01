@@ -359,6 +359,11 @@ class DiaryRecording(
             if (open !== entry) return
             if (buffer.size() == 0) null else buffer.toByteArray().also { buffer = ByteArrayOutputStream() }
         }
+        // A cancelled reading into a photos entry ([RecTarget.Into]): its audio goes while the
+        // entry is still the active one, never finished with audio first - in between, sync
+        // would see a Done entry with audio and could send the brain what the user cancelled.
+        val dropInto = synchronized(lock) { discardOnStop && (target as? RecTarget.Into)?.entry === entry }
+        if (dropInto && dropCancelledAudio(entry, enc)) return
         try {
             bytes?.let { entry.appendAudio(it) }
             val durationMs = samplesWritten * 1000 / SAMPLE_RATE
@@ -387,17 +392,25 @@ class DiaryRecording(
         stop()
     }
 
-    // [stop]'s last step for a [cancel]: true once [id] is deleted and reported Discarded. An
-    // entry its photos made ([RecTarget.Into]) stays, with only its audio dropped.
-    private fun discardCancelled(id: String): Boolean = try {
-        val into = synchronized(lock) { target } as? RecTarget.Into
-        if (into != null && into.entry.entry.id == id) {
-            into.entry.dropAudio()
-            mutableState.value = RecState.Discarded(id, kept = true)
-            true
-        } else {
-            store.discard(id).also { if (it) mutableState.value = RecState.Discarded(id) }
+    // [stop] for a [cancel] into a photos entry: drops the audio (activeId held until it is
+    // gone) and reports it Discarded but kept. False if that failed: [stop] then saves the
+    // recording after all, as a failed delete does.
+    private fun dropCancelledAudio(entry: EntryStore.OpenEntry, enc: AudioEncoder): Boolean {
+        try {
+            entry.dropAudio()
+        } catch (e: Exception) {
+            DiaryLog.w("entry ${entry.entry.id}: cancel could not drop the audio, kept: ${e.javaClass.simpleName}")
+            return false
         }
+        synchronized(lock) { open = null; activeEncoder = null }
+        enc.close()
+        mutableState.value = RecState.Discarded(entry.entry.id, kept = true)
+        return true
+    }
+
+    // [stop]'s last step for a [cancel]: true once [id] is deleted and reported Discarded.
+    private fun discardCancelled(id: String): Boolean = try {
+        store.discard(id).also { if (it) mutableState.value = RecState.Discarded(id) }
     } catch (e: Exception) {
         DiaryLog.w("entry $id: cancel could not delete it, kept: ${e.javaClass.simpleName}")
         false

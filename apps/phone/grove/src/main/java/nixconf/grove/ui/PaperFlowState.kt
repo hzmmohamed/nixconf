@@ -59,11 +59,18 @@ sealed interface PaperEvent {
     /** A chip, wheel or the guess switch changed the written-on on screen. */
     data class Pick(val writtenOn: WrittenOn) : PaperEvent
 
-    /** Save: writes the written-on, then the Saved screen. */
-    data object Save : PaperEvent
+    /**
+     * Save: [writtenOn] (what was on screen at the tap, and what was written) is saved, then
+     * the Saved screen. Carried in the event, so a pick landing while it is written can't
+     * change what the loop says was saved.
+     */
+    data class Save(val writtenOn: WrittenOn) : PaperEvent
 
-    /** C's one tap, only while the written-on is unchanged from [PaperFlowState.previous]: saves and goes straight to the next entry's camera. */
-    data object SaveNext : PaperEvent
+    /**
+     * C's one tap, only while [writtenOn] is the one saved for the entry before
+     * ([PaperFlowState.previous]): saves it and goes straight to the next entry's camera.
+     */
+    data class SaveNext(val writtenOn: WrittenOn) : PaperEvent
 
     /** The Saved screen's Next entry. */
     data object NextEntry : PaperEvent
@@ -84,22 +91,24 @@ object PaperFlow {
             else -> state.copy(step = PaperStep.WrittenOn, entryId = event.entryId, writtenOn = state.previous ?: WrittenOns.day(event.today))
         }
         is PaperEvent.Pick -> if (state.step == PaperStep.WrittenOn) state.copy(writtenOn = event.writtenOn) else state
-        PaperEvent.Save -> if (state.step == PaperStep.WrittenOn && state.writtenOn != null) state.copy(step = PaperStep.Saved) else state
-        PaperEvent.SaveNext -> if (canSaveNext(state)) nextEntry(state.writtenOn) else state
+        is PaperEvent.Save -> if (state.step == PaperStep.WrittenOn) state.copy(step = PaperStep.Saved, writtenOn = event.writtenOn) else state
+        is PaperEvent.SaveNext -> if (allowsSaveNext(state, event.writtenOn)) nextEntry(event.writtenOn) else state
         PaperEvent.NextEntry -> if (state.step == PaperStep.Saved) nextEntry(state.writtenOn) else state
         PaperEvent.Abandon -> nextEntry(state.previous)
     }
 
     /** Whether the written-on step offers "Save, next": there is a previous entry and the date on screen is exactly its. */
-    fun canSaveNext(state: PaperFlowState): Boolean =
-        state.step == PaperStep.WrittenOn && state.previous != null && state.writtenOn == state.previous
+    fun canSaveNext(state: PaperFlowState): Boolean = allowsSaveNext(state, state.writtenOn)
 
     /** What [event] writes to the entry's written-on, if anything: only Save and an allowed Save, next. */
     fun saves(state: PaperFlowState, event: PaperEvent): WrittenOn? = when (event) {
-        PaperEvent.Save -> state.writtenOn.takeIf { state.step == PaperStep.WrittenOn }
-        PaperEvent.SaveNext -> state.writtenOn.takeIf { canSaveNext(state) }
+        is PaperEvent.Save -> event.writtenOn.takeIf { state.step == PaperStep.WrittenOn }
+        is PaperEvent.SaveNext -> event.writtenOn.takeIf { allowsSaveNext(state, it) }
         else -> null
     }
+
+    private fun allowsSaveNext(state: PaperFlowState, w: WrittenOn?): Boolean =
+        state.step == PaperStep.WrittenOn && state.previous != null && w == state.previous
 
     private fun nextEntry(previous: WrittenOn?) = PaperFlowState(PaperStep.Photos, null, null, previous)
 }

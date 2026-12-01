@@ -490,7 +490,14 @@ class DiaryRecordingTest {
         rec.start()
         audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
         rec.mark()
+        // Right before the audio goes: still the active entry (sync skips it), never finished
+        // with its audio on disk.
+        var seen: Pair<String?, State>? = null
+        store.beforeAudioDrop = { seen = store.activeId to store.openForRead(it, device.private).entry.state }
         rec.cancel()
+
+        assertEquals(paper.entry.id to State.Recording, seen)
+        assertEquals(null, store.activeId)
 
         assertEquals(RecState.Discarded(paper.entry.id, kept = true), rec.state.value)
         val entry = store.openForRead(paper.entry.id, device.private).entry
