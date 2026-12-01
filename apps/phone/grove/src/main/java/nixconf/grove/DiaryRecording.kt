@@ -128,7 +128,22 @@ class DiaryRecording(
     private val zone: () -> String,
     private val flushMs: Long = 2000,
     private val now: () -> Long,
+    /** Where [AudioSource.onLost] work runs: [pause] joins the recorder thread, which is the one that reports a loss. */
+    private val offThread: (() -> Unit) -> Unit = { Thread(it, "mic-lost").start() },
 ) : PcmSink {
+    init {
+        audio.onLost = { offThread { micLost() } }
+    }
+
+    // Another app took the microphone: pause, so the entry stays resumable. With nothing
+    // captured yet pause() refuses (nothing to resume into), so end the recording as a
+    // Stop would rather than leave a Recording with a dead microphone. A repeat signal, or
+    // one racing a stop/pause already under way, finds no running recording and does nothing.
+    private fun micLost() {
+        if (mutableState.value !is RecState.Recording) return
+        if (!pause(PauseReason.MicTaken) && mutableState.value is RecState.Recording) stop()
+    }
+
     private val mutableState = MutableStateFlow<RecState>(RecState.Idle)
     val state: StateFlow<RecState> = mutableState.asStateFlow()
 

@@ -2,6 +2,8 @@ package nixconf.core.audio
 
 import android.annotation.SuppressLint
 import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.media.AudioRecord
 import android.media.AudioRouting
 import android.media.MediaRecorder
@@ -9,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,7 +29,28 @@ class Recorder(
     private val inputs: MicInputs? = null,
     private val mode: () -> MicMode = { MicMode.AUTO },
     private val sampleRate: Int = 16000,
+    private val audioManager: AudioManager? = null,
 ) : AudioSource {
+    /** See [AudioSource.onLost]. Needs [audioManager] for the silenced-capture signal; read errors fire it either way. */
+    @Volatile override var onLost: (() -> Unit)? = null
+
+    private val lostFired = AtomicBoolean(false)
+
+    private fun lost() {
+        if (running && lostFired.compareAndSet(false, true)) onLost?.invoke()
+    }
+
+    // Another app with a higher claim on the mic (a call, another recorder) doesn't make
+    // read() fail: Android keeps our AudioRecord and feeds it silence, flagging the client as
+    // silenced. That callback is the reliable signal; read errors (dead object, invalid
+    // operation) are the backstop for the cases where the record really was torn down.
+    private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+            val id = record?.audioSessionId ?: return
+            if (isSilenced(configs.map { it.clientAudioSessionId to it.isClientSilenced }, id)) lost()
+        }
+    }
+
     private val mutableLevel = MutableStateFlow(0f)
     override val level: StateFlow<Float> = mutableLevel.asStateFlow()
 
@@ -68,6 +92,7 @@ class Recorder(
             throw IOException("microphone unavailable")
         }
         rec.setPreferredDevice(preferred())
+        lostFired.set(false)
         rec.addOnRoutingChangedListener(onRouting, Handler(Looper.getMainLooper()))
         rec.startRecording()
         if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
@@ -78,12 +103,14 @@ class Recorder(
         mutableRouted.value = routedInput(rec)
         record = rec
         running = true
+        audioManager?.registerAudioRecordingCallback(recordingCallback, Handler(Looper.getMainLooper()))
         thread = Thread({ loop(rec, out, tap) }, "recorder").apply { start() }
     }
 
     override fun stop() {
         val rec = record ?: return
         running = false
+        audioManager?.unregisterAudioRecordingCallback(recordingCallback)
         rec.stop()
         // A sink (e.g. DiaryRecording) may call stop() from inside its own
         // write()/flush() on a storage failure - that runs on this recorder
@@ -113,7 +140,10 @@ class Recorder(
         try {
             while (running) {
                 val n = rec.read(buf, 0, buf.size)
-                if (n < 0) break
+                if (n < 0) {
+                    lost()
+                    break
+                }
                 if (n == 0) continue
                 out.write(buf, n)
                 tap?.invoke(buf, n)
@@ -138,7 +168,12 @@ class Recorder(
         return (sqrt(sum / n) / 32768 * 6).toFloat().coerceIn(0f, 1f)
     }
 
-    private companion object {
+    internal companion object {
+        /** Whether the capture of [session] is among [configs] (session id to silenced) and silenced. */
+        fun isSilenced(configs: List<Pair<Int, Boolean>>, session: Int): Boolean =
+            configs.any { (id, silenced) -> id == session && silenced }
+
+
         const val FLUSH_MS = 2000L
     }
 }

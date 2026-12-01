@@ -1,6 +1,7 @@
 package nixconf.grove
 
 import android.content.Context
+import android.media.AudioManager
 import androidx.compose.ui.graphics.ImageBitmap
 import java.io.File
 import java.time.ZoneId
@@ -44,7 +45,7 @@ class GroveServices private constructor(context: Context) {
 
     /** Sync with diary-brain: off until paired. Transcripts are sealed to this phone's own keys only. */
     val sync = BrainSync(context, store, diaryRoot, ownRecipients = { keys.publicRecipients() })
-    val recorder = Recorder()
+    val recorder = Recorder(audioManager = context.getSystemService(AudioManager::class.java))
     val recording = DiaryRecording(
         store = store,
         audio = recorder,

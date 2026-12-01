@@ -47,6 +47,7 @@ private class DiaryFailingAfterWrites(file: File, private val failOnCall: Int) :
  */
 private class FakeAudioSource : AudioSource {
     override val level = MutableStateFlow(0f)
+    override var onLost: (() -> Unit)? = null
     private var sink: PcmSink? = null
     var running = false
 
@@ -968,6 +969,38 @@ class DiaryRecordingTest {
         assertEquals(RecState.Paused(id, 1000), rec.state.value)
         assertEquals(id, rec.pausedId)
         assertEquals(1, store.list(device.private).size)
+    }
+
+    @Test
+    fun mic_lost_pauses_instead_of_failing() {
+        val keys = InMemoryResumeKeys()
+        val store = store(keys)
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now }, offThread = { it() })
+
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(sine(sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        audio.onLost!!.invoke() // another app took the microphone
+        audio.onLost!!.invoke() // a second signal for the same loss changes nothing
+
+        assertEquals(RecState.Paused(id, 1000), rec.state.value)
+        assertEquals(PauseReason.MicTaken, rec.pauseReason)
+        assertFalse(audio.running)
+        assertTrue(keys.has(id))
+    }
+
+    @Test
+    fun mic_lost_before_any_audio_stops_instead_of_hanging() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now }, offThread = { it() })
+
+        rec.start()
+        audio.onLost!!.invoke()
+
+        assertFalse(rec.state.value is RecState.Recording)
+        assertFalse(audio.running)
     }
 
     @Test
