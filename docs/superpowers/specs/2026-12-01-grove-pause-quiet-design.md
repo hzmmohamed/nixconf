@@ -1,7 +1,6 @@
 # Grove: pause, resume and quiet recording (design, DRAFT 2026-12-01)
 
-Status: **draft**. The approach (§4) and the open questions (§7) are still
-the user's to settle. Builds on the Grove app (`apps/phone/grove/`) after
+Status: for the user's approval. Approach A picked; the user answered every open question (§7). Builds on the Grove app (`apps/phone/grove/`) after
 the paper-entries work (`2026-12-01-grove-paper-entries-design.md`).
 
 ## 1. Intent
@@ -34,18 +33,27 @@ the recording), added 2026-11-29. Builds older than that don't have it.
 
 Goals
 1. **Pause** on the record screen and in the recording notification. It
-   releases the microphone and ends quiet mode.
-2. **Resume** continues the same entry. This works after minutes or hours,
-   and after Android closes Grove in between. Home and the notification
-   show "1 entry paused · 4:12", tap to resume.
+   releases the microphone and ends quiet mode. **Anything else taking the
+   microphone pauses too** (a call you make, another app recording): today
+   that cuts the entry off as Interrupted, which is undefined behaviour.
+   A crash or a killed process also leaves the entry **paused**, not
+   Interrupted. Every 2 s of audio is already sealed and fsynced
+   (`DiaryRecording.flushMs`), so at most the last 2 s are lost.
+2. **Resume** continues the same entry, with no time limit. This works
+   after Android closes Grove in between. A paused entry keeps an ongoing
+   notification ("Diary paused · 4:12", Resume / Stop) and a row on Home,
+   so it can't be forgotten.
 3. From paused: **Stop** (save, go to the wrap-up) or **Cancel** (asks
    first, deletes).
-4. **Quiet mode** while recording: no calls (no exceptions, including
-   repeat callers and starred contacts) and no notification sound,
-   vibration or pop-up from any app. Alarms still sound *(proposal, §7)*.
+4. **Quiet mode** while recording: nothing gets through. No calls (no
+   exceptions, including repeat callers and starred contacts), no alarms,
+   and no notification sound, vibration or pop-up from any app
+   (`INTERRUPTION_FILTER_NONE`).
 5. When recording pauses, stops, is cancelled or crashes, the phone goes
    back exactly to how it was.
-6. **Offline chips** on the record screen: airplane and Wi-Fi state, each a
+6. **Quiet mode for every capture**: spoken, typed and paper entries alike,
+   with a chip to switch it off (and on again) mid-session.
+7. **Offline chips** on the record screen: airplane and Wi-Fi state, each a
    tap away from its switch.
 
 Non-goals
@@ -61,7 +69,7 @@ Anti-goals
 - Pausing costs data: what was said before the pause is on disk, sealed,
   as it is today.
 
-## 4. Approaches to pause and resume (to pick)
+## 4. Approaches to pause and resume
 
 While Grove's process stays alive, both approaches keep recording into the
 same open audio file, with the file key in memory. They differ in what
@@ -69,7 +77,7 @@ happens when Android closes Grove while the entry is paused: the
 recording's file key is gone, and normally only the fingerprint-locked
 device key can recover it.
 
-**A. Keep a resume key while paused** *(recommendation)*
+**A. Keep a resume key while paused** *(chosen: "a personal app, not that big of a deal")*
 When pausing, Grove wraps the entry's audio file key with an extra Android
 Keystore key that needs no fingerprint, is device-bound and can't be
 exported. On resume, it unwraps it and keeps appending frames to the same
@@ -99,13 +107,16 @@ show a small marker there.
   shown as Interrupted, and not transcribed until stopped. The brain
   already waits for a non-`Recording` state, so it needs to treat `Paused`
   the same way.
-- **One paused entry at a time** *(proposal, §7)*: starting a new recording
+- **One paused entry at a time**: starting a new recording
   while one is paused asks "Resume the paused entry, or save it and start
   new?".
 - **The quiet mode failsafe:** quiet mode ends in `DiaryService`'s teardown
   paths. In addition, any Grove start (app, service, boot receiver)
   deactivates the rule if no recording is live. The rule's own
   configuration lets the user end it from the system DND tile too.
+- **Mic taken by another app:** the recorder sees `AudioRecord` lose the
+  input (silenced capture, via `AudioManager.AudioRecordingCallback`, or a
+  read error) and pauses. The builder picks the reliable signal.
 - **Respect the user's own DND:** if the phone is already in DND when
   recording starts, Grove doesn't touch it, so ending the recording can't
   turn the user's own DND off.
@@ -124,24 +135,17 @@ show a small marker there.
 - Approach A adds a Keystore key alias per paused entry. B adds a protocol
   change in `modules/packages/diary-brain` and its doc.
 
-## 7. Open questions (the user's)
+## 7. Decisions (the user, 2026-12-01)
 
-1. **Approach A or B** (§4).
-2. **Alarms during quiet mode:** let them ring (proposal: you set them
-   yourself, nobody reaches you through them), or mute them too?
-3. **How long can an entry stay paused?** Forever until you act, or saved
-   automatically after some time (for example the next morning)?
-4. **What pauses it?** Only your tap, or also automatically when another
-   app takes the microphone (you start a call yourself, a voice note in
-   another app)? Today that cuts the recording off as Interrupted.
-5. **Crashes:** an entry cut off by a crash or a killed app is
-   "Interrupted" today. Should it become a paused entry you can resume?
-6. **More than one paused entry:** is one at a time right?
-7. **Offline reminder:** chips on the record screen (no extra tap), or a
-   short "go offline?" step before recording starts? The step costs a tap
-   every time, while the chips cost nothing but are easy to ignore.
-8. **Typed and paper entries:** quiet mode while writing or reading in a
-   paper entry too, or only for spoken recordings?
+1. Approach **A**.
+2. Alarms are **muted** too: nothing gets through.
+3. A pause lasts **forever**, with an ongoing notification so it's in view.
+4. Pause on **your tap, and whenever anything else takes the microphone**.
+5. A crash mid-recording leaves the entry **paused**, resumable.
+6. **One** paused entry at a time.
+7. Offline: **chips on the record screen**, usable during the recording.
+8. Quiet mode applies to **spoken, typed and paper** entries, and can be
+   switched off and on during the session.
 
 ## 8. Left to the builder
 
