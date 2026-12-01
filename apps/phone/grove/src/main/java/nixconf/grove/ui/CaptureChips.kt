@@ -74,9 +74,13 @@ object CaptureChipsLogic {
         else -> QuietChip.Off
     }
 
-    fun tap(chip: QuietChip): QuietTap = when (chip) {
-        QuietChip.On -> QuietTap.SwitchOff
-        QuietChip.Off -> QuietTap.SwitchOn
+    /**
+     * [capturing] false (the paused record screen, a recording still starting): the chip only
+     * reads, as switching quiet needs a live session ([nixconf.grove.QuietSessions.setPaused]).
+     */
+    fun tap(chip: QuietChip, capturing: Boolean = true): QuietTap = when (chip) {
+        QuietChip.On -> if (capturing) QuietTap.SwitchOff else QuietTap.None
+        QuietChip.Off -> if (capturing) QuietTap.SwitchOn else QuietTap.None
         QuietChip.NotSilenced -> QuietTap.AskAccess
         QuietChip.YourDnd -> QuietTap.None
     }
@@ -113,6 +117,8 @@ fun CaptureChips(
     onAirplane: () -> Unit,
     onWifi: () -> Unit,
     modifier: Modifier = Modifier,
+    /** False while nothing captures (paused): the quiet chip then only reads. */
+    quietCapturing: Boolean = true,
 ) {
     Row(
         modifier.horizontalScroll(rememberScrollState()),
@@ -136,7 +142,7 @@ fun CaptureChips(
                     QuietChip.YourDnd -> ChipStyle.Muted
                     QuietChip.Off -> ChipStyle.Plain
                 },
-                onClick = if (quiet == QuietChip.YourDnd) null else onQuiet,
+                onClick = if (CaptureChipsLogic.tap(quiet, quietCapturing) == QuietTap.None) null else onQuiet,
             )
         }
         val airplane = stringResource(if (airplaneOn) R.string.diary_chip_airplane_on else R.string.diary_chip_airplane_off)
@@ -207,6 +213,7 @@ private fun StatusChip(icon: Int, label: String, description: String, style: Chi
 internal fun CaptureChipsBar(app: GroveServices, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val view by app.quiet.view.collectAsState()
+    val capturing by app.quiet.capturing.collectAsState()
     var airplane by remember { mutableStateOf(readAirplane(context)) }
     var wifi by remember { mutableStateOf(readWifi(context)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -226,7 +233,7 @@ internal fun CaptureChipsBar(app: GroveServices, modifier: Modifier = Modifier) 
         airplaneOn = airplane,
         wifiOn = wifi,
         onQuiet = {
-            when (chip?.let(CaptureChipsLogic::tap)) {
+            when (chip?.let { CaptureChipsLogic.tap(it, capturing) }) {
                 QuietTap.SwitchOff -> app.quiet.setPaused(true)
                 QuietTap.SwitchOn -> app.quiet.setPaused(false)
                 QuietTap.AskAccess -> open(context, app.quiet.requestAccessIntent())
@@ -236,6 +243,7 @@ internal fun CaptureChipsBar(app: GroveServices, modifier: Modifier = Modifier) 
         onAirplane = { open(context, Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)) },
         onWifi = { open(context, Intent(Settings.Panel.ACTION_WIFI)) },
         modifier = modifier,
+        quietCapturing = capturing,
     )
 }
 

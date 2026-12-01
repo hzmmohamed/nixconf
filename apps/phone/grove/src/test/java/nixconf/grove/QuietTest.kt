@@ -280,4 +280,15 @@ class QuietTest {
         s.begin(CaptureKind.Typed, ready)
         assertEquals(QuietAction.None, s.appStart(owned = true))
     }
+
+    @Test
+    fun a_rule_the_user_ended_is_switched_off_before_on_again() {
+        // Android 15+ may ignore an app's STATE_TRUE for a rule it still thinks the app has on:
+        // seen off while owned (ended from the DND tile), Grove sends STATE_FALSE first.
+        assertTrue(QuietRule.offFirst(owned = true, ruleOn = false))
+        assertFalse(QuietRule.offFirst(owned = true, ruleOn = true))
+        // Not Grove's yet: a plain switch-on.
+        assertFalse(QuietRule.offFirst(owned = false, ruleOn = false))
+    }
 }
+

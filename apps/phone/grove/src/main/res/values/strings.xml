@@ -451,6 +451,7 @@
     <string name="diary_unlock_paused_title">Unlock Grove</string>
     <string name="diary_unlock_paused_resume">To resume your paused entry</string>
     <string name="diary_unlock_paused_stop">To stop your paused entry</string>
+    <string name="diary_unlock_paused_discard">To discard your paused entry</string>
     <string name="diary_paused_prompt_title">You have a paused entry</string>
     <string name="diary_paused_prompt_body">%1$s from %2$s. Resume it, or save it as it is and start a new one?</string>
     <string name="diary_paused_prompt_body_untimed">Resume the paused entry, or save it and start new?</string>

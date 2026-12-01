@@ -94,4 +94,16 @@ class CaptureChipsTest {
         // Over the lock screen Android's access page can't open: not this time, and not used up.
         assertFalse(CaptureChipsLogic.askAccess(enabled = true, granted = false, asked = false, locked = true))
     }
+
+    @Test
+    fun the_quiet_chip_is_read_only_while_nothing_captures() {
+        // The paused record screen: the chip still says "Quiet off", but a tap would do nothing
+        // (QuietSessions.setPaused only acts mid-session), so it isn't a button there.
+        assertEquals(QuietTap.None, CaptureChipsLogic.tap(QuietChip.Off, capturing = false))
+        assertEquals(QuietTap.None, CaptureChipsLogic.tap(QuietChip.On, capturing = false))
+        // Asking for access needs no session.
+        assertEquals(QuietTap.AskAccess, CaptureChipsLogic.tap(QuietChip.NotSilenced, capturing = false))
+        assertEquals(QuietTap.SwitchOn, CaptureChipsLogic.tap(QuietChip.Off, capturing = true))
+    }
 }
+

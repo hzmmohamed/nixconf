@@ -121,6 +121,13 @@ object QuietRule {
         sinceActivateMs != null && sinceActivateMs < SETTLE_MS -> true
         else -> ruleState ?: !filterAll
     }
+
+    /**
+     * Whether switching the rule on must send STATE_FALSE first: Grove still owns it but it is
+     * reported off (the user ended it from the DND tile). Android 15+ may ignore an app's
+     * STATE_TRUE for a rule it hasn't had STATE_FALSE from since.
+     */
+    fun offFirst(owned: Boolean, ruleOn: Boolean): Boolean = owned && !ruleOn
 }
 
 /** What is capturing: a recording, the Write screen, the paper loop. They can overlap. */
@@ -351,9 +358,19 @@ class QuietMode(context: Context) {
     fun activate(): Boolean = synchronized(this) {
         try {
             val id = ruleId()
+            val wasOwned = owned()
+            val offFirst = QuietRule.offFirst(wasOwned, ruleOn(wasOwned))
             setOwned(true)
             // Armed before the rule goes on: a kill right after still has something to lift it.
             armWatchdog()
+            if (offFirst) {
+                // Owned throughout (set above), so the kill-safety order holds.
+                try {
+                    nm.setAutomaticZenRuleState(id, Condition(CONDITION, RULE_NAME, Condition.STATE_FALSE))
+                } catch (e: Exception) {
+                    DiaryLog.w("quiet: off-before-on failed: ${e.javaClass.simpleName}")
+                }
+            }
             nm.setAutomaticZenRuleState(id, Condition(CONDITION, RULE_NAME, Condition.STATE_TRUE))
             activatedAt = SystemClock.elapsedRealtime()
             true

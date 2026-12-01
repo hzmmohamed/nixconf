@@ -338,7 +338,7 @@ class RecordActivity : ComponentActivity() {
                             resumePaused(paused.entryId)
                         },
                         onSaveNew = {
-                            withPausedKey(PausedAction.Stop) {
+                            withPausedKey(R.string.diary_unlock_paused_stop) {
                                 startingNew = paused.entryId
                                 stopPaused(unlocked = true)
                             }
@@ -371,7 +371,7 @@ class RecordActivity : ComponentActivity() {
     // Into the foreground with the microphone again; the service resumes the entry. An entry a
     // kill left (or a pause in an earlier process) needs the device key: unlock first (L3).
     private fun resumePaused(entryId: String) {
-        withPausedKey(PausedAction.Resume) {
+        withPausedKey(R.string.diary_unlock_paused_resume) {
             app.pausedRefused.value = false
             startForegroundService(DiaryService.resumeIntent(this, entryId))
         }
@@ -382,7 +382,7 @@ class RecordActivity : ComponentActivity() {
         if (unlocked) {
             stopRecording()
         } else {
-            withPausedKey(PausedAction.Stop) { stopRecording() }
+            withPausedKey(R.string.diary_unlock_paused_stop) { stopRecording() }
         }
     }
 
@@ -390,9 +390,11 @@ class RecordActivity : ComponentActivity() {
      * Runs [then] once the device key can be used for the paused entry (L3): at once when it
      * isn't needed ([DiaryRecording.pausedNeedsKey]) or the key's unlock window is still open;
      * else over the lock screen the keyguard is dismissed first (which may be enough), then
-     * the same biometric unlock Home uses. A cancelled or failed unlock leaves it paused.
+     * the same biometric unlock Home uses ([subtitle]: what it is for). A cancelled or failed
+     * unlock (the bouncer dismissed, a lockout, a prompt that can't show) leaves it paused and
+     * says so: [GroveServices.pausedRefused] ("Try again, or unlock the phone first").
      */
-    private fun withPausedKey(action: PausedAction, then: () -> Unit) {
+    private fun withPausedKey(subtitle: Int, then: () -> Unit) {
         if (!app.recording.pausedNeedsKey()) {
             then()
             return
@@ -407,26 +409,35 @@ class RecordActivity : ComponentActivity() {
                     this@RecordActivity,
                     object : KeyguardManager.KeyguardDismissCallback() {
                         override fun onDismissSucceeded() {
-                            lifecycleScope.launch { if (keyReady()) then() else promptUnlock(action, then) }
+                            lifecycleScope.launch { if (keyReady()) then() else promptUnlock(subtitle, then) }
                         }
+
+                        override fun onDismissCancelled() = unlockFailed()
+
+                        override fun onDismissError() = unlockFailed()
                     },
                 )
             } else {
-                promptUnlock(action, then)
+                promptUnlock(subtitle, then)
             }
         }
     }
 
     private suspend fun keyReady(): Boolean = withContext(Dispatchers.IO) { runCatching { app.keys.privateKey() }.isSuccess }
 
-    private fun promptUnlock(action: PausedAction, then: () -> Unit) {
+    private fun promptUnlock(subtitle: Int, then: () -> Unit) {
         showBiometricUnlock(
             this,
             onSuccess = then,
-            onFailure = {},
+            onFailure = ::unlockFailed,
             title = getString(R.string.diary_unlock_paused_title),
-            subtitle = getString(if (action == PausedAction.Resume) R.string.diary_unlock_paused_resume else R.string.diary_unlock_paused_stop),
+            subtitle = getString(subtitle),
         )
+    }
+
+    // The unlock didn't happen: still paused, and the screen (and notification) say so.
+    private fun unlockFailed() {
+        app.pausedRefused.value = true
     }
 
     private fun pauseRecording() {
@@ -638,7 +649,8 @@ class RecordActivity : ComponentActivity() {
                         PaperButton(stringResource(if (paused != null) R.string.diary_keep_it else R.string.diary_keep_recording), onClick = { confirmCancel = false })
                         DangerButton(stringResource(R.string.diary_discard), onClick = {
                             confirmCancel = false
-                            cancelRecording()
+                            // A paused entry's photos need the device key to be kept: unlock first (L3).
+                            if (paused != null) withPausedKey(R.string.diary_unlock_paused_discard) { cancelRecording() } else cancelRecording()
                         })
                     }
                     paused != null -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
