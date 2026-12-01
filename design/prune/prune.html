@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prune mockups</title>
+<!--
+  Prune: bulk notification-category cleanup, mockups round 1 (2026-12-01).
+  Spec: docs/superpowers/specs/2026-12-01-prune-notification-cleanup-design.md.
+  Tokens: apps/phone/core/src/main/res/values{,-night}/palette.xml (Grove paper system,
+  docs/plans/2026-11-29-grove-design-system.md) and core/ui/{GroveTheme,Tokens}.kt.
+  Fonts: IBM Plex Sans if installed, else the system sans (not embedded, to keep this light).
+  Frames: 360 x 800 dp. All app names and categories are made up (synthetic fixtures).
+-->
+<style>
+:root{
+  --surface:#eff1f5;--low:#e6e9ef;--container:#ccd0da;--high:#bcc0cc;
+  --fg:#4c4f69;--muted:#56586d;--faint:#7c7f93;--outline:#7c7f93;
+  --hair:#c5c7d1;--hair-soft:#dadce3;--hair-strong:#abadba;--tint10:#dfe1e7;
+  --inverse:#4c4f69;--on-inverse:#eff1f5;--accent:#297816;--on-accent:#eff1f5;
+  --error:#ce0436;--warning:#af4816;--info:#135cea;
+  --r-control:8px;--r-panel:12px;--gutter:16px;
+  font-family:"IBM Plex Sans","IBM Plex Sans Arabic",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root{
+  --surface:#1e1e2e;--low:#181825;--container:#313244;--high:#45475a;
+  --fg:#cdd6f4;--muted:#a6adc8;--faint:#9399b2;--outline:#7f849c;
+  --hair:#4c4e61;--hair-soft:#353648;--hair-strong:#686b81;--tint10:#303042;
+  --inverse:#cdd6f4;--on-inverse:#1e1e2e;--accent:#a6e3a1;--on-accent:#11111b;
+  --error:#f38ba8;--warning:#fab387;--info:#89b4fa;}}
+body{margin:0;background:var(--container);color:var(--fg);padding:16px}
+h1{font:500 24px/32px inherit;margin:0 0 4px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 20px}
+.tabs button{font:500 14px/20px inherit;border:1px solid var(--hair-strong);background:var(--low);color:var(--fg);border-radius:8px;padding:6px 12px;cursor:pointer}
+.tabs button.on{background:var(--inverse);color:var(--on-inverse)}
+.row{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.cell{width:360px}
+.cap{font:400 13px/18px inherit;color:var(--muted);margin-top:8px}
+.cap b{color:var(--fg)}
+.rec{color:var(--accent);font-weight:600}
+.frame{width:360px;height:800px;background:var(--surface);border-radius:20px;overflow:hidden;position:relative;border:1px solid var(--hair-strong);display:flex;flex-direction:column}
+.status{height:24px;font:500 12px/24px inherit;padding:0 16px;color:var(--muted);display:flex;justify-content:space-between}
+.top{height:64px;display:flex;align-items:center;padding:0 4px 0 16px;gap:4px}
+.top .t{flex:1}.top .t div:first-child{font:500 20px/28px inherit}.top .t div+div{font:400 12px/16px inherit;color:var(--muted)}
+.ib{width:48px;height:48px;display:grid;place-items:center;color:var(--fg)}
+.body{flex:1;overflow:hidden;position:relative}
+.sec{font:500 14px/20px inherit;color:var(--muted);padding:20px 16px 6px;display:flex;justify-content:space-between;align-items:center}
+.sec a{color:var(--accent);text-decoration:underline;font-weight:500}
+.app{display:flex;align-items:center;gap:12px;padding:10px 16px 4px}
+.ico{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font:600 13px inherit;color:var(--on-inverse);background:var(--faint)}
+.app .n{font:500 16px/24px inherit;flex:1}
+.ch{display:flex;gap:12px;padding:8px 16px 8px 56px;align-items:flex-start}
+.ch .x{flex:1}.ch .x div:first-child{font:400 16px/24px inherit}.ch .x div+div{font:400 13px/18px inherit;color:var(--muted)}
+.box{width:20px;height:20px;border:2px solid var(--outline);border-radius:4px;margin-top:2px;flex:none}
+.box.on{background:var(--accent);border-color:var(--accent);position:relative}
+.box.on:after{content:"";position:absolute;left:5px;top:1px;width:5px;height:10px;border:solid var(--on-accent);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.pill{font:500 11px/16px inherit;border:1px solid var(--hair-strong);border-radius:6px;padding:1px 6px;color:var(--muted);white-space:nowrap;margin-top:3px}
+.pill.blk{border-color:var(--error);color:var(--error)}.pill.sil{border-color:var(--info);color:var(--info)}
+.bar{border-top:1px solid var(--hair);padding:12px 16px;display:flex;gap:8px;align-items:center;background:var(--surface)}
+.bar .c{flex:1;font:500 14px/20px inherit}
+.btn{height:48px;border-radius:8px;padding:0 16px;font:500 14px/48px inherit;display:inline-block;text-align:center;white-space:nowrap}
+.ink{background:var(--accent);color:var(--on-accent)}
+.paper{background:var(--low);border:1px solid var(--hair);line-height:46px}
+.quiet{padding:0 12px}
+.banner{margin:12px 16px;border:1px solid var(--hair);border-left:3px solid var(--info);border-radius:12px;padding:12px;background:var(--low);font:400 14px/20px inherit}
+.banner.w{border-left-color:var(--warning)}
+.banner a{display:block;margin-top:6px;text-decoration:underline;color:var(--fg);font-weight:500}
+.snack{position:absolute;left:16px;right:16px;bottom:12px;height:48px;border-radius:8px;background:var(--inverse);color:var(--on-inverse);display:flex;align-items:center;padding:0 16px;font:400 14px inherit;justify-content:space-between}
+.snack u{font-weight:500}
+.chips{display:flex;gap:8px;padding:4px 16px 0;flex-wrap:wrap}
+.chip{height:36px;border-radius:8px;border:1px solid var(--hair);padding:0 12px;font:500 14px/34px inherit}
+.chip.on{background:var(--inverse);color:var(--on-inverse);border-color:var(--inverse)}
+.step{display:flex;gap:12px;padding:12px 16px}
+.dot{width:24px;height:24px;border-radius:50%;border:2px solid var(--outline);flex:none;display:grid;place-items:center;font:600 12px inherit}
+.dot.ok{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.mono{font:400 12.5px/18px "IBM Plex Mono",ui-monospace,monospace;background:var(--low);border:1px solid var(--hair);border-radius:8px;padding:8px 10px;margin-top:8px;word-break:break-all}
+.card{margin:8px 16px;border:1px solid var(--hair);border-radius:12px;background:var(--low);padding:16px}
+.card .k{font:500 12px/16px inherit;color:var(--muted);text-transform:none}
+.card .big{font:500 20px/28px inherit;margin:4px 0}
+.swipe{margin:40px 16px 0;height:420px;border:1px solid var(--hair-strong);border-radius:16px;background:var(--low);padding:24px;display:flex;flex-direction:column;gap:10px}
+.hist{display:flex;gap:12px;padding:10px 16px;align-items:center;border-bottom:1px solid var(--hair-soft)}
+.hist .x{flex:1}.hist .x div+div{font:400 13px/18px inherit;color:var(--muted)}
+.center{display:flex;flex-direction:column;align-items:center;text-align:center;padding:120px 32px 0;gap:8px}
+.spin{width:48px;height:48px;border-radius:50%;border:4px solid var(--hair);border-top-color:var(--accent)}
+</style></head><body>
+<h1>Prune · notification categories</h1>
+<div class="cap" style="max-width:760px">Round 1. Three directions for the review screen, plus the shared setup, scanning, applied and history states. <span class="rec">Recommended: A Sorted list</span>: most categories handled in the fewest taps, and nothing is pre-selected, so nothing gets switched off by accident.</div>
+<div class="tabs" id="tabs"></div>
+<div id="out"></div>
+<script>
+const I={
+ back:'<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 5l-7 7 7 7"/></svg>',
+ ai:'<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>',
+ refresh:'<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>',
+ more:'<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>',
+ chev:'<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 5l7 7-7 7"/></svg>',
+ hist:'<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.5M4 4v4.5h4.5M12 8v4l3 2"/></svg>'};
+const A=[
+ {n:'Swift Rides',c:'#c46a1a',ch:[['Promotions and offers','Discounts, vouchers and partner deals','promo'],['Ride updates','Driver arriving, trip started, receipts','useful'],['Rewards','Points you earned','unsure']]},
+ {n:'Talabite',c:'#b7213f',ch:[['العروض','عروض وخصومات يومية','promo'],['Order status','Your order is on its way','useful'],['Recommendations','Restaurants you might like','promo']]},
+ {n:'MarketHub',c:'#2d5fb3',ch:[['Deals of the day','','promo'],['Price drops','Items in your wishlist got cheaper','unsure'],['Shipping','Delivery and returns','useful']]},
+ {n:'NileBank',c:'#1f7a5a',ch:[['Transactions','Card payments and transfers','useful'],['Marketing','Product news','promo'],['Security','Sign-in codes and alerts','useful']]},
+ {n:'StreamBox',c:'#6b3fb3',ch:[['New episodes','','unsure'],['General','','unsure']]}];
+const frame=(top,body,bar='',over='')=>`<div class="frame"><div class="status"><span>9:41</span><span>78%</span></div>${top}<div class="body">${body}${over}</div>${bar}</div>`;
+const top=(t,s,acts='',nav=false)=>`<div class="top">${nav?`<div class="ib">${I.back}</div>`:''}<div class="t"><div>${t}</div>${s?`<div>${s}</div>`:''}</div>${acts}</div>`;
+const pill=v=>v==='blk'?'<span class="pill blk">Blocked</span>':v==='sil'?'<span class="pill sil">Silent</span>':'';
+function sorted(sel,applied){
+ const groups={promo:'Look like promos',unsure:'Not sure',useful:'Look useful'};let h='';
+ if(!applied)h+=`<div class="banner">Sorted by peacelily from category names only. Your notifications never leave the phone.</div>`;
+ for(const g of ['promo','unsure']){h+=`<div class="sec"><span>${groups[g]} · ${A.flatMap(a=>a.ch).filter(c=>c[2]===g).length}</span>${g==='promo'?'<a>Select all</a>':''}</div>`;
+  for(const a of A){const cs=a.ch.filter(c=>c[2]===g);if(!cs.length)continue;
+   h+=`<div class="app"><div class="ico" style="background:${a.c}">${a.n[0]}</div><div class="n">${a.n}</div></div>`;
+   for(const c of cs){const on=sel&&g==='promo';const st=applied&&g==='promo'?'blk':'';
+    h+=`<div class="ch"><div class="box ${on&&!applied?'on':''}"></div><div class="x"><div dir="auto">${c[0]}</div>${c[1]?`<div dir="auto">${c[1]}</div>`:''}</div>${pill(st)}</div>`}}}
+ return h}
+const acts=`<div class="ib">${I.ai}</div><div class="ib">${I.more}</div>`;
+const S={};
+S['A Sorted list']={
+ Review:()=>frame(top('Prune','54 apps · 212 categories',acts),sorted(false),`<div class="bar"><div class="c" style="color:var(--muted)">Tap categories to pick them</div></div>`),
+ Selected:()=>frame(top('Prune','54 apps · 212 categories',acts),sorted(true),`<div class="bar"><div class="c">7 picked</div><span class="btn paper">Silent</span><span class="btn paper">No buzz</span><span class="btn ink">Block</span></div>`),
+ Applied:()=>frame(top('Prune','54 apps · 212 categories',acts),sorted(true,true),'',`<div class="snack"><span>Blocked 7 categories</span><u>Undo</u></div>`)};
+S['B App by app']={
+ Review:()=>frame(top('Prune','54 apps · 212 categories',acts),`<div class="sec"><span>Apps with promos first</span></div>`+A.map(a=>{const p=a.ch.filter(c=>c[2]==='promo').length;return `<div class="app" style="padding:12px 16px"><div class="ico" style="background:${a.c}">${a.n[0]}</div><div class="n">${a.n}<div style="font:400 13px/18px inherit;color:var(--muted)">${a.ch.length} categories${p?` · <span style="color:var(--warning)">${p} look like promos</span>`:''}</div></div>${I.chev}</div>`}).join('')),
+ Selected:()=>frame(top('Swift Rides','3 categories','',true),`<div class="chips"><span class="chip on">Block promos</span><span class="chip">Silence all</span></div>`+A[0].ch.map((c,i)=>`<div class="ch" style="padding-left:16px"><div class="box ${i==0?'on':''}"></div><div class="x"><div>${c[0]}</div><div>${c[1]}</div></div></div>`).join(''),`<div class="bar"><div class="c">1 picked</div><span class="btn ink">Block</span></div>`),
+ Applied:()=>frame(top('Swift Rides','3 categories','',true),A[0].ch.map((c,i)=>`<div class="ch" style="padding-left:16px"><div class="box"></div><div class="x"><div>${c[0]}</div><div>${c[1]}</div></div>${i==0?pill('blk'):''}</div>`).join(''),'',`<div class="snack"><span>Blocked 1 category</span><u>Undo</u></div>`)};
+const card=(a,c,k)=>`<div class="swipe"><div style="display:flex;gap:12px;align-items:center"><div class="ico" style="background:${a.c}">${a.n[0]}</div><div style="font:500 16px/24px inherit">${a.n}</div></div><div style="font:500 24px/32px inherit;margin-top:24px" dir="auto">${c[0]}</div><div style="color:var(--muted)" dir="auto">${c[1]||'No description'}</div><div style="flex:1"></div><div class="pill" style="align-self:flex-start">${k}</div></div><div style="display:flex;gap:8px;padding:24px 16px"><span class="btn paper" style="flex:1">Keep</span><span class="btn paper" style="flex:1">Silent</span><span class="btn ink" style="flex:1">Block</span></div>`;
+S['C One at a time']={
+ Review:()=>frame(top('Prune','1 of 31 promos',acts),card(A[0],A[0].ch[0],'Looks like a promo')),
+ Selected:()=>frame(top('Prune','2 of 31 promos',acts),card(A[1],A[1].ch[0],'Looks like a promo')),
+ Applied:()=>frame(top('Prune','3 of 31 promos',acts),card(A[1],A[1].ch[2],'Looks like a promo'),'',`<div class="snack"><span>Blocked العروض</span><u>Undo</u></div>`)};
+const SH={
+ Setup:()=>frame(top('Set up Prune',''),`<div class="banner w">Prune needs two kinds of access before it can see other apps' notification categories.</div>
+ <div class="step"><div class="dot ok">✓</div><div><div style="font:500 16px/24px inherit">Notification access</div><div style="color:var(--muted);font-size:14px">Granted</div></div></div>
+ <div class="step"><div class="dot">2</div><div style="flex:1"><div style="font:500 16px/24px inherit">Companion device link</div><div style="color:var(--muted);font-size:14px;line-height:20px">Android lets an app change other apps' categories only once it is linked to a device. Link once from a computer over ADB:</div>
+ <div class="mono">adb shell cmd companiondevice associate 0 nixconf.prune 02:00:00:00:00:01</div>
+ <div style="display:flex;gap:8px;margin-top:8px"><span class="btn paper">Copy command</span><span class="btn quiet">Link a Bluetooth device</span></div></div></div>`,`<div class="bar"><div class="c"></div><span class="btn ink">Check again</span></div>`),
+ Scanning:()=>frame(top('Prune',''),`<div class="center"><div class="spin"></div><div style="font:500 20px/28px inherit">Reading categories</div><div style="color:var(--muted)">MarketHub · 31 of 54 apps</div></div>`),
+ 'AI off / error':()=>frame(top('Prune','54 apps · 212 categories',acts),`<div class="banner w">Couldn't reach peacelily, so these are sorted by keywords only.<a>Try again</a></div>`+sorted(false).replace(/<div class="banner">.*?<\/div>/,'')),
+ History:()=>frame(top('Changes','12 categories changed','',true),`<div class="sec"><span>Today</span><a>Restore all</a></div>`+[['Swift Rides','Promotions and offers','Blocked'],['Talabite','العروض','Blocked'],['Talabite','Recommendations','Silent'],['NileBank','Marketing','Blocked'],['MarketHub','Deals of the day','No buzz']].map(r=>`<div class="hist"><div class="x"><div dir="auto">${r[1]}</div><div>${r[0]} · ${r[2]}</div></div><span class="btn quiet">Restore</span></div>`).join('')),
+ Settings:()=>frame(top('Settings','','',true),`<div class="sec"><span>Sorting</span></div><div class="card"><div class="k">Model server</div><div class="mono">http://peacelily.tail1a9f7c.ts.net:9292/v1</div><div class="k" style="margin-top:12px">Model</div><div class="mono">qwen3.5:4b</div><div style="color:var(--muted);font-size:13px;margin-top:10px">Sends app names, category names and descriptions. Never notification contents.</div></div><div class="sec"><span>Access</span></div><div class="card">Notification access · granted<br>Companion link · 1 device</div>`)};
+const tabs=['All',...Object.keys(S),'Shared states'];let cur='All';
+function render(){document.getElementById('tabs').innerHTML=tabs.map(t=>`<button class="${t===cur?'on':''}" onclick="cur='${t}';render()">${t}</button>`).join('');
+ const costs={'A Sorted list':'Idea: one list, sorted into promos / not sure / useful, grouped by app; pick and act in bulk. ~2 days.','B App by app':'Idea: start from apps, open one, act on its categories. Familiar, but one app at a time. ~2 days.','C One at a time':'Idea: a card per suspected promo, Keep / Silent / Block. Calm, but slow for 200+ categories. ~2.5 days.'};
+ let h='';const show=cur==='All'?Object.keys(S):Object.keys(S).includes(cur)?[cur]:[];
+ for(const v of show){h+=`<h1 style="margin-top:16px">${v}${v.startsWith('A')?' <span class="rec">· recommended</span>':''}</h1><div class="cap">${costs[v]}</div><div class="row" style="margin-top:12px">`;for(const s in S[v])h+=`<div class="cell">${S[v][s]()}<div class="cap"><b>${s}</b></div></div>`;h+='</div>'}
+ if(cur==='All'||cur==='Shared states'){h+=`<h1 style="margin-top:16px">Shared states</h1><div class="row" style="margin-top:12px">`;for(const s in SH)h+=`<div class="cell">${SH[s]()}<div class="cap"><b>${s}</b></div></div>`;h+='</div>'}
+ document.getElementById('out').innerHTML=h}
+render();
+</script></body></html>

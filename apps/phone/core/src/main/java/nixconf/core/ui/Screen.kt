@@ -22,12 +22,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -122,7 +128,7 @@ fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (nav != null) {
-            IconButton(onClick = onNav) { Icon(painterResource(nav.icon), contentDescription = navLabel) }
+            Tooltip(navLabel) { IconButton(onClick = onNav) { Icon(painterResource(nav.icon), contentDescription = navLabel) } }
         }
         Column(Modifier.weight(1f).padding(horizontal = Space.m).semantics { heading() }) {
             GuessText(
@@ -144,16 +150,42 @@ fun TopBar(
             }
         }
         for (action in actions.take(2)) {
-            IconButton(onClick = action.onClick) {
-                Box {
-                    Icon(painterResource(action.icon), contentDescription = action.label)
-                    if (action.dot) WarningDot(Modifier.align(Alignment.TopEnd).offset(x = 1.dp))
+            Tooltip(action.label) {
+                IconButton(onClick = action.onClick) {
+                    Box {
+                        Icon(painterResource(action.icon), contentDescription = action.label)
+                        if (action.dot) WarningDot(Modifier.align(Alignment.TopEnd).offset(x = 1.dp))
+                    }
                 }
             }
         }
         if (overflow.isNotEmpty()) OverflowMenu(overflow, overflowLabel)
         trailing()
     }
+}
+
+/**
+ * A long-press tooltip naming an icon-only button (§5 `TopBar`): the inversion plate, as
+ * the snackbar. Nothing when [label] is empty.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Tooltip(label: String, content: @Composable () -> Unit) {
+    if (label.isEmpty()) {
+        content()
+        return
+    }
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+        tooltip = {
+            PlainTooltip(
+                containerColor = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+            ) { Text(label, style = MaterialTheme.typography.labelLarge) }
+        },
+        state = rememberTooltipState(),
+        content = content,
+    )
 }
 
 /** The 8 dp `warning` dot with a 2 dp surface ring, so it reads over the icon's stroke. */
@@ -172,7 +204,7 @@ private fun WarningDot(modifier: Modifier = Modifier) {
 private fun OverflowMenu(items: List<MenuItem>, label: String) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }) { Icon(painterResource(R.drawable.ic_more_vert), contentDescription = label) }
+        Tooltip(label) { IconButton(onClick = { open = true }) { Icon(painterResource(R.drawable.ic_more_vert), contentDescription = label) } }
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
