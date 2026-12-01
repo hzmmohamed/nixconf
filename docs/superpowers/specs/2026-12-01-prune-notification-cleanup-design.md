@@ -140,6 +140,23 @@ no notification assistant is set.
   (Grove α / Pollen α, whose channel names are public in this repo), restoring them
   afterwards. The agent never reads or lists the user's other apps' channels.
 
+## Verified on the phone (2026-12-01, Prune α, HyperOS OS1.0.17, SDK 34)
+
+- `cmd notification allow_listener` and `cmd companiondevice associate 0 <pkg>
+  02:00:00:00:00:01` both work from `adb shell`; the association shows in
+  `cmd companiondevice list 0`.
+- **Autostart is required on Xiaomi**: without it `AutoStartManagerServiceStubImpl`
+  rejects the listener bind ("AutStart Unable to bind notification listener service").
+  `cmd appops set <pkg> 10008 allow` (MIUI op 10008) fixes it and survives a reinstall.
+  The setup screen has this as step 3 on Xiaomi.
+- Debug self-test (`DebugHooks`, Prune α only) on Grove α's and Pollen α's channels:
+  Block, vibration on/off and restore are each read back as set: **PASS**.
+- `adb shell input` is refused without Xiaomi's "USB debugging (Security settings)", so
+  screenshots use the fixture mode (`--ez fixtures true --ez selectPromos true`).
+- peacelily was offline that day: the live AI sort is untested; the prompt and the
+  lenient parsing are covered by JVM tests, and an unreachable server falls back to the
+  keyword sort with a warning banner.
+
 ## Left to the builder
 
 Exact keyword lists, copy, and the fixture used for the on-device check.
