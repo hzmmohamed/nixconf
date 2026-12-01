@@ -114,7 +114,7 @@ fun ReviewScreen(ui: UiState, onChanges: () -> Unit, onSettings: () -> Unit, onO
                 large = true,
                 subtitle = channels?.let { "$apps apps · ${it.size} categories" },
                 actions = listOf(
-                    TopBarAction(R.drawable.ic_refresh, "Scan again", onClick = { Prune.scan() }),
+                    TopBarAction(R.drawable.ic_refresh, "Scan again", onClick = { Prune.scan(announce = true) }),
                     TopBarAction(R.drawable.ic_history, "Changes (${ui.log.changes.size})", onClick = onChanges),
                 ),
                 overflow = listOf(
@@ -156,6 +156,17 @@ fun ReviewScreen(ui: UiState, onChanges: () -> Unit, onSettings: () -> Unit, onO
                 if (ui.scanning != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = GroveTheme.colors.accent)
                 val list = rows(ui, usefulOpen)
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    if (ui.fixtures) {
+                        item(key = "fixtures") {
+                            Banner(
+                                "Made-up apps for testing (debug build), not your phone's. Scan again to see yours.",
+                                Tone.Warning,
+                                Modifier.padding(horizontal = Space.gutter, vertical = Space.s),
+                                action = "Scan again",
+                                onAction = { Prune.scan(announce = true) },
+                            )
+                        }
+                    }
                     item(key = "banner") { AiBanner(ui.aiStatus, ui.ai.isNotEmpty()) }
                     items(list, key = { it.key }) { row ->
                         when (row) {

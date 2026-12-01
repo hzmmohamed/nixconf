@@ -50,6 +50,8 @@ data class UiState(
     val applying: Boolean = false,
     val log: ChangeLog = ChangeLog(),
     val notice: Notice? = null,
+    /** Debug builds only: the list is DebugHooks' made-up channels, not a scan. */
+    val fixtures: Boolean = false,
 ) {
     val ready: Boolean get() = listenerGranted && associations > 0
 
@@ -95,10 +97,16 @@ object Prune {
         if (!was.ready && state.value.ready && PruneListener.connected.value != null && state.value.channels == null) scan()
     }
 
-    fun scan() {
-        if (fixtureMode) return
+    /**
+     * Reads every app's channels again. [announce]: the user asked (Scan again), so say what
+     * was found when it's done. Leaves the debug fixtures.
+     */
+    fun scan(announce: Boolean = false) {
+        if (fixtureMode && !announce) return
+        fixtureMode = false
         val listener = PruneListener.connected.value ?: run {
             PruneListener.rebind(app)
+            if (announce) state.update { it.copy(notice = Notice("Notification access isn't connected yet; trying again")) }
             return
         }
         if (scanJob?.isActive == true) return
@@ -113,9 +121,12 @@ object Prune {
                 val keyword = channels.associate { it.key to KeywordSorter.sort(it) }
                 val cache = withContext(Dispatchers.IO) { store.loadVerdicts() }
                 val ai = channels.mapNotNull { c -> cache[c.key]?.takeIf { it.fingerprint == AiPrompt.fingerprint(c) }?.let { c.key to it.verdict } }.toMap()
+                val apps = channels.map { it.pkg }.distinct().size
                 state.update { s ->
                     s.copy(
                         channels = channels,
+                        fixtures = false,
+                        notice = if (announce) Notice("Scanned: $apps apps, ${channels.size} categories") else s.notice,
                         keyword = keyword,
                         ai = ai,
                         scanning = null,
@@ -135,6 +146,7 @@ object Prune {
         state.update {
             it.copy(
                 channels = channels,
+                fixtures = true,
                 keyword = channels.associate { c -> c.key to KeywordSorter.sort(c) },
                 ai = emptyMap(),
                 scanning = null,
