@@ -167,6 +167,8 @@ internal fun CameraScreen(
     emptyCaption: String = stringResource(R.string.diary_camera_caption),
     skipLabel: String? = null,
     onSkip: () -> Unit = {},
+    /** Under the top bar: the paper loop's capture chips (quiet, airplane, Wi-Fi). */
+    chips: (@Composable () -> Unit)? = null,
 ) = AlwaysDark {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -305,6 +307,7 @@ internal fun CameraScreen(
         },
         scroll = false,
     ) {
+        chips?.invoke()
         Box(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
             when {
                 unavailable -> CameraStatus(

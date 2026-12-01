@@ -5,6 +5,8 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.graphics.drawable.Icon
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,12 +36,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.time.Instant
@@ -56,6 +63,7 @@ import nixconf.core.ui.MoodSteps
 import nixconf.core.ui.PaperButton
 import nixconf.core.ui.PaperSnackbarHost
 import nixconf.core.ui.QuietButton
+import nixconf.core.ui.Radius
 import nixconf.core.ui.Screen
 import nixconf.core.ui.Sizes
 import nixconf.core.ui.Space
@@ -70,6 +78,7 @@ import nixconf.grove.R
 import nixconf.grove.RecordTile
 import nixconf.grove.RecordWidget
 import nixconf.grove.State
+import nixconf.grove.Ulid
 import nixconf.grove.recordedOn
 import nixconf.grove.totalDurationMs
 import nixconf.grove.unreadableCount
@@ -98,11 +107,14 @@ internal fun HomeScreen(
     syncWaiting: Boolean = false,
     onSync: () -> Unit = {},
     onPaper: () -> Unit = {},
+    paused: PausedHome? = null,
+    onResumePaused: () -> Unit = {},
 ) {
     val zone = remember { ZoneId.systemDefault() }
     val today = LocalDate.now(zone)
     val listed = (homeState as? HomeLoadState.Loaded)?.listed.orEmpty()
-    val visible = remember(listed) { listed.mapNotNull { it.entry }.filter { !it.hidden } }
+    // The paused entry has its own row (above), not a second one in the list.
+    val visible = remember(listed, paused?.entryId) { listed.mapNotNull { it.entry }.filter { !it.hidden && it.id != paused?.entryId } }
     val days = remember(visible) { journalGroups(visible, today) }
     val week = remember(visible, today) { weekStrip(visible, today, zone) }
     // Up here, not in the list: it keeps its place while the list is briefly gone (reloading
@@ -136,6 +148,8 @@ internal fun HomeScreen(
                 onAction = onDismissKeyLost,
             )
         }
+        // Shown locked too (it needs no key): the paused entry can't be forgotten.
+        if (paused != null) PausedRow(paused, onResumePaused)
         when (homeState) {
             HomeLoadState.Loading -> Centered { CircularProgressIndicator(color = GroveTheme.colors.accent) }
             is HomeLoadState.Locked -> Centered {
@@ -401,3 +415,68 @@ private fun FirstRun(modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** The paused entry as Home shows it: [needsKey] when it needs the unlock first (paused by another process). */
+data class PausedHome(val entryId: String, val durationMs: Long, val needsKey: Boolean, val pausedAt: Long?)
+
+/**
+ * The paused entry's row (A Home): an inked row (low surface, the ink rule on its start edge)
+ * with the pause mark, "21:40 · 4:12 so far" over "Paused at 21:44", and its own Resume. One
+ * that needs the unlock reads "A paused entry · From 21:40 · unlock first" with a locked
+ * Resume (the record screen asks). Tapping anywhere on it resumes.
+ */
+@Composable
+private fun PausedRow(paused: PausedHome, onResume: () -> Unit) {
+    val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    fun clock(ms: Long) = GroveFormat.time(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalTime(), GroveFormat.is24Hour(context), locale)
+    val startedAt = Ulid.timeOf(paused.entryId)
+    val timed = !paused.needsKey && paused.durationMs > 0
+    val ink = GroveTheme.colors.accent
+    val title = when {
+        timed && startedAt != null -> clock(startedAt) + " · " + stringResource(R.string.diary_home_paused_so_far, GroveFormat.duration(paused.durationMs))
+        timed -> stringResource(R.string.diary_home_paused_so_far, GroveFormat.duration(paused.durationMs))
+        else -> stringResource(R.string.diary_home_paused_entry)
+    }
+    val supporting = when {
+        timed -> paused.pausedAt?.let { stringResource(R.string.diary_paused_at, clock(it)) } ?: stringResource(R.string.diary_paused)
+        startedAt != null -> stringResource(R.string.diary_home_paused_unlock_first, clock(startedAt))
+        else -> stringResource(R.string.diary_home_paused_unlock_first_untimed)
+    }
+    val action = stringResource(R.string.diary_home_resume_paused)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = Space.s)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .drawBehind { drawRect(ink, size = Size(Border.statusRule.toPx(), size.height)) }
+            .clickable(role = Role.Button, onClickLabel = action, onClick = onResume)
+            .heightIn(min = Sizes.rowMin)
+            .padding(horizontal = Space.gutter, vertical = Space.m),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.l),
+    ) {
+        Icon(painterResource(CoreR.drawable.ic_pause), contentDescription = null, tint = ink, modifier = Modifier.size(Sizes.iconSmall))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+            Text(supporting, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+        // The chip is the row's action drawn small; the row already announces it.
+        val shape = RoundedCornerShape(Radius.control)
+        val chip = if (paused.needsKey) {
+            Modifier.border(Border.hairline, GroveTheme.colors.hairline, shape)
+        } else {
+            Modifier.background(ink, shape)
+        }
+        val content = if (paused.needsKey) MaterialTheme.colorScheme.onSurface else GroveTheme.colors.onAccent
+        Row(
+            Modifier.height(32.dp).clip(shape).then(chip).padding(horizontal = 10.dp).clearAndSetSemantics { },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(painterResource(if (paused.needsKey) CoreR.drawable.ic_lock else CoreR.drawable.ic_mic), contentDescription = null, tint = content, modifier = Modifier.size(16.dp))
+            Text(stringResource(R.string.diary_resume_action), style = MaterialTheme.typography.labelLarge, color = content, maxLines = 1)
+        }
+    }
+}
+

@@ -62,6 +62,7 @@ import nixconf.core.ui.Tone
 import nixconf.core.ui.TopBar
 import nixconf.core.ui.applyPaperStyle
 import nixconf.core.ui.paperEditTextStyle
+import nixconf.grove.CaptureKind
 import nixconf.grove.Codec
 import nixconf.grove.DiaryLog
 import nixconf.grove.EntryStore
@@ -134,12 +135,16 @@ internal fun WriteScreen(app: GroveServices, lifecycle: Lifecycle, onLeave: () -
     }
 
     val draft = current()
+    // Quiet mode while writing (spec §3 goal 6): from the editor opening until it is saved or
+    // left; the wrap-up isn't capture any more. Paused while Grove is in the background.
+    QuietWhileCapturing(app.quiet, CaptureKind.Typed, capturing = draft.stage != WriteStage.Saved && draft.stage != WriteStage.Left)
     // Left: the page is fading out; keep showing what was there.
     val wrapUp = draft.stage == WriteStage.Saved || (draft.stage == WriteStage.Left && savedId != null)
     when {
         wrapUp -> TypedWrapUp(app, lifecycle, savedId, draft.text, onDone = { set(current().done()) })
         else -> Editor(
             draft,
+            chips = { CaptureChipsBar(app, Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, bottom = Space.s)) },
             onEdit = { set(current().edit(it)) },
             onClose = { set(current().close()) },
             onSave = ::save,
@@ -152,6 +157,7 @@ internal fun WriteScreen(app: GroveServices, lifecycle: Lifecycle, onLeave: () -
 @Composable
 private fun Editor(
     draft: WriteDraft,
+    chips: @Composable () -> Unit,
     onEdit: (String) -> Unit,
     onClose: () -> Unit,
     onSave: () -> Unit,
@@ -172,6 +178,8 @@ private fun Editor(
                         QuietButton(stringResource(R.string.diary_save), onClick = onSave, enabled = draft.canSave, ink = true)
                     },
                 )
+                // Quiet, airplane and Wi-Fi (A): quiet covers typed entries too.
+                chips()
                 HorizontalDivider(thickness = Border.hairline, color = GroveTheme.colors.hairline)
             }
         },

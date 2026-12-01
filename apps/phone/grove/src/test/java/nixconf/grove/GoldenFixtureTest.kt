@@ -56,7 +56,7 @@ class GoldenFixtureTest {
         outDir.deleteRecursively()
         outDir.mkdirs()
 
-        val store = EntryStore(outDir, { recipients }, { 1_795_000_000_000L })
+        val store = EntryStore(outDir, { recipients }, { 1_795_000_000_000L }, resumeKeys = InMemoryResumeKeys())
         val open = store.create(Kind.spoken, Codec.pcm_s16le, "Africa/Cairo")
         open.appendAudio(sineChunk(startSample = 0, numSamples = 8000))
         open.appendAudio(sineChunk(startSample = 8000, numSamples = 8000))

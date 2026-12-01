@@ -18,8 +18,13 @@ enum class Kind { spoken, typed, paper }
 /** Audio codec of the sealed recording; null for a typed entry (no audio). */
 enum class Codec { opus, pcm_s16le }
 
-/** Lifecycle of the recording itself (not the sealing or sync state). */
-enum class State { Recording, Done, Interrupted }
+/**
+ * Lifecycle of the recording itself (not the sealing or sync state). [Paused]: stopped for now,
+ * its audio still resumable (a resume key is kept, see [ResumeKeys]); not transcribed until
+ * stopped. [Interrupted] is how [EntryStore.list] reports a Recording/Paused entry nobody is
+ * writing to and that can't be resumed (no resume key).
+ */
+enum class State { Recording, Paused, Done, Interrupted }
 
 /**
  * What the entry is about, when it isn't just "today": a single day (an entry written
@@ -91,6 +96,11 @@ data class Entry(
      */
     val marks: List<Long> = emptyList(),
     /**
+     * Where the recording was paused, as offsets into the audio in ms, in order (playback can
+     * mark them). Absent in entries written before pausing existed (decodes as empty).
+     */
+    val pauses: List<Long> = emptyList(),
+    /**
      * The recording's loudness for the Entry screen's waveform: up to [LevelSummary.ENTRY_BARS]
      * values 0..100 spread evenly over the whole recording, written when it stops. Empty for a
      * typed entry and for recordings made before levels existed or never stopped (killed).
@@ -144,3 +154,10 @@ fun Entry.recordedOn(): LocalDate = Instant.ofEpochMilli(recordedAt).atZone(Zone
  * never written - showing "0:00" would read as an empty recording, not an interrupted one).
  */
 fun Entry.totalDurationMs(): Long? = durationMs.takeIf { it > 0 }
+
+/**
+ * The [pauses] worth drawing on a recording [durationMs] long: inside it, once each, in order.
+ * Pause then Stop leaves an offset equal to the length (nothing after it), and 0 would be a
+ * gap before anything was said.
+ */
+fun pauseMarks(pauses: List<Long>, durationMs: Long): List<Long> = pauses.filter { it in 1 until durationMs }.distinct().sorted()

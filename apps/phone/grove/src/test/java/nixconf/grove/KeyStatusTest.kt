@@ -65,7 +65,7 @@ class KeyStatusTest {
      */
     @Test
     fun unwrap_failure_reports_key_lost() {
-        val store = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { 1_795_000_000_000L })
+        val store = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { 1_795_000_000_000L }, resumeKeys = InMemoryResumeKeys())
         val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
         open.finish(0)
 
@@ -267,5 +267,21 @@ class KeyStatusTest {
         // Dismissing a past DeviceKeyLost episode must not swallow a *different* banner later.
         val banner = keyBanner(KeyStatus.NoRecoveryKey, causeStatus = null, dismissed = true)
         assertEquals(keyStatusMessage(KeyStatus.NoRecoveryKey), banner?.message)
+    }
+
+    // --- keyGate: run, ask for the unlock, or say it failed (the paused entry's Resume/Stop) ---
+
+    @Test
+    fun key_gate_runs_prompts_or_fails() {
+        // Not needed (paused here): run at once.
+        assertEquals(KeyGate.Run, keyGate(needsKey = false, probe = UserNotAuthenticatedException("locked")))
+        // The probe's Cipher.init worked: the unlock window is open.
+        assertEquals(KeyGate.Run, keyGate(needsKey = true, probe = null))
+        // Locked (getKey alone never says so; Cipher.init does): ask for the unlock.
+        assertEquals(KeyGate.Prompt, keyGate(needsKey = true, probe = UserNotAuthenticatedException("locked")))
+        assertEquals(KeyGate.Prompt, keyGate(needsKey = true, probe = KeyUnavailable(UserNotAuthenticatedException("locked"))))
+        // Anything else (key gone, invalidated): an unlock can't help, say it failed.
+        assertEquals(KeyGate.Fail, keyGate(needsKey = true, probe = KeyPermanentlyInvalidatedException("gone")))
+        assertEquals(KeyGate.Fail, keyGate(needsKey = true, probe = IllegalStateException("no key")))
     }
 }

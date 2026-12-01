@@ -13,6 +13,9 @@ sealed interface Stage {
 
     /** After Stop: "Saved · m:ss", mood, words and day on one sheet (Wrap-up A). */
     data class WrapUp(val entryId: String, val durationMs: Long) : Stage
+
+    /** The paused entry, [durationMs] of audio so far (0: not known yet); Resume, Stop or Cancel. */
+    data class Paused(val entryId: String, val durationMs: Long) : Stage
     data class Error(val reason: FailReason) : Stage
 }
 
@@ -50,6 +53,10 @@ data class Seen(val started: Boolean = false, val entryId: String? = null)
  *   [current] is kept unchanged: the stage must not jump to a wrap-up for an entry this
  *   launch never made. If [current] is already [Stage.WrapUp] for that same entry (a rotation
  *   re-deriving from the unchanged Saved), [current] is kept.
+ * - [RecState.Paused]: always [Stage.Paused], and this launch now owns that entry ([Seen]
+ *   started, with its id): a paused entry is live, never a stale leftover - a launch whose
+ *   [DiaryRecording.begin] it refused shows it - so its later Saved (Stop) goes to the
+ *   wrap-up and its Discarded (Cancel) closes the screen.
  * - [RecState.Failed]: moves to [Stage.Error] as long as this launch saw at least
  *   [RecState.Starting] (a failure can happen before an entry even gets an id) - never for a
  *   stale [RecState.Failed] left over from before this launch did anything. An existing
@@ -71,6 +78,7 @@ fun nextStage(current: Stage, seenThisLaunch: Seen, state: RecState): Pair<Stage
             else -> Stage.WrapUp(state.entryId, state.durationMs) to seenThisLaunch.copy(entryId = state.entryId)
         }
     }
+    is RecState.Paused -> Stage.Paused(state.entryId, state.durationMs) to Seen(started = true, entryId = state.entryId)
     // The screen closes instead ([cancelledThisLaunch]); the stage itself stays.
     is RecState.Discarded -> current to seenThisLaunch
     is RecState.Failed -> when {
@@ -94,11 +102,13 @@ fun cancelledThisLaunch(seenThisLaunch: Seen, state: RecState): Boolean =
 private const val KIND_RECORDING = "recording"
 private const val KIND_WRAP_UP = "wrapUp"
 private const val KIND_ERROR = "error"
+private const val KIND_PAUSED = "paused"
 
 fun Stage.encode(): Pair<String, String?> = when (this) {
     Stage.Recording -> KIND_RECORDING to null
     is Stage.WrapUp -> KIND_WRAP_UP to "$entryId/$durationMs" // a ULID never holds '/'
     is Stage.Error -> KIND_ERROR to reason.name
+    is Stage.Paused -> KIND_PAUSED to "$entryId/$durationMs"
 }
 
 /** The inverse of [encode]; anything it can't read is [Stage.Recording] (the safe start). */
@@ -106,6 +116,66 @@ fun decodeStage(kind: String, payload: String?): Stage = when (kind) {
     KIND_WRAP_UP -> payload?.split('/')?.takeIf { it.size == 2 }?.let { (id, ms) ->
         ms.toLongOrNull()?.let { Stage.WrapUp(id, it) }
     } ?: Stage.Recording
+    KIND_PAUSED -> payload?.split('/')?.takeIf { it.size == 2 }?.let { (id, ms) ->
+        ms.toLongOrNull()?.let { Stage.Paused(id, it) }
+    } ?: Stage.Recording
     KIND_ERROR -> Stage.Error(FailReason.entries.firstOrNull { it.name == payload } ?: FailReason.Start)
     else -> Stage.Recording
 }
+
+/** What a paused entry's notification Resume / Stop (when they need the unlock) or Home's Resume asks the record screen to do. */
+enum class PausedAction { Resume, Stop }
+
+/**
+ * What the record screen does at launch about a paused entry. [New]: nothing paused, record.
+ * [Ask]: "Resume the paused entry, or save it and start new?". [Show]: the paused screen.
+ * [Resume] / [Stop]: that, at once (with the unlock first if it needs one).
+ */
+enum class PausedLaunch { New, Ask, Show, Resume, Stop }
+
+/**
+ * Pure (RecordStageTest): Record from anywhere (tile, widget, Home, a nudge, paper) while an
+ * entry is paused asks; the paused notification's body shows it; its actions and Home's
+ * Resume ([action]) do theirs.
+ */
+fun pausedLaunch(paused: Boolean, fromNotification: Boolean, action: PausedAction?): PausedLaunch = when {
+    !paused -> PausedLaunch.New
+    action == PausedAction.Resume -> PausedLaunch.Resume
+    action == PausedAction.Stop -> PausedLaunch.Stop
+    fromNotification -> PausedLaunch.Show
+    else -> PausedLaunch.Ask
+}
+
+/**
+ * Which line the paused screen and notification carry (decision.md: reason-specific copy).
+ * [You]: "Paused at 21:44". [MicTaken]: another app (or a call) took the microphone. [Closed]:
+ * Grove was closed (or paused in an earlier process): no length, unlock to resume or stop.
+ * [Refused]: a Resume or Stop didn't go through (L3).
+ */
+enum class PausedBody { You, MicTaken, Closed, Refused }
+
+fun pausedBody(reason: PauseReason?, needsKey: Boolean, refused: Boolean): PausedBody = when {
+    refused -> PausedBody.Refused
+    needsKey || reason == PauseReason.Crash -> PausedBody.Closed
+    reason == PauseReason.MicTaken -> PausedBody.MicTaken
+    else -> PausedBody.You
+}
+
+/** Who took the microphone, as far as Android says. */
+sealed interface MicTaker {
+    data class App(val name: String) : MicTaker
+    data object Call : MicTaker
+    data object Unknown : MicTaker
+}
+
+/**
+ * [appLabel] when Android names the app (it doesn't to ordinary apps today: a recording's
+ * client package is system-only, so this is null unless that changes); else a phone call when
+ * the audio mode says one is on ([inCall]); else "another app".
+ */
+fun micTaker(appLabel: String?, inCall: Boolean): MicTaker = when {
+    !appLabel.isNullOrBlank() -> MicTaker.App(appLabel.trim())
+    inCall -> MicTaker.Call
+    else -> MicTaker.Unknown
+}
+

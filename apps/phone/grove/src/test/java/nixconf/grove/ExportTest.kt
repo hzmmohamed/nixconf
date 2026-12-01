@@ -2,6 +2,7 @@ package nixconf.grove
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.KeyPairGenerator
 import java.util.zip.ZipInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -51,6 +52,50 @@ class ExportTest {
         exportSealed(tmp.root, out)
 
         assertEquals(setOf("entry-1/meta.pdy", "entry-1/$photo"), zipEntryNames(out))
+    }
+
+    @Test
+    fun export_skips_resume_key() {
+        val entryDir = File(tmp.root, "entry-1").apply { mkdirs() }
+        File(entryDir, "meta.pdy").writeBytes("meta-ciphertext".toByteArray())
+        File(entryDir, "audio.pdy").writeBytes("audio-ciphertext".toByteArray())
+        File(entryDir, RESUME_KEY_FILE).writeBytes("wrapped-file-key".toByteArray())
+        File(entryDir, "$RESUME_KEY_FILE.tmp").writeBytes("half-written".toByteArray())
+
+        val out = ByteArrayOutputStream()
+        exportSealed(tmp.root, out)
+
+        assertEquals(setOf("entry-1/meta.pdy", "entry-1/audio.pdy"), zipEntryNames(out))
+    }
+
+    @Test
+    fun export_cuts_a_torn_audio_frame() {
+        // A kill (or a failed write whose truncate also failed) left frame 2 half-written. Resume
+        // re-seals frame 2 under the same nonce, so the torn ciphertext must not be exported.
+        val device = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.genKeyPair()
+        val key = EntryKey.new(listOf(Recipient("device:diary-device-v1", device.public)))
+        val whole = ByteArrayOutputStream().apply {
+            write(key.header())
+            FrameWriter(this, key, ROLE_AUDIO).apply { write("frame-0".toByteArray()); write("frame-1".toByteArray()) }
+        }.toByteArray()
+        val entryDir = File(tmp.root, "entry-1").apply { mkdirs() }
+        File(entryDir, "audio.pdy").writeBytes(whole + byteArrayOf(0, 0, 0, 40, 1, 2, 3, 4, 5))
+
+        val out = ByteArrayOutputStream()
+        exportSealed(tmp.root, out)
+
+        assertTrue(zipBytes(out, "entry-1/audio.pdy").contentEquals(whole))
+    }
+
+    private fun zipBytes(out: ByteArrayOutputStream, name: String): ByteArray {
+        ZipInputStream(out.toByteArray().inputStream()).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (entry.name == name) return zip.readBytes()
+                entry = zip.nextEntry
+            }
+        }
+        throw AssertionError("$name not in the zip")
     }
 
     private fun zipEntryNames(out: ByteArrayOutputStream): Set<String> {

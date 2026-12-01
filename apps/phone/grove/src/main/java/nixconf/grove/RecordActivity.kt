@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -27,9 +28,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +51,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -58,7 +63,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -85,11 +92,15 @@ import nixconf.core.ui.Space
 import nixconf.core.ui.StatusBlock
 import nixconf.core.ui.Tone
 import nixconf.core.ui.Waveform
+import nixconf.grove.ui.CaptureChipsBar
 import nixconf.grove.ui.GroveFormat
 import nixconf.grove.ui.MoodAndWords
 import nixconf.grove.ui.SavedHeader
 import nixconf.grove.ui.WrapUpSaver
+import nixconf.grove.ui.QuietAccessAsk
 import nixconf.grove.ui.enablePaperEdgeToEdge
+import nixconf.grove.ui.quietAskDue
+import nixconf.grove.ui.showBiometricUnlock
 
 /**
  * Every diary entry point (tile, widget, lock-screen nudge, the recording notification)
@@ -126,6 +137,8 @@ class RecordActivity : ComponentActivity() {
      * wrap-up: Stop reports to the loop ([GroveServices.paperRead]) and closes.
      */
     private var paper by mutableStateOf<PaperLaunch?>(null)
+
+    private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
 
     private class PaperLaunch(val entryId: String?, val caption: String)
 
@@ -219,6 +232,14 @@ class RecordActivity : ComponentActivity() {
         var stagePayload by rememberSaveable(launchId) { mutableStateOf<String?>(null) }
         var seenStarted by rememberSaveable(launchId) { mutableStateOf(false) }
         var seenEntryId by rememberSaveable(launchId) { mutableStateOf<String?>(null) }
+        // The resume-or-new prompt is up ([PausedLaunch.Ask]).
+        var asking by rememberSaveable(launchId) { mutableStateOf(false) }
+        // The once-only Do Not Disturb ask, before this launch's recording begins.
+        var quietAsk by rememberSaveable(launchId) { mutableStateOf(false) }
+        // "Save it, start new" is under way: the paused entry's Saved starts the new one.
+        var startingNew by rememberSaveable(launchId) { mutableStateOf<String?>(null) }
+        val launchAction = remember(launchId) { pausedActionOf(intent) }
+        val fromNotification = remember(launchId) { intent.getStringExtra(EXTRA_SOURCE) == SOURCE_NOTIFICATION }
 
         val stage = decodeStage(stageKind, stagePayload)
         fun setStage(s: Stage) {
@@ -228,27 +249,46 @@ class RecordActivity : ComponentActivity() {
         }
 
         val paperLaunch = paper
-        LaunchedEffect(launchId, recState) {
+        LaunchedEffect(launchId, recState, quietAsk) {
             if (cancelledThisLaunch(Seen(seenStarted, seenEntryId), recState)) {
                 val discarded = recState as RecState.Discarded
                 if (paperLaunch != null) app.paperRead.value = PaperRead(discarded.entryId, discarded.kept)
                 finish()
                 return@LaunchedEffect
             }
-            if (!claimed) {
-                claimed = true
-                // The paper loop's reading goes into the entry its photos made, or makes a new
-                // paper entry; anything else records a spoken one.
-                val target = when {
-                    paperLaunch == null -> RecTarget.Spoken
-                    else -> app.paperEntry?.takeIf { it.entry.id == paperLaunch.entryId }?.let { RecTarget.Into(it) } ?: RecTarget.NewPaper
-                }
-                // begin() refusing means a recording is already under way (this is a second
-                // tap landing on an already-live activity, not a fresh one) - RecordActivity
-                // must not then also start a second service for it; the UI below still shows
-                // whatever is actually happening, via the state read right after this call.
-                if (app.recording.begin(target)) startForegroundService(Intent(this@RecordActivity, DiaryService::class.java))
+            // The paused entry saved for "Save it, start new": a fresh launch claims the new one
+            // (no wrap-up for the old one; its mood can be set from its entry).
+            val saved = recState as? RecState.Saved
+            if (startingNew != null && saved?.entryId == startingNew) {
+                launchToken++
+                return@LaunchedEffect
             }
+            if (!claimed && !quietAsk) {
+                val current = app.recording.state.value
+                val live = current is RecState.Starting || current is RecState.Recording
+                when (pausedLaunch(current is RecState.Paused, fromNotification, launchAction)) {
+                    PausedLaunch.New -> if (!live && quietAskDue(app.quiet, keyguard.isKeyguardLocked)) {
+                        quietAsk = true
+                    } else {
+                        claimed = true
+                        claimNew(paperLaunch)
+                    }
+                    PausedLaunch.Ask -> {
+                        claimed = true
+                        asking = true
+                    }
+                    PausedLaunch.Show -> claimed = true
+                    PausedLaunch.Resume -> {
+                        claimed = true
+                        resumePaused((current as RecState.Paused).entryId)
+                    }
+                    PausedLaunch.Stop -> {
+                        claimed = true
+                        stopPaused()
+                    }
+                }
+            }
+            if (quietAsk) return@LaunchedEffect
             // Always primed from the *current* value, not the recState captured above - begin()
             // may have just moved it synchronously (Idle/stale-terminal -> Starting), which the
             // snapshot taken before this effect started wouldn't reflect yet.
@@ -256,6 +296,24 @@ class RecordActivity : ComponentActivity() {
             setStage(nextS)
             seenStarted = nextSeen.started
             seenEntryId = nextSeen.entryId
+        }
+        // A refused stop leaves it paused: back to the prompt's buttons (its banner says so).
+        val refused by app.pausedRefused.collectAsState()
+        LaunchedEffect(refused) { if (refused) startingNew = null }
+
+        if (quietAsk) {
+            QuietAccessAsk(
+                app.quiet,
+                stringResource(R.string.diary_quiet_ask_title),
+                onDone = { quietAsk = false },
+                top = {
+                    TopLine(keyguard.isKeyguardLocked, input = null, stepCaption = paperLaunch?.caption, onClose = {
+                        if (paperLaunch != null) paperNotRead(paperLaunch)
+                        finish()
+                    })
+                },
+            )
+            return
         }
 
         // A paper reading that saved: back to the loop, which dates it (no mood step). Only for
@@ -275,10 +333,146 @@ class RecordActivity : ComponentActivity() {
         }
 
         when (stage) {
-            Stage.Recording -> RecordingScreen(recState, paperLaunch?.caption, onStop = ::stopRecording, onMark = ::mark, onCancel = ::cancelRecording)
+            Stage.Recording, is Stage.Paused -> {
+                val paused = stage as? Stage.Paused
+                if (paused != null && (asking || startingNew != null)) {
+                    PromptScreen(
+                        paused,
+                        busy = startingNew != null,
+                        onResume = {
+                            asking = false
+                            // From the paper loop: its reading didn't happen (the loop goes on
+                            // without it), and the resumed spoken entry gets its own wrap-up.
+                            if (paperLaunch != null) {
+                                paperNotRead(paperLaunch)
+                                paper = null
+                            }
+                            resumePaused(paused.entryId)
+                        },
+                        onSaveNew = {
+                            withPausedKey(R.string.diary_unlock_paused_stop) {
+                                startingNew = paused.entryId
+                                stopPaused(unlocked = true)
+                            }
+                        },
+                        onClose = {
+                            if (paperLaunch != null) paperNotRead(paperLaunch)
+                            finish()
+                        },
+                    )
+                } else {
+                    TapeScreen(recState, paused, paperLaunch?.caption)
+                }
+            }
             is Stage.WrapUp -> WrapUpScreen(stage)
             is Stage.Error -> ErrorScreen(stage.reason, onRetry = { launchToken++ }, onClose = { finish() })
         }
+    }
+
+    // The paper loop's reading ended without one (the prompt's Resume or ✕): reported the way a
+    // cancelled reading is, so the loop moves on instead of waiting at Read aloud. Its photos
+    // entry, if any, is kept; with none there is nothing to keep.
+    private fun paperNotRead(launch: PaperLaunch) {
+        app.paperRead.value = PaperRead(launch.entryId.orEmpty(), kept = launch.entryId != null)
+    }
+
+    // A new entry: begin() refusing means a recording is already under way (this is a second
+    // tap landing on an already-live activity, not a fresh one) - RecordActivity must not then
+    // also start a second service for it; the UI still shows whatever is actually happening,
+    // via the state read right after this call.
+    private fun claimNew(paperLaunch: PaperLaunch?) {
+        // The paper loop's reading goes into the entry its photos made, or makes a new paper
+        // entry; anything else records a spoken one.
+        val target = when {
+            paperLaunch == null -> RecTarget.Spoken
+            else -> app.paperEntry?.takeIf { it.entry.id == paperLaunch.entryId }?.let { RecTarget.Into(it) } ?: RecTarget.NewPaper
+        }
+        if (app.recording.begin(target)) startForegroundService(Intent(this, DiaryService::class.java))
+    }
+
+    // Into the foreground with the microphone again; the service resumes the entry. An entry a
+    // kill left (or a pause in an earlier process) needs the device key: unlock first (L3).
+    private fun resumePaused(entryId: String) {
+        withPausedKey(R.string.diary_unlock_paused_resume) {
+            app.pausedRefused.value = false
+            startForegroundService(DiaryService.resumeIntent(this, entryId))
+        }
+    }
+
+    // Stop (save) from paused, after the unlock if it needs one ([unlocked]: already done).
+    private fun stopPaused(unlocked: Boolean = false) {
+        if (unlocked) {
+            stopRecording()
+        } else {
+            withPausedKey(R.string.diary_unlock_paused_stop) { stopRecording() }
+        }
+    }
+
+    /**
+     * Runs [then] once the device key can be used for the paused entry (L3): at once when it
+     * isn't needed ([DiaryRecording.pausedNeedsKey]) or the key's unlock window is still open;
+     * else over the lock screen the keyguard is dismissed first (which may be enough), then
+     * the same biometric unlock Home uses ([subtitle]: what it is for). A cancelled or failed
+     * unlock (the bouncer dismissed, a lockout, a prompt that can't show) leaves it paused and
+     * says so: [GroveServices.pausedRefused] ("Try again, or unlock the phone first").
+     */
+    private fun withPausedKey(@StringRes subtitle: Int, then: () -> Unit) {
+        if (!app.recording.pausedNeedsKey()) {
+            then()
+            return
+        }
+        lifecycleScope.launch {
+            when (keyGateNow()) {
+                KeyGate.Run -> return@launch then()
+                KeyGate.Fail -> return@launch unlockFailed()
+                KeyGate.Prompt -> Unit
+            }
+            if (keyguard.isKeyguardLocked) {
+                keyguard.requestDismissKeyguard(
+                    this@RecordActivity,
+                    object : KeyguardManager.KeyguardDismissCallback() {
+                        // The lock screen's own unlock may open the key's window already.
+                        override fun onDismissSucceeded() {
+                            lifecycleScope.launch {
+                                when (keyGateNow()) {
+                                    KeyGate.Run -> then()
+                                    KeyGate.Prompt -> promptUnlock(subtitle, then)
+                                    KeyGate.Fail -> unlockFailed()
+                                }
+                            }
+                        }
+
+                        override fun onDismissCancelled() = unlockFailed()
+
+                        override fun onDismissError() = unlockFailed()
+                    },
+                )
+            } else {
+                promptUnlock(subtitle, then)
+            }
+        }
+    }
+
+    // A real probe (Cipher.init): DeviceKeys.privateKey() returns a locked key without complaint.
+    private suspend fun keyGateNow(): KeyGate = withContext(Dispatchers.IO) { keyGate(needsKey = true, probe = app.keys.probeUse()) }
+
+    private fun promptUnlock(@StringRes subtitle: Int, then: () -> Unit) {
+        showBiometricUnlock(
+            this,
+            onSuccess = then,
+            onFailure = ::unlockFailed,
+            title = getString(R.string.diary_unlock_paused_title),
+            subtitle = getString(subtitle),
+        )
+    }
+
+    // The unlock didn't happen: still paused, and the screen (and notification) say so.
+    private fun unlockFailed() {
+        app.pausedRefused.value = true
+    }
+
+    private fun pauseRecording() {
+        startService(Intent(this, DiaryService::class.java).setAction(DiaryService.ACTION_PAUSE))
     }
 
     private fun stopRecording() {
@@ -316,15 +510,26 @@ class RecordActivity : ComponentActivity() {
         }
     }
 
-    /** The record screen's top line: "Grove" (or the lock and "Phone locked") and the mic route. */
+    /**
+     * The record screen's top line (A): the ✕ ([onClose]: Cancel on the tape, Close elsewhere)
+     * when given, "Grove" (or the lock and "Phone locked", or [stepCaption]) and the mic route.
+     */
     @Composable
-    private fun TopLine(locked: Boolean, input: MicInput?, stepCaption: String? = null) {
+    private fun TopLine(locked: Boolean, input: MicInput?, stepCaption: String? = null, onClose: (() -> Unit)? = null, closeLabel: String? = null) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.s).heightIn(min = 32.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(start = if (onClose != null) Space.xs else Space.gutter, end = Space.gutter, top = if (onClose != null) Space.xs else Space.s, bottom = if (onClose != null) 0.dp else Space.s)
+                .heightIn(min = 32.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val caption = MaterialTheme.typography.labelMedium
             val muted = MaterialTheme.colorScheme.onSurfaceVariant
+            if (onClose != null) {
+                IconButton(onClick = onClose) {
+                    Icon(painterResource(CoreR.drawable.ic_close), contentDescription = closeLabel ?: stringResource(R.string.diary_close))
+                }
+            }
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (locked) Icon(painterResource(CoreR.drawable.ic_lock), contentDescription = null, tint = muted, modifier = Modifier.size(16.dp))
                 Text(
@@ -362,17 +567,24 @@ class RecordActivity : ComponentActivity() {
     }
 
     /**
-     * Record B Tape: the top line, the timer (`display`, Latin digits) over the start date
-     * and time, the rolling waveform (newest [LevelHistory.INK_BARS] in ink), and in the
-     * bottom third the 96 dp Stop with the 56 dp Mark to its end and Cancel to its start (asks
-     * first in place of the waveform, unless under [DISCARD_UNDER_MS], the same bar as the wrap-up's Discard). While starting: "Starting…",
-     * "Getting the microphone", a flat line and a disabled Stop with a spinner.
+     * Record B Tape with pause (decision.md, A with Resume in the centre): the ✕ top line
+     * (Cancel: asks first in place of the waveform, unless under [DISCARD_UNDER_MS] while
+     * recording, the same bar as the wrap-up's Discard), the capture chips, the timer
+     * (`display`, Latin digits) over the start date and time, the rolling waveform (newest
+     * [LevelHistory.INK_BARS] in ink), and in the bottom third Pause · the 96 dp Stop · Mark.
+     *
+     * Paused ([paused]): the timer greys with "Paused at 21:44", the waveform freezes with a
+     * line for why (you, the microphone taken, Grove closed, a refused Resume/Stop), and the
+     * row becomes Stop · the 96 dp ink Resume · Mark (greyed). An entry that needs the device
+     * key shows "Paused" with no length (decision.md: no plaintext length hint) and a lock on
+     * Stop and Resume, which unlock first. While starting: "Starting…", "Getting the
+     * microphone", a flat line and a disabled Stop with a spinner.
      */
     @Composable
-    private fun RecordingScreen(recState: RecState, paperCaption: String?, onStop: () -> Unit, onMark: () -> Unit, onCancel: () -> Unit) {
-        val startedAt = (recState as? RecState.Recording)?.startedAt
-        val starting = startedAt == null
-        val keyguard = remember { getSystemService(KeyguardManager::class.java) }
+    private fun TapeScreen(recState: RecState, paused: Stage.Paused?, paperCaption: String?) {
+        val recording = recState as? RecState.Recording
+        val startedAt = recording?.startedAt
+        val starting = paused == null && startedAt == null
         var locked by remember { mutableStateOf(keyguard.isKeyguardLocked) }
         var elapsedMs by remember { mutableLongStateOf(0L) }
         LaunchedEffect(startedAt) {
@@ -386,10 +598,11 @@ class RecordActivity : ComponentActivity() {
                 }
             }
         }
-        var levels by remember { mutableStateOf(LevelHistory.empty) }
+        // Per entry, so a pause freezes what was drawn and a resume rolls on from it.
+        val entryId = recording?.entryId ?: paused?.entryId
+        var levels by remember(entryId) { mutableStateOf(LevelHistory.empty) }
         LaunchedEffect(startedAt) {
             if (startedAt == null) return@LaunchedEffect
-            levels = LevelHistory.empty
             var peak = 0f
             launch { app.recorder.level.collect { peak = maxOf(peak, it) } }
             while (true) {
@@ -399,87 +612,211 @@ class RecordActivity : ComponentActivity() {
             }
         }
         val input by app.micInput.collectAsState()
+        val refused by app.pausedRefused.collectAsState()
+        val taker by app.micTaker.collectAsState()
+        val needsKey = paused != null && remember(paused) { app.recording.pausedNeedsKey() }
+        val untimed = paused != null && (needsKey || paused.durationMs <= 0)
         val context = LocalContext.current
         val locale = LocalConfiguration.current.locales[0]
+        fun clock(ms: Long): String =
+            GroveFormat.time(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalTime(), GroveFormat.is24Hour(context), locale)
 
         var confirmCancel by rememberSaveable { mutableStateOf(false) }
         BackHandler(enabled = confirmCancel) { confirmCancel = false }
 
         Screen(scroll = false) {
-            TopLine(locked, input, paperCaption)
-            Column(Modifier.fillMaxWidth().padding(top = Space.xxxl, start = Space.gutter, end = Space.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (starting) {
-                    Text(
-                        stringResource(R.string.diary_starting),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.height(56.dp).padding(top = 14.dp),
-                    )
-                    Caption(stringResource(R.string.diary_getting_mic))
-                } else {
-                    Text(GroveFormat.duration(elapsedMs), style = MaterialTheme.typography.displayMedium, maxLines = 1)
-                    val at = Instant.ofEpochMilli(startedAt!!).atZone(ZoneId.systemDefault())
-                    val whenText = GroveFormat.shortDate(at.toLocalDate(), at.toLocalDate(), locale) + " · " +
-                        GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale)
-                    // A page read in now was written another time: say which this is.
-                    Caption(if (paperCaption != null) stringResource(R.string.diary_paper_read_in_at, whenText) else whenText)
+            TopLine(
+                locked,
+                input,
+                stepCaption = if (paused != null) stringResource(R.string.diary_paused) else paperCaption,
+                onClose = if (starting) null else { { if (paused == null && elapsedMs < DISCARD_UNDER_MS) cancelRecording() else confirmCancel = true } },
+                closeLabel = stringResource(R.string.diary_cancel_recording),
+            )
+            CaptureChipsBar(app, Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = Space.xs))
+            Column(Modifier.fillMaxWidth().padding(top = 40.dp, start = Space.gutter, end = Space.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
+                val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                when {
+                    starting -> {
+                        Text(
+                            stringResource(R.string.diary_starting),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = muted,
+                            modifier = Modifier.height(56.dp).padding(top = 14.dp),
+                        )
+                        Caption(stringResource(R.string.diary_getting_mic))
+                    }
+                    paused != null && untimed -> {
+                        Text(stringResource(R.string.diary_paused), style = MaterialTheme.typography.displayMedium, color = muted, maxLines = 1)
+                        Caption(Ulid.timeOf(paused.entryId)?.let { stringResource(R.string.diary_paused_started, clock(it)) } ?: stringResource(R.string.diary_paused_length_when_unlocked))
+                    }
+                    paused != null -> {
+                        Text(GroveFormat.duration(paused.durationMs), style = MaterialTheme.typography.displayMedium, color = muted, maxLines = 1)
+                        Caption(app.recording.pausedAt?.let { stringResource(R.string.diary_paused_at, clock(it)) } ?: stringResource(R.string.diary_paused))
+                    }
+                    else -> {
+                        Text(GroveFormat.duration(elapsedMs), style = MaterialTheme.typography.displayMedium, maxLines = 1)
+                        val at = Instant.ofEpochMilli(startedAt!!).atZone(ZoneId.systemDefault())
+                        val whenText = GroveFormat.shortDate(at.toLocalDate(), at.toLocalDate(), locale) + " · " +
+                            GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale)
+                        // A page read in now was written another time: say which this is.
+                        Caption(if (paperCaption != null) stringResource(R.string.diary_paper_read_in_at, whenText) else whenText)
+                    }
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Space.gutter), contentAlignment = Alignment.Center) {
-                if (starting) {
-                    Box(Modifier.fillMaxWidth().height(2.dp).background(GroveTheme.colors.hairline))
-                } else if (confirmCancel) {
+                when {
+                    starting -> Box(Modifier.fillMaxWidth().height(2.dp).background(GroveTheme.colors.hairline))
                     // In place of the waveform, as Grove confirms everywhere (no dimmed dialogs).
-                    InlineConfirm(
+                    confirmCancel -> InlineConfirm(
                         stringResource(R.string.diary_cancel_recording_title),
                         Modifier.fillMaxWidth().widthIn(max = 420.dp),
-                        body = stringResource(R.string.diary_cancel_recording_body),
+                        body = if (paused != null && !untimed) {
+                            stringResource(R.string.diary_cancel_paused_body, GroveFormat.duration(paused.durationMs))
+                        } else {
+                            stringResource(R.string.diary_cancel_recording_body)
+                        },
                         tone = Tone.Error,
                     ) {
-                        PaperButton(stringResource(R.string.diary_keep_recording), onClick = { confirmCancel = false })
+                        PaperButton(stringResource(if (paused != null) R.string.diary_keep_it else R.string.diary_keep_recording), onClick = { confirmCancel = false })
                         DangerButton(stringResource(R.string.diary_discard), onClick = {
                             confirmCancel = false
-                            onCancel()
+                            // A paused entry's photos need the device key to be kept: unlock first (L3).
+                            if (paused != null) withPausedKey(R.string.diary_unlock_paused_discard) { cancelRecording() } else cancelRecording()
                         })
                     }
-                } else {
-                    Waveform(levels, Modifier.fillMaxWidth().widthIn(max = 328.dp).height(120.dp), inkLast = LevelHistory.INK_BARS)
+                    paused != null -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        val body = pausedBody(app.recording.pauseReason, needsKey, refused)
+                        if (body != PausedBody.Closed) {
+                            // Frozen: every bar in hairlineStrong.
+                            Waveform(levels, Modifier.fillMaxWidth().widthIn(max = 328.dp).height(if (body == PausedBody.You) 120.dp else 96.dp), played = 0f)
+                        }
+                        val bannerTop = Modifier.padding(top = Space.l).widthIn(max = 420.dp)
+                        when (body) {
+                            PausedBody.You -> Caption(stringResource(R.string.diary_paused_you), top = Space.m)
+                            PausedBody.MicTaken -> Banner(
+                                when (val t = taker) {
+                                    is MicTaker.App -> stringResource(R.string.diary_paused_mic_app, t.name)
+                                    MicTaker.Call -> stringResource(R.string.diary_paused_mic_call)
+                                    MicTaker.Unknown -> stringResource(R.string.diary_paused_mic_unknown)
+                                },
+                                Tone.Warning,
+                                bannerTop,
+                                icon = CoreR.drawable.ic_mic_off,
+                            )
+                            PausedBody.Closed -> Banner(stringResource(R.string.diary_paused_closed), Tone.Info, Modifier.widthIn(max = 420.dp), icon = CoreR.drawable.ic_lock)
+                            PausedBody.Refused -> Banner(stringResource(R.string.diary_paused_refused), Tone.Error, bannerTop)
+                        }
+                    }
+                    else -> Waveform(levels, Modifier.fillMaxWidth().widthIn(max = 328.dp).height(120.dp), inkLast = LevelHistory.INK_BARS)
                 }
             }
             Row(
                 Modifier.fillMaxWidth().height(220.dp).padding(bottom = 40.dp),
-                horizontalArrangement = Arrangement.spacedBy(40.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (starting) {
-                    Spacer(Modifier.width(Sizes.primary))
-                } else {
-                    CancelButton(onClick = { if (elapsedMs < DISCARD_UNDER_MS) onCancel() else confirmCancel = true })
+                when {
+                    starting -> {
+                        Spacer(Modifier.width(64.dp))
+                        BigButton(RecordState.Starting, stringResource(R.string.diary_stop), stateLabel = stringResource(R.string.diary_starting), caption = "", onClick = {})
+                        Spacer(Modifier.width(64.dp))
+                    }
+                    paused != null -> {
+                        SmallCircle(CoreR.drawable.ic_stop, stringResource(R.string.diary_stop), stringResource(R.string.diary_stop_paused_description), locked = needsKey, onClick = { stopPaused() })
+                        BigButton(RecordState.Idle, stringResource(R.string.diary_resume_description), caption = stringResource(R.string.diary_resume_action), locked = needsKey, onClick = { resumePaused(paused.entryId) })
+                        MarkButton(onMark = {}, enabled = false)
+                    }
+                    else -> {
+                        SmallCircle(CoreR.drawable.ic_pause, stringResource(R.string.diary_pause), stringResource(R.string.diary_pause_description), onClick = ::pauseRecording)
+                        val stop = stringResource(R.string.diary_stop)
+                        BigButton(RecordState.Recording, stop, caption = stop, onClick = ::stopRecording)
+                        MarkButton(::mark)
+                    }
                 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val stop = stringResource(R.string.diary_stop)
-                    RecordButton(
-                        state = if (starting) RecordState.Starting else RecordState.Recording,
-                        onClick = onStop,
-                        label = stop,
-                        size = Sizes.stop,
-                        stateLabel = if (starting) stringResource(R.string.diary_starting) else null,
-                    )
-                    // The button already says "Stop"; this is for the eye only.
-                    Text(if (starting) "" else stop, style = MaterialTheme.typography.labelLarge, modifier = Modifier.clearAndSetSemantics { })
-                }
-                if (starting) Spacer(Modifier.width(Sizes.primary)) else MarkButton(onMark)
             }
         }
     }
 
-    /** Cancel: a paper circle with a cross, the mirror of Mark; captioned like it. */
+    /**
+     * The resume-or-new prompt (A): Record (the tile, the widget, Home) while an entry is
+     * paused. "Resume the paused entry, or save it and start new?" in place of the waveform,
+     * over a not-yet-started tape; the row below is greyed. [busy] while the save runs.
+     */
     @Composable
-    private fun CancelButton(onClick: () -> Unit) {
-        Column(Modifier.width(Sizes.primary), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            PaperCircleButton(icon = CoreR.drawable.ic_close, label = stringResource(R.string.diary_cancel_recording), onClick = onClick)
+    private fun PromptScreen(paused: Stage.Paused, busy: Boolean, onResume: () -> Unit, onSaveNew: () -> Unit, onClose: () -> Unit) {
+        val context = LocalContext.current
+        val locale = LocalConfiguration.current.locales[0]
+        val refused by app.pausedRefused.collectAsState()
+        val needsKey = remember(paused) { app.recording.pausedNeedsKey() }
+        val started = Ulid.timeOf(paused.entryId)?.let {
+            val at = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())
+            GroveFormat.shortDate(at.toLocalDate(), LocalDate.now(), locale) + " · " + GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale)
+        }
+        Screen(scroll = false) {
+            TopLine(keyguard.isKeyguardLocked, input = null, stepCaption = stringResource(R.string.diary_new_entry_caption), onClose = onClose)
+            Column(Modifier.fillMaxWidth().padding(top = 40.dp, start = Space.gutter, end = Space.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(GroveFormat.duration(0), style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Caption(stringResource(R.string.diary_not_started))
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Space.gutter), contentAlignment = Alignment.Center) {
+                Column(Modifier.fillMaxWidth().widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(Space.m)) {
+                    InlineConfirm(
+                        stringResource(R.string.diary_paused_prompt_title),
+                        Modifier.fillMaxWidth(),
+                        body = if (!needsKey && paused.durationMs > 0 && started != null) {
+                            stringResource(R.string.diary_paused_prompt_body, GroveFormat.duration(paused.durationMs), started)
+                        } else {
+                            stringResource(R.string.diary_paused_prompt_body_untimed)
+                        },
+                        tone = Tone.Info,
+                    ) {
+                        PaperButton(stringResource(R.string.diary_save_start_new), onClick = onSaveNew, enabled = !busy)
+                        InkButton(stringResource(R.string.diary_resume_action), onClick = onResume, icon = if (needsKey) CoreR.drawable.ic_lock else CoreR.drawable.ic_mic, enabled = !busy)
+                    }
+                    if (refused) Banner(stringResource(R.string.diary_paused_refused), Tone.Error)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().height(220.dp).padding(bottom = 40.dp).alpha(0.38f).clearAndSetSemantics { },
+                horizontalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SmallCircle(CoreR.drawable.ic_pause, stringResource(R.string.diary_pause), stringResource(R.string.diary_pause_description), onClick = {})
+                BigButton(RecordState.Idle, stringResource(R.string.diary_record_button), caption = stringResource(R.string.diary_record_button), onClick = {})
+                MarkButton(onMark = {}, enabled = false)
+            }
+        }
+    }
+
+    /** The 96 dp centre: Stop (recording), Resume (paused, ink), with its caption; a lock when it unlocks first. */
+    @Composable
+    private fun BigButton(state: RecordState, label: String, caption: String, onClick: () -> Unit, stateLabel: String? = null, locked: Boolean = false) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box {
+                RecordButton(
+                    state = state,
+                    onClick = onClick,
+                    label = if (locked) label + ". " + stringResource(R.string.diary_needs_unlock) else label,
+                    size = Sizes.stop,
+                    stateLabel = stateLabel,
+                )
+                if (locked) LockBadge(28.dp, 16.dp, Modifier.align(Alignment.BottomEnd).offset(x = 4.dp, y = 2.dp))
+            }
+            // The button already says it; this is for the eye only.
+            Text(caption, style = MaterialTheme.typography.labelLarge, modifier = Modifier.clearAndSetSemantics { })
+        }
+    }
+
+    /** A 56 dp paper circle beside the centre (Pause, or Stop while paused), captioned like Mark. */
+    @Composable
+    private fun SmallCircle(icon: Int, caption: String, label: String, onClick: () -> Unit, locked: Boolean = false) {
+        Column(Modifier.width(64.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box {
+                PaperCircleButton(icon = icon, label = if (locked) label + ". " + stringResource(R.string.diary_needs_unlock) else label, onClick = onClick)
+                if (locked) LockBadge(22.dp, 13.dp, Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp))
+            }
             Text(
-                stringResource(R.string.diary_cancel),
+                caption,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -488,9 +825,23 @@ class RecordActivity : ComponentActivity() {
         }
     }
 
-    /** Mark: a paper circle; a tap ticks (haptic) and says "Marked" for a moment. */
+    /** The small lock on a button that asks for the unlock first. */
     @Composable
-    private fun MarkButton(onMark: () -> Unit) {
+    private fun LockBadge(size: Dp, icon: Dp, modifier: Modifier) {
+        Box(
+            modifier
+                .size(size)
+                .background(MaterialTheme.colorScheme.surface, CircleShape)
+                .border(Border.hairline, GroveTheme.colors.hairline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(CoreR.drawable.ic_lock), contentDescription = null, modifier = Modifier.size(icon))
+        }
+    }
+
+    /** Mark: a paper circle; a tap ticks (haptic) and says "Marked" for a moment. Greyed (not [enabled]) while paused. */
+    @Composable
+    private fun MarkButton(onMark: () -> Unit, enabled: Boolean = true) {
         val view = LocalView.current
         var marked by remember { mutableIntStateOf(0) }
         LaunchedEffect(marked) {
@@ -499,11 +850,13 @@ class RecordActivity : ComponentActivity() {
                 marked = 0
             }
         }
-        Column(Modifier.width(Sizes.primary), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val grey = if (enabled) Modifier else Modifier.alpha(0.38f).clearAndSetSemantics { }
+        Column(Modifier.width(64.dp).then(grey), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             PaperCircleButton(
                 icon = CoreR.drawable.ic_add,
                 label = stringResource(R.string.diary_mark_description),
                 onClick = {
+                    if (!enabled) return@PaperCircleButton
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     onMark()
                     marked++
@@ -520,12 +873,12 @@ class RecordActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Caption(text: String) {
+    private fun Caption(text: String, top: Dp = Space.xs) {
         Text(
             text,
             style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = Space.xs),
+            modifier = Modifier.padding(top = top),
         )
     }
 
@@ -735,7 +1088,33 @@ class RecordActivity : ComponentActivity() {
         const val SOURCE_PAPER = "paper"
         const val EXTRA_PAPER_ENTRY = "paper_entry"
         const val EXTRA_PAPER_CAPTION = "paper_caption"
+
+        /** A [PausedAction] name: the paused entry's Resume / Stop to do at launch (after the unlock). */
+        const val EXTRA_PAUSED_ACTION = "paused_action"
         private const val STATE_PAPER = "paper"
+        private const val REQUEST_CODE_PAUSED_RESUME = 6
+        private const val REQUEST_CODE_PAUSED_STOP = 7
+
+        private fun pausedActionOf(intent: Intent?): PausedAction? =
+            PausedAction.entries.firstOrNull { it.name == intent?.getStringExtra(EXTRA_PAUSED_ACTION) }
+
+        /** Home's Resume on the paused row: the record screen, resuming (with the unlock first if needed). */
+        fun resumePausedIntent(context: Context): Intent =
+            intentFor(context, SOURCE_APP).putExtra(EXTRA_PAUSED_ACTION, PausedAction.Resume.name)
+
+        /**
+         * The paused notification's Resume / Stop when they need the unlock (or the last try was
+         * refused): open the record screen, which unlocks and does [action]. Own request code
+         * and data, so they never collide with the other record PendingIntents.
+         */
+        fun pausedActionIntent(context: Context, action: PausedAction): PendingIntent = PendingIntent.getActivity(
+            context,
+            if (action == PausedAction.Resume) REQUEST_CODE_PAUSED_RESUME else REQUEST_CODE_PAUSED_STOP,
+            Intent(ACTION_RECORD, Uri.parse("grove://record?source=$SOURCE_NOTIFICATION&paused=${action.name}"), context, RecordActivity::class.java)
+                .putExtra(EXTRA_SOURCE, SOURCE_NOTIFICATION)
+                .putExtra(EXTRA_PAUSED_ACTION, action.name),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
 
         // One PendingIntent request code per source, and the source in the Intent's data URI
         // too (not just the extra, which doesn't factor into Intent/PendingIntent identity) -

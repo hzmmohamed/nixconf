@@ -37,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import nixconf.core.R
 
 // Audio pieces (§5): the waveform, the docked player and a transcript line. Playback runs
@@ -59,29 +61,47 @@ import nixconf.core.R
  * ≤ 2, at least 3 dp tall, centred. Colouring: with [played] (0–1 of the whole) the played
  * part is ink and the rest `hairlineStrong` (Entry); else with [inkLast] the newest
  * [inkLast] bars are ink and older ones `hairlineStrong` (the live record screen); else all
- * `fgFaint`. Decorative: nothing is announced.
+ * `fgFaint`. [pauses] (0–1 of the whole) open a gap there with a dashed line (where the
+ * recording was paused). Decorative: nothing is announced.
  */
 @Composable
-fun Waveform(levels: List<Float>, modifier: Modifier = Modifier, played: Float? = null, inkLast: Int = 0) {
+fun Waveform(levels: List<Float>, modifier: Modifier = Modifier, played: Float? = null, inkLast: Int = 0, pauses: List<Float> = emptyList()) {
     val ink = GroveTheme.colors.accent
     val strong = GroveTheme.colors.hairlineStrong
     val faint = GroveTheme.colors.fgFaint
+    val dash = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier.clearAndSetSemantics { }) {
         val n = levels.size
         if (n == 0) return@Canvas
         val gap = 2.dp.toPx()
-        val bw = ((size.width - (n - 1) * gap) / n).coerceAtLeast(1f)
+        // Each pause takes a gap's width out of the bars: before bar [at], a dashed line in it.
+        val gapAt = if (n < 2) emptyList() else pauses.map { (it.coerceIn(0f, 1f) * n).roundToInt().coerceIn(1, n - 1) }.distinct()
+        val pauseW = 10.dp.toPx()
+        val bw = ((size.width - (n - 1) * gap - gapAt.size * pauseW) / n).coerceAtLeast(1f)
         val radius = minOf(bw / 2, 2.dp.toPx())
         val minH = 3.dp.toPx()
         val playedBars = played?.let { (it.coerceIn(0f, 1f) * n) }
+        var x = 0f
         levels.forEachIndexed { i, level ->
+            if (i in gapAt) {
+                val mx = x + pauseW / 2 - gap / 2
+                drawLine(
+                    dash,
+                    Offset(mx, 4.dp.toPx()),
+                    Offset(mx, size.height - 4.dp.toPx()),
+                    strokeWidth = 1.5.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
+                )
+                x += pauseW
+            }
             val h = maxOf(minH, level.coerceIn(0f, 1f) * size.height)
             val color = when {
                 playedBars != null -> if (i < playedBars) ink else strong
                 inkLast > 0 -> if (i >= n - inkLast) ink else strong
                 else -> faint
             }
-            drawRoundRect(color, Offset(i * (bw + gap), (size.height - h) / 2), Size(bw, h), CornerRadius(radius))
+            drawRoundRect(color, Offset(x, (size.height - h) / 2), Size(bw, h), CornerRadius(radius))
+            x += bw + gap
         }
     }
 }
@@ -123,6 +143,8 @@ fun PlayerBar(
     marks: List<Long> = emptyList(),
     onMore: (() -> Unit)? = null,
     docked: Boolean = true,
+    /** Where the recording was paused (ms): a dashed line across the track. */
+    pauses: List<Long> = emptyList(),
 ) {
     val hairline = GroveTheme.colors.hairline
     val frame = if (docked) {
@@ -141,6 +163,7 @@ fun PlayerBar(
                 positionMs = shownMs,
                 durationMs = durationMs,
                 marks = marks,
+                pauses = pauses,
                 label = labels.position,
                 valueLabel = "${format(shownMs)} / ${format(durationMs)}",
                 onDrag = { dragMs = it },
@@ -205,6 +228,7 @@ private fun Scrubber(
     positionMs: Long,
     durationMs: Long,
     marks: List<Long>,
+    pauses: List<Long>,
     label: String,
     valueLabel: String,
     onDrag: (Long) -> Unit,
@@ -264,6 +288,17 @@ private fun Scrubber(
         for (mark in marks) {
             val mx = start + width * (mark.coerceIn(0L, duration).toFloat() / duration)
             drawRect(tick, Offset(mx - tickW / 2, y - tickH / 2), Size(tickW, tickH))
+        }
+        val dashOn = 2.dp.toPx()
+        for (p in pauses) {
+            val px = start + width * (p.coerceIn(0L, duration).toFloat() / duration)
+            drawLine(
+                tick,
+                Offset(px, y - 9.dp.toPx()),
+                Offset(px, y + 9.dp.toPx()),
+                strokeWidth = 1.5.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashOn, dashOn)),
+            )
         }
         drawCircle(ink, radius = t, center = Offset(x, y))
     }

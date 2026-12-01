@@ -99,6 +99,7 @@ import nixconf.grove.Photo
 import nixconf.grove.PhotoBatch
 import nixconf.grove.PhotoRole
 import nixconf.grove.R
+import nixconf.grove.pauseMarks
 import nixconf.grove.Seek
 import nixconf.grove.Speed
 import nixconf.grove.State
@@ -790,7 +791,11 @@ private fun WaveBody(entry: Entry, played: Float, caption: String) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Space.l),
     ) {
-        Waveform(bars, Modifier.widthIn(max = 328.dp).fillMaxWidth().height(96.dp), played = played)
+        // Where it was paused (A): a gap with a dashed line.
+        val pauses = remember(entry.pauses, entry.durationMs) {
+            pauseMarks(entry.pauses, entry.durationMs).map { it.toFloat() / entry.durationMs }
+        }
+        Waveform(bars, Modifier.widthIn(max = 328.dp).fillMaxWidth().height(96.dp), played = played, pauses = pauses)
         Text(
             caption,
             Modifier.widthIn(max = 280.dp),
@@ -800,7 +805,7 @@ private fun WaveBody(entry: Entry, played: Float, caption: String) {
     }
 }
 
-/** The docked player for [player]: scrubber with [Entry.marks] as ticks, speed, −10 s, play, +10 s. */
+/** The docked player for [player]: scrubber with [Entry.marks] as ticks and [Entry.pauses] dashed, speed, −10 s, play, +10 s. */
 @Composable
 private fun EntryPlayer(player: OpusPlayer, entry: Entry, positionMs: Long, playing: Boolean, speed: Float) {
     val labels = PlayerLabels(
@@ -825,5 +830,6 @@ private fun EntryPlayer(player: OpusPlayer, entry: Entry, positionMs: Long, play
         format = GroveFormat::duration,
         labels = labels,
         marks = entry.marks,
+        pauses = pauseMarks(entry.pauses, entry.durationMs),
     )
 }

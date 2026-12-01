@@ -156,4 +156,12 @@ class EntryTest {
         assertEquals(null, decoded.writtenOn)
         assertEquals(emptyList<Photo>(), decoded.photos)
     }
+
+    @Test
+    fun pause_marks_drop_offsets_at_or_past_the_end() {
+        // Pause then Stop leaves a trailing offset equal to the length: no gap to draw there.
+        assertEquals(listOf(4000L), pauseMarks(listOf(4000L, 6000L), 6000L))
+        assertEquals(listOf(1000L, 4000L), pauseMarks(listOf(4000L, 1000L, 4000L, 0L, 9000L), 6000L))
+        assertEquals(emptyList<Long>(), pauseMarks(listOf(4000L), 0L))
+    }
 }

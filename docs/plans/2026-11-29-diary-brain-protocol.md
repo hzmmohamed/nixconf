@@ -222,7 +222,7 @@ Audio only ever grows. Against what is stored:
 Grove SHOULD upload audio once the entry is no longer `Recording`
 (`Done` or `Interrupted`), then meta; it MAY upload a partial recording
 earlier, since growth is allowed. Transcription waits for a meta whose
-`state` isn't `Recording`.
+`state` is neither `Recording` nor `Paused` (a paused recording will be resumed).
 
 A typed entry has no audio: upload meta only.
 
@@ -301,7 +301,7 @@ finishing, hide, purge) gives it a new, larger `seq`. Start with `since=0`;
 
 `meta`/`audio` are null when not uploaded. A purged entry has
 `purged: true` and nulls. `transcript.status`:
-`waiting` (no meta yet, or still `Recording`), `queued`, `running`, `done`,
+`waiting` (no meta yet, or still `Recording` or `Paused`), `queued`, `running`, `done`,
 `failed` (gave up after retries; the owner can retry), `none` (no audio:
 typed), `hidden`. Grove compares the sha256s with its local files to know
 what's left to upload, and `etag` with its cached transcript.

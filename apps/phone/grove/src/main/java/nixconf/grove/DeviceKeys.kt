@@ -129,6 +129,20 @@ fun keyStatusOf(t: Throwable?, recoverySet: Boolean): KeyStatus {
  */
 fun needsUnlock(t: Throwable?): Boolean = matchesByName(t, "UserNotAuthenticatedException")
 
+/** What the paused entry's Resume/Stop does about the device key ([keyGate]). */
+enum class KeyGate { Run, Prompt, Fail }
+
+/**
+ * Pure (KeyStatusTest): [needsKey] false runs at once; else [probe], what [DeviceKeys.probeUse]
+ * threw (null: the key works now), decides: locked asks for the unlock, anything else (gone,
+ * invalidated) can't be helped by one and is said as a failure.
+ */
+fun keyGate(needsKey: Boolean, probe: Throwable?): KeyGate = when {
+    !needsKey || probe == null -> KeyGate.Run
+    needsUnlock(probe) -> KeyGate.Prompt
+    else -> KeyGate.Fail
+}
+
 private fun isKeyPermanentlyInvalidated(t: Throwable?): Boolean = matchesByName(t, "KeyPermanentlyInvalidatedException")
 
 private fun matchesByName(t: Throwable?, simpleName: String): Boolean {
@@ -429,6 +443,14 @@ class DeviceKeys(context: Context) {
      * [needsUnlock]. Likewise `KeyPermanentlyInvalidatedException` shows up there, not here
      * (that's what [probeOnce] exists to catch proactively).
      */
+    /**
+     * Whether the current key can be used *now*: null if a decrypting `Cipher.init` works,
+     * else what it threw (`UserNotAuthenticatedException` while locked: see [needsUnlock]).
+     * [privateKey] can't tell, as `getKey` never throws for a locked key. Keystore I/O: off
+     * the main thread.
+     */
+    fun probeUse(): Throwable? = tryInitCipher(aliasFor(currentVersion()))
+
     fun privateKey(): PrivateKey {
         val alias = aliasFor(currentVersion())
         return keyStore.getKey(alias, null) as? PrivateKey ?: throw KeyUnavailable(KeyStoreException("no key for alias $alias"))

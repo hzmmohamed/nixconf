@@ -27,7 +27,7 @@ search check chevron_right expand_more calendar_today schedule key lock visibili
 notifications notifications_off ios_share headphones smartphone cloud cloud_off image add
 graphic_eq chat delete warning info history calendar_view_week drag_indicator list
 photo_camera photo_library flash_on flash_off flash_auto refresh no_photography broken_image
-description stacks
+description stacks airplanemode_active wifi wifi_off bedtime
 """.split()
 
 MAIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "main")
