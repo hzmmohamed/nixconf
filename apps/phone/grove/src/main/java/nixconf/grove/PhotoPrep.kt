@@ -33,11 +33,14 @@ fun targetSize(width: Int, height: Int, maxEdge: Int = MAX_EDGE): Pair<Int, Int>
     return maxOf(1, Math.round(width * scale).toInt()) to maxOf(1, Math.round(height * scale).toInt())
 }
 
-/** Tries quality 85, 75, 65; null if every encoding exceeds [cap] bytes. */
-fun encodeUnderCap(encode: (quality: Int) -> ByteArray, cap: Int = MAX_FRAME_CT - 16): ByteArray? {
+/**
+ * Tries quality 85, 75, 65; null if every encoding failed or exceeds [cap] bytes. A failed
+ * encode ([encode] null: `Bitmap.compress` said false) or one that isn't a JPEG is skipped.
+ */
+fun encodeUnderCap(encode: (quality: Int) -> ByteArray?, cap: Int = MAX_FRAME_CT - 16): ByteArray? {
     for (q in QUALITIES) {
-        val bytes = encode(q)
-        if (bytes.size <= cap) return bytes
+        val bytes = encode(q) ?: continue
+        if (isJpeg(bytes) && bytes.size <= cap) return bytes
     }
     return null
 }
@@ -48,7 +51,8 @@ fun isJpeg(bytes: ByteArray): Boolean =
 
 private fun compressed(bitmap: Bitmap): ByteArray? =
     encodeUnderCap(encode = { q ->
-        ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, q, it) }.toByteArray()
+        val out = ByteArrayOutputStream()
+        if (bitmap.compress(Bitmap.CompressFormat.JPEG, q, out)) out.toByteArray() else null
     })
 
 private fun scaled(bitmap: Bitmap): Bitmap {
