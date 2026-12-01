@@ -105,5 +105,12 @@ class CaptureChipsTest {
         assertEquals(QuietTap.AskAccess, CaptureChipsLogic.tap(QuietChip.NotSilenced, capturing = false))
         assertEquals(QuietTap.SwitchOn, CaptureChipsLogic.tap(QuietChip.Off, capturing = true))
     }
-}
 
+    @Test
+    fun a_read_only_chip_says_what_is_not_what_to_tap() {
+        assertFalse(CaptureChipsLogic.actionable(QuietChip.Off, capturing = false))
+        assertFalse(CaptureChipsLogic.actionable(QuietChip.YourDnd, capturing = true))
+        assertTrue(CaptureChipsLogic.actionable(QuietChip.On, capturing = true))
+        assertTrue(CaptureChipsLogic.actionable(QuietChip.NotSilenced, capturing = false))
+    }
+}

@@ -257,6 +257,12 @@ class DiaryRecording(
     @Volatile var pauseReason: PauseReason? = null
         private set
 
+    /**
+     * Called when a Stop or Cancel from paused failed and the entry stays paused (no key, the
+     * key locked; also a Stop queued behind a failed resume): the UI says so (L3).
+     */
+    @Volatile var onRefused: (() -> Unit)? = null
+
     /** When a pause in this process happened ([now]); null when not paused, and after a kill (not known). */
     @Volatile var pausedAt: Long? = null
         private set
@@ -790,6 +796,7 @@ class DiaryRecording(
                 // Deleted meanwhile (sync's purge): nothing is left to stay paused for.
                 if (!store.exists(id)) forgetPausedLocked(id) else DiaryLog.w("entry $id: ${if (discard) "cancel" else "stop"} from paused failed, still paused: ${e.javaClass.simpleName}")
             }
+            if (mutableState.value is RecState.Paused) onRefused?.invoke()
             return
         }
         synchronized(lock) {

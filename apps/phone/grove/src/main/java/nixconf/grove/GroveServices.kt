@@ -123,6 +123,8 @@ class GroveServices private constructor(context: Context) {
         // paused, not Interrupted (spec §3 goal 1). Found without the device key (file checks
         // only), here, before any entry point can begin() a new recording past it.
         recording.recoverPaused()
+        // A Stop or Cancel from paused that failed (including one queued behind a failed resume).
+        recording.onRefused = { pausedRefused.value = true }
         // Quiet mode's failsafe (spec §5), next to recoverPaused for the same reason: nothing is
         // live at this point (Idle or Paused), so a rule Grove still owns was left on by a kill.
         quiet.failsafe()

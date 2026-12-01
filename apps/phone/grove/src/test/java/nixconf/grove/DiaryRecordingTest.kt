@@ -1365,4 +1365,22 @@ class DiaryRecordingTest {
         recB.recoverPaused()
         assertNull(recB.pausedAt)
     }
+
+    @Test
+    fun a_stop_from_paused_that_fails_is_reported() {
+        // A key-needed entry stopped without the key (a queued Stop after a failed resume does
+        // exactly this): still paused, and onRefused says so (the UI's Refused banner).
+        val (after, id) = killedThenEdited(InMemoryResumeKeys())
+        val rec2 = DiaryRecording(after, FakeAudioSource(), { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        var refused = 0
+        rec2.onRefused = { refused++ }
+        rec2.recoverPaused()
+        assertFalse(rec2.resume(id)) // no key: refused, nothing queued
+        rec2.stop()
+        assertEquals(RecState.Paused(id, 0), rec2.state.value)
+        assertEquals(1, refused)
+        rec2.stop(device.private)
+        assertEquals(RecState.Saved(id, 2000), rec2.state.value)
+        assertEquals(1, refused)
+    }
 }

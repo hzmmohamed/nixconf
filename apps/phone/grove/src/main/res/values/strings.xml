@@ -465,7 +465,9 @@
     <string name="diary_quiet_ask_give">Give access</string>
     <string name="diary_chip_quiet_on">Quiet</string>
     <string name="diary_chip_quiet_on_description">Quiet on: nothing gets through. Tap to switch it off</string>
+    <string name="diary_chip_quiet_on_read">Quiet on: nothing gets through</string>
     <string name="diary_chip_quiet_off">Quiet off</string>
+    <string name="diary_chip_quiet_off_read">Quiet off</string>
     <string name="diary_chip_quiet_off_description">Quiet off: tap to silence the phone</string>
     <string name="diary_chip_not_silenced">Not silenced</string>
     <string name="diary_chip_not_silenced_description">Not silenced: Grove has no Do Not Disturb access. Tap to give it</string>

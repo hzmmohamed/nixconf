@@ -85,6 +85,9 @@ object CaptureChipsLogic {
         QuietChip.YourDnd -> QuietTap.None
     }
 
+    /** Whether the quiet chip is a button (else it only reads, with non-action copy). */
+    fun actionable(chip: QuietChip, capturing: Boolean): Boolean = tap(chip, capturing) != QuietTap.None
+
     /**
      * Wi-Fi on, without ACCESS_WIFI_STATE (WifiManager.isWifiEnabled needs it, and Grove asks
      * for no new permission): [globalWifiOn] is `Settings.Global.WIFI_ON` (1 on, 2 on with
@@ -126,9 +129,18 @@ fun CaptureChips(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (quiet != null) {
+            val actionable = CaptureChipsLogic.actionable(quiet, quietCapturing)
             val (icon, label, description) = when (quiet) {
-                QuietChip.On -> Triple(CoreR.drawable.ic_notifications_off, R.string.diary_chip_quiet_on, R.string.diary_chip_quiet_on_description)
-                QuietChip.Off -> Triple(CoreR.drawable.ic_notifications, R.string.diary_chip_quiet_off, R.string.diary_chip_quiet_off_description)
+                QuietChip.On -> Triple(
+                    CoreR.drawable.ic_notifications_off,
+                    R.string.diary_chip_quiet_on,
+                    if (actionable) R.string.diary_chip_quiet_on_description else R.string.diary_chip_quiet_on_read,
+                )
+                QuietChip.Off -> Triple(
+                    CoreR.drawable.ic_notifications,
+                    R.string.diary_chip_quiet_off,
+                    if (actionable) R.string.diary_chip_quiet_off_description else R.string.diary_chip_quiet_off_read,
+                )
                 QuietChip.NotSilenced -> Triple(CoreR.drawable.ic_notifications, R.string.diary_chip_not_silenced, R.string.diary_chip_not_silenced_description)
                 QuietChip.YourDnd -> Triple(CoreR.drawable.ic_bedtime, R.string.diary_chip_your_dnd, R.string.diary_chip_your_dnd_description)
             }
@@ -142,7 +154,7 @@ fun CaptureChips(
                     QuietChip.YourDnd -> ChipStyle.Muted
                     QuietChip.Off -> ChipStyle.Plain
                 },
-                onClick = if (CaptureChipsLogic.tap(quiet, quietCapturing) == QuietTap.None) null else onQuiet,
+                onClick = if (actionable) onQuiet else null,
             )
         }
         val airplane = stringResource(if (airplaneOn) R.string.diary_chip_airplane_on else R.string.diary_chip_airplane_off)

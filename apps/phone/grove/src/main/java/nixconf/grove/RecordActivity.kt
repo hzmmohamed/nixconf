@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -305,7 +306,12 @@ class RecordActivity : ComponentActivity() {
                 app.quiet,
                 stringResource(R.string.diary_quiet_ask_title),
                 onDone = { quietAsk = false },
-                top = { TopLine(keyguard.isKeyguardLocked, input = null, stepCaption = paperLaunch?.caption, onClose = { finish() }) },
+                top = {
+                    TopLine(keyguard.isKeyguardLocked, input = null, stepCaption = paperLaunch?.caption, onClose = {
+                        if (paperLaunch != null) paperNotRead(paperLaunch)
+                        finish()
+                    })
+                },
             )
             return
         }
@@ -335,6 +341,12 @@ class RecordActivity : ComponentActivity() {
                         busy = startingNew != null,
                         onResume = {
                             asking = false
+                            // From the paper loop: its reading didn't happen (the loop goes on
+                            // without it), and the resumed spoken entry gets its own wrap-up.
+                            if (paperLaunch != null) {
+                                paperNotRead(paperLaunch)
+                                paper = null
+                            }
                             resumePaused(paused.entryId)
                         },
                         onSaveNew = {
@@ -343,7 +355,10 @@ class RecordActivity : ComponentActivity() {
                                 stopPaused(unlocked = true)
                             }
                         },
-                        onClose = { finish() },
+                        onClose = {
+                            if (paperLaunch != null) paperNotRead(paperLaunch)
+                            finish()
+                        },
                     )
                 } else {
                     TapeScreen(recState, paused, paperLaunch?.caption)
@@ -352,6 +367,13 @@ class RecordActivity : ComponentActivity() {
             is Stage.WrapUp -> WrapUpScreen(stage)
             is Stage.Error -> ErrorScreen(stage.reason, onRetry = { launchToken++ }, onClose = { finish() })
         }
+    }
+
+    // The paper loop's reading ended without one (the prompt's Resume or ✕): reported the way a
+    // cancelled reading is, so the loop moves on instead of waiting at Read aloud. Its photos
+    // entry, if any, is kept; with none there is nothing to keep.
+    private fun paperNotRead(launch: PaperLaunch) {
+        app.paperRead.value = PaperRead(launch.entryId.orEmpty(), kept = launch.entryId != null)
     }
 
     // A new entry: begin() refusing means a recording is already under way (this is a second
@@ -394,22 +416,30 @@ class RecordActivity : ComponentActivity() {
      * unlock (the bouncer dismissed, a lockout, a prompt that can't show) leaves it paused and
      * says so: [GroveServices.pausedRefused] ("Try again, or unlock the phone first").
      */
-    private fun withPausedKey(subtitle: Int, then: () -> Unit) {
+    private fun withPausedKey(@StringRes subtitle: Int, then: () -> Unit) {
         if (!app.recording.pausedNeedsKey()) {
             then()
             return
         }
         lifecycleScope.launch {
-            if (keyReady()) {
-                then()
-                return@launch
+            when (keyGateNow()) {
+                KeyGate.Run -> return@launch then()
+                KeyGate.Fail -> return@launch unlockFailed()
+                KeyGate.Prompt -> Unit
             }
             if (keyguard.isKeyguardLocked) {
                 keyguard.requestDismissKeyguard(
                     this@RecordActivity,
                     object : KeyguardManager.KeyguardDismissCallback() {
+                        // The lock screen's own unlock may open the key's window already.
                         override fun onDismissSucceeded() {
-                            lifecycleScope.launch { if (keyReady()) then() else promptUnlock(subtitle, then) }
+                            lifecycleScope.launch {
+                                when (keyGateNow()) {
+                                    KeyGate.Run -> then()
+                                    KeyGate.Prompt -> promptUnlock(subtitle, then)
+                                    KeyGate.Fail -> unlockFailed()
+                                }
+                            }
                         }
 
                         override fun onDismissCancelled() = unlockFailed()
@@ -423,9 +453,10 @@ class RecordActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun keyReady(): Boolean = withContext(Dispatchers.IO) { runCatching { app.keys.privateKey() }.isSuccess }
+    // A real probe (Cipher.init): DeviceKeys.privateKey() returns a locked key without complaint.
+    private suspend fun keyGateNow(): KeyGate = withContext(Dispatchers.IO) { keyGate(needsKey = true, probe = app.keys.probeUse()) }
 
-    private fun promptUnlock(subtitle: Int, then: () -> Unit) {
+    private fun promptUnlock(@StringRes subtitle: Int, then: () -> Unit) {
         showBiometricUnlock(
             this,
             onSuccess = then,

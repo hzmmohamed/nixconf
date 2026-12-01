@@ -268,4 +268,20 @@ class KeyStatusTest {
         val banner = keyBanner(KeyStatus.NoRecoveryKey, causeStatus = null, dismissed = true)
         assertEquals(keyStatusMessage(KeyStatus.NoRecoveryKey), banner?.message)
     }
+
+    // --- keyGate: run, ask for the unlock, or say it failed (the paused entry's Resume/Stop) ---
+
+    @Test
+    fun key_gate_runs_prompts_or_fails() {
+        // Not needed (paused here): run at once.
+        assertEquals(KeyGate.Run, keyGate(needsKey = false, probe = UserNotAuthenticatedException("locked")))
+        // The probe's Cipher.init worked: the unlock window is open.
+        assertEquals(KeyGate.Run, keyGate(needsKey = true, probe = null))
+        // Locked (getKey alone never says so; Cipher.init does): ask for the unlock.
+        assertEquals(KeyGate.Prompt, keyGate(needsKey = true, probe = UserNotAuthenticatedException("locked")))
+        assertEquals(KeyGate.Prompt, keyGate(needsKey = true, probe = KeyUnavailable(UserNotAuthenticatedException("locked"))))
+        // Anything else (key gone, invalidated): an unlock can't help, say it failed.
+        assertEquals(KeyGate.Fail, keyGate(needsKey = true, probe = KeyPermanentlyInvalidatedException("gone")))
+        assertEquals(KeyGate.Fail, keyGate(needsKey = true, probe = IllegalStateException("no key")))
+    }
 }

@@ -290,5 +290,29 @@ class QuietTest {
         // Not Grove's yet: a plain switch-on.
         assertFalse(QuietRule.offFirst(owned = false, ruleOn = false))
     }
-}
 
+    @Test
+    fun a_begin_right_after_the_user_ended_the_rule_keeps_it_off() {
+        // Ended from the DND tile, then a rotation within one refresh tick: the begin itself
+        // sees the rule off while owned and counts it as the user's "off".
+        val s = QuietSessions()
+        assertEquals(QuietAction.Activate, s.begin(CaptureKind.Typed, ready))
+        assertEquals(QuietAction.Settle, s.end(CaptureKind.Typed, on.copy(ruleOn = false)))
+        assertEquals(QuietAction.None, s.begin(CaptureKind.Typed, on.copy(ruleOn = false)))
+        assertTrue(s.paused)
+        // While another capture is live, too.
+        val t = QuietSessions()
+        t.begin(CaptureKind.Spoken, ready)
+        assertEquals(QuietAction.None, t.begin(CaptureKind.Typed, on.copy(ruleOn = false)))
+        assertTrue(t.paused)
+        // A first capture with a stale owned (a dead process's) still switches it on.
+        assertEquals(QuietAction.Activate, QuietSessions().begin(CaptureKind.Typed, on.copy(ruleOn = false)))
+    }
+
+    @Test
+    fun switching_the_setting_off_ends_what_grove_owns() {
+        // "Quiet while capturing" off means "don't silence me": now, not at the session's end.
+        assertEquals(QuietAction.Deactivate, QuietPolicy.onSettingOff(owned = true))
+        assertEquals(QuietAction.None, QuietPolicy.onSettingOff(owned = false))
+    }
+}

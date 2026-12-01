@@ -60,6 +60,9 @@ object QuietPolicy {
 
     fun onCaptureEnd(s: QuietState): QuietAction = if (s.owned) QuietAction.Deactivate else QuietAction.None
 
+    /** "Quiet while capturing" switched off: that means "don't silence me", now, not at the session's end. */
+    fun onSettingOff(owned: Boolean): QuietAction = if (owned) QuietAction.Deactivate else QuietAction.None
+
     /** The failsafe: any Grove start (app, service, boot) with nothing capturing ends an owned rule. */
     fun onAppStart(s: QuietState, capturing: Boolean): QuietAction = onAppStart(s.owned, capturing)
 
@@ -157,7 +160,12 @@ class QuietSessions {
     val capturing: Boolean get() = live.isNotEmpty()
 
     fun begin(kind: CaptureKind, s: QuietState): QuietAction {
+        val wasLive = live.isNotEmpty() || ending
         if (!live.add(kind)) return QuietAction.None
+        // Within a session (or its grace), Grove's rule seen off while owned is the user's "off"
+        // (ended from the DND tile), even before the next refresh noticed: a rotation must not
+        // switch it back on. A first capture with a stale owned (a dead process's) still starts it.
+        if (wasLive && s.owned && !s.ruleOn) paused = true
         ending = false
         if (paused) return QuietAction.None
         return QuietPolicy.onCaptureStart(s)
@@ -282,6 +290,7 @@ class QuietMode(context: Context) {
         get() = prefs.getBoolean(KEY_ENABLED, true)
         set(value) {
             prefs.edit().putBoolean(KEY_ENABLED, value).apply()
+            if (!value) synchronized(this) { perform(QuietPolicy.onSettingOff(owned())) }
         }
 
     /** A DND that isn't Grove's is on (the user's own, or another app's). */
