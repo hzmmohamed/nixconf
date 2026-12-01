@@ -113,6 +113,9 @@ class EntryStore(
     /** Test seam: runs in [OpenEntry.dropAudio] once audio.pdy is deleted, before meta says so (what sync could see then). */
     internal var afterAudioDelete: (String) -> Unit = {}
 
+    /** Test seam: runs in [OpenEntry.discard] before the entry's dir is deleted (what sync could see then; a throw is a failed delete). */
+    internal var beforeEntryDelete: (String) -> Unit = {}
+
     /** Test seam: lets a test inject a stream that fails partway through a write. Production default. */
     internal var openAudioStream: (File) -> FileOutputStream = { f -> FileOutputStream(f) }
 
@@ -478,12 +481,13 @@ class EntryStore(
         /**
          * Makes this entry *the* recording again ([activeId], [State.Recording]) for audio
          * recorded with [codec]: a paper entry its photos created, now read aloud. Its audio,
-         * if any, is replaced by the next [appendAudio] (a fresh entry key for a fresh file).
+         * if any, is replaced by the next [appendAudio] (a fresh entry key for a fresh file), so
+         * what described the old audio goes now: duration, levels, marks and codec config.
          */
         fun resume(codec: Codec) {
             activeId = entry.id
             try {
-                update { it.copy(state = State.Recording, codec = codec, codecConfig = null) }
+                update { it.copy(state = State.Recording, codec = codec, codecConfig = null, durationMs = 0, levels = emptyList(), marks = emptyList()) }
             } catch (e: Exception) {
                 if (activeId == entry.id) activeId = null
                 throw e
@@ -513,6 +517,33 @@ class EntryStore(
                 update { it.copy(state = State.Done, durationMs = 0, levels = emptyList(), marks = emptyList(), codecConfig = null) }
             }
             if (activeId == entry.id) activeId = null
+        }
+
+        /** Whether audio.pdy is on disk (a reading that failed partway leaves what it got). */
+        fun hasAudio(): Boolean = File(dir, AUDIO_FILE).isFile
+
+        /**
+         * Deletes the whole entry (a cancelled recording) while it is still [activeId], so sync
+         * never sees it finished with its audio; [activeId] is cleared once it is gone. False
+         * when there was nothing to delete. A failed delete throws and leaves [activeId] for
+         * [finish] to clear.
+         */
+        fun discard(): Boolean {
+            audioOut?.let { closeQuietly(it) }
+            audioOut = null
+            audioWriter = null
+            val gone = synchronized(metaLock) {
+                beforeEntryDelete(entry.id)
+                if (!dir.isDirectory) {
+                    false
+                } else {
+                    if (!dir.deleteRecursively()) throw IOException("cannot delete $dir")
+                    true
+                }
+            }
+            fsyncDir(root)
+            if (activeId == entry.id) activeId = null
+            return gone
         }
 
         /**

@@ -185,6 +185,15 @@ private class CloseThrowingEncoder : AudioEncoder {
     override fun close(): Unit = throw IllegalStateException("close also failed (test)")
 }
 
+/** A working encoder whose drain() blows up: a Stop's last step failing. */
+private class DrainThrowingEncoder(private val delegate: AudioEncoder = PcmPassthrough()) : AudioEncoder {
+    override val codec get() = delegate.codec
+    override val config get() = delegate.config
+    override fun encode(samples: ShortArray, n: Int) = delegate.encode(samples, n)
+    override fun drain(): List<ByteArray> = throw IllegalStateException("drain failed (test)")
+    override fun close() = delegate.close()
+}
+
 class DiaryRecordingTest {
     companion object {
         private lateinit var device: KeyPair
@@ -538,6 +547,87 @@ class DiaryRecordingTest {
         assertEquals(State.Interrupted, listed.state) // the normal recovery for a recording with no writer
         assertArrayEquals(byteArrayOf(1, 2, 3), store.openForRead(id, device.private).readPhoto(photo.id))
         assertEquals(emptyList<ByteArray>(), framesOf(store, id))
+    }
+
+    @Test
+    fun cancel_into_a_photos_entry_drops_the_audio_even_if_the_drain_fails() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { DrainThrowingEncoder() }, { "Africa/Cairo" }, now = { now })
+        val paper = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        paper.addPhoto(byteArrayOf(1, 2, 3), PhotoRole.page, PhotoSource.camera, 10, 20, null)
+
+        assertTrue(rec.begin(RecTarget.Into(paper)))
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.cancel()
+
+        // A cancelled reading needs no tail: never Failed into a Done entry with the audio.
+        assertEquals(RecState.Discarded(paper.entry.id, kept = true), rec.state.value)
+        assertEquals(null, store.activeId)
+        val entry = store.openForRead(paper.entry.id, device.private).entry
+        assertEquals(State.Done, entry.state)
+        assertEquals(0L, entry.durationMs)
+        assertEquals(emptyList<ByteArray>(), framesOf(store, entry.id))
+    }
+
+    @Test
+    fun cancel_does_not_drain_the_encoder() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val enc = CountingCloseEncoder()
+        val rec = DiaryRecording(store, audio, { enc }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.cancel()
+
+        assertEquals(RecState.Discarded(id), rec.state.value)
+        assertEquals(0, enc.drainCalls)
+        assertEquals(1, enc.closeCalls)
+    }
+
+    @Test
+    fun a_cancelled_entry_goes_while_it_is_still_the_active_one() {
+        for (target in listOf(RecTarget.Spoken, RecTarget.NewPaper)) {
+            val store = newStore()
+            val audio = FakeAudioSource()
+            val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+            assertTrue(rec.begin(target))
+            rec.start()
+            val id = (rec.state.value as RecState.Recording).entryId
+            audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+            // As it is deleted: still the active entry (sync skips it), never finished first.
+            var seen: Pair<String?, State>? = null
+            store.beforeEntryDelete = { seen = store.activeId to store.openForRead(it, device.private).entry.state }
+            rec.cancel()
+
+            assertEquals(id to State.Recording, seen)
+            assertEquals(RecState.Discarded(id), rec.state.value)
+            assertEquals(null, store.activeId)
+            assertFalse(File(tmp.root, id).exists())
+        }
+    }
+
+    @Test
+    fun a_cancelled_entry_that_cannot_be_deleted_is_saved_after_all() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        store.beforeEntryDelete = { throw IOException("cannot delete (test)") }
+        rec.cancel()
+
+        val state = rec.state.value
+        assertTrue("not Saved: $state", state is RecState.Saved)
+        assertEquals(id, (state as RecState.Saved).entryId)
+        assertEquals(null, store.activeId)
+        assertEquals(State.Done, store.openForRead(id, device.private).entry.state)
     }
 
     @Test

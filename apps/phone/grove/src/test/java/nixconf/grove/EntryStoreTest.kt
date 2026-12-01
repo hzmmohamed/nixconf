@@ -74,6 +74,29 @@ class EntryStoreTest {
     }
 
     @Test
+    fun resume_clears_what_described_the_old_audio() {
+        val store = newStore()
+        val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        assertFalse(open.hasAudio())
+        // A reading that failed partway: some audio, its marks, levels and duration.
+        open.resume(Codec.pcm_s16le)
+        open.appendAudio("chunk-0".toByteArray())
+        open.update { it.copy(marks = listOf(400L), codecConfig = "head") }
+        open.finish(1500, listOf(3, 4, 5))
+        assertTrue(open.hasAudio())
+
+        open.resume(Codec.pcm_s16le)
+
+        val entry = store.openForRead(open.entry.id, device.private).entry
+        assertEquals(State.Recording, entry.state)
+        assertEquals(0L, entry.durationMs)
+        assertEquals(emptyList<Long>(), entry.marks)
+        assertEquals(emptyList<Int>(), entry.levels)
+        assertEquals(null, entry.codecConfig)
+        open.finish(0)
+    }
+
+    @Test
     fun update_after_finish_reseals_meta() {
         // OpenEntry.update after finish() is what RecordActivity's wrap-up relies on
         // (Task 7): the entry is Done, but update() must still work - meta is always re-sealed
