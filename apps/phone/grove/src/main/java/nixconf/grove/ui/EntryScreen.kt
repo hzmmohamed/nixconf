@@ -484,6 +484,7 @@ internal fun EntryScreen(
             entry.photos,
             start = viewed,
             caption = title,
+            captionGuess = titleGuess,
             load = { id ->
                 val read = readEntry
                 if (read == null) {

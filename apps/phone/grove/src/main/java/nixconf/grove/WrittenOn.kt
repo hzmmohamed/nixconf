@@ -55,6 +55,21 @@ object WrittenOns {
         return day(ym.atDay(d.coerceIn(1, ym.lengthOfMonth())), guess)
     }
 
+    /** Days of [m]/[y] the picker offers by [today]: the whole month, or up to today in today's month. */
+    fun daysOffered(y: Int, m: Int, today: LocalDate): Int {
+        val ym = YearMonth.of(y, m)
+        return if (ym == YearMonth.from(today)) today.dayOfMonth else ym.lengthOfMonth()
+    }
+
+    /** Months of [y] the picker offers by [today]: all twelve, or up to today's month in today's year. */
+    fun monthsOffered(y: Int, today: LocalDate): Int = if (y == today.year) today.monthValue else 12
+
+    /** Seasons of season-year [y] (spring, summer, autumn, winter, as [season] takes them) begun by [today]. */
+    fun seasonsOffered(y: Int, today: LocalDate): Int = Season.entries.count { season(y, it).fromDate <= today }
+
+    /** The latest season-year the picker offers: last year's while today is in January or February (its winter). */
+    fun latestSeasonYear(today: LocalDate): Int = seasonOf(today).first
+
     /**
      * The season [d] falls in, with its year as [season] takes it: January and February
      * belong to the winter whose December came the year before.
@@ -65,6 +80,20 @@ object WrittenOns {
         in 9..11 -> d.year to Season.autumn
         12 -> d.year to Season.winter
         else -> d.year - 1 to Season.winter
+    }
+}
+
+/**
+ * [this], or when it would start after [today] the unit at its precision that holds today:
+ * the picker never says a page was written in the future. Keeps [WrittenOn.guess].
+ */
+fun WrittenOn.notAfter(today: LocalDate): WrittenOn {
+    if (fromDate <= today) return this
+    return when (precision) {
+        Precision.day -> WrittenOns.day(today, guess)
+        Precision.month -> WrittenOns.month(today.year, today.monthValue, guess)
+        Precision.season -> WrittenOns.seasonOf(today).let { (y, s) -> WrittenOns.season(y, s, guess) }
+        Precision.year -> WrittenOns.year(today.year, guess)
     }
 }
 

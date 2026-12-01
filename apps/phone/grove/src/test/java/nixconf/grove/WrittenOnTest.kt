@@ -95,6 +95,44 @@ class WrittenOnTest {
     }
 
     @Test
+    fun never_after_today() {
+        // today = 1 Dec 2026
+        assertEquals(WrittenOns.day(today, guess = true), WrittenOns.day(LocalDate.of(2026, 12, 15), guess = true).notAfter(today))
+        assertEquals(WrittenOns.day(today), WrittenOns.day(LocalDate.of(2027, 3, 1)).notAfter(today))
+        assertEquals(WrittenOns.month(2026, 12), WrittenOns.month(2027, 1).notAfter(today))
+        assertEquals(WrittenOns.season(2026, Season.winter), WrittenOns.season(2027, Season.spring).notAfter(today))
+        assertEquals(WrittenOns.year(2026, guess = true), WrittenOns.year(2027, guess = true).notAfter(today))
+        // Already started: unchanged, even when it runs on past today.
+        val past = WrittenOns.day(LocalDate.of(2019, 3, 14))
+        assertEquals(past, past.notAfter(today))
+        assertEquals(WrittenOns.month(2026, 12), WrittenOns.month(2026, 12).notAfter(today))
+        assertEquals(WrittenOns.season(2026, Season.winter), WrittenOns.season(2026, Season.winter).notAfter(today))
+        assertEquals(WrittenOns.year(2026), WrittenOns.year(2026).notAfter(today))
+        // Mid-January: last winter is the latest season.
+        val jan = LocalDate.of(2027, 1, 14)
+        assertEquals(WrittenOns.season(2026, Season.winter), WrittenOns.season(2027, Season.winter).notAfter(jan))
+    }
+
+    @Test
+    fun wheels_offer_nothing_after_today() {
+        assertEquals(1, WrittenOns.daysOffered(2026, 12, today))
+        assertEquals(30, WrittenOns.daysOffered(2026, 11, today))
+        assertEquals(29, WrittenOns.daysOffered(2020, 2, today))
+        assertEquals(12, WrittenOns.monthsOffered(2026, today))
+        assertEquals(12, WrittenOns.monthsOffered(2025, today))
+        assertEquals(3, WrittenOns.monthsOffered(2027, LocalDate.of(2027, 3, 31)))
+        // Seasons in the wheel's order (spring, summer, autumn, winter) that have begun.
+        assertEquals(4, WrittenOns.seasonsOffered(2026, today))
+        assertEquals(3, WrittenOns.seasonsOffered(2026, LocalDate.of(2026, 11, 30)))
+        assertEquals(1, WrittenOns.seasonsOffered(2026, LocalDate.of(2026, 3, 1)))
+        assertEquals(4, WrittenOns.seasonsOffered(2025, today))
+        // The season wheel's latest year: last winter's in January and February.
+        assertEquals(2026, WrittenOns.latestSeasonYear(today))
+        assertEquals(2026, WrittenOns.latestSeasonYear(LocalDate.of(2027, 2, 28)))
+        assertEquals(2027, WrittenOns.latestSeasonYear(LocalDate.of(2027, 3, 1)))
+    }
+
+    @Test
     fun seasons_take_their_names_from_the_caller() {
         val names = mapOf(Season.spring to "Frühling", Season.summer to "Sommer", Season.autumn to "Herbst", Season.winter to "Winter")
         assertEquals("~Frühling 2019", GroveFormat.writtenOn(WrittenOns.season(2019, Season.spring, guess = true), today, Locale.GERMANY) { names.getValue(it) })

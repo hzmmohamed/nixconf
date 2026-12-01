@@ -100,7 +100,8 @@ object Zoom {
 }
 
 /**
- * [photos] full screen, starting at [start]. [caption] is the entry's line under "2 of 3".
+ * [photos] full screen, starting at [start]. [caption] is the entry's line under "2 of 3", a
+ * guessed written-on in it dashed at [captionGuess].
  * [load] decrypts and decodes one photo by id (null: it can't be shown); [thumb] is the strip's
  * thumbnail, shown until then and in the mini-map. With [onRemove], the overflow offers
  * "Remove photo" (confirmed first).
@@ -110,6 +111,7 @@ internal fun PhotoViewer(
     photos: List<Photo>,
     start: Int,
     caption: String?,
+    captionGuess: IntRange? = null,
     load: suspend (String) -> ImageBitmap?,
     thumb: (String) -> Thumb,
     onClose: () -> Unit,
@@ -130,6 +132,7 @@ internal fun PhotoViewer(
                 navLabel = stringResource(R.string.diary_close),
                 onNav = onClose,
                 subtitle = caption,
+                subtitleGuess = captionGuess,
                 overflow = if (onRemove != null && current != null) {
                     listOf(MenuItem(stringResource(R.string.diary_photo_remove), CoreR.drawable.ic_delete, destructive = true) { confirming = true })
                 } else {

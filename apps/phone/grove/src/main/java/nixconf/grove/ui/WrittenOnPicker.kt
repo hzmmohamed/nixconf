@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 import java.time.Month
-import java.time.YearMonth
 import java.time.format.TextStyle
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -57,6 +56,7 @@ import nixconf.grove.Season
 import nixconf.grove.WrittenOn
 import nixconf.grove.WrittenOns
 import nixconf.grove.fromDate
+import nixconf.grove.notAfter
 import nixconf.grove.withPrecision
 
 /** How many years back the year wheel goes (decision.md leaves it to the builder): a lifetime of notebooks. */
@@ -111,12 +111,22 @@ internal fun WrittenOnScreen(
 ) {
     val locale = LocalConfiguration.current.locales[0]
     val label = writtenOnLabel(value)
+    val previousLabel = previous?.let { writtenOnLabel(it) }
     val from = when {
         previous == null -> null
         previous == value -> stringResource(R.string.diary_written_on_same)
-        else -> stringResource(R.string.diary_written_on_changed, writtenOnLabel(previous))
+        else -> stringResource(R.string.diary_written_on_changed, previousLabel.orEmpty())
     }
     val caption = listOfNotNull(GroveFormat.span(value, locale), from).joinToString(" · ").ifEmpty { null }
+    // "changed from ~Spring 2019": the earlier guess dashed too, where it sits in the caption's end.
+    val captionGuess = if (caption != null && from != null && previousLabel != null && previous != value) {
+        GroveFormat.guessRange(from, previousLabel, previous?.guess == true)?.let { r ->
+            val shift = caption.length - from.length
+            r.first + shift..r.last + shift
+        }
+    } else {
+        null
+    }
     Screen(
         topBar = {
             TopBar(
@@ -139,11 +149,11 @@ internal fun WrittenOnScreen(
             Column(Modifier.semantics(mergeDescendants = true) {}) {
                 GuessText(label, GroveFormat.guessRange(label, label, value.guess), style = MaterialTheme.typography.headlineSmall, maxLines = 1)
                 if (caption != null) {
-                    Text(caption, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    GuessText(caption, captionGuess, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
             }
         }
-        PrecisionChips(value.precision, onPick = { onChange(value.withPrecision(it)) })
+        PrecisionChips(value.precision, onPick = { onChange(value.withPrecision(it).notAfter(LocalDate.now())) })
         key(value.precision) {
             Wheels(value, onChange, enabled, Modifier.padding(top = Space.l, start = Space.gutter, end = Space.gutter))
         }
@@ -197,16 +207,22 @@ private fun precisionLabel(p: Precision): String = stringResource(
     },
 )
 
-/** The wheels for [value]'s precision, side by side: day · month · year, month · year, season · year, or year. */
+/**
+ * The wheels for [value]'s precision, side by side: day · month · year, month · year, season ·
+ * year, or year. Nothing after today: the wheels stop at today's day, month, season and year,
+ * and a pick that would still start later (another wheel moved) is brought back to today's.
+ */
 @Composable
-private fun Wheels(value: WrittenOn, onChange: (WrittenOn) -> Unit, enabled: Boolean, modifier: Modifier = Modifier) {
+private fun Wheels(value: WrittenOn, onPick: (WrittenOn) -> Unit, enabled: Boolean, modifier: Modifier = Modifier) {
     val locale = LocalConfiguration.current.locales[0]
-    val thisYear = LocalDate.now().year
+    val today = LocalDate.now()
+    val thisYear = today.year
     val years = (thisYear - YEARS_BACK..thisYear).toList()
     val from = value.fromDate
     val guess = value.guess
+    fun onChange(w: WrittenOn) = onPick(w.notAfter(today))
     fun yearIndex(y: Int) = (y - years.first()).coerceIn(0, years.size - 1)
-    val months = Month.entries.map { it.getDisplayName(TextStyle.SHORT, locale) }
+    val allMonths = Month.entries.map { it.getDisplayName(TextStyle.SHORT, locale) }
     val yearLabels = years.map { it.toString() }
     val dayLabel = precisionLabel(Precision.day)
     val monthLabel = precisionLabel(Precision.month)
@@ -222,33 +238,45 @@ private fun Wheels(value: WrittenOn, onChange: (WrittenOn) -> Unit, enabled: Boo
         Row(Modifier.fillMaxWidth()) {
             when (value.precision) {
                 Precision.day -> {
-                    val length = YearMonth.of(from.year, from.monthValue).lengthOfMonth()
+                    val length = WrittenOns.daysOffered(from.year, from.monthValue, today)
                     key(length) {
                         Wheel((1..length).map { "$it" }, from.dayOfMonth - 1, dayLabel, Modifier.weight(1f), enabled) {
                             onChange(WrittenOns.dayIn(from.year, from.monthValue, it + 1, guess))
                         }
                     }
-                    Wheel(months, from.monthValue - 1, monthLabel, Modifier.weight(1f), enabled) {
-                        onChange(WrittenOns.dayIn(from.year, it + 1, from.dayOfMonth, guess))
+                    val months = allMonths.take(WrittenOns.monthsOffered(from.year, today))
+                    key(months.size) {
+                        Wheel(months, from.monthValue - 1, monthLabel, Modifier.weight(1f), enabled) {
+                            onChange(WrittenOns.dayIn(from.year, it + 1, from.dayOfMonth, guess))
+                        }
                     }
                     Wheel(yearLabels, yearIndex(from.year), yearLabel, Modifier.weight(1f), enabled) {
                         onChange(WrittenOns.dayIn(years[it], from.monthValue, from.dayOfMonth, guess))
                     }
                 }
                 Precision.month -> {
-                    Wheel(months, from.monthValue - 1, monthLabel, Modifier.weight(1f), enabled) { onChange(WrittenOns.month(from.year, it + 1, guess)) }
+                    val months = allMonths.take(WrittenOns.monthsOffered(from.year, today))
+                    key(months.size) {
+                        Wheel(months, from.monthValue - 1, monthLabel, Modifier.weight(1f), enabled) { onChange(WrittenOns.month(from.year, it + 1, guess)) }
+                    }
                     Wheel(yearLabels, yearIndex(from.year), yearLabel, Modifier.weight(1f), enabled) { onChange(WrittenOns.month(years[it], from.monthValue, guess)) }
                 }
                 Precision.season -> {
                     val (y, s) = WrittenOns.seasonOf(from)
                     val names = seasonNames()
-                    Wheel(SeasonOrder.map(names), SeasonOrder.indexOf(s), seasonLabel, Modifier.weight(1f), enabled) {
-                        onChange(WrittenOns.season(y, SeasonOrder[it], guess))
+                    // Seasons that have begun: this season-year's only up to today's; and no
+                    // season-year after today's (in January, last winter's is the latest).
+                    val seasons = SeasonOrder.take(WrittenOns.seasonsOffered(y, today).coerceAtLeast(1))
+                    val seasonYears = years.filter { it <= WrittenOns.latestSeasonYear(today) }
+                    key(seasons.size) {
+                        Wheel(seasons.map(names), SeasonOrder.indexOf(s), seasonLabel, Modifier.weight(1f), enabled) {
+                            onChange(WrittenOns.season(y, SeasonOrder[it], guess))
+                        }
                     }
                     // A winter's year is "2019/20": the wheel says so while winter is picked.
                     key(s == Season.winter) {
-                        Wheel(years.map { GroveFormat.seasonYear(it, s) }, yearIndex(y), yearLabel, Modifier.weight(1f), enabled) {
-                            onChange(WrittenOns.season(years[it], s, guess))
+                        Wheel(seasonYears.map { GroveFormat.seasonYear(it, s) }, (y - seasonYears.first()).coerceIn(0, seasonYears.size - 1), yearLabel, Modifier.weight(1f), enabled) {
+                            onChange(WrittenOns.season(seasonYears[it], s, guess))
                         }
                     }
                 }
