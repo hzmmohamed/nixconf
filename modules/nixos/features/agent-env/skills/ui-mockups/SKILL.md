@@ -141,8 +141,11 @@ The reply is the same decision, smaller. In order:
    decision its thumbnails: mark the region that differs on every key
    frame with `data-crop="x,y,w,h"` (the same region on each variant),
    run `python3 <skill dir>/thumbs.py <page>` and put its `<img>` tags
-   in the card. Show the card with `html_preview`, then `html_render`,
-   passing it as `html`. The card replaces the text summary.
+   in the card. Without `data-crop` the whole frame is shot, which is
+   fine for a phone screen. No Chromium, or no time for crops: send the
+   card without images; the card always goes out. Show it with
+   `html_preview`, then `html_render`, passing it as `html`. The card
+   replaces the text summary.
 2. **The link**, by absolute path:
    `[<feature>.html](/abs/path/design/<feature>/<feature>.html)`.
 3. **At most three lines of text:** what the round covers, and anything

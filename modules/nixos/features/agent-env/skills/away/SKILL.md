@@ -62,7 +62,10 @@ In this order, nothing else:
    `ui-mockups` decision card instead, pre-selected.
 4. **Parked for you**: each with the one command or click that finishes
    it.
-5. **Not done**, if anything: what, and what blocked it.
+5. **Not done**, if anything that was asked is missing: what, and what
+   blocked it.
+6. **Noticed, not asked**, at most three lines: problems you saw outside
+   the task and left alone.
 
 `Done.` with parked items is fine: parked items are the user's part.
 `Needs you:` is for a task that could not be finished without them.
