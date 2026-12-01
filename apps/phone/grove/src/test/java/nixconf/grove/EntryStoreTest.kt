@@ -782,9 +782,52 @@ class EntryStoreTest {
         try {
             open.appendAudio("chunk-1".toByteArray())
             fail("a closed handle must not write: its frame index belongs to the next resume")
-        } catch (e: IOException) {
+        } catch (e: IllegalStateException) {
             // expected
         }
+    }
+
+    @Test
+    fun stale_handle_after_resume_is_dead() {
+        val keys = InMemoryResumeKeys()
+        val store = storeWith(keys)
+        val old = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = old.entry.id
+        old.appendAudio("chunk-0".toByteArray())
+        old.update { it.copy(state = State.Paused, durationMs = 2_000, pauses = listOf(2_000)) }
+        old.close()
+        val live = store.resume(id)
+        live.update { it.copy(marks = listOf(2_500)) }
+
+        val stale: List<Pair<String, () -> Unit>> = listOf(
+            "finish" to { old.finish(1) },
+            "update" to { old.update { it.copy(durationMs = 0) } },
+            "discard" to { old.discard() },
+            "dropAudio" to { old.dropAudio() },
+            "resume" to { old.resume(Codec.opus) },
+            "appendAudio" to { old.appendAudio("x".toByteArray()) },
+            "addPhoto" to { old.addPhoto(ByteArray(8), PhotoRole.photo, PhotoSource.camera, 1, 1, null) },
+            "removePhoto" to { old.removePhoto("01M7Q5CQG00VKP61JMHXG1PGJ0") },
+        )
+        for ((name, call) in stale) {
+            try {
+                call()
+                fail("stale handle's $name must throw")
+            } catch (e: IllegalStateException) {
+                // expected
+            }
+        }
+        old.close() // closing again neither throws nor lets go of the live writer's slot
+
+        assertEquals(id, store.activeId)
+        assertTrue(keys.has(id))
+        live.appendAudio("chunk-1".toByteArray())
+        live.finish(4_000)
+        assertNull(store.activeId)
+        val read = store.openForRead(id, device.private)
+        assertEquals(listOf(2_500L), read.entry.marks)
+        assertEquals(listOf(2_000L), read.entry.pauses)
+        assertEquals(listOf("chunk-0", "chunk-1"), audioOf(store, id))
     }
 
     @Test

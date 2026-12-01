@@ -131,6 +131,19 @@ class EntryStore(
     /** Makes [resume]'s check-and-claim of [activeId] atomic. */
     private val claimLock = Any()
 
+    /**
+     * The handle that holds [activeId]: only it may let go of the slot ([OpenEntry.releaseSlot]),
+     * so a stale handle on the same entry (closed, then resumed through a new handle) can never
+     * clear it out from under the live writer.
+     */
+    @Volatile private var owner: OpenEntry? = null
+
+    /** Makes [handle] *the* recording: [activeId] and [owner]. */
+    private fun claim(handle: OpenEntry) {
+        owner = handle
+        activeId = handle.entry.id
+    }
+
     /** Test seam: told every frame index the audio keys this store makes or resumes encrypt. */
     internal var onAudioEncrypt: (Long) -> Unit = {}
 
@@ -179,20 +192,21 @@ class EntryStore(
         val dir = File(root, entry.id)
         if (!dir.mkdirs()) throw IOException("cannot create $dir")
         fsyncDir(root)
+        val open = OpenEntry(entry, dir)
         // Set before the first write so a concurrent list()/openForRead() never sees this id
         // as unattended (Interrupted) while it is, in fact, about to be written.
-        if (active) activeId = entry.id
+        if (active) claim(open)
         try {
             writeMeta(dir, entry)
         } catch (e: Exception) {
             // No meta, no entry: an empty dir left behind would list as "can't be opened"
             // (and point the user at a recovery key that has nothing to open), and a stale
             // activeId would hide whichever entry reuses the slot. Undo both, then report.
-            if (active && activeId == entry.id) activeId = null
+            open.releaseSlot()
             dir.deleteRecursively()
             throw e
         }
-        return OpenEntry(entry, dir)
+        return open
     }
 
     /**
@@ -258,22 +272,18 @@ class EntryStore(
             try {
                 val entry = liveMeta[id] ?: readMeta(dir, checkNotNull(privateKey) { "entry $id needs the private key to resume" })
                 if (entry.state == State.Done) throw NotResumable(id)
-                activeId = id
-                var out: FileOutputStream? = null
+                val open = OpenEntry(entry, dir)
+                claim(open)
                 try {
                     val file = File(dir, AUDIO_FILE)
-                    var writer: FrameWriter? = null
                     if (file.isFile) {
-                        val opened = openAudioStream.invoke(file, true)
-                        out = opened
-                        writer = resumeWriter(id, opened, file, secret, noncePrefix)
+                        val out = openAudioStream.invoke(file, true)
+                        open.attachAudio(out, resumeWriter(id, out, file, secret, noncePrefix))
                     }
-                    val open = OpenEntry(entry, dir, out, writer)
                     open.update { it.copy(state = State.Recording) }
                     return open
                 } catch (e: Exception) {
-                    out?.let { closeQuietly(it) }
-                    if (activeId == id) activeId = null
+                    open.close()
                     throw e
                 }
             } finally {
@@ -506,17 +516,37 @@ class EntryStore(
         }
 
     /** A newly-created entry, still being recorded. Re-seals its own meta; needs no private key. */
-    inner class OpenEntry internal constructor(
-        entry: Entry,
-        private val dir: File,
-        private var audioOut: FileOutputStream? = null,
-        private var audioWriter: FrameWriter? = null,
-    ) {
+    inner class OpenEntry internal constructor(entry: Entry, private val dir: File) {
         var entry: Entry = entry
             private set
+        private var audioOut: FileOutputStream? = null
+        private var audioWriter: FrameWriter? = null
 
         /** Set once a frame write or sync fails; every later call fails fast instead of retrying. */
         @Volatile private var failed = false
+
+        /**
+         * Set by [close]: the handle is dead. Every call that writes (audio, meta, photos) or
+         * deletes throws [IllegalStateException]; another handle ([EntryStore.resume]) may own
+         * the entry now, and this one's snapshot of it is stale.
+         */
+        @Volatile private var closed = false
+
+        private fun checkOpen() = check(!closed) { "entry handle closed" }
+
+        /** [resume]'s writer for audio.pdy, already cut back to its last whole frame. */
+        internal fun attachAudio(out: FileOutputStream, writer: FrameWriter) {
+            audioOut = out
+            audioWriter = writer
+        }
+
+        /** Clears [activeId] only if this handle is the one holding it. */
+        internal fun releaseSlot() {
+            if (owner === this && activeId == entry.id) {
+                activeId = null
+                owner = null
+            }
+        }
 
         /**
          * Seals and appends one audio frame, fsyncing it; opens audio.pdy lazily on the first call.
@@ -531,6 +561,7 @@ class EntryStore(
          * and the file is dropped, as for a failed header write.
          */
         fun appendAudio(chunk: ByteArray) {
+            checkOpen()
             if (failed) throw IOException("entry closed after a write failure")
             if (audioWriter == null) {
                 val key = EntryKey.new(recipients())
@@ -585,6 +616,7 @@ class EntryStore(
          * copy exactly where it was, never ahead of what's actually on disk.
          */
         fun update(f: (Entry) -> Entry) {
+            checkOpen()
             synchronized(metaLock) {
                 val updated = f(entry)
                 writeMeta(dir, updated)
@@ -593,11 +625,16 @@ class EntryStore(
         }
 
         /** Seals and lists one photo (see [EntryStore.addPhotoTo]); public keys only. */
-        fun addPhoto(jpeg: ByteArray, role: PhotoRole, source: PhotoSource, width: Int, height: Int, takenAt: Long?): Photo =
-            addPhotoTo(dir, ::update, jpeg, role, source, width, height, takenAt)
+        fun addPhoto(jpeg: ByteArray, role: PhotoRole, source: PhotoSource, width: Int, height: Int, takenAt: Long?): Photo {
+            checkOpen()
+            return addPhotoTo(dir, ::update, jpeg, role, source, width, height, takenAt)
+        }
 
         /** Unlists photo [photoId], then deletes its file (see [EntryStore.removePhotoFrom]). */
-        fun removePhoto(photoId: String) = removePhotoFrom(dir, { entry }, ::update, photoId)
+        fun removePhoto(photoId: String) {
+            checkOpen()
+            removePhotoFrom(dir, { entry }, ::update, photoId)
+        }
 
         /**
          * Makes this entry *the* recording again ([activeId], [State.Recording]) for audio
@@ -606,11 +643,12 @@ class EntryStore(
          * what described the old audio goes now: duration, levels, marks and codec config.
          */
         fun resume(codec: Codec) {
-            activeId = entry.id
+            checkOpen()
+            claim(this)
             try {
                 update { it.copy(state = State.Recording, codec = codec, codecConfig = null, durationMs = 0, levels = emptyList(), marks = emptyList()) }
             } catch (e: Exception) {
-                if (activeId == entry.id) activeId = null
+                releaseSlot()
                 throw e
             }
             audioOut?.let { closeQuietly(it) }
@@ -627,6 +665,7 @@ class EntryStore(
          * left for [finish] to clear.
          */
         fun dropAudio() {
+            checkOpen()
             audioOut?.let { closeQuietly(it) }
             audioOut = null
             audioWriter = null
@@ -638,7 +677,7 @@ class EntryStore(
                 afterAudioDelete(entry.id)
                 update { it.copy(state = State.Done, durationMs = 0, levels = emptyList(), marks = emptyList(), codecConfig = null) }
             }
-            if (activeId == entry.id) activeId = null
+            releaseSlot()
         }
 
         /** Whether audio.pdy is on disk (a reading that failed partway leaves what it got). */
@@ -651,6 +690,7 @@ class EntryStore(
          * [finish] to clear.
          */
         fun discard(): Boolean {
+            checkOpen()
             audioOut?.let { closeQuietly(it) }
             audioOut = null
             audioWriter = null
@@ -666,7 +706,7 @@ class EntryStore(
             }
             fsyncDir(root)
             resumeKeys.delete(entry.id)
-            if (activeId == entry.id) activeId = null
+            releaseSlot()
             return gone
         }
 
@@ -675,26 +715,30 @@ class EntryStore(
          * the resume key and clears [activeId] (if it was this entry) even if the meta write fails.
          */
         fun finish(durationMs: Long, levels: List<Int> = emptyList()) {
+            checkOpen()
             try {
                 update { it.copy(state = State.Done, durationMs = durationMs, levels = levels.ifEmpty { it.levels }) }
             } finally {
                 audioOut?.let { closeQuietly(it) }
                 deleteResumeKeyQuietly()
-                if (activeId == entry.id) activeId = null
+                releaseSlot()
             }
         }
 
         /**
          * Lets go of the entry without finishing it (a pause): closes audio.pdy and clears
-         * [activeId], keeping the resume key, so [EntryStore.resume] can reopen it. This handle
-         * writes no more audio afterwards (the resumed handle owns the frame index now).
+         * [activeId] (if this handle holds it), keeping the resume key, so [EntryStore.resume]
+         * can reopen it. The handle is dead afterwards: [appendAudio], [update], [finish],
+         * [discard], [dropAudio], [resume] and the photo calls throw [IllegalStateException]
+         * (the resumed handle owns the frame index and the meta now). Closing twice is fine.
          */
         fun close() {
+            closed = true
             failed = true
             audioOut?.let { closeQuietly(it) }
             audioOut = null
             audioWriter = null
-            if (activeId == entry.id) activeId = null
+            releaseSlot()
         }
 
         private fun deleteResumeKeyQuietly() {
