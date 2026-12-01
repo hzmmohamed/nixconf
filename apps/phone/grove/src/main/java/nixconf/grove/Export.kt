@@ -14,17 +14,18 @@ import java.util.zip.ZipOutputStream
 private val SEALED_NAMES = listOf("meta.pdy", "audio.pdy")
 
 /**
- * A zip of every entry dir under [root]: just `<id>/meta.pdy` and `<id>/audio.pdy` (whichever
- * exist - a typed entry has no audio.pdy), stored without compression (ciphertext doesn't
+ * A zip of every entry dir under [root]: just `<id>/meta.pdy`, `<id>/audio.pdy` and each
+ * `<id>/photo-<photoId>.pdy` (whichever exist - a typed entry has no audio.pdy), stored without compression (ciphertext doesn't
  * compress, and compressing it would cost CPU for nothing). `meta.pdy.tmp` (a leftover from an
- * interrupted rewrite) and anything else under an entry's directory is left out:
- * apps/phone/grove/tools/diary_recover.py (Task 4) only ever reads the two names above.
+ * interrupted rewrite), a photo's `.tmp`/`.rewrap` and anything else under an entry's directory
+ * is left out: apps/phone/grove/tools/diary_recover.py only ever reads the names above.
  */
 fun exportSealed(root: File, out: OutputStream) {
     val zip = ZipOutputStream(out)
     val dirs = root.listFiles { f -> f.isDirectory }?.sortedBy { it.name } ?: emptyList()
     for (dir in dirs) {
-        for (name in SEALED_NAMES) {
+        val photos = dir.list()?.filter { PHOTO_FILE.matches(it) }?.sorted() ?: emptyList()
+        for (name in SEALED_NAMES + photos) {
             val file = File(dir, name)
             if (!file.isFile) continue
             val bytes = file.readBytes()

@@ -10,7 +10,9 @@ import java.security.PrivateKey
 import javax.crypto.spec.OAEPParameterSpec
 
 // One directory per entry: <root>/<id>/meta.pdy and <root>/<id>/audio.pdy
-// (sealed; audio only present once a frame has been written). Each file
+// (sealed; audio only present once a frame has been written), plus one
+// <root>/<id>/photo-<photoId>.pdy per photo listed in meta (header + exactly one
+// ROLE_PHOTO frame, the JPEG; written once, never changed, see addPhotoTo). Each file
 // carries its own header and its own entry key: meta is re-sealed with a
 // fresh key on every write (header + exactly one ROLE_META frame, written
 // to meta.pdy.tmp, fsynced, renamed over meta.pdy); audio keeps the key it
@@ -24,6 +26,20 @@ private const val META_TMP = "meta.pdy.tmp"
 private const val AUDIO_FILE = "audio.pdy"
 private const val REWRAP_SUFFIX = ".rewrap"
 private const val DEVICE_PREFIX = "device:"
+private const val PHOTO_TMP_SUFFIX = ".tmp"
+
+/** The sealed file holding photo [photoId] in its entry's directory. */
+fun photoFileName(photoId: String) = "photo-$photoId.pdy"
+
+/** A sealed photo file's name: `photo-<ULID>.pdy` (what [exportSealed] and [EntryStore.addRecipients] pick up). */
+internal val PHOTO_FILE = Regex("^photo-[0-9A-HJKMNP-TV-Z]{26}\\.pdy$")
+
+/** [photoId] as a file name, refusing anything that isn't a ULID (a path, say). */
+private fun photoFile(dir: File, photoId: String): File {
+    val name = photoFileName(photoId)
+    require(PHOTO_FILE.matches(name)) { "not a photo id" }
+    return File(dir, name)
+}
 
 /** What [EntryStore.addRecipients] did to one sealed file. */
 enum class Rewrap {
@@ -33,7 +49,7 @@ enum class Rewrap {
     /** Every added recipient was already there. */
     AlreadyThere,
 
-    /** No such file (a typed entry has no audio). */
+    /** No such file (a typed entry has no audio; a photo removed meanwhile). */
     NoFile,
 
     /** The entry is being recorded: its audio is left to the writer. */
@@ -203,7 +219,8 @@ class EntryStore(
     }
 
     /**
-     * Adds [add] to entry [id]'s sealed files (meta, then audio) by re-wrapping their headers
+     * Adds [add] to entry [id]'s sealed files (meta, audio, then each photo file in name order:
+     * one [Rewrap] per file, in that order) by re-wrapping their headers
      * (protocol §5.1: the brain recipient for entries recorded before pairing). Needs the
      * device's [privateKey] to unwrap each file key, so it runs while the diary is unlocked;
      * a [needsUnlock] failure is thrown (the caller stops and tries again after the next
@@ -214,7 +231,68 @@ class EntryStore(
         val dir = File(root, id)
         val meta = synchronized(metaLock) { rewrapFile(dir, META_FILE, add, privateKey) }
         val audio = if (id == activeId) Rewrap.Busy else rewrapFile(dir, AUDIO_FILE, add, privateKey)
-        return listOf(meta, audio)
+        val photos = (dir.list()?.filter { PHOTO_FILE.matches(it) }?.sorted() ?: emptyList()).map { name ->
+            // Under metaLock, like removePhotoFrom's delete: a rewrap never renames a removed photo back.
+            synchronized(metaLock) { rewrapFile(dir, name, add, privateKey) }
+        }
+        return listOf(meta, audio) + photos
+    }
+
+    /**
+     * Seals [jpeg] as one new photo of the entry in [dir] and lists it in meta via [update].
+     * Public keys only: one [ROLE_PHOTO] frame under a fresh key to [recipients] (`.tmp`, fsync,
+     * rename, fsync dir), then [update] appends the [Photo] (a new ULID id). If that meta write
+     * fails, the photo file is deleted again, so nothing on disk is left that meta doesn't list.
+     * A [jpeg] whose ciphertext would exceed [MAX_FRAME_CT] is refused (IllegalArgumentException).
+     */
+    private fun addPhotoTo(
+        dir: File,
+        update: ((Entry) -> Entry) -> Unit,
+        jpeg: ByteArray,
+        role: PhotoRole,
+        source: PhotoSource,
+        width: Int,
+        height: Int,
+        takenAt: Long?,
+    ): Photo {
+        val photo = Photo(id = Ulid.next(now()), role = role, takenAt = takenAt, width = width, height = height, source = source)
+        val file = photoFile(dir, photo.id)
+        val tmp = File(dir, file.name + PHOTO_TMP_SUFFIX)
+        try {
+            val key = EntryKey.new(recipients())
+            FileOutputStream(tmp).use { out ->
+                out.write(key.header())
+                FrameWriter(out, key, ROLE_PHOTO).write(jpeg)
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(file)) throw IOException("cannot write $dir/${file.name}")
+            fsyncDir(dir)
+        } catch (e: Exception) {
+            tmp.delete()
+            file.delete()
+            throw e
+        }
+        try {
+            update { it.copy(photos = it.photos + photo) }
+        } catch (e: Exception) {
+            synchronized(metaLock) { file.delete() }
+            throw e
+        }
+        return photo
+    }
+
+    /**
+     * Drops photo [photoId] from meta (via [update], skipped when meta doesn't list it), then
+     * deletes its file - in that order, so a crash in between leaves a stray file, never a
+     * listed photo with no file. An id meta doesn't list only removes a stray file, if any.
+     */
+    private fun removePhotoFrom(dir: File, current: () -> Entry, update: ((Entry) -> Entry) -> Unit, photoId: String) {
+        val file = photoFile(dir, photoId)
+        synchronized(metaLock) {
+            if (current().photos.any { it.id == photoId }) update { e -> e.copy(photos = e.photos.filterNot { it.id == photoId }) }
+            if (file.exists() && !file.delete()) throw IOException("cannot delete $dir/${file.name}")
+        }
+        fsyncDir(dir)
     }
 
     private fun rewrapFile(dir: File, name: String, add: List<Recipient>, privateKey: PrivateKey): Rewrap {
@@ -358,6 +436,13 @@ class EntryStore(
             }
         }
 
+        /** Seals and lists one photo (see [EntryStore.addPhotoTo]); public keys only. */
+        fun addPhoto(jpeg: ByteArray, role: PhotoRole, source: PhotoSource, width: Int, height: Int, takenAt: Long?): Photo =
+            addPhotoTo(dir, ::update, jpeg, role, source, width, height, takenAt)
+
+        /** Unlists photo [photoId], then deletes its file (see [EntryStore.removePhotoFrom]). */
+        fun removePhoto(photoId: String) = removePhotoFrom(dir, { entry }, ::update, photoId)
+
         /**
          * Marks the entry Done, with its [levels] when there are any. Closes audio.pdy and
          * clears [activeId] (if it was this entry) even if the meta write fails.
@@ -406,6 +491,31 @@ class EntryStore(
                 entry = updated
             }
         }
+
+        /**
+         * Photo [photoId]'s JPEG bytes, decrypted into memory only. The file must be exactly one
+         * [ROLE_PHOTO] frame after its header: none, a second one, or any trailing bytes throw.
+         */
+        fun readPhoto(photoId: String): ByteArray {
+            val file = photoFile(dir, photoId)
+            return FileInputStream(file).use { input ->
+                val header = readHeader(input)
+                val key = unwrapKey(header, privateKey, DEVICE_PREFIX, openOaep)
+                val reader = FrameReader(input, key, ROLE_PHOTO)
+                if (!reader.hasNext()) throw IOException("photo has no frame")
+                val jpeg = reader.next()
+                // FileInputStream is unbuffered: the channel sits right after the frame just read.
+                if (input.channel.position() != input.channel.size()) throw IOException("photo is more than one frame")
+                jpeg
+            }
+        }
+
+        /** Seals and lists one photo (see [EntryStore.addPhotoTo]); sealing needs public keys only. */
+        fun addPhoto(jpeg: ByteArray, role: PhotoRole, source: PhotoSource, width: Int, height: Int, takenAt: Long?): Photo =
+            addPhotoTo(dir, ::update, jpeg, role, source, width, height, takenAt)
+
+        /** Unlists photo [photoId], then deletes its file (see [EntryStore.removePhotoFrom]). */
+        fun removePhoto(photoId: String) = removePhotoFrom(dir, { entry }, ::update, photoId)
     }
 }
 

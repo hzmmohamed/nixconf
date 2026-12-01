@@ -6,7 +6,8 @@ Usage:
     (or: nx --py cryptography -- apps/phone/grove/tools/diary_recover.py ...)
 
 Each ENTRY_DIR is one entry directory as written by EntryStore.kt
-(<id>/meta.pdy or meta.pdy.tmp, and <id>/audio.pdy if it has audio - see
+(<id>/meta.pdy or meta.pdy.tmp, <id>/audio.pdy if it has audio, and one
+<id>/photo-<photoId>.pdy per photo - see
 EntryCipher.kt for the exact sealed-file byte layout this tool parses).
 --key is the recovery recipient's RSA private key, PEM (PKCS8, unencrypted).
 
@@ -15,13 +16,14 @@ For every entry recovered, this writes:
     DIR/<id>/audio.wav   - pcm_s16le audio, 16 kHz mono
     DIR/<id>/audio.ogg   - opus audio, rebuilt as an Ogg Opus stream from the
                            codecConfig (OpusHead payload) stored in meta.json
+    DIR/<id>/photo-<photoId>.jpg - each photo's JPEG (one per photo-<photoId>.pdy)
 
 A frame that is short (truncated write), has a ciphertext length outside
 16..MAX_FRAME_CT, or fails GCM authentication stops that file's recovery
 there (as the phone's own reader does) - everything before it is kept, and
 a warning goes to stderr. An entry whose audio can't be rebuilt (e.g. a bad
 codecConfig) keeps its meta.json, gets a warning, and recovery moves on to the
-next entry. Output is private: directories 0700, files 0600 (it is plaintext).
+next entry; so does a photo file that isn't exactly one good frame (it's skipped). Output is private: directories 0700, files 0600 (it is plaintext).
 Exit code: 0 if at least the meta was recovered
 for every ENTRY_DIR given; 1 if any entry's key could not be unwrapped with
 this recovery key.
@@ -31,6 +33,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -42,9 +45,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 MAGIC = b"PDY1"
 ROLE_META = 1
 ROLE_AUDIO = 2
+ROLE_PHOTO = 4
 MAX_FRAME_CT = 4_194_304
 GCM_TAG_BYTES = 16
 RECOVERY_PREFIX = "recovery:"
+PHOTO_FILE = re.compile(r"photo-([0-9A-HJKMNP-TV-Z]{26})\.pdy")
 
 OAEP = padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
 
@@ -339,6 +344,28 @@ def recover_entry(entry_dir: Path, private_key, out_root: Path, warn) -> bool:
                     _write_private(out_dir / "audio.wav", build_wav(frame_bytes))
             except Exception as e:  # noqa: BLE001 - warn and go on with the next entry
                 meta_warn(f"audio not rebuilt ({type(e).__name__}: {e}); meta.json kept")
+
+    for photo_path in sorted(entry_dir.iterdir()):
+        match = PHOTO_FILE.fullmatch(photo_path.name)
+        if not match or not photo_path.is_file():
+            continue
+        try:
+            with photo_path.open("rb") as f:
+                recipients, nonce_prefix = read_header(f)
+                secret = unwrap_key(recipients, private_key, RECOVERY_PREFIX)
+                frames = list(iter_frames(f, secret, nonce_prefix, ROLE_PHOTO, meta_warn))
+                trailing = f.read(1)
+        except UnwrapError:
+            meta_warn(f"cannot unwrap {photo_path.name} key with this recovery key")
+            continue
+        except Exception as e:  # noqa: BLE001 - one bad photo must not stop the rest
+            meta_warn(f"{photo_path.name} unreadable ({e})")
+            continue
+        # The phone writes exactly one frame per photo (EntryStore.addPhotoTo) and reads no other shape.
+        if len(frames) != 1 or trailing:
+            meta_warn(f"{photo_path.name}: expected exactly one frame, skipped")
+            continue
+        _write_private(out_dir / f"photo-{match.group(1)}.jpg", frames[0])
 
     return True
 

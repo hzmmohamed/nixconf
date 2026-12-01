@@ -112,6 +112,35 @@ class DiaryRecoverTest(unittest.TestCase):
         # tail of the second frame's ciphertext drops it entirely, keeping only the first.
         self.assertEqual(8000, data_len // 2)
 
+    def test_recover_writes_photo_jpg(self):
+        entry = self.out / "src" / _entry_dir().name
+        shutil.copytree(_entry_dir(), entry)
+        photo_id = "01M7Q5CQG00VKP61JMHXG1PGJ0"
+        jpeg = b"\xff\xd8\xff\xe0" + os.urandom(3000) + b"\xff\xd9"
+        _seal(entry / f"photo-{photo_id}.pdy", diary_recover.ROLE_PHOTO, [jpeg])
+        # Two frames is not a photo file: warned about and skipped, the rest still recovers.
+        bad_id = "01M7Q5CQG00VKP61JMHXG1PGJ1"
+        _seal(entry / f"photo-{bad_id}.pdy", diary_recover.ROLE_PHOTO, [jpeg, jpeg])
+        # Sealed as audio: fails authentication under ROLE_PHOTO.
+        wrong_role = "01M7Q5CQG00VKP61JMHXG1PGJ2"
+        _seal(entry / f"photo-{wrong_role}.pdy", diary_recover.ROLE_AUDIO, [jpeg])
+
+        dst = self.out / "dst"
+        result = subprocess.run(
+            [sys.executable, str(TOOLS_DIR / "diary_recover.py"), "--key", str(RECOVERY_KEY), "--out", str(dst), str(entry)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        out = dst / entry.name / f"photo-{photo_id}.jpg"
+        self.assertEqual(jpeg, out.read_bytes())
+        self.assertEqual(0o600, stat.S_IMODE(os.stat(out).st_mode))
+        self.assertFalse((dst / entry.name / f"photo-{bad_id}.jpg").exists())
+        self.assertFalse((dst / entry.name / f"photo-{wrong_role}.jpg").exists())
+        self.assertIn(f"photo-{bad_id}.pdy", result.stderr)
+        self.assertIn(f"photo-{wrong_role}.pdy", result.stderr)
+        self.assertEqual((GOLDEN / "expected_meta.json").read_bytes(), (dst / entry.name / "meta.json").read_bytes())
+
     def test_wrong_key_fails_clearly(self):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
