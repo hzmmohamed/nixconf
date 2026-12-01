@@ -470,6 +470,27 @@ class EntryStoreTest {
     }
 
     @Test
+    fun openForRead_sweeps_stray_photo_temps() {
+        // A crash mid-seal leaves photo-<id>.pdy.tmp (ciphertext nothing lists): opening the
+        // entry removes it. Other temps (meta's, a rewrap's) and real photos stay.
+        val store = newStore()
+        val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)
+        open.finish(0)
+        val photo = open.addPhoto(jpeg, PhotoRole.page, PhotoSource.camera, 1, 1, null)
+        val dir = File(tmp.root, open.entry.id)
+        val stray = File(dir, photoFileName(Ulid.next(now)) + ".tmp").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val rewrap = File(dir, photoFileName(photo.id) + ".rewrap").apply { writeBytes(byteArrayOf(4)) }
+        val odd = File(dir, "photo-not-a-ulid.pdy.tmp").apply { writeBytes(byteArrayOf(5)) }
+
+        val read = store.openForRead(open.entry.id, device.private)
+        assertFalse(stray.exists())
+        assertTrue(rewrap.exists())
+        assertTrue(odd.exists())
+        assertEquals(listOf(photo), read.entry.photos)
+        assertTrue(jpeg.contentEquals(read.readPhoto(photo.id)))
+    }
+
+    @Test
     fun removePhoto_deletes_file() {
         val store = newStore()
         val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)

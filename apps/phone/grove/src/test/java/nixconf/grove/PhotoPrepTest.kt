@@ -62,4 +62,18 @@ class PhotoPrepTest {
         assertFalse(isJpeg(byteArrayOf(0x89.toByte(), 0x50, 0x4E)))
         assertFalse(isJpeg(byteArrayOf(0xFF.toByte(), 0xD8.toByte())))
     }
+
+    @Test
+    fun sampleSize_never_decodes_below_the_target() {
+        // The largest power of two that keeps the long edge at or above 3000 px.
+        assertEquals(1, sampleSize(4000, 3000))
+        assertEquals(2, sampleSize(8160, 6120)) // 50 MP: decoded at 4080 x 3060
+        assertEquals(2, sampleSize(6120, 8160))
+        assertEquals(4, sampleSize(12000, 9000))
+        assertEquals(1, sampleSize(1000, 800))
+        assertEquals(1, sampleSize(5999, 100))
+        assertEquals(2, sampleSize(6000, 100))
+        assertEquals(1, sampleSize(0, 0))
+        assertEquals(4, sampleSize(1300, 1000, maxEdge = 320))
+    }
 }

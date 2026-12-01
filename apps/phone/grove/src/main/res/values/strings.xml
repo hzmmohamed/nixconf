@@ -302,4 +302,50 @@
     <string name="diary_hidden_hint">Hidden entries are kept, just not listed. Unhide to bring one back.</string>
     <string name="diary_no_hidden_body">Hide an entry from its menu to keep it off the list. It stays saved.</string>
     <string name="diary_written">written</string>
+
+    <!-- Photos: the camera (ui/CameraScreen), the strip on an entry (ui/PhotoStrip) and the
+         full-screen viewer (ui/PhotoViewer). -->
+    <string name="diary_add_photo">Add photo</string>
+    <string name="diary_photo_add_tile">Add</string>
+    <string name="diary_photo_camera">Camera</string>
+    <string name="diary_photo_gallery">Gallery</string>
+    <string name="diary_camera_add">Add</string>
+    <string name="diary_camera_caption">Grove keeps them sealed, never in your gallery.</string>
+    <string name="diary_camera_hint">Hold and drag to reorder · tap to retake</string>
+    <string name="diary_camera_shutter">Take photo</string>
+    <string name="diary_camera_flash_off">Flash off</string>
+    <string name="diary_camera_flash_auto">Flash auto</string>
+    <string name="diary_camera_flash_on">Flash on</string>
+    <string name="diary_camera_shot">Photo %1$d</string>
+    <string name="diary_camera_shot_bad">Photo %1$d, not kept</string>
+    <string name="diary_camera_shot_of">Photo %1$d of %2$d</string>
+    <string name="diary_camera_retaking">Retaking photo %1$d</string>
+    <string name="diary_camera_retake">Retake</string>
+    <string name="diary_camera_keep">Keep</string>
+    <string name="diary_camera_keep_them">Keep them</string>
+    <plurals name="diary_camera_discard">
+        <item quantity="one">Discard this photo?</item>
+        <item quantity="other">Discard these %1$d photos?</item>
+    </plurals>
+    <string name="diary_camera_move_earlier">Move earlier</string>
+    <string name="diary_camera_move_later">Move later</string>
+    <string name="diary_camera_too_big">Photo %1$d is too detailed to keep, even shrunk (over 4 MB). Take it a little closer.</string>
+    <string name="diary_camera_tap_to_retake">Tap %1$d to retake</string>
+    <string name="diary_camera_failed">That shot didn’t work. Try again.</string>
+    <string name="diary_camera_unavailable">The camera didn’t start</string>
+    <string name="diary_camera_unavailable_body">Pick the photo from your gallery instead. Grove seals a copy; the original stays where it is.</string>
+    <string name="diary_camera_needed">Grove needs the camera</string>
+    <string name="diary_camera_needed_body">Photos are taken inside Grove so they’re sealed straight away and never land in your gallery.</string>
+    <string name="diary_camera_allow">Allow camera</string>
+    <string name="diary_camera_pick_gallery">Pick from gallery</string>
+    <string name="diary_photo_of">Photo %1$d of %2$d</string>
+    <string name="diary_photo_unreadable">Photo %1$d of %2$d, can’t be shown</string>
+    <string name="diary_photo_cant_show">This photo can’t be shown</string>
+    <string name="diary_photo_not_kept">A photo couldn’t be kept: even shrunk it’s over 4 MB, or it isn’t an image Grove can read.</string>
+    <string name="diary_photo_add_failed">The photo wasn’t added. Try again.</string>
+    <string name="diary_photo_remove">Remove photo</string>
+    <string name="diary_photo_remove_title">Remove this photo?</string>
+    <string name="diary_photo_remove_body">It’s deleted from this phone, and from the brain at its next sync.</string>
+    <string name="diary_photo_remove_failed">The photo wasn’t removed. Try again.</string>
+    <string name="diary_photo_zoom">%1$d %%</string>
 </resources>

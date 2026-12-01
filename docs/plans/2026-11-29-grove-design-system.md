@@ -154,7 +154,9 @@ close, edit, more_vert, tune, search, check, chevron_right, expand_more,
 calendar_today, schedule, key, lock, visibility_off, notifications,
 notifications_off, ios_share, headphones, smartphone, cloud, cloud_off,
 image, add, graphic_eq, chat, delete, warning, info, history,
-calendar_view_week, drag_indicator, list. Plus Grove's own glyph (the
+calendar_view_week, drag_indicator, list, and for photos photo_camera,
+photo_library, flash_on, flash_off, flash_auto, refresh, no_photography,
+broken_image. Plus Grove's own glyph (the
 icon's three trees, one colour) for nudge notifications: `ic_stat_grove`,
 in `:grove` next to the launcher layers (it is Grove's, not shared).
 

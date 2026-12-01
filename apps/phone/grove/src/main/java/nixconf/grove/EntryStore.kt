@@ -7,6 +7,7 @@ import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import java.security.PrivateKey
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.spec.OAEPParameterSpec
 
 // One directory per entry: <root>/<id>/meta.pdy and <root>/<id>/audio.pdy
@@ -103,6 +104,12 @@ class EntryStore(
     /** Serializes every meta read-modify-write and every meta write, across all entries. */
     private val metaLock = Any()
 
+    /**
+     * Photo temps being sealed right now ([addPhotoTo]), so [sweepPhotoTemps] never takes one
+     * out from under a write. One store per process, so this sees every writer.
+     */
+    private val sealing: MutableSet<File> = ConcurrentHashMap.newKeySet()
+
     /** Test seam: lets a test inject a stream that fails partway through a write. Production default. */
     internal var openAudioStream: (File) -> FileOutputStream = { f -> FileOutputStream(f) }
 
@@ -188,7 +195,22 @@ class EntryStore(
         val dir = File(root, id)
         val entry = readMeta(dir, privateKey)
         val reported = if (entry.state == State.Recording && id != activeId) entry.copy(state = State.Interrupted) else entry
+        sweepPhotoTemps(dir)
         return ReadEntry(reported, dir, privateKey)
+    }
+
+    /**
+     * Deletes `photo-<ULID>.pdy.tmp` leftovers of a seal cut off by a crash (ciphertext nothing
+     * lists, exports or uploads). A temp still being written ([sealing]) stays; so do every other
+     * temp (meta's own is its fallback, see [readMeta]). Best effort: a failure only leaves it.
+     */
+    private fun sweepPhotoTemps(dir: File) {
+        val names = dir.list() ?: return
+        for (name in names) {
+            if (!name.endsWith(PHOTO_TMP_SUFFIX) || !PHOTO_FILE.matches(name.removeSuffix(PHOTO_TMP_SUFFIX))) continue
+            val tmp = File(dir, name)
+            if (tmp !in sealing) tmp.delete()
+        }
     }
 
     /** Flags [id] hidden (or unhides it). Reads meta with [privateKey], re-seals it with a fresh key. */
@@ -258,6 +280,7 @@ class EntryStore(
         val photo = Photo(id = Ulid.next(now()), role = role, takenAt = takenAt, width = width, height = height, source = source)
         val file = photoFile(dir, photo.id)
         val tmp = File(dir, file.name + PHOTO_TMP_SUFFIX)
+        sealing += tmp
         try {
             val key = EntryKey.new(recipients())
             FileOutputStream(tmp).use { out ->
@@ -271,6 +294,8 @@ class EntryStore(
             tmp.delete()
             file.delete()
             throw e
+        } finally {
+            sealing -= tmp
         }
         try {
             update { it.copy(photos = it.photos + photo) }

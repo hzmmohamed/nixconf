@@ -8,7 +8,11 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -26,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -40,12 +46,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nixconf.core.DiaryField
+import nixconf.core.R as CoreR
 import nixconf.core.ui.Banner
 import nixconf.core.ui.Border
 import nixconf.core.ui.GroveTheme
 import nixconf.core.ui.InkButton
 import nixconf.core.ui.InlineConfirm
 import nixconf.core.ui.NavIcon
+import nixconf.core.ui.PaperButton
 import nixconf.core.ui.QuietButton
 import nixconf.core.ui.Screen
 import nixconf.core.ui.Space
@@ -58,11 +66,15 @@ import nixconf.grove.DiaryLog
 import nixconf.grove.EntryStore
 import nixconf.grove.GroveServices
 import nixconf.grove.Kind
+import nixconf.grove.PhotoRole
 import nixconf.grove.R
 import nixconf.grove.WrapUp
 import nixconf.grove.WriteDraft
 import nixconf.grove.WriteStage
 import nixconf.grove.wordCount
+
+/** Photos the picker hands over at once (the wrap-up's Add photo -> Gallery). */
+private const val GALLERY_PICK_MAX = 10
 
 /**
  * Write (design system §7): close · "New entry" · Save (ink, faint until there's text), a
@@ -189,8 +201,8 @@ private fun Editor(
 }
 
 /**
- * After Save: "Saved" with when and how many words, then the same mood and words as after a
- * recording, and Done. Back is Done; leaving the screen (Home, screen off)
+ * After Save: "Saved" with when and how many words, "Add photo" (camera or gallery; then the
+ * photos so far), then the same mood and words as after a recording, and Done. Back is Done; leaving the screen (Home, screen off)
  * writes the choice too. Nothing chosen writes nothing.
  */
 @Composable
@@ -202,6 +214,50 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
     var written by rememberSaveable(savedId, stateSaver = WrapUpSaver) { mutableStateOf(WrapUp()) }
     var failed by rememberSaveable(savedId) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+
+    // Add photo (spec §7.6): sealed into the entry just saved through the same handle the mood
+    // goes through (public keys only), so neither write drops the other. Thumbnails are the
+    // shots' own, in memory; this screen can't decrypt.
+    var shown by remember(handle) { mutableStateOf(handle?.entry) }
+    val thumbs = remember(handle) { mutableStateMapOf<String, Thumb>() }
+    var capturing by rememberSaveable(savedId) { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var addMenu by remember { mutableStateOf(false) }
+    var photoMessage by remember { mutableStateOf<String?>(null) }
+    val addFailedMessage = stringResource(R.string.diary_photo_add_failed)
+    val notKeptMessage = stringResource(R.string.diary_photo_not_kept)
+    val context = LocalContext.current
+    fun addShots(shots: List<Shot>, notKept: Boolean = false) {
+        val entry = handle ?: return
+        photoMessage = if (notKept) notKeptMessage else null
+        if (shots.isEmpty()) return
+        adding = true
+        // The app's scope: a batch that has started finishes even if the screen goes.
+        app.scope.launch {
+            val added = mutableListOf<Pair<String, Shot>>()
+            diaryIo(onRequestUnlock = {}, onFailure = { photoMessage = addFailedMessage }) {
+                for (shot in shots) {
+                    val p = shot.prepared
+                    added += entry.addPhoto(p.jpeg, PhotoRole.photo, shot.source, p.width, p.height, p.takenAt).id to shot
+                }
+            }
+            for ((id, shot) in added) shot.thumb?.let { thumbs[id] = Thumb.Ready(it) }
+            shown = entry.entry
+            adding = false
+            if (added.isNotEmpty()) app.entriesChanged()
+        }
+    }
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(GALLERY_PICK_MAX)) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        adding = true
+        scope.launch {
+            val shots = withContext(Dispatchers.Default) {
+                uris.map { galleryShot(context, it) }
+            }
+            adding = false
+            addShots(shots.filterNotNull(), notKept = shots.any { it == null })
+        }
+    }
 
     // Storage I/O off the main thread; never throws (the entry itself is saved either way).
     suspend fun write(target: WrapUp, entry: EntryStore.OpenEntry?): Boolean {
@@ -231,7 +287,18 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
     val latest by rememberUpdatedState(choice)
     OnStopAndRestart(lifecycle, onStop = { app.scope.launch { write(latest, handle) } })
 
-    val context = LocalContext.current
+    if (capturing) {
+        CameraScreen(
+            onShots = { shots ->
+                capturing = false
+                addShots(shots)
+            },
+            onCancel = { capturing = false },
+            title = stringResource(R.string.diary_add_photo),
+        )
+        return
+    }
+
     val locale = LocalConfiguration.current.locales[0]
     val caption = handle?.entry?.let { e ->
         val at = Instant.ofEpochMilli(e.recordedAt).atZone(ZoneId.of(e.zone))
@@ -256,6 +323,34 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
     ) {
         Column(Modifier.padding(start = Space.gutter, end = Space.gutter, top = 20.dp, bottom = Space.l)) {
             SavedHeader(stringResource(R.string.diary_saved_typed), caption)
+            val menu: @Composable () -> Unit = {
+                AddPhotoMenu(addMenu, onDismiss = { addMenu = false }, onCamera = { capturing = true }, onGallery = {
+                    pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                })
+            }
+            val withPhotos = shown?.takeIf { it.photos.isNotEmpty() }
+            if (handle != null && (withPhotos != null || adding)) {
+                PhotoStrip(
+                    withPhotos ?: handle.entry,
+                    load = { thumbs[it] ?: Thumb.Loading },
+                    onAdd = { addMenu = true },
+                    onOpen = null,
+                    modifier = Modifier.padding(top = Space.xl).layout { m, c ->
+                        // Edge to edge inside this padded column, like the entry screen's strip.
+                        val gutter = Space.gutter.roundToPx()
+                        val p = m.measure(c.copy(maxWidth = c.maxWidth + 2 * gutter))
+                        layout(c.maxWidth, p.height) { p.place(-gutter, 0) }
+                    },
+                    busy = adding,
+                    addMenu = menu,
+                )
+            } else if (handle != null) {
+                Box(Modifier.padding(top = Space.xl)) {
+                    PaperButton(stringResource(R.string.diary_add_photo), onClick = { addMenu = true }, icon = CoreR.drawable.ic_photo_camera)
+                    menu()
+                }
+            }
+            photoMessage?.let { Banner(it, Tone.Error, Modifier.padding(top = Space.l)) }
             if (failed) {
                 Banner(
                     stringResource(R.string.diary_save_failed_typed),
