@@ -1,110 +1,181 @@
 ---
 name: ui-mockups
-description: Use before writing UI code for a new screen, flow or app, for a UI redesign, or when the user asks for mockups, layout options or "show me first". Produces self-contained HTML mockups in the repo that the user reviews (often from the T3 Code phone app) and picks from before any app code is written.
+description: Use before writing UI code for a new screen, flow or app, for a UI redesign, or when the user asks for mockups, layout options, design directions or "show me first". Also use when revising an existing design/<feature> review page or presenting design options for a decision.
+metadata:
+  version: 2.0.0
 ---
 
 # UI mockups before UI code
 
-The user wants to see and iterate on a design before an agent builds it.
-A mockup is a plain HTML file in the repo: any agent can write it, git
-versions it, and the T3 Code apps (desktop and phone) open it as a live
-page. No design tool, no server.
+The user decides a design by looking at it. A review page is a **decision
+tool**: it exists so the owner can take each open decision in minutes,
+often from a phone. It is drawn with the app's real design system, opens
+on the decisions, and keeps everything else one tap away.
 
-## When
+Until the user picks, write no app code for that UI. Skip the skill for
+small tweaks (a label, a colour, one control) unless asked.
 
-- New screen, flow or app; a redesign; "what could this look like".
-- Skip it for small tweaks to an existing screen (a label, a colour, one
-  control), unless the user asks.
-- Until the user picks a direction, write no app code for that UI.
+## Files
 
-## Where
+`design/` at the project root, unless the project's AGENTS.md names
+another place:
 
-`design/<feature>/` at the project root, unless the project's AGENTS.md
-names another place:
+- `design/_kit/kit.css`: the app's design system for mockups (step 1).
+- `design/<feature>/<feature>.html`: the review page, one self-contained
+  file, started from this skill's `template.html`.
+- `design/<feature>/decision.md`: written after the pick.
 
-- `<feature>.html`: the mockup page (all variants and states).
-- `decision.md`: written once the user picks (see "After the pick").
+Commit them with your work. Edit the page in place between rounds.
+Audits, experiments and domain specs are separate documents the page
+links to by name, never sections of it.
 
-Commit both with the rest of your work. Edit the page in place between
-rounds; git keeps the history. Keep a round's file (`<feature>-r1.html`)
-only when the user wants to compare rounds side by side.
+## 1. The design system: find it, mirror it, reuse it
 
-## The page
+A mockup that redraws the app from memory answers the wrong question. Do
+this before drawing anything.
 
-**Self-contained, one file.** Inline `<style>` and `<script>`. No relative
-`src`/`href` (sibling CSS, JS, images or fonts don't load in the T3
-viewers), no build step, no framework that needs one. Images: inline
-SVG or `data:` URIs. Avoid CDNs; if you must, only for a small library.
+**Find.** Search, in this order, and read what you find: a `DESIGN.md` or
+design section in AGENTS.md; the global stylesheet (`styles.css`,
+`globals.css`, `app.css`, Tailwind `@theme`/config); a tokens or brand
+package (`tokens.css`, `tokens.ts`, `theme/`, `colors.ts`, Tamagui or
+NativeWind config, Compose `Theme.kt`); the component library
+(`components/ui/`, a `ui` package): read the real Button, Badge, Tabs,
+Input, Card and the app shell (sidebar, header) sources for height, font
+size, weight, radius, border and states; the fonts the app loads.
 
-**The project's tokens, not yours.** Read the app's theme first (RN/Expo
-`theme/` or `colors.ts`, Tailwind/NativeWind config, Tamagui config,
-Compose `Theme.kt`, CSS variables, a `DESIGN.md`) and copy its colours,
-type scale, spacing and radii into a `:root` block at the top of the
-page, with a comment naming the source file. If the project has no
-design system yet, choose one, put it in that block, and say so: it
-becomes the first draft of the app's tokens. Include light and dark if
-the app has both.
+**Mirror.** If `design/_kit/kit.css` exists, use it; update it when the
+app has moved. Otherwise write it:
 
-**To scale.** Draw screens in a device frame at real size in dp/CSS px
-(e.g. 360x800 or 393x852 phone; the app's real panel height for a
-keyboard or sheet). Fixed pixel heights; no `vh`, no `height:100%` on
-`html`/`body`. Real-looking content: realistic names, numbers, lengths
-of text, and the user's languages (Arabic/RTL when the app supports it).
+- A header comment listing every source file and the date.
+- Tokens under `.app`, with the app's **own names and values** (a
+  Tailwind palette reference becomes the value the build resolves it to).
+  Light and dark if the app has both. Values the app keeps in code (a map
+  palette in TypeScript, chart colours) are tokens too: mirror them under
+  the app's name for them, source noted. `NEW` is only for a value that
+  exists nowhere in the app.
+- Component classes that match the real components' measurements:
+  `.btn` (+ variants and sizes), `.badge`, `.tabs`, `.input`, `.card`,
+  the shell chrome, and what the feature needs. Name the source component
+  in a comment on each.
+- The app's UI font as an `@font-face` with a `data:` URI (woff2; Latin
+  plus any script the frames show), when the file is in the repo or
+  `node_modules`. Otherwise the real family first in the stack, and say
+  so. Keep the kit under 150 KB.
+- No design system in the project: choose one, write the kit, and say so
+  in the page's Appendix. It becomes the first draft of the app's tokens.
 
-**Variants and states.**
-- 3 to 5 directions that differ in structure, not just colour. Label them
-  A, B, C… with a short name, and give each a one-line idea and a rough
-  cost (hours or days) under its frame.
-- Show each direction in the states that matter (empty, loading, active,
-  error, long content, landscape…). Tabs to switch state, plus an
-  **All** view that stacks every variant x state on one page, so a
-  screenshot or a phone scroll covers everything.
-- Mark your recommendation and why, but don't pre-decide: the user picks.
-- Avoid the generic AI look (default sans, purple gradients, cards in
-  cards); the `frontend-design` skill has the details, when you have it.
+**Reuse.** Paste the kit between the page's `kit:start`/`kit:end`
+markers, unedited. Build every frame from kit classes and tokens. Outside
+the kit, a colour, font or radius literal is an error: if the design
+needs a value the app lacks, add it to the kit as a token marked `NEW`
+and list it in the Appendix as a proposed addition. Tints come from
+tokens (`color-mix(in srgb, var(--warning) 12%, transparent)`).
 
-## Showing it
+## 2. The page
 
-1. Link the file by its absolute path in your reply, e.g.
-   `[pollen-layouts.html](/abs/path/design/pollen/pollen-layouts.html)`.
-   In T3 Code (desktop and phone) the link opens the live page; it stays
-   current as you edit. Outside T3, the path is enough to open it in a
-   browser.
-2. In T3 Code, also check it and show it inline when useful:
-   `html_preview` (phone width ~390) to look at it yourself, then
-   `html_render` to put a snapshot in the thread. Pass the page as
-   `html`: only full-access threads may pass `path`. The inline frame is
-   a frozen copy capped at 2000 px and cuts off content that grows after
-   load, so for a long page render the All view at a fixed height or
-   skip the inline render and rely on the link.
-3. Don't start a dev server or tunnel just to show a mockup.
+Copy `template.html` and keep its structure. Its views, in order:
 
-## Feedback
+| View | Holds | Limits |
+|---|---|---|
+| **Decide** (opens first) | Every open decision: question, options, the recommended one, why | Per decision: question ≤ 15 words, why ≤ 25 words. Everything else in `<details>` |
+| **Compare** | Per decision: each variant's key screen side by side, then a criteria matrix | 3–6 rows, biggest difference first, ≤ 8 words a cell, best and worst marked |
+| **One view per variant** | The screen at real size, state switcher, notes collapsed | Only states where variants differ; "Same as 1A" otherwise |
+| **Appendix** | Design system used, limits per region, engineering notes | All collapsed |
 
-The user answers by label and state ("B, but with A's top row", "the
-drafts state in C is too busy"), often from the phone. Restate what you
-understood in one line, change the page, and show it again. Ask only
-when a comment could mean two different things.
+**Decisions and labels.** Number the decisions; a variant is its decision
+number plus a letter (`1A`, `1B`, `2A`). Labels never change or get
+reused between rounds; the current app is `Now`, with its own view,
+first in Compare. A yes/no or wording
+question is a decision too: put it in Decide, not in a caption. A section
+with one variant is a confirmation: say "confirm" and give it yes/no.
+Later rounds: mark each decision decided or open, fold the decided ones,
+and redraw only what changed.
 
-## After the pick
+**Variants.** 2–4 per decision, different in structure, not just colour.
+Give each a name, a ≤ 15-word idea and a rough cost. Mark what differs
+from `Now` on the frame (`.rv-diff`).
 
-Write `design/<feature>/decision.md`: the chosen direction, what was
-taken from other variants, rejected options with the reason in one line
-each, and open questions. Then implement (or write the plan, if the
-work is big) against the page: it is the reference for layout, spacing
-and copy. Check the real app against it (Expo web, the T3 device panel,
-or a build on the phone) before handing back.
+**The recommendation.** Recommend one option per decision and argue it:
+
+- *Why*: one sentence about what the user of the screen gains, then one
+  or two named principles. Use the established name: recognition over
+  recall, visibility of system status, Hick's law (fewer choices, faster),
+  Fitts's law (big and near targets), progressive disclosure, consistency
+  with the rest of the app (Jakob's law), error prevention and recovery,
+  one focal point per screen, proximity and common region, direct
+  manipulation, information scent, chunking, feedback within 400 ms.
+- *What it gives up*: the recommended option's real cost, one line.
+- *Not the others*: one line each, the specific failure.
+
+A principle is named only when it decides between the options. The user
+picks; every option stays easy to choose.
+
+**Frames.** Real size in CSS px (`data-w`/`data-h`; phone 390x844,
+desktop 1440x900 unless the project names its target), scaled to fit by
+the template. No `vh`, no
+`height:100%` on `html`/`body`. Realistic content: names, numbers, long
+strings, the user's languages (RTL when the app supports it). One
+self-contained file: inline style and script, no relative `src`/`href`,
+images as inline SVG or `data:` URIs.
+
+**Words.** Plain language for the owner. No audit codes, file names,
+event names or route params outside the Appendix. Anything said once is
+not repeated per state or per variant.
+
+## 3. Check
+
+Run `python3 <this skill's directory>/check.py design/<feature>/<feature>.html design/_kit/kit.css`
+and fix every FAIL (fix the page, never the checker). Then look at
+Decide, Compare and each variant yourself, at phone width (390) and
+desktop width: `chromium --headless --screenshot=out.png
+--window-size=390,1400 "file:///abs/page.html#compare"` when a Chromium
+is on PATH, else `html_preview` in T3 Code (pass the page as `html`).
+
+## 4. Showing it
+
+The reply is the same decision, smaller. In order:
+
+1. **In T3 Code:** fill `decision-card.html` with the open decisions
+   (same numbers, labels, order and recommendation as Decide; at most
+   five; one principle each, the one that decides) and show it with
+   `html_preview`, then `html_render`, passing the card as `html`. The
+   card replaces the text summary.
+2. **The link**, by absolute path:
+   `[<feature>.html](/abs/path/design/<feature>/<feature>.html)`.
+3. **At most three lines of text:** what the round covers, and anything
+   the user must know that is on neither card nor page. No list of
+   variants, no recap of the recommendation.
+4. **The answer format**, last, with this page's real ids:
+   ``Reply like `1A 2:yes`.``
+
+Outside T3 Code (no `html_render`): steps 2–4, plus one line per
+decision: `1. question: 1A (rec) / 1B. Why in ten words`.
+
+Don't start a server or tunnel to show a mockup.
+
+## 5. Feedback and the pick
+
+The user answers by label (`1A 2:no`, "1B with 1A's header"). Restate it
+in one line, change the page, run the check, show the card again with
+only the decisions still open. Ask only when a comment could mean two
+things.
+
+When every decision is taken, write `decision.md`: each decision with
+the pick, what was taken from other variants, the rejected options with
+one line each, open questions, and tokens marked `NEW` to add to the
+app. Then implement (or plan) against the page, using the real
+components the kit mirrors, and check the running app against the page
+before handing back.
 
 ## Per-project AGENTS.md snippet
 
-When setting up a UI project, offer to add this to its AGENTS.md (edit
-the theme path):
+Offer this when setting up a UI project (edit the paths):
 
 ```markdown
 ## UI design
-- New screens and redesigns start as mockups: see the `ui-mockups` skill.
-  Pages live in `design/<feature>/`, one self-contained HTML file each.
-- Tokens come from `src/theme/` (colours, type, spacing). Copy them into
-  the mockup's `:root` block; don't invent new ones.
+- New screens and redesigns start as mockups: the `ui-mockups` skill.
+  Pages live in `design/<feature>/`; the design system for mockups is
+  `design/_kit/kit.css`, mirrored from `src/styles.css` and
+  `src/components/ui/`.
 - No UI code for a feature until its `design/<feature>/decision.md` exists.
 ```
