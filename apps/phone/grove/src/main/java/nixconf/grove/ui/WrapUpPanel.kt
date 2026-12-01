@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import nixconf.core.ui.GuessText
 import nixconf.core.ui.AddChip
 import nixconf.core.ui.Border
 import nixconf.core.ui.ChoiceChip
@@ -212,10 +213,11 @@ fun DayPickerDialog(initial: LocalDate, latest: LocalDate, onPick: (LocalDate) -
 
 /**
  * The top of a wrap-up: the ink check in a 40 dp circle, [title] ("Saved · 3:24", "Saved")
- * and [caption] ("Sun 29 Nov · 21:12 · on this phone"), announced when it appears.
+ * and [caption] ("Sun 29 Nov · 21:12 · on this phone"; [captionGuess] dashes a guessed date
+ * in it, the paper loop's "Written ~Spring 2019"), announced when it appears.
  */
 @Composable
-fun SavedHeader(title: String, caption: String?, modifier: Modifier = Modifier) {
+fun SavedHeader(title: String, caption: String?, modifier: Modifier = Modifier, captionGuess: IntRange? = null) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
         Box(Modifier.size(40.dp).background(GroveTheme.colors.accent, CircleShape), contentAlignment = Alignment.Center) {
             Icon(painterResource(CoreR.drawable.ic_check), contentDescription = null, tint = GroveTheme.colors.onAccent, modifier = Modifier.size(22.dp))
@@ -223,7 +225,7 @@ fun SavedHeader(title: String, caption: String?, modifier: Modifier = Modifier) 
         Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
             Text(title, style = MaterialTheme.typography.headlineSmall)
             if (caption != null) {
-                Text(caption, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                GuessText(caption, captionGuess, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

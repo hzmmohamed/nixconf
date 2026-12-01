@@ -137,7 +137,7 @@ private fun HiddenRow(entry: Entry, deleting: Boolean, onUnhide: () -> Unit) {
     val title = GroveFormat.shortDate(at.toLocalDate(), LocalDate.now(), locale) + " · " +
         GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale)
     val total = entry.totalDurationMs()
-    val interrupted = entry.kind == Kind.spoken && entry.state == State.Interrupted
+    val interrupted = entry.kind != Kind.typed && entry.state == State.Interrupted
     val meta = when {
         entry.kind == Kind.typed -> stringResource(R.string.diary_written)
         interrupted -> stringResource(R.string.diary_entry_interrupted)
@@ -150,8 +150,8 @@ private fun HiddenRow(entry: Entry, deleting: Boolean, onUnhide: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(Space.l),
     ) {
         Icon(
-            painterResource(if (entry.kind == Kind.typed) CoreR.drawable.ic_edit else CoreR.drawable.ic_mic),
-            contentDescription = stringResource(if (entry.kind == Kind.typed) R.string.diary_kind_typed else R.string.diary_kind_spoken),
+            painterResource(kindIcon(entry.kind)),
+            contentDescription = kindLabel(entry.kind),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(Sizes.iconSmall),
         )

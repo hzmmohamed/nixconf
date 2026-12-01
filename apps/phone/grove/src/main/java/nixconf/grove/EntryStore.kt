@@ -133,8 +133,10 @@ class EntryStore(
      * [activeId] anyway would steal the slot out from under a *real* spoken recording that's
      * genuinely in progress at the same time - that recording would then wrongly show up as
      * Interrupted (it's still `State.Recording` on disk, with no live writer left to exempt it).
+     * A paper entry made by its first photo is created [State.Done] and inactive, then
+     * [OpenEntry.resume]d if a recording follows.
      */
-    fun create(kind: Kind, codec: Codec, zone: String, active: Boolean = true): OpenEntry {
+    fun create(kind: Kind, codec: Codec, zone: String, active: Boolean = true, state: State = State.Recording): OpenEntry {
         val recordedAt = now()
         val entry = Entry(
             id = Ulid.next(recordedAt),
@@ -142,7 +144,7 @@ class EntryStore(
             zone = zone,
             kind = kind,
             codec = codec,
-            state = State.Recording,
+            state = state,
         )
         val dir = File(root, entry.id)
         if (!dir.mkdirs()) throw IOException("cannot create $dir")
@@ -469,6 +471,40 @@ class EntryStore(
 
         /** Unlists photo [photoId], then deletes its file (see [EntryStore.removePhotoFrom]). */
         fun removePhoto(photoId: String) = removePhotoFrom(dir, { entry }, ::update, photoId)
+
+        /**
+         * Makes this entry *the* recording again ([activeId], [State.Recording]) for audio
+         * recorded with [codec]: a paper entry its photos created, now read aloud. Its audio,
+         * if any, is replaced by the next [appendAudio] (a fresh entry key for a fresh file).
+         */
+        fun resume(codec: Codec) {
+            activeId = entry.id
+            try {
+                update { it.copy(state = State.Recording, codec = codec, codecConfig = null) }
+            } catch (e: Exception) {
+                if (activeId == entry.id) activeId = null
+                throw e
+            }
+            audioOut = null
+            audioWriter = null
+            failed = false
+        }
+
+        /**
+         * Drops the audio (the paper loop's cancelled reading, when photos keep the entry):
+         * closes and deletes audio.pdy and clears what described it (duration, levels, marks,
+         * codec config), leaving the entry Done.
+         */
+        fun dropAudio() {
+            audioOut?.let { closeQuietly(it) }
+            audioOut = null
+            audioWriter = null
+            synchronized(metaLock) {
+                File(dir, AUDIO_FILE).delete()
+                update { it.copy(state = State.Done, durationMs = 0, levels = emptyList(), marks = emptyList(), codecConfig = null) }
+            }
+            if (activeId == entry.id) activeId = null
+        }
 
         /**
          * Marks the entry Done, with its [levels] when there are any. Closes audio.pdy and

@@ -431,6 +431,77 @@ class DiaryRecordingTest {
     }
 
     @Test
+    fun paper_recording_makes_a_paper_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        assertTrue(rec.begin(RecTarget.NewPaper))
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+
+        val id = (rec.state.value as RecState.Saved).entryId
+        val entry = store.openForRead(id, device.private).entry
+        assertEquals(Kind.paper, entry.kind)
+        assertEquals(null, entry.writtenOn)
+        // The next plain begin() records a spoken entry again.
+        assertTrue(rec.begin())
+        rec.start()
+        rec.stop()
+        val next = (rec.state.value as RecState.Saved).entryId
+        assertEquals(Kind.spoken, store.openForRead(next, device.private).entry.kind)
+    }
+
+    @Test
+    fun paper_recording_goes_into_the_photos_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        val paper = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        paper.addPhoto(byteArrayOf(1, 2, 3), PhotoRole.page, PhotoSource.camera, 10, 20, null)
+
+        assertTrue(rec.begin(RecTarget.Into(paper)))
+        rec.start()
+        assertEquals(paper.entry.id, (rec.state.value as RecState.Recording).entryId)
+        assertEquals(paper.entry.id, store.activeId)
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+
+        assertEquals(RecState.Saved(paper.entry.id, 3000), rec.state.value)
+        val listed = store.list(device.private).map { it.entry!! }
+        assertEquals(listOf(paper.entry.id), listed.map { it.id })
+        val entry = listed.single()
+        assertEquals(State.Done, entry.state)
+        assertEquals(Codec.pcm_s16le, entry.codec) // the encoder's, not the placeholder's
+        assertEquals(1, entry.photos.size)
+        assertArrayEquals(toBytes(samples), framesOf(store, entry.id).fold(ByteArray(0)) { a, b -> a + b })
+    }
+
+    @Test
+    fun cancel_into_a_photos_entry_keeps_it_without_audio() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        val paper = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        paper.addPhoto(byteArrayOf(1, 2, 3), PhotoRole.page, PhotoSource.camera, 10, 20, null)
+
+        assertTrue(rec.begin(RecTarget.Into(paper)))
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.mark()
+        rec.cancel()
+
+        assertEquals(RecState.Discarded(paper.entry.id, kept = true), rec.state.value)
+        val entry = store.openForRead(paper.entry.id, device.private).entry
+        assertEquals(State.Done, entry.state)
+        assertEquals(0L, entry.durationMs)
+        assertEquals(emptyList<Long>(), entry.marks)
+        assertEquals(1, entry.photos.size)
+        assertEquals(emptyList<ByteArray>(), framesOf(store, entry.id))
+    }
+
+    @Test
     fun cancel_during_starting_deletes_once_recording() {
         val store = newStore()
         val rec = DiaryRecording(store, FakeAudioSource(), { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })

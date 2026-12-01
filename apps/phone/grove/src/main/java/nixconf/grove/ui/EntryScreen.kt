@@ -87,6 +87,7 @@ import nixconf.core.ui.Tone
 import nixconf.core.ui.TopBar
 import nixconf.core.ui.TranscriptLine
 import nixconf.core.ui.Waveform
+import nixconf.grove.DiaryJson
 import nixconf.grove.Entry
 import nixconf.grove.EntryStore
 import nixconf.grove.GroveServices
@@ -100,6 +101,8 @@ import nixconf.grove.Seek
 import nixconf.grove.Speed
 import nixconf.grove.State
 import nixconf.grove.WrapUp
+import nixconf.grove.WrittenOn
+import nixconf.grove.WrittenOns
 import nixconf.grove.applyEdit
 import nixconf.grove.fullImage
 import nixconf.grove.needsUnlock
@@ -386,17 +389,56 @@ internal fun EntryScreen(
     val recordedOn = at.toLocalDate()
     val time = GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale)
     val total = entry.totalDurationMs()
-    val spoken = entry.codec != null
+    val paper = entry.kind == Kind.paper
+    // A paper entry with neither a finished recording nor an interrupted one: photos only.
+    val spoken = entry.codec != null && !(paper && total == null && entry.state != State.Interrupted)
+    // Paper (mockup A Entry): "Written ~Spring 2019", and quietly when it was read in.
+    val readIn = if (paper) stringResource(R.string.diary_read_in_caption, GroveFormat.fullDate(recordedOn, locale)) else null
+    val lead = readIn ?: time
     val caption = when {
-        !spoken -> stringResource(R.string.diary_entry_written, time)
-        total != null -> stringResource(R.string.diary_entry_caption, time, GroveFormat.duration(total))
-        entry.state == State.Interrupted -> stringResource(R.string.diary_entry_caption, time, stringResource(R.string.diary_entry_interrupted))
-        else -> time
+        !spoken && !paper -> stringResource(R.string.diary_entry_written, time)
+        total != null -> stringResource(R.string.diary_entry_caption, lead, GroveFormat.duration(total))
+        entry.state == State.Interrupted -> stringResource(R.string.diary_entry_caption, lead, stringResource(R.string.diary_entry_interrupted))
+        else -> lead
     }
     val onBrain = syncView.paired && app.sync.uploaded(id)
     val subtitle = if (onBrain) stringResource(R.string.diary_entry_synced, caption) else caption
     var editing by rememberSaveable { mutableStateOf(false) }
-    val title = GroveFormat.longDate(recordedOn, today, locale)
+    val writtenLabel = entry.writtenOn?.let { writtenOnLabel(it) }
+    val title = when {
+        !paper -> GroveFormat.longDate(recordedOn, today, locale)
+        writtenLabel != null -> stringResource(R.string.diary_written_on_title, writtenLabel)
+        else -> stringResource(R.string.diary_needs_date)
+    }
+    val titleGuess = if (writtenLabel != null) GroveFormat.guessRange(title, writtenLabel, entry.writtenOn?.guess == true) else null
+
+    // Change written-on (paper only): the loop's picker over the whole screen, saved on Save.
+    var changingWrittenOn by rememberSaveable { mutableStateOf(false) }
+    var draftJson by rememberSaveable { mutableStateOf<String?>(null) }
+    if (paper && changingWrittenOn) {
+        val draft = draftJson?.let { DiaryJson.decodeFromString(WrittenOn.serializer(), it) } ?: entry.writtenOn ?: WrittenOns.day(today)
+        fun close() {
+            changingWrittenOn = false
+            draftJson = null
+        }
+        BackHandler { close() }
+        WrittenOnScreen(
+            value = draft,
+            onChange = { draftJson = DiaryJson.encodeToString(WrittenOn.serializer(), it) },
+            onBack = ::close,
+            subtitle = title,
+            previous = entry.writtenOn,
+            bottom = {
+                Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = Space.m, bottom = Space.l)) {
+                    InkButton(stringResource(R.string.diary_save), onClick = {
+                        close()
+                        applyUpdate { it.copy(writtenOn = draft) }
+                    }, modifier = Modifier.weight(1f), large = true)
+                }
+            },
+        )
+        return
+    }
 
     val removeFailedMessage = stringResource(R.string.diary_photo_remove_failed)
     fun removePhoto(photo: Photo) {
@@ -464,6 +506,7 @@ internal fun EntryScreen(
                 navLabel = stringResource(R.string.diary_back),
                 onNav = onBack,
                 subtitle = subtitle,
+                titleGuess = titleGuess,
                 // Share audio joins here once one entry can be exported on its own.
                 overflow = listOf(
                     MenuItem(stringResource(R.string.diary_hide), CoreR.drawable.ic_visibility_off) { hide() },
@@ -528,6 +571,7 @@ internal fun EntryScreen(
                     entry,
                     today,
                     onEdit = { editing = true },
+                    onChangeWrittenOn = if (paper) ({ changingWrittenOn = true }) else null,
                     // With photos, the strip's own Add tile does this.
                     onAddPhoto = if (entry.photos.isEmpty() && !preparing && sealing == 0 && pending.isEmpty()) ({ addMenu = true }) else null,
                     addMenu = addPhoto,
@@ -540,6 +584,13 @@ internal fun EntryScreen(
                 player?.seekTo(ms)
                 player?.play()
             }
+        } else if (paper && !spoken) {
+            Text(
+                stringResource(R.string.diary_photos_only),
+                Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.xs, bottom = Space.xl),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         } else if (spoken) {
             val label = syncView.pairing?.label.orEmpty()
             val waveCaption = when (SyncText.noTranscript(syncView, onBrain, app.sync.transcriptStatus(id))) {
@@ -562,7 +613,7 @@ internal fun EntryScreen(
 
 /**
  * The row under the top bar: the mood (mark and words), what the entry is about when that's
- * another day, Edit, and "Add photo" ([onAddPhoto], with [addMenu] anchored to it) while the
+ * another day, Edit, "Change written-on" for a paper entry ([onChangeWrittenOn]), and "Add photo" ([onAddPhoto], with [addMenu] anchored to it) while the
  * entry has none. Mic route joins when entries record it.
  */
 @Composable
@@ -570,6 +621,7 @@ private fun MetaChips(
     entry: Entry,
     today: LocalDate,
     onEdit: () -> Unit,
+    onChangeWrittenOn: (() -> Unit)? = null,
     onAddPhoto: (() -> Unit)? = null,
     addMenu: @Composable () -> Unit = {},
 ) {
@@ -599,6 +651,13 @@ private fun MetaChips(
             val muted = MaterialTheme.colorScheme.onSurfaceVariant
             Icon(painterResource(CoreR.drawable.ic_edit), contentDescription = null, tint = muted, modifier = Modifier.size(16.dp))
             ChipText(stringResource(R.string.diary_edit), color = muted)
+        }
+        if (onChangeWrittenOn != null) {
+            MetaChip(onClick = onChangeWrittenOn) {
+                val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                Icon(painterResource(CoreR.drawable.ic_calendar_today), contentDescription = null, tint = muted, modifier = Modifier.size(16.dp))
+                ChipText(stringResource(R.string.diary_change_written_on), color = muted)
+            }
         }
         if (onAddPhoto != null) {
             Box {

@@ -25,6 +25,12 @@ import nixconf.grove.sync.BrainSync
 /** The microphone a recording uses: the phone's own, or earbuds ([MicRoute.preferEarbuds]). */
 enum class MicInput { Phone, Earbuds }
 
+/**
+ * A paper reading that ended: [entryId] is the entry, [kept] false when nothing of it is left
+ * (no photos, and the recording was cancelled).
+ */
+data class PaperRead(val entryId: String, val kept: Boolean)
+
 class GroveServices private constructor(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -55,6 +61,18 @@ class GroveServices private constructor(context: Context) {
      * survives a rotation. Null after a process restart: the wrap-up then reports it couldn't save.
      */
     @Volatile var lastTyped: EntryStore.OpenEntry? = null
+
+    /**
+     * The paper loop's entry being read in (DiaryActivity's paper page), open for public-key
+     * meta writes: its photos, the recording (through [RecTarget.Into]) and its written-on.
+     * Kept here so RecordActivity's reading and the loop share one handle (one writer, like
+     * [lastTyped]). Null after a process restart: the loop then can't date that entry, which
+     * waits under "Needs a date".
+     */
+    @Volatile var paperEntry: EntryStore.OpenEntry? = null
+
+    /** How the paper loop's last reading ended, set by RecordActivity, taken by the loop. */
+    val paperRead = MutableStateFlow<PaperRead?>(null)
 
     /** Which microphone the recording in progress uses; set by [DiaryService], shown on the record screen. */
     val micInput = MutableStateFlow(MicInput.Phone)

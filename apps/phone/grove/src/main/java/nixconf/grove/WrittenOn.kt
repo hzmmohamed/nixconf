@@ -48,4 +48,47 @@ object WrittenOns {
 
     fun year(y: Int, guess: Boolean = false) =
         WrittenOn(LocalDate.of(y, 1, 1).toString(), LocalDate.of(y, 12, 31).toString(), Precision.year, guess)
+
+    /** Day [d] of [m]/[y], clamped to the month's length (a wheel left on the 31st, then February). */
+    fun dayIn(y: Int, m: Int, d: Int, guess: Boolean = false): WrittenOn {
+        val ym = YearMonth.of(y, m)
+        return day(ym.atDay(d.coerceIn(1, ym.lengthOfMonth())), guess)
+    }
+
+    /**
+     * The season [d] falls in, with its year as [season] takes it: January and February
+     * belong to the winter whose December came the year before.
+     */
+    fun seasonOf(d: LocalDate): Pair<Int, Season> = when (d.monthValue) {
+        in 3..5 -> d.year to Season.spring
+        in 6..8 -> d.year to Season.summer
+        in 9..11 -> d.year to Season.autumn
+        12 -> d.year to Season.winter
+        else -> d.year - 1 to Season.winter
+    }
+}
+
+/**
+ * The same time at another [precision] (the written-on picker's chips), keeping [WrittenOn.guess].
+ * Coarser: the unit around [WrittenOn.from] (14 Jan 2020 → Winter 2019/20). Finer: the first
+ * unit that starts inside the span (2019 → Spring 2019, Jan 2019, 1 Jan 2019).
+ */
+fun WrittenOn.withPrecision(precision: Precision): WrittenOn {
+    val from = fromDate
+    return when (precision) {
+        Precision.day -> WrittenOns.day(from, guess)
+        Precision.month -> WrittenOns.month(from.year, from.monthValue, guess)
+        Precision.year -> WrittenOns.year(from.year, guess)
+        Precision.season -> {
+            val (y, s) = WrittenOns.seasonOf(from)
+            val around = WrittenOns.season(y, s, guess)
+            // Only a year starts before its first season does (January is last winter's).
+            if (this.precision == Precision.year && around.fromDate < from) {
+                val (ny, ns) = WrittenOns.seasonOf(around.toDate.plusDays(1))
+                WrittenOns.season(ny, ns, guess)
+            } else {
+                around
+            }
+        }
+    }
 }

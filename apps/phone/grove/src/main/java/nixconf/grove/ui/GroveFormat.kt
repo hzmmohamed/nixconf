@@ -11,7 +11,9 @@ import nixconf.grove.About
 import nixconf.grove.Precision
 import nixconf.grove.Season
 import nixconf.grove.WrittenOn
+import nixconf.grove.WrittenOns
 import nixconf.grove.fromDate
+import nixconf.grove.toDate
 
 /**
  * Grove's dates, times and durations (design system §3, §5 `DayHeader`): names in the UI
@@ -41,6 +43,9 @@ object GroveFormat {
     /** "Thursday 26 Nov" (an entry's top bar), with the year when it isn't [today]'s. */
     fun longDate(date: LocalDate, today: LocalDate, locale: Locale): String =
         date.format(formatter(if (date.year == today.year) "EEEE d MMM" else "EEEE d MMM yyyy", locale))
+
+    /** "1 Dec 2026": a date with its year whatever today is (a paper entry's "read in"). */
+    fun fullDate(date: LocalDate, locale: Locale): String = date.format(formatter("d MMM yyyy", locale))
 
     /** "21:12", or "9:12 PM" when the phone uses a 12-hour clock. */
     fun time(time: LocalTime, is24Hour: Boolean, locale: Locale): String =
@@ -80,18 +85,46 @@ object GroveFormat {
             Precision.day -> from.format(formatter("d MMM yyyy", locale))
             Precision.month -> from.format(formatter("MMM yyyy", locale))
             Precision.season -> {
-                val season = when (from.monthValue) {
-                    in 3..5 -> Season.spring
-                    in 6..8 -> Season.summer
-                    in 9..11 -> Season.autumn
-                    else -> Season.winter
-                }
-                val year = if (season == Season.winter) "%d/%02d".format(Locale.ROOT, from.year, (from.year + 1) % 100) else "${from.year}"
-                "${seasonName(season)} $year"
+                val (y, season) = WrittenOns.seasonOf(from)
+                "${seasonName(season)} ${seasonYear(y, season)}"
             }
             Precision.year -> "${from.year}"
         }
         return if (w.guess) "~$text" else text
+    }
+
+    /** A season's year on a wheel or a label: "2019", or "2019/20" for the winter that starts in Dec 2019. */
+    fun seasonYear(year: Int, season: Season): String =
+        if (season == Season.winter) "%d/%02d".format(Locale.ROOT, year, (year + 1) % 100) else "$year"
+
+    /**
+     * What a written-on covers, under its label in the picker: the weekday of a day
+     * ("Thursday"), a season's months ("Mar – May 2019", "Dec 2019 – Feb 2020"); null for a
+     * month or a year, whose label already says it all.
+     */
+    fun span(w: WrittenOn, locale: Locale): String? = when (w.precision) {
+        Precision.day -> weekdayName(w.fromDate.dayOfWeek, locale)
+        Precision.season -> {
+            val from = w.fromDate
+            val to = w.toDate
+            if (from.year == to.year) {
+                from.format(formatter("MMM", locale)) + " – " + to.format(formatter("MMM yyyy", locale))
+            } else {
+                from.format(formatter("MMM yyyy", locale)) + " – " + to.format(formatter("MMM yyyy", locale))
+            }
+        }
+        Precision.month, Precision.year -> null
+    }
+
+    /**
+     * Where [label] (a written-on, "~" and all) sits in [text] ("Written ~Spring 2019"), for its
+     * dashed underline: the shared rule that a guess is "~" plus a dashed underline and a known
+     * date is plain. Null when it isn't a guess or isn't there.
+     */
+    fun guessRange(text: String, label: String, guess: Boolean): IntRange? {
+        if (!guess) return null
+        val at = text.indexOf(label)
+        return if (at < 0) null else at until at + label.length
     }
 
     private fun englishSeasonName(s: Season): String = when (s) {

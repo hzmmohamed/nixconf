@@ -348,4 +348,68 @@
     <string name="diary_photo_remove_body">It’s deleted from this phone, and from the brain at its next sync.</string>
     <string name="diary_photo_remove_failed">The photo wasn’t removed. Try again.</string>
     <string name="diary_photo_zoom">%1$d %%</string>
+    <!-- Paper entries (design/grove-paper direction A + C's "Save, next"): Home's Paper
+         action and groups, the paper loop (ui/PaperFlow, ui/WrittenOnPicker) and the paper
+         entry's header. -->
+    <string name="diary_paper">Paper</string>
+    <string name="diary_kind_paper">Paper</string>
+    <string name="diary_season_spring">Spring</string>
+    <string name="diary_season_summer">Summer</string>
+    <string name="diary_season_autumn">Autumn</string>
+    <string name="diary_season_winter">Winter</string>
+    <plurals name="diary_period_header">
+        <item quantity="one">%1$s · %2$d entry</item>
+        <item quantity="other">%1$s · %2$d entries</item>
+    </plurals>
+    <string name="diary_needs_date_count">Needs a date · %1$d</string>
+    <string name="diary_read_in_show">Show the entries read in today</string>
+    <string name="diary_read_in_hide">Hide the entries read in today</string>
+    <plurals name="diary_pages">
+        <item quantity="one">%d page</item>
+        <item quantity="other">%d pages</item>
+    </plurals>
+    <string name="diary_no_recording">no recording</string>
+    <string name="diary_written_on_title">Written %1$s</string>
+    <string name="diary_read_in_caption">read in %1$s</string>
+    <string name="diary_change_written_on">Change written-on</string>
+    <string name="diary_photos_only">Photos only: this page wasn’t read aloud.</string>
+    <string name="diary_paper_read_in_at">Read in · %1$s</string>
+    <string name="diary_paper_photograph">Photograph the page</string>
+    <string name="diary_paper_step">Entry %1$d · step %2$d of 3</string>
+    <string name="diary_paper_read_aloud">Read aloud</string>
+    <string name="diary_paper_skip">Skip</string>
+    <string name="diary_paper_camera_caption">Every page of this entry. Grove keeps them sealed, never in your gallery.</string>
+    <plurals name="diary_paper_pages_step">
+        <item quantity="one">%1$d page · step 2 of 3</item>
+        <item quantity="other">%1$d pages · step 2 of 3</item>
+    </plurals>
+    <string name="diary_paper_no_pages_step">No photo · step 2 of 3</string>
+    <string name="diary_paper_sealing">Sealing the pages…</string>
+    <string name="diary_paper_read_title">Read the page aloud</string>
+    <string name="diary_paper_read_body">The record screen opens by itself. If it closed, start it again, or go on without a recording.</string>
+    <string name="diary_paper_read_start">Start reading</string>
+    <string name="diary_paper_read_skip">Go on without a recording</string>
+    <string name="diary_written_on_question">When was it written?</string>
+    <string name="diary_precision_day">Day</string>
+    <string name="diary_precision_month">Month</string>
+    <string name="diary_precision_season">Season</string>
+    <string name="diary_precision_year">Year</string>
+    <string name="diary_guess">It’s a guess</string>
+    <string name="diary_guess_hint">Shown with “~”, e.g. %1$s</string>
+    <string name="diary_written_on_same">Same as the last page</string>
+    <string name="diary_written_on_changed">Changed from %1$s</string>
+    <string name="diary_written_on_today_hint">Writing on paper today? Day, not a guess, starts at today.</string>
+    <string name="diary_save_next">Save, next</string>
+    <string name="diary_paper_saved_caption">Written %1$s</string>
+    <string name="diary_paper_session">This session</string>
+    <plurals name="diary_paper_session_count">
+        <item quantity="one">%d entry read in</item>
+        <item quantity="other">%d entries read in</item>
+    </plurals>
+    <string name="diary_paper_session_all">%1$s · all %2$s</string>
+    <string name="diary_paper_next_hint">The next page starts at %1$s. Mood stays off here; set it from the entry’s Edit if you want one.</string>
+    <string name="diary_next_entry">Next entry</string>
+    <string name="diary_paper_save_failed">The date wasn’t saved. Try again.</string>
+    <string name="diary_paper_pages_failed">The photos weren’t kept. Try again.</string>
+    <string name="diary_paper_lost">This entry can’t be dated from here any more. It waits under “Needs a date” on Home.</string>
 </resources>

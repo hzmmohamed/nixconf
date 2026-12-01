@@ -1,0 +1,373 @@
+package nixconf.grove.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.launch
+import nixconf.core.R as CoreR
+import nixconf.core.ui.Banner
+import nixconf.core.ui.Border
+import nixconf.core.ui.GroveTheme
+import nixconf.core.ui.GuessText
+import nixconf.core.ui.InkButton
+import nixconf.core.ui.NavIcon
+import nixconf.core.ui.PaperButton
+import nixconf.core.ui.QuietButton
+import nixconf.core.ui.Radius
+import nixconf.core.ui.Screen
+import nixconf.core.ui.Space
+import nixconf.core.ui.StatusBlock
+import nixconf.core.ui.Tone
+import nixconf.core.ui.TopBar
+import nixconf.grove.Codec
+import nixconf.grove.DiaryJson
+import nixconf.grove.GroveServices
+import nixconf.grove.Kind
+import nixconf.grove.PhotoRole
+import nixconf.grove.R
+import nixconf.grove.RecState
+import nixconf.grove.RecordActivity
+import nixconf.grove.State
+import nixconf.grove.WrittenOn
+import nixconf.grove.totalDurationMs
+
+private val PaperFlowSaver = listSaver<PaperFlowState, String>(save = { it.encode() }, restore = { PaperFlowState.decode(it) })
+
+/**
+ * From paper (mockup A "Guided steps" + C's "Save, next"; [PaperFlow] has the rules): per
+ * entry, 1 Photograph the page ([CameraScreen]), 2 Read aloud (RecordActivity's own record
+ * screen, which reports back through [GroveServices.paperRead]), 3 When was it written?
+ * ([WrittenOnScreen]), then Saved with Next entry or Done; with the date unchanged from the
+ * entry before, "Save, next" skips Saved. The entry is made by the first photo or the
+ * recording, whichever comes first ([Kind.paper]); its handle is [GroveServices.paperEntry],
+ * so every write needs only public keys, like capture. Leaving at any step keeps what was
+ * captured: an entry not yet dated waits under "Needs a date".
+ */
+@Composable
+internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestUnlock: () -> Unit) {
+    val context = LocalContext.current
+    var flow by rememberSaveable(stateSaver = PaperFlowSaver) { mutableStateOf(PaperFlowState.start) }
+    // This session: entries saved, and the written-on they all share (null once they differ).
+    var saved by rememberSaveable { mutableIntStateOf(0) }
+    var sharedJson by rememberSaveable { mutableStateOf<String?>(null) }
+    var mixed by rememberSaveable { mutableStateOf(false) }
+    // Each move into Read aloud gets a number; the record screen opens once per number.
+    var readAttempt by rememberSaveable { mutableIntStateOf(0) }
+    var readOpened by rememberSaveable { mutableIntStateOf(0) }
+    var pages by rememberSaveable { mutableIntStateOf(0) }
+    // The shots' thumbnails, in memory only (plaintext): gone with the process, never saved.
+    val thumbs = remember { mutableStateListOf<ImageBitmap>() }
+    var creating by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun dispatch(event: PaperEvent) {
+        flow = PaperFlow.next(flow, event)
+        if (flow.step == PaperStep.Read && (event is PaperEvent.Shots || event == PaperEvent.SkipPhotos)) readAttempt++
+        if (flow.step == PaperStep.Photos) {
+            thumbs.clear()
+            pages = 0
+            app.paperEntry = null
+        }
+        error = null
+    }
+
+    fun leave() {
+        app.paperEntry = null
+        onLeave()
+    }
+
+    val pagesFailed = stringResource(R.string.diary_paper_pages_failed)
+    val saveFailed = stringResource(R.string.diary_paper_save_failed)
+    val lost = stringResource(R.string.diary_paper_lost)
+
+    // Step 1 done: the shots make the entry (Kind.paper, Done until a recording resumes it), and
+    // are sealed into it in the app's scope, so a batch that has started finishes.
+    fun startEntry(shots: List<Shot>) {
+        if (shots.isEmpty() || creating) return
+        creating = true
+        app.scope.launch {
+            val entry = diaryIo(onRequestUnlock, { error = pagesFailed }) {
+                app.store.create(Kind.paper, Codec.opus, ZoneId.systemDefault().id, active = false, state = State.Done)
+            }
+            creating = false
+            if (entry == null) return@launch
+            app.paperEntry = entry
+            dispatch(PaperEvent.Shots(entry.entry.id))
+            pages = shots.size
+            thumbs.addAll(shots.mapNotNull { it.thumb })
+            diaryIo(onRequestUnlock, { error = pagesFailed }) {
+                for (shot in shots) {
+                    val p = shot.prepared
+                    entry.addPhoto(p.jpeg, PhotoRole.page, shot.source, p.width, p.height, p.takenAt)
+                }
+            }
+            app.entriesChanged()
+        }
+    }
+
+    // Step 3: writes the written-on (Save, or Save, next), then moves on.
+    fun save(event: PaperEvent) {
+        val w = PaperFlow.saves(flow, event) ?: return
+        val handle = app.paperEntry?.takeIf { it.entry.id == flow.entryId }
+        if (handle == null) {
+            error = lost
+            return
+        }
+        busy = true
+        app.scope.launch {
+            val ok = diaryIo(onRequestUnlock, { error = saveFailed }) { handle.update { it.copy(writtenOn = w) } }
+            busy = false
+            if (ok == null) return@launch
+            val json = DiaryJson.encodeToString(WrittenOn.serializer(), w)
+            if (saved > 0 && sharedJson != json) mixed = true
+            sharedJson = json
+            saved++
+            app.entriesChanged()
+            dispatch(event)
+        }
+    }
+
+    // Step 2: the record screen opens by itself; how it ended comes back here.
+    val step = flow.step
+    val captionPages = if (pages > 0) pluralStringResource(R.plurals.diary_paper_pages_step, pages, pages) else stringResource(R.string.diary_paper_no_pages_step)
+    LaunchedEffect(readAttempt, step) {
+        if (step != PaperStep.Read || readOpened == readAttempt) return@LaunchedEffect
+        readOpened = readAttempt
+        app.paperRead.value = null
+        context.startActivity(RecordActivity.paperIntent(context, flow.entryId, captionPages))
+    }
+    val read by app.paperRead.collectAsState()
+    LaunchedEffect(read, step) {
+        // The flow itself, not [read]: that copy can lag behind the clear just before a launch.
+        val r = app.paperRead.value ?: return@LaunchedEffect
+        if (step != PaperStep.Read || (flow.entryId != null && r.entryId != flow.entryId)) return@LaunchedEffect
+        app.paperRead.value = null
+        dispatch(PaperEvent.ReadDone(r.entryId.takeIf { r.kept }, LocalDate.now()))
+    }
+    // The record screen gone before the reading ended (Back, then the notification's Stop):
+    // a saved recording into this loop's own photos entry still counts as read.
+    val recState by app.recording.state.collectAsState()
+    LaunchedEffect(recState, step) {
+        val saved = recState as? RecState.Saved ?: return@LaunchedEffect
+        val id = flow.entryId ?: return@LaunchedEffect
+        if (step != PaperStep.Read || saved.entryId != id || app.paperEntry?.entry?.id != id || readOpened != readAttempt) return@LaunchedEffect
+        if (app.paperEntry?.entry?.totalDurationMs() == null) return@LaunchedEffect
+        app.paperRead.value = null
+        dispatch(PaperEvent.ReadDone(id, LocalDate.now()))
+    }
+
+    BackHandler(enabled = step != PaperStep.Photos) { leave() }
+
+    val entryNo = saved + 1
+    when (step) {
+        PaperStep.Photos -> if (creating) {
+            StatusPage(onBack = ::leave, title = stringResource(R.string.diary_paper_photograph)) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.m)) {
+                    CircularProgressIndicator(color = GroveTheme.colors.accent)
+                    Text(stringResource(R.string.diary_paper_sealing), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else {
+            CameraScreen(
+                onShots = ::startEntry,
+                onCancel = ::leave,
+                title = stringResource(R.string.diary_paper_photograph),
+                subtitle = stringResource(R.string.diary_paper_step, entryNo, 1),
+                primaryLabel = stringResource(R.string.diary_paper_read_aloud),
+                primaryIcon = CoreR.drawable.ic_mic,
+                emptyCaption = stringResource(R.string.diary_paper_camera_caption),
+                skipLabel = stringResource(R.string.diary_paper_skip),
+                onSkip = { dispatch(PaperEvent.SkipPhotos) },
+            )
+        }
+        PaperStep.Read -> ReadStep(
+            subtitle = stringResource(R.string.diary_paper_step, entryNo, 2),
+            error = error,
+            onStart = {
+                // After a process restart the photos entry's handle is gone: reading again
+                // would make a second entry, so say where this one waits instead.
+                if (flow.entryId != null && app.paperEntry?.entry?.id != flow.entryId) error = lost else readAttempt++
+            },
+            onSkip = flow.entryId?.let { id -> { dispatch(PaperEvent.ReadDone(id, LocalDate.now())) } },
+            onClose = ::leave,
+        )
+        PaperStep.WrittenOn -> {
+            val value = flow.writtenOn ?: return
+            WrittenOnScreen(
+                value = value,
+                onChange = { dispatch(PaperEvent.Pick(it)) },
+                onBack = ::leave,
+                subtitle = stringResource(R.string.diary_paper_step, entryNo, 3),
+                previous = flow.previous,
+                leading = thumbs.firstOrNull()?.let { t -> { PhotoTile(Thumb.Ready(t), 40.dp, 56.dp) } },
+                hint = if (flow.previous == null) stringResource(R.string.diary_written_on_today_hint) else null,
+                banner = { error?.let { Banner(it, Tone.Error, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.m)) } },
+                bottom = {
+                    Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = Space.m, bottom = Space.l), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        if (PaperFlow.canSaveNext(flow)) {
+                            // C's one tap: the date matches the entry before, so straight on to the next page.
+                            PaperButton(stringResource(R.string.diary_save), onClick = { save(PaperEvent.Save) }, enabled = !busy, large = true)
+                            InkButton(
+                                stringResource(R.string.diary_save_next),
+                                onClick = { save(PaperEvent.SaveNext) },
+                                modifier = Modifier.weight(1f),
+                                icon = CoreR.drawable.ic_photo_camera,
+                                enabled = !busy,
+                                large = true,
+                            )
+                        } else {
+                            InkButton(stringResource(R.string.diary_save), onClick = { save(PaperEvent.Save) }, modifier = Modifier.weight(1f), enabled = !busy, large = true)
+                        }
+                    }
+                },
+            )
+        }
+        PaperStep.Saved -> SavedStep(
+            app = app,
+            writtenOn = flow.writtenOn,
+            pages = pages,
+            thumbs = thumbs,
+            sessionCount = saved,
+            sessionShared = if (mixed) null else flow.writtenOn,
+            onNext = { dispatch(PaperEvent.NextEntry) },
+            onDone = ::leave,
+        )
+    }
+}
+
+/**
+ * Step 2 as DiaryActivity shows it: behind the record screen, and what is left when it closed
+ * without a result (a failure, Back): start the reading again, go on without one (when photos
+ * made the entry), or close.
+ */
+@Composable
+private fun ReadStep(subtitle: String, error: String?, onStart: () -> Unit, onSkip: (() -> Unit)?, onClose: () -> Unit) {
+    Screen(
+        topBar = {
+            TopBar(
+                stringResource(R.string.diary_paper_read_aloud),
+                nav = NavIcon.Close,
+                navLabel = stringResource(R.string.diary_close),
+                onNav = onClose,
+                subtitle = subtitle,
+            )
+        },
+        scroll = false,
+    ) {
+        error?.let { Banner(it, Tone.Error, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.m)) }
+        Centered {
+            StatusBlock(
+                icon = CoreR.drawable.ic_mic,
+                title = stringResource(R.string.diary_paper_read_title),
+                body = stringResource(R.string.diary_paper_read_body),
+            ) {
+                InkButton(stringResource(R.string.diary_paper_read_start), onClick = onStart, icon = CoreR.drawable.ic_mic)
+                if (onSkip != null) QuietButton(stringResource(R.string.diary_paper_read_skip), onClick = onSkip)
+            }
+        }
+    }
+}
+
+/**
+ * Saved (mockup A): the ink check, "Saved · 0:52" over "Written ~Spring 2019 · 3 pages", the
+ * pages, this session's count, and where the next entry starts; Done or Next entry. No mood.
+ */
+@Composable
+private fun SavedStep(
+    app: GroveServices,
+    writtenOn: WrittenOn?,
+    pages: Int,
+    thumbs: List<ImageBitmap>,
+    sessionCount: Int,
+    sessionShared: WrittenOn?,
+    onNext: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val entry = app.paperEntry?.entry
+    val total = entry?.totalDurationMs()
+    val label = writtenOn?.let { writtenOnLabel(it) }
+    val guess = writtenOn?.guess == true
+    val caption = label?.let {
+        val written = stringResource(R.string.diary_paper_saved_caption, it)
+        if (pages > 0) written + " · " + pluralStringResource(R.plurals.diary_pages, pages, pages) else written
+    }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Screen(
+        bottomBar = {
+            Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = Space.m, bottom = Space.l), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                PaperButton(stringResource(R.string.diary_done), onClick = onDone, large = true)
+                InkButton(stringResource(R.string.diary_next_entry), onClick = onNext, modifier = Modifier.weight(1f), icon = CoreR.drawable.ic_photo_camera, large = true)
+            }
+        },
+    ) {
+        Column(Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.xl)) {
+            SavedHeader(
+                if (total != null) stringResource(R.string.diary_saved, GroveFormat.duration(total)) else stringResource(R.string.diary_saved_typed),
+                caption,
+                captionGuess = label?.let { l -> caption?.let { GroveFormat.guessRange(it, l, guess) } },
+            )
+            if (thumbs.isNotEmpty()) {
+                Row(Modifier.padding(top = Space.xl), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    for (t in thumbs.take(4)) PhotoTile(Thumb.Ready(t), 64.dp, 88.dp)
+                }
+            }
+            Column(
+                Modifier
+                    .padding(top = 28.dp)
+                    .fillMaxWidth()
+                    .border(Border.hairline, GroveTheme.colors.hairline, RoundedCornerShape(Radius.panel))
+                    .padding(horizontal = Space.l, vertical = Space.m),
+            ) {
+                Text(stringResource(R.string.diary_paper_session), style = MaterialTheme.typography.labelLarge)
+                val count = pluralStringResource(R.plurals.diary_paper_session_count, sessionCount, sessionCount)
+                val shared = sessionShared?.let { writtenOnLabel(it) }
+                val line = if (shared != null && sessionCount > 1) stringResource(R.string.diary_paper_session_all, count, shared) else count
+                GuessText(
+                    line,
+                    if (shared != null && sessionShared?.guess == true) line.lastIndexOf(shared).takeIf { it >= 0 }?.let { it until it + shared.length } else null,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = muted,
+                )
+            }
+            if (label != null) {
+                val hint = stringResource(R.string.diary_paper_next_hint, label)
+                GuessText(
+                    hint,
+                    GroveFormat.guessRange(hint, label, guess),
+                    Modifier.padding(top = Space.l),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = muted,
+                )
+            }
+        }
+    }
+}

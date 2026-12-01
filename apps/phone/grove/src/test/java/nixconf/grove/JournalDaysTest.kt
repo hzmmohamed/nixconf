@@ -8,9 +8,13 @@ import nixconf.grove.ui.GroveFormat
 import nixconf.grove.ui.excerptOf
 import nixconf.grove.ui.JournalGroup
 import nixconf.grove.ui.journalGroups
+import nixconf.grove.ui.guessedOnly
 import nixconf.grove.ui.key
+import nixconf.grove.ui.paperLead
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JournalDaysTest {
@@ -137,5 +141,30 @@ class JournalDaysTest {
         assertEquals("Wed 25 Nov", GroveFormat.about(About.Day("2026-11-25"), recorded, today, en))
         assertEquals("12 Mar 2025", GroveFormat.about(About.Day("2025-03-12"), recorded, today, en))
         assertEquals("Mon 23 Nov – Sun 29 Nov", GroveFormat.about(About.Range("2026-11-23", "2026-11-29"), recorded, today, en))
+    }
+
+    @Test
+    fun a_guessed_day_leads_its_row_and_a_known_one_does_not() {
+        val guessed = paper("g", WrittenOns.day(LocalDate.of(2019, 3, 14), guess = true))
+        val known = paper("k", WrittenOns.day(LocalDate.of(2019, 3, 14)))
+        val period = paper("p", WrittenOns.season(2019, Season.spring, guess = true))
+        assertEquals(guessed.writtenOn, paperLead(guessed, inReadIn = false))
+        assertNull(paperLead(known, inReadIn = false))
+        assertNull(paperLead(period, inReadIn = false))
+        // Under "read in today" every row says when it was written.
+        assertEquals(known.writtenOn, paperLead(known, inReadIn = true))
+        assertEquals(period.writtenOn, paperLead(period, inReadIn = true))
+        assertNull(paperLead(paper("u", null), inReadIn = true))
+        assertNull(paperLead(at(29, 9), inReadIn = true))
+    }
+
+    @Test
+    fun a_day_of_guesses_only_has_a_guessed_header() {
+        val date = LocalDate.of(2019, 3, 14)
+        val groups = journalGroups(listOf(paper("g", WrittenOns.day(date, guess = true))), today)
+        assertTrue(groups.filterIsInstance<JournalGroup.Day>().single { it.date == date }.guessedOnly())
+        val mixed = journalGroups(listOf(paper("g", WrittenOns.day(date, guess = true)), paper("k", WrittenOns.day(date))), today)
+        assertFalse(mixed.filterIsInstance<JournalGroup.Day>().single { it.date == date }.guessedOnly())
+        assertFalse(journalGroups(listOf(at(29, 9)), today).filterIsInstance<JournalGroup.Day>().single().guessedOnly())
     }
 }

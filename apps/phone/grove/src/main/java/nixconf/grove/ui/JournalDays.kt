@@ -68,6 +68,25 @@ fun journalGroups(entries: List<Entry>, today: LocalDate): List<JournalGroup> {
 }
 
 /**
+ * What a paper row leads with in place of a clock time (the read-in time would pass for when
+ * it was written): its written-on when the header above doesn't already say it, i.e. under
+ * "read in today" ([inReadIn]) or for a guessed day (its day header is a known date's); null
+ * for "Paper" (under its own day, period or "Needs a date" header) and for any other entry.
+ */
+fun paperLead(entry: Entry, inReadIn: Boolean): WrittenOn? {
+    val w = entry.writtenOn?.takeIf { entry.kind == Kind.paper } ?: return null
+    return if (inReadIn || (w.precision == Precision.day && w.guess)) w else null
+}
+
+/**
+ * A day whose entries are all guessed paper days: its header then reads as a guess too, so
+ * a guessed day never looks like a known one. Never true for a day with a read-in row (today).
+ */
+fun JournalGroup.Day.guessedOnly(): Boolean =
+    readInToday.isEmpty() && entries.isNotEmpty() &&
+        entries.all { it.kind == Kind.paper && it.writtenOn?.precision == Precision.day && it.writtenOn.guess }
+
+/**
  * A typed entry's one-line excerpt on Home (D7): its first line with text, trimmed; null when
  * there's none. The row ellipsizes it.
  */

@@ -156,7 +156,8 @@ notifications_off, ios_share, headphones, smartphone, cloud, cloud_off,
 image, add, graphic_eq, chat, delete, warning, info, history,
 calendar_view_week, drag_indicator, list, and for photos photo_camera,
 photo_library, flash_on, flash_off, flash_auto, refresh, no_photography,
-broken_image. Plus Grove's own glyph (the
+broken_image, and for paper entries description (a page) and stacks (the
+"read in" row). Plus Grove's own glyph (the
 icon's three trees, one colour) for nudge notifications: `ic_stat_grove`,
 in `:grove` next to the launcher layers (it is Grove's, not shared).
 
