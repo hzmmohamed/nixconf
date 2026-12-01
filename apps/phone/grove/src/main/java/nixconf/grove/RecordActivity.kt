@@ -278,6 +278,56 @@ class RecordActivity : ComponentActivity() {
             Stage.Recording -> RecordingScreen(recState, paperLaunch?.caption, onStop = ::stopRecording, onMark = ::mark, onCancel = ::cancelRecording)
             is Stage.WrapUp -> WrapUpScreen(stage)
             is Stage.Error -> ErrorScreen(stage.reason, onRetry = { launchToken++ }, onClose = { finish() })
+            is Stage.Paused -> PausedScreen(stage)
+        }
+    }
+
+    // Into the foreground with the microphone again; the service resumes the entry.
+    private fun resumePaused(entryId: String) {
+        startForegroundService(DiaryService.resumeIntent(this, entryId))
+    }
+
+    /**
+     * Placeholder until the paused screen's design (the Task 6 mockup): the paused entry's
+     * actions only - Resume, Stop (save) and Cancel (asks first, deletes) - in existing parts.
+     */
+    @Composable
+    private fun PausedScreen(stage: Stage.Paused) {
+        var confirmCancel by rememberSaveable { mutableStateOf(false) }
+        BackHandler(enabled = confirmCancel) { confirmCancel = false }
+        Screen(scroll = false) {
+            Column(
+                Modifier.fillMaxWidth().padding(top = Space.xxxl, start = Space.gutter, end = Space.gutter),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Space.l),
+            ) {
+                Text(
+                    if (stage.durationMs > 0) {
+                        stringResource(R.string.diary_paused_notification, GroveFormat.duration(stage.durationMs))
+                    } else {
+                        stringResource(R.string.diary_paused_notification_untimed)
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (confirmCancel) {
+                    InlineConfirm(
+                        stringResource(R.string.diary_cancel_recording_title),
+                        Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                        body = stringResource(R.string.diary_cancel_recording_body),
+                        tone = Tone.Error,
+                    ) {
+                        PaperButton(stringResource(R.string.diary_keep_recording), onClick = { confirmCancel = false })
+                        DangerButton(stringResource(R.string.diary_discard), onClick = {
+                            confirmCancel = false
+                            cancelRecording()
+                        })
+                    }
+                } else {
+                    PaperButton(stringResource(R.string.diary_resume_action), onClick = { resumePaused(stage.entryId) })
+                    PaperButton(stringResource(R.string.diary_stop), onClick = ::stopRecording)
+                    PaperButton(stringResource(R.string.diary_cancel_recording), onClick = { confirmCancel = true })
+                }
+            }
         }
     }
 

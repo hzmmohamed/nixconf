@@ -96,8 +96,20 @@ class GroveServices private constructor(context: Context) {
         // or skips today's nudge just because some other entry point (a tile, the widget)
         // happened to construct GroveServices first.
         scope.launch(Dispatchers.IO) { Nudges.rearm(context) }
+        // A kill mid-recording (or while paused) left an entry with a resume key: it comes back
+        // paused, not Interrupted (spec §3 goal 1). Found without the device key (file checks
+        // only), here, before any entry point can begin() a new recording past it.
+        recording.recoverPaused()
         scope.launch {
             recording.state.collect { if (it is RecState.Saved || it is RecState.Discarded) entriesChanged() }
+        }
+        // The paused entry's ongoing notification (spec §3 goal 2), from here rather than the
+        // service, which leaves once paused: posted for a pause and for an entry found paused
+        // at start, gone once it resumes, stops or is cancelled.
+        scope.launch {
+            recording.state.collect {
+                if (it is RecState.Paused) DiaryService.showPaused(context, it, recording.pausedNeedsKey()) else DiaryService.cancelPaused(context)
+            }
         }
         // App start: transcripts that came in while closed, anything left unsent.
         scope.launch(Dispatchers.IO) {

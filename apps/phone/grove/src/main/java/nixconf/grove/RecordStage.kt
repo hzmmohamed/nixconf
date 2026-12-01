@@ -13,6 +13,9 @@ sealed interface Stage {
 
     /** After Stop: "Saved · m:ss", mood, words and day on one sheet (Wrap-up A). */
     data class WrapUp(val entryId: String, val durationMs: Long) : Stage
+
+    /** The paused entry, [durationMs] of audio so far (0: not known yet); Resume, Stop or Cancel. */
+    data class Paused(val entryId: String, val durationMs: Long) : Stage
     data class Error(val reason: FailReason) : Stage
 }
 
@@ -50,6 +53,10 @@ data class Seen(val started: Boolean = false, val entryId: String? = null)
  *   [current] is kept unchanged: the stage must not jump to a wrap-up for an entry this
  *   launch never made. If [current] is already [Stage.WrapUp] for that same entry (a rotation
  *   re-deriving from the unchanged Saved), [current] is kept.
+ * - [RecState.Paused]: always [Stage.Paused], and this launch now owns that entry ([Seen]
+ *   started, with its id): a paused entry is live, never a stale leftover - a launch whose
+ *   [DiaryRecording.begin] it refused shows it - so its later Saved (Stop) goes to the
+ *   wrap-up and its Discarded (Cancel) closes the screen.
  * - [RecState.Failed]: moves to [Stage.Error] as long as this launch saw at least
  *   [RecState.Starting] (a failure can happen before an entry even gets an id) - never for a
  *   stale [RecState.Failed] left over from before this launch did anything. An existing
@@ -71,6 +78,7 @@ fun nextStage(current: Stage, seenThisLaunch: Seen, state: RecState): Pair<Stage
             else -> Stage.WrapUp(state.entryId, state.durationMs) to seenThisLaunch.copy(entryId = state.entryId)
         }
     }
+    is RecState.Paused -> Stage.Paused(state.entryId, state.durationMs) to Seen(started = true, entryId = state.entryId)
     // The screen closes instead ([cancelledThisLaunch]); the stage itself stays.
     is RecState.Discarded -> current to seenThisLaunch
     is RecState.Failed -> when {
@@ -94,17 +102,22 @@ fun cancelledThisLaunch(seenThisLaunch: Seen, state: RecState): Boolean =
 private const val KIND_RECORDING = "recording"
 private const val KIND_WRAP_UP = "wrapUp"
 private const val KIND_ERROR = "error"
+private const val KIND_PAUSED = "paused"
 
 fun Stage.encode(): Pair<String, String?> = when (this) {
     Stage.Recording -> KIND_RECORDING to null
     is Stage.WrapUp -> KIND_WRAP_UP to "$entryId/$durationMs" // a ULID never holds '/'
     is Stage.Error -> KIND_ERROR to reason.name
+    is Stage.Paused -> KIND_PAUSED to "$entryId/$durationMs"
 }
 
 /** The inverse of [encode]; anything it can't read is [Stage.Recording] (the safe start). */
 fun decodeStage(kind: String, payload: String?): Stage = when (kind) {
     KIND_WRAP_UP -> payload?.split('/')?.takeIf { it.size == 2 }?.let { (id, ms) ->
         ms.toLongOrNull()?.let { Stage.WrapUp(id, it) }
+    } ?: Stage.Recording
+    KIND_PAUSED -> payload?.split('/')?.takeIf { it.size == 2 }?.let { (id, ms) ->
+        ms.toLongOrNull()?.let { Stage.Paused(id, it) }
     } ?: Stage.Recording
     KIND_ERROR -> Stage.Error(FailReason.entries.firstOrNull { it.name == payload } ?: FailReason.Start)
     else -> Stage.Recording

@@ -6,6 +6,11 @@
     <string name="diary_channel_name">Diary recording</string>
     <string name="diary_recording_notification">Recording a diary entry</string>
     <string name="diary_stop_action">Stop</string>
+    <string name="diary_pause_action">Pause</string>
+    <string name="diary_resume_action">Resume</string>
+    <!-- The paused entry's ongoing notification (spec §3 goal 2): its length so far, or none when not known yet. -->
+    <string name="diary_paused_notification">Diary paused · %1$s</string>
+    <string name="diary_paused_notification_untimed">Diary paused</string>
 
     <!-- Diary: nudges (Task 9). Fixed copy only - constraints.md: notification text never
          contains entry content. -->

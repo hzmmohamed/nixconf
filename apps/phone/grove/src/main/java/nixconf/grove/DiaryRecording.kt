@@ -2,6 +2,7 @@ package nixconf.grove
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.security.PrivateKey
 import java.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,13 @@ sealed interface RecState {
     data class Saved(val entryId: String, val durationMs: Long) : RecState
 
     /**
+     * Paused ([DiaryRecording.pause], or a kill found by [DiaryRecording.recoverPaused]): the
+     * microphone is released, the entry kept resumable. [durationMs] is the audio so far; 0
+     * when not known (an entry a kill cut off, before the diary is unlocked).
+     */
+    data class Paused(val entryId: String, val durationMs: Long) : RecState
+
+    /**
      * Stopped by [DiaryRecording.cancel]: the entry is deleted, nothing of it kept - except a
      * paper entry its photos made ([RecTarget.Into]), which is [kept] with its audio dropped.
      */
@@ -32,6 +40,30 @@ sealed interface RecState {
  * that was running, so what came before is kept; the others never got an entry going.
  */
 enum class FailReason { Start, NoKey, Mic, Storage, Encoder, Background, Cancel }
+
+/** Why a recording is [RecState.Paused]: the user's tap, another app taking the microphone, or a kill. */
+enum class PauseReason { User, MicTaken, Crash }
+
+/**
+ * How long [frames] of [codec] audio play: PCM16 mono 16 kHz by size, Opus by each
+ * length-prefixed packet's TOC ([OpusToc]). For an entry a kill cut off, whose meta never got
+ * its length.
+ */
+internal fun audioDurationMs(codec: Codec?, frames: Sequence<ByteArray>): Long = when (codec) {
+    Codec.opus -> frames.sumOf { frame ->
+        var pos = 0
+        var samples = 0L
+        while (pos + 2 <= frame.size) {
+            val len = ((frame[pos].toInt() and 0xFF) shl 8) or (frame[pos + 1].toInt() and 0xFF)
+            pos += 2
+            if (pos + len > frame.size) break
+            samples += OpusToc.samples(frame.copyOfRange(pos, pos + len))
+            pos += len
+        }
+        samples
+    } * 1000 / OpusToc.RATE
+    else -> frames.sumOf { it.size.toLong() } / Seek.PCM_BYTES_PER_MS
+}
 
 private const val SAMPLE_RATE = 16000
 
@@ -158,6 +190,38 @@ class DiaryRecording(
     private var target: RecTarget = RecTarget.Spoken
 
     /**
+     * Whether the entry being recorded holds photos (a paper reading into [RecTarget.Into], or
+     * one resumed): a cancel then drops only its audio. Kept apart from [target] because a
+     * resume records through a new handle.
+     */
+    private var intoPhotos = false
+
+    /** What a pause in this process kept to go on from: the audio so far and its levels. */
+    private class PausedHere(val entryId: String, val samples: Long, val levels: LevelSummary)
+
+    private var pausedHere: PausedHere? = null
+
+    /** Set while [pause] / [resume] run: a Stop or Cancel landing then is queued ([pendingStop]), as during Starting. */
+    private var pausing = false
+    private var resuming = false
+
+    /** Why the current [RecState.Paused] is; null when not paused. */
+    @Volatile var pauseReason: PauseReason? = null
+        private set
+
+    /** The paused entry, if any: [begin] refuses while there is one (one paused entry at a time). */
+    val pausedId: String? get() = (mutableState.value as? RecState.Paused)?.entryId
+
+    /**
+     * Whether resuming or stopping the paused entry needs the device's private key: it was
+     * paused by another process (a kill since), so its meta can only be read unlocked.
+     */
+    fun pausedNeedsKey(): Boolean = synchronized(lock) {
+        val paused = mutableState.value as? RecState.Paused ?: return@synchronized false
+        pausedHere?.entryId != paused.entryId
+    }
+
+    /**
      * Atomically claims the right to start one new entry: Idle/Saved/Failed -> [RecState.Starting].
      * False (no state change) if a recording is already Starting or Recording - the caller must
      * not then also run [start] itself for this attempt.
@@ -176,7 +240,8 @@ class DiaryRecording(
      * there is no stale value left to misread.
      */
     fun begin(target: RecTarget = RecTarget.Spoken): Boolean = synchronized(lock) {
-        if (mutableState.value is RecState.Starting || mutableState.value is RecState.Recording) return@synchronized false
+        val current = mutableState.value
+        if (current is RecState.Starting || current is RecState.Recording || current is RecState.Paused) return@synchronized false
         this.target = target
         lastOpen = null
         pendingStop = false
@@ -215,6 +280,7 @@ class DiaryRecording(
                     true
                 }
                 is RecState.Recording -> false // already running: ignored, as before
+                is RecState.Paused -> false // one paused entry at a time: resume or stop it first
                 else -> {
                     target = RecTarget.Spoken
                     lastOpen = null
@@ -256,6 +322,8 @@ class DiaryRecording(
             levels = LevelSummary()
             configWritten = false
             stopping = false
+            intoPhotos = into is RecTarget.Into
+            pausedHere = null
         }
         val startedAt = now()
         try {
@@ -328,16 +396,21 @@ class DiaryRecording(
      * yet): queued as [pendingStop] instead of silently dropped - [start] honours it the
      * moment it reaches [RecState.Recording].
      */
-    fun stop() {
+    fun stop(privateKey: PrivateKey? = null) {
         val entry = synchronized(lock) {
-            if (mutableState.value is RecState.Starting) {
+            if (mutableState.value is RecState.Starting || pausing || resuming) {
                 pendingStop = true
                 return
             }
+            if (mutableState.value is RecState.Paused) return@synchronized null
             if (stopping) return // another stop() already owns this entry
             val e = open ?: return
             stopping = true
             e
+        }
+        if (entry == null) {
+            stopPaused(privateKey, discard = false)
+            return
         }
         audio.stop()
         val enc = synchronized(lock) { activeEncoder } ?: return
@@ -347,7 +420,7 @@ class DiaryRecording(
         // between, sync would see a Done entry with audio and could send it to the brain.
         val (cancelled, into) = synchronized(lock) {
             if (open !== entry) return
-            discardOnStop to ((target as? RecTarget.Into)?.entry === entry)
+            discardOnStop to intoPhotos
         }
         if (cancelled && into) {
             dropCancelledAudio(entry, enc)
@@ -378,6 +451,17 @@ class DiaryRecording(
         }
         try {
             bytes?.let { entry.appendAudio(it) }
+        } catch (e: IOException) {
+            fail(entry, FailReason.Storage)
+            return
+        }
+        save(entry, enc)
+    }
+
+    // The end of a [stop] (and of a [pause] that had nothing to keep resumable): finishes the
+    // entry with what was captured and reports it Saved.
+    private fun save(entry: EntryStore.OpenEntry, enc: AudioEncoder) {
+        try {
             val durationMs = samplesWritten * 1000 / SAMPLE_RATE
             entry.finish(durationMs, synchronized(lock) { levels.bars() })
             synchronized(lock) { open = null; activeEncoder = null }
@@ -390,17 +474,272 @@ class DiaryRecording(
     }
 
     /**
+     * Pauses the recording (spec §3 goal 1): stops the microphone, seals what is buffered
+     * (the encoder drained, as at a stop), appends the offset to [Entry.pauses], writes the
+     * entry [State.Paused] with its duration and levels so far, and lets go of it
+     * ([EntryStore.OpenEntry.close]: no writer, no [EntryStore.activeId], the resume key kept).
+     * [resume] goes on in the same entry; [stop] and [cancel] work from paused.
+     *
+     * False, nothing changed, when not [RecState.Recording] or while it stops; and when no
+     * audio has been captured at all yet (there is no audio file, so nothing to resume into:
+     * the recording keeps going). If draining left nothing on disk after all, the entry is
+     * saved as a [stop] would (false too). A failure on the way fails the recording as a
+     * stop's would. Storage I/O: call it off the main thread.
+     */
+    fun pause(reason: PauseReason): Boolean {
+        val entry = synchronized(lock) {
+            if (mutableState.value !is RecState.Recording || stopping || pausing) return false
+            val e = open ?: return false
+            if (samplesWritten == 0L && buffer.size() == 0 && !e.hasAudio()) return false
+            pausing = true
+            e
+        }
+        try {
+            return pauseEntry(entry, reason)
+        } finally {
+            val (thenStop, thenDiscard) = synchronized(lock) {
+                pausing = false
+                val queued = pendingStop to discardOnStop
+                pendingStop = false
+                discardOnStop = false
+                queued
+            }
+            if (thenStop && mutableState.value is RecState.Paused) stopPaused(null, thenDiscard)
+        }
+    }
+
+    private fun pauseEntry(entry: EntryStore.OpenEntry, reason: PauseReason): Boolean {
+        audio.stop()
+        val enc = synchronized(lock) { activeEncoder } ?: return false
+        val packets = try {
+            enc.drain()
+        } catch (e: IOException) {
+            fail(entry, FailReason.Encoder)
+            return false
+        } catch (e: RuntimeException) {
+            fail(entry, FailReason.Encoder)
+            return false
+        }
+        val config = synchronized(lock) {
+            if (open !== entry) return false
+            for (p in packets) appendToBuffer(enc.codec, p)
+            pendingConfig(enc)
+        }
+        if (config != null && !writeConfig(entry, config)) return false
+        val bytes = synchronized(lock) {
+            if (open !== entry) return false
+            if (buffer.size() == 0) null else buffer.toByteArray().also { buffer = ByteArrayOutputStream() }
+        }
+        try {
+            bytes?.let { entry.appendAudio(it) }
+        } catch (e: IOException) {
+            fail(entry, FailReason.Storage)
+            return false
+        }
+        if (!entry.hasAudio()) {
+            // The encoder held everything back: no audio file, no resume key. Kept as a stop.
+            save(entry, enc)
+            return false
+        }
+        val (offsetMs, bars) = synchronized(lock) { samplesWritten * 1000 / SAMPLE_RATE to levels.bars() }
+        try {
+            entry.update { it.copy(state = State.Paused, durationMs = offsetMs, levels = bars, pauses = it.pauses + offsetMs) }
+        } catch (e: Exception) {
+            fail(entry, FailReason.Storage)
+            return false
+        }
+        entry.close()
+        synchronized(lock) {
+            open = null
+            activeEncoder = null
+            pausedHere = PausedHere(entry.entry.id, samplesWritten, levels)
+            pauseReason = reason
+            mutableState.value = RecState.Paused(entry.entry.id, offsetMs)
+        }
+        DiaryLog.i("entry ${entry.entry.id}: paused (${reason.name}) at $offsetMs ms")
+        closeQuietly(entry.entry.id, enc)
+        return true
+    }
+
+    /**
+     * Resumes the paused entry [entryId] in the same entry: reopens it ([EntryStore.resume],
+     * which needs [privateKey] when it was paused by another process: [pausedNeedsKey]),
+     * starts a fresh encoder (the entry's codec; a different one is refused) and the
+     * microphone. Its time goes on from where it paused: [RecState.Recording.startedAt] is set
+     * that far back. Resuming an entry a kill cut off measures its audio (so the key is
+     * needed then anyway) and marks the cut as a pause.
+     *
+     * False, still paused, when [entryId] isn't the paused entry or anything fails (logged).
+     * Storage I/O: call it off the main thread.
+     */
+    fun resume(entryId: String, privateKey: PrivateKey? = null): Boolean {
+        val here = synchronized(lock) {
+            val paused = mutableState.value as? RecState.Paused ?: return false
+            if (paused.entryId != entryId || stopping || pausing || resuming) return false
+            resuming = true
+            pendingStop = false
+            discardOnStop = false
+            pausedHere?.takeIf { it.entryId == entryId }
+        }
+        var reopened: EntryStore.OpenEntry? = null
+        var enc: AudioEncoder? = null
+        var samples = 0L
+        try {
+            val o = store.resume(entryId, privateKey)
+            reopened = o
+            val e = encoder()
+            enc = e
+            check(e.codec == o.entry.codec) { "codec ${e.codec} can't continue ${o.entry.codec} audio" }
+            val summary: LevelSummary
+            if (here != null) {
+                samples = here.samples
+                summary = here.levels
+            } else {
+                val ms = if (o.resumedFrom == State.Paused || privateKey == null) {
+                    o.entry.durationMs
+                } else {
+                    store.openForRead(entryId, privateKey).useAudioFrames { audioDurationMs(o.entry.codec, it) }
+                }
+                // A kill cut it off there: that is where it paused.
+                if (o.resumedFrom != State.Paused) o.update { it.copy(durationMs = ms, pauses = it.pauses + ms) }
+                samples = ms * SAMPLE_RATE / 1000
+                summary = LevelSummary()
+            }
+            synchronized(lock) {
+                open = o
+                activeEncoder = e
+                buffer = ByteArrayOutputStream()
+                samplesWritten = samples
+                levels = summary
+                configWritten = o.entry.codecConfig != null
+                intoPhotos = o.entry.photos.isNotEmpty()
+                stopping = false
+                lastOpen = null
+            }
+            audio.start(this)
+        } catch (e: Exception) {
+            DiaryLog.w("entry $entryId: resume failed: ${e.javaClass.simpleName}")
+            synchronized(lock) {
+                if (reopened != null && open === reopened) {
+                    open = null
+                    activeEncoder = null
+                }
+            }
+            reopened?.let { o ->
+                // Back to paused on disk too, so a later resume doesn't take this for a kill.
+                try {
+                    o.update { it.copy(state = State.Paused) }
+                } catch (ignored: Exception) {
+                    // Best effort: it lists Paused either way (its resume key is kept).
+                }
+                o.close()
+            }
+            enc?.let { closeQuietly(entryId, it) }
+            finishResume()
+            return false
+        }
+        // Recording only if nothing failed meanwhile (a write/flush failure on the recorder
+        // thread has already reported Failed); then a Stop/Cancel queued while resuming.
+        val stopNow = synchronized(lock) {
+            resuming = false
+            if (open === reopened) mutableState.value = RecState.Recording(entryId, now() - samples * 1000 / SAMPLE_RATE, 0f)
+            pausedHere = null
+            pauseReason = null
+            pendingStop.also { pendingStop = false }
+        }
+        DiaryLog.i("entry $entryId: resumed at ${samples * 1000 / SAMPLE_RATE} ms")
+        if (stopNow) stop()
+        return true
+    }
+
+    // Ends a failed [resume]'s claim: a Stop/Cancel queued meanwhile is honoured from paused.
+    private fun finishResume() {
+        val (queued, discard) = synchronized(lock) {
+            resuming = false
+            val q = pendingStop && mutableState.value is RecState.Paused
+            if (q) pendingStop = false
+            q to discardOnStop
+        }
+        if (queued) stopPaused(null, discard)
+    }
+
+    /**
+     * After a process start: adopts the entry a kill (or a pause in an earlier process) left
+     * with a resume key as [RecState.Paused] ([PauseReason.Crash]; length unknown, 0), found
+     * without any key ([EntryStore.pausedIds]). Only from [RecState.Idle]. Returns its id.
+     */
+    fun recoverPaused(): String? {
+        val id = store.pausedIds().lastOrNull() ?: return null
+        synchronized(lock) {
+            if (mutableState.value != RecState.Idle) return null
+            pauseReason = PauseReason.Crash
+            mutableState.value = RecState.Paused(id, 0)
+        }
+        DiaryLog.i("entry $id: found paused at start")
+        return id
+    }
+
+    // [stop]/[cancel] from paused: finishes or discards the entry without reopening its audio
+    // (so this works when [resume] can't). An entry another process paused needs [privateKey]
+    // for its meta (and, if a kill cut it off, to measure its audio); cancelling one with no
+    // photos needs none. A failure (no key, locked) leaves it paused, logged.
+    private fun stopPaused(privateKey: PrivateKey?, discard: Boolean) {
+        val (id, here) = synchronized(lock) {
+            val paused = mutableState.value as? RecState.Paused ?: return
+            if (stopping || pausing || resuming) return
+            stopping = true
+            paused.entryId to pausedHere?.takeIf { it.entryId == paused.entryId }
+        }
+        val next: RecState = try {
+            if (discard) {
+                RecState.Discarded(id, kept = store.cancelPaused(id, privateKey))
+            } else {
+                val done = store.finishPaused(id, privateKey) { stored ->
+                    if (here == null && stored.state == State.Recording && privateKey != null) {
+                        stored.copy(durationMs = store.openForRead(id, privateKey).useAudioFrames { audioDurationMs(stored.codec, it) })
+                    } else {
+                        stored
+                    }
+                }
+                lastOpen = done
+                RecState.Saved(id, done.entry.durationMs)
+            }
+        } catch (e: Exception) {
+            DiaryLog.w("entry $id: ${if (discard) "cancel" else "stop"} from paused failed, still paused: ${e.javaClass.simpleName}")
+            synchronized(lock) { stopping = false }
+            return
+        }
+        synchronized(lock) {
+            pausedHere = null
+            pauseReason = null
+            stopping = false
+            mutableState.value = next
+        }
+    }
+
+    private fun closeQuietly(id: String, enc: AudioEncoder) {
+        try {
+            enc.close()
+        } catch (e: RuntimeException) {
+            DiaryLog.w("entry $id: closing the encoder failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
      * The record screen's Cancel: stops as [stop] does, then deletes the entry, so nothing of
      * it is kept ([RecState.Discarded]). Tapped while still Starting it is queued, as a Stop is.
      * If the delete fails the entry is saved after all ([RecState.Saved]), never left half-gone.
      * Storage I/O: call it off the main thread.
      */
-    fun cancel() {
-        synchronized(lock) {
-            if (!mutableState.value.isLive()) return
+    fun cancel(privateKey: PrivateKey? = null) {
+        val paused = synchronized(lock) {
+            val current = mutableState.value
+            if (current is RecState.Paused && !pausing && !resuming) return@synchronized true
+            if (!current.isLive() && !pausing && !resuming) return
             discardOnStop = true
+            false
         }
-        stop()
+        if (paused) stopPaused(privateKey, discard = true) else stop()
     }
 
     // [stop] for a [cancel] into a photos entry: drops the audio (activeId held until it is

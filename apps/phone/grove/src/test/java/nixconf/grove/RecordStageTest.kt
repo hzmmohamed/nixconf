@@ -115,4 +115,28 @@ class RecordStageTest {
         }
         assertEquals(Stage.Recording, decodeStage("wrapUp", "garbled"))
     }
+
+    @Test
+    fun paused_shows_paused_even_when_this_launch_saw_nothing() {
+        // A paused entry is live, never stale: a launch whose begin() it refused shows it.
+        val (stage, seen) = nextStage(Stage.Recording, Seen(), RecState.Paused("id-1", 4000))
+        assertEquals(Stage.Paused("id-1", 4000), stage)
+        assertEquals(Seen(started = true, entryId = "id-1"), seen)
+    }
+
+    @Test
+    fun stop_from_paused_wraps_up_and_cancel_closes() {
+        val (paused, seen) = nextStage(Stage.Recording, Seen(), RecState.Paused("id-1", 4000))
+        assertEquals(Stage.WrapUp("id-1", 4000), nextStage(paused, seen, RecState.Saved("id-1", 4000)).first)
+        assertTrue(cancelledThisLaunch(seen, RecState.Discarded("id-1")))
+        assertEquals(Stage.Recording, nextStage(paused, seen, RecState.Recording("id-1", 0L, 0f)).first)
+    }
+
+    @Test
+    fun paused_stage_survives_its_saved_form() {
+        val stage = Stage.Paused("01M7Q5CQG00VKP61JMHXG1PGJ8", 3_240)
+        val (kind, payload) = stage.encode()
+        assertEquals(stage, decodeStage(kind, payload))
+        assertEquals(Stage.Recording, decodeStage("paused", "garbled"))
+    }
 }
