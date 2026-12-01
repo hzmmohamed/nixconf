@@ -101,6 +101,10 @@ class DictationIme :
     // Composing text of ours is showing in the current field.
     private var composing = false
 
+    // The keyboard is showing (onStartInputView to onFinishInputView).
+    private var inputViewShown = false
+    override val shown: Boolean get() = inputViewShown
+
     override fun onCreate() {
         super.onCreate()
         savedState.performRestore(null)
@@ -210,7 +214,10 @@ class DictationIme :
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         registry.currentState = Lifecycle.State.RESUMED
+        inputViewShown = true
         notice = null
+        // Text typed while the keyboard was closed: is it there?
+        app.session.seen(this)
         // Another field: the last result is not for it (a pending draft with text stays offered).
         if (!restarting) app.session.newInput()
         app.onOpen()
@@ -221,6 +228,7 @@ class DictationIme :
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        inputViewShown = false
         if (!app.session.background) app.session.stop()
         registry.currentState = Lifecycle.State.STARTED
     }

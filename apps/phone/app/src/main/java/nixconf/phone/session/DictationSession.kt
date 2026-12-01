@@ -65,6 +65,14 @@ interface EditorTarget {
     val composable: Boolean get() = true
 
     /**
+     * The keyboard is showing on the field, so the user sees what gets typed.
+     * Text typed while it is closed may not land (an app that opened another
+     * screen can keep the input alive and accept the commit, then drop the
+     * text): the draft stays PENDING until [DictationSession.seen] finds it.
+     */
+    val shown: Boolean get() = true
+
+    /**
      * The field without the input generation (package + field id): what a
      * recording kept on in the background ([DictationSession.keepOn]) is
      * typed into again when the user comes back to it. Null: never matches.
@@ -211,6 +219,10 @@ class DictationSession(
     // What the last Done typed, exactly as committed, and where ([undo]).
     private class Typed(val draft: Draft, val text: String, val token: String?, val incognito: Boolean)
     private var typed: Typed? = null
+
+    // Typed with the keyboard closed, not yet seen in [field] ([seen]).
+    private class Unseen(val draft: Draft, val field: String?)
+    private var unseen: Unseen? = null
 
     /** The draft being recorded or transcribed: not one to list as pending or retry. */
     val activeDraftId: String? get() = current?.draft?.id
@@ -478,6 +490,41 @@ class DictationSession(
     }
 
     /**
+     * The keyboard shows on [target]: text typed while it was closed is
+     * confirmed if this is its field and the text is around the cursor
+     * (DELIVERED), offered back as a draft if this is its field and the text
+     * is not ([LOST]), and offered here meanwhile if it is another field
+     * ([UNSEEN]; checked again in its own field). Call before [newInput].
+     */
+    fun seen(target: EditorTarget) {
+        val u = unseen ?: return
+        if (current != null) return
+        val draft = onDisk(u.draft)
+        if (draft.status != DraftStatus.PENDING || draft.text == null) {
+            unseen = null
+            return
+        }
+        val state = mutableState.value
+        val ours = state is SessionState.Kept && state.draft.id == draft.id
+        if (u.field == null || target.field != u.field) {
+            if (state is SessionState.Done || state is SessionState.Idle || ours) {
+                mutableState.value = SessionState.Kept(draft, UNSEEN)
+            }
+            return
+        }
+        unseen = null
+        val n = draft.text.length + AROUND
+        val around = target.textBefore(n).orEmpty() + target.textAfter(n).orEmpty()
+        if (draft.text in around) {
+            delivered(draft, target)
+            if (ours) mutableState.value = SessionState.Idle
+        } else {
+            typed = null
+            mutableState.value = SessionState.Kept(draft, LOST)
+        }
+    }
+
+    /**
      * A new field: the last result was not typed there, so the panel goes back
      * to Idle, except for a draft still pending with its text (offered to
      * insert here). Nothing changes while a session runs.
@@ -511,7 +558,14 @@ class DictationSession(
         val committed = if (cur.inField()) lead(cur, text) + text + spaceAfter(cur.target.textAfter(1)) else ""
         if (cur.inField() && cur.target.commit(committed)) {
             cur.composed = false
-            delivered(draft, cur.target)
+            // The keyboard closed meanwhile: the field may have dropped it
+            // (an incognito field keeps nothing, so no draft to offer back).
+            if (cur.target.shown || cur.target.incognito) {
+                delivered(draft, cur.target)
+            } else {
+                save(draft)
+                unseen = Unseen(draft, cur.field)
+            }
             typed = Typed(draft, committed, cur.token, cur.target.incognito)
             end(SessionState.Done(text))
         } else {
@@ -711,6 +765,8 @@ class DictationSession(
         const val LOCAL_FAILED = "on-phone transcription failed"
         const val UNDONE = "undone"
         const val STOPPED_WAITING = "stopped waiting"
+        const val UNSEEN = "typed unseen"
+        const val LOST = "lost from the field"
 
         // Defaults when there is no profile (as the profile's).
         private const val PAUSE_MS = 550
@@ -724,5 +780,8 @@ class DictationSession(
 
         // Characters of the text so far that go into a segment's prompt.
         private const val PROMPT_CONTEXT = 200
+
+        // Characters on each side of the cursor [seen] looks through, beyond the text's own length.
+        private const val AROUND = 200
     }
 }
