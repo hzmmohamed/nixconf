@@ -25,10 +25,6 @@
     <string name="diary_cancel_recording_body">It stops now and nothing of it is kept.</string>
     <string name="diary_keep_recording">Keep recording</string>
     <string name="diary_mood_title">How do you feel?</string>
-    <string name="diary_about_title">About when?</string>
-    <string name="diary_about_today">Today</string>
-    <string name="diary_about_yesterday">Yesterday</string>
-    <string name="diary_about_pick_date">Pick a date</string>
     <string name="diary_could_not_start_background">Could not start recording in the background</string>
     <string name="diary_save_failed">Couldn’t save the mood. The recording is kept.</string>
 
@@ -164,7 +160,6 @@
     <string name="diary_entry_caption">%1$s · %2$s</string>
     <string name="diary_entry_written">%1$s · written</string>
     <string name="diary_more_options">More options</string>
-    <string name="diary_change_day">Change day</string>
     <string name="diary_edit">Edit</string>
     <string name="diary_edit_mood_title">How did you feel?</string>
     <string name="diary_no_transcript">No transcript yet. Transcripts come from peacelily once sync is set up; the recording plays here now.</string>

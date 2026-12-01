@@ -98,7 +98,6 @@ import nixconf.grove.sync.Sentence
 import nixconf.grove.sync.Transcript
 import nixconf.grove.sync.playingSentence
 import nixconf.grove.totalDurationMs
-import nixconf.grove.withDay
 import nixconf.grove.wrapUpOf
 
 /** Bars the Entry screen draws across its 328 dp waveform. */
@@ -278,7 +277,6 @@ internal fun EntryScreen(
     }
     val onBrain = syncView.paired && app.sync.uploaded(id)
     val subtitle = if (onBrain) stringResource(R.string.diary_entry_synced, caption) else caption
-    var changingDay by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
 
     Screen(
@@ -291,7 +289,6 @@ internal fun EntryScreen(
                 subtitle = subtitle,
                 // Share audio joins here once one entry can be exported on its own.
                 overflow = listOf(
-                    MenuItem(stringResource(R.string.diary_change_day), CoreR.drawable.ic_calendar_today) { changingDay = true },
                     MenuItem(stringResource(R.string.diary_hide), CoreR.drawable.ic_visibility_off) { hide() },
                 ) + if (syncView.paired) {
                     // Only when paired: unpaired, nothing is elsewhere (Discard covers a fresh one).
@@ -335,9 +332,9 @@ internal fun EntryScreen(
             label = "edit",
         ) { open ->
             if (open) {
-                EditCard(app, entry, today, onDone = { initial, choice ->
+                EditCard(app, entry, onDone = { initial, choice ->
                     editing = false
-                    if (choice != initial) applyUpdate { choice.applyEdit(it, initial) }
+                    if (choice != initial) applyUpdate { choice.applyEdit(it) }
                 })
             } else {
                 MetaChips(entry, today, onEdit = { editing = true })
@@ -367,17 +364,6 @@ internal fun EntryScreen(
         }
     }
 
-    if (changingDay) {
-        DayPickerDialog(
-            initial = (entry.about as? About.Day)?.let { LocalDate.parse(it.date) } ?: recordedOn,
-            latest = recordedOn,
-            onPick = { day ->
-                changingDay = false
-                if (day != recordedOn || entry.about != null) applyUpdate { it.withDay(day) }
-            },
-            onDismiss = { changingDay = false },
-        )
-    }
 }
 
 /**
@@ -435,17 +421,15 @@ private fun ChipText(text: String, color: Color = MaterialTheme.colorScheme.onSu
 }
 
 /**
- * Edit: the wrap-up's parts in a card ("How did you feel?", words, "About when?") with Done.
- * Back is Done too. For an entry recorded before today the day chips name its own days.
+ * Edit: the wrap-up's parts in a card ("How did you feel?", words) with Done.
+ * Back is Done too.
  */
 @Composable
-private fun EditCard(app: GroveServices, entry: Entry, today: LocalDate, onDone: (initial: WrapUp, choice: WrapUp) -> Unit) {
+private fun EditCard(app: GroveServices, entry: Entry, onDone: (initial: WrapUp, choice: WrapUp) -> Unit) {
     val words by app.moodWords.words.collectAsState()
     val initial by rememberSaveable(entry.id, stateSaver = WrapUpSaver) { mutableStateOf(wrapUpOf(entry)) }
     var choice by rememberSaveable(entry.id, stateSaver = WrapUpSaver) { mutableStateOf(initial) }
     BackHandler { onDone(initial, choice) }
-    val recordedOn = entry.recordedOn()
-    val locale = LocalConfiguration.current.locales[0]
     val shape = RoundedCornerShape(Radius.panel)
     Column(
         Modifier
@@ -462,15 +446,6 @@ private fun EditCard(app: GroveServices, entry: Entry, today: LocalDate, onDone:
             onAddWord = app.moodWords::add,
             title = stringResource(R.string.diary_edit_mood_title),
             optional = false,
-        )
-        val older = recordedOn != today
-        AboutWhen(
-            choice.about,
-            recordedOn,
-            onChange = { choice = choice.copy(about = it) },
-            modifier = Modifier.padding(top = Space.xl),
-            todayLabel = if (older) GroveFormat.shortDate(recordedOn, today, locale) else stringResource(R.string.diary_about_today),
-            yesterdayLabel = if (older) GroveFormat.shortDate(recordedOn.minusDays(1), today, locale) else stringResource(R.string.diary_about_yesterday),
         )
         Row(Modifier.fillMaxWidth().padding(top = Space.l), horizontalArrangement = Arrangement.End) {
             InkButton(stringResource(R.string.diary_done), onClick = { onDone(initial, choice) })

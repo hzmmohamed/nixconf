@@ -199,7 +199,6 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
     val scope = rememberCoroutineScope()
     val words by app.moodWords.words.collectAsState()
     val handle = remember(savedId) { app.lastTyped?.takeIf { it.entry.id == savedId } }
-    val recordedOn = handle?.entry?.recordedOn() ?: LocalDate.now()
     var choice by rememberSaveable(savedId, stateSaver = WrapUpSaver) { mutableStateOf(WrapUp()) }
     var written by rememberSaveable(savedId, stateSaver = WrapUpSaver) { mutableStateOf(WrapUp()) }
     var failed by rememberSaveable(savedId) { mutableStateOf(false) }
@@ -207,10 +206,10 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
 
     // Storage I/O off the main thread; never throws (the entry itself is saved either way).
     suspend fun write(target: WrapUp, entry: EntryStore.OpenEntry?): Boolean {
-        if (!target.needsWrite(written, recordedOn)) return true
+        if (!target.needsWrite(written)) return true
         if (entry == null) return false
         return try {
-            withContext(Dispatchers.IO) { entry.update { target.applyTo(it, it.recordedOn()) } }
+            withContext(Dispatchers.IO) { entry.update { target.applyTo(it) } }
             written = target
             true
         } catch (e: Exception) {
@@ -268,7 +267,6 @@ private fun TypedWrapUp(app: GroveServices, lifecycle: Lifecycle, savedId: Strin
                 )
             }
             MoodAndWords(choice, words, onChange = { choice = it }, onAddWord = app.moodWords::add, modifier = Modifier.padding(top = 28.dp))
-            AboutWhen(choice.about, recordedOn, onChange = { choice = choice.copy(about = it) }, modifier = Modifier.padding(top = 28.dp))
         }
     }
 }

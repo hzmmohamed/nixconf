@@ -64,36 +64,25 @@ import nixconf.core.ui.MoodSteps
 import nixconf.core.ui.QuietButton
 import nixconf.core.ui.Radius
 import nixconf.core.ui.Space
-import nixconf.grove.AboutChoice
 import nixconf.grove.MoodWordList
 import nixconf.grove.R
 import nixconf.grove.WrapUp
 import nixconf.core.R as CoreR
 
-// The parts of the wrap-up sheet (Wrap-up A): the "Saved" header, "How do you feel?" (scale
-// and words) and "About when?". RecordActivity puts them under "Saved · m:ss", Write under
+// The parts of the wrap-up sheet (Wrap-up A): the "Saved" header and "How do you feel?"
+// (scale and words). RecordActivity puts them under "Saved · m:ss", Write under
 // "Saved · 38 words"; the Entry screen's Edit shows the same parts in a card.
 
 /** Keeps a [WrapUp] across rotation and process death as plain values (no Parcelable). */
 val WrapUpSaver: Saver<WrapUp, Any> = Saver(
     save = { w ->
-        val about = when (val a = w.about) {
-            AboutChoice.Today -> "today"
-            AboutChoice.Yesterday -> "yesterday"
-            is AboutChoice.Day -> a.date.toString()
-        }
-        arrayListOf(w.scale ?: 0, ArrayList(w.words), about)
+        arrayListOf(w.scale ?: 0, ArrayList(w.words))
     },
     restore = { saved ->
-        val (scale, words, about) = saved as List<*>
+        val (scale, words) = saved as List<*>
         WrapUp(
             scale = (scale as Int).takeIf { it in MoodSteps.range },
             words = (words as List<*>).filterIsInstance<String>(),
-            about = when (about) {
-                "today" -> AboutChoice.Today
-                "yesterday" -> AboutChoice.Yesterday
-                else -> AboutChoice.Day(LocalDate.parse(about as String))
-            },
         )
     },
 )
@@ -193,74 +182,8 @@ private fun AddWordField(onDone: (String) -> Unit, onCancel: () -> Unit) {
 }
 
 /**
- * "About when?": Today (preselected, stores nothing), Yesterday, and Pick a date, which opens
- * the M3 date picker (days up to [today]) and then shows the picked day on its chip. [today]
- * is the entry's own recorded day; for an older entry the first two chips name its days
- * ([todayLabel], [yesterdayLabel]) instead of saying Today and Yesterday.
- */
-@Composable
-fun AboutWhen(
-    value: AboutChoice,
-    today: LocalDate,
-    onChange: (AboutChoice) -> Unit,
-    modifier: Modifier = Modifier,
-    todayLabel: String = stringResource(R.string.diary_about_today),
-    yesterdayLabel: String = stringResource(R.string.diary_about_yesterday),
-) {
-    var picking by rememberSaveable { mutableStateOf(false) }
-    val locale = LocalConfiguration.current.locales[0]
-    Column(modifier) {
-        Text(
-            stringResource(R.string.diary_about_title),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(bottom = Space.m),
-        )
-        FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            ChoiceChip(
-                todayLabel,
-                selected = value == AboutChoice.Today,
-                onClick = { onChange(AboutChoice.Today) },
-                role = Role.RadioButton,
-            )
-            ChoiceChip(
-                yesterdayLabel,
-                selected = value == AboutChoice.Yesterday,
-                onClick = { onChange(AboutChoice.Yesterday) },
-                role = Role.RadioButton,
-            )
-            val day = value as? AboutChoice.Day
-            ChoiceChip(
-                day?.let { GroveFormat.shortDate(it.date, today, locale) } ?: stringResource(R.string.diary_about_pick_date),
-                selected = day != null,
-                onClick = { picking = true },
-                role = Role.RadioButton,
-                leading = { Icon(painterResource(CoreR.drawable.ic_calendar_today), contentDescription = null, modifier = Modifier.size(18.dp)) },
-            )
-        }
-    }
-    if (picking) {
-        DayPickerDialog(
-            initial = (value as? AboutChoice.Day)?.date ?: today,
-            latest = today,
-            onPick = { date ->
-                picking = false
-                onChange(
-                    when (date) {
-                        today -> AboutChoice.Today
-                        today.minusDays(1) -> AboutChoice.Yesterday
-                        else -> AboutChoice.Day(date)
-                    },
-                )
-            },
-            onDismiss = { picking = false },
-        )
-    }
-}
-
-/**
  * The M3 date picker in a paper dialog (radius 12, no tonal tint): days up to [latest],
- * [initial] selected; OK picks, Cancel or outside dismisses. Used by "About when?" and the
- * Entry screen's Change day.
+ * [initial] selected; OK picks, Cancel or outside dismisses. Reused wherever a day is picked.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

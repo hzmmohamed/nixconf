@@ -85,7 +85,6 @@ import nixconf.core.ui.Space
 import nixconf.core.ui.StatusBlock
 import nixconf.core.ui.Tone
 import nixconf.core.ui.Waveform
-import nixconf.grove.ui.AboutWhen
 import nixconf.grove.ui.GroveFormat
 import nixconf.grove.ui.MoodAndWords
 import nixconf.grove.ui.SavedHeader
@@ -477,7 +476,6 @@ class RecordActivity : ComponentActivity() {
         val words by app.moodWords.words.collectAsState()
         val handle = remember(stage.entryId) { app.recording.lastSavedEntry()?.takeIf { it.entry.id == stage.entryId } }
         val saved = handle?.entry
-        val recordedOn = saved?.recordedOn() ?: LocalDate.now()
         var choice by rememberSaveable(stage.entryId, stateSaver = WrapUpSaver) { mutableStateOf(WrapUp()) }
         var written by rememberSaveable(stage.entryId, stateSaver = WrapUpSaver) { mutableStateOf(WrapUp()) }
         var saveFailed by rememberSaveable(stage.entryId) { mutableStateOf(false) }
@@ -485,8 +483,8 @@ class RecordActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
 
         suspend fun write(target: WrapUp): Boolean {
-            if (!target.needsWrite(written, recordedOn)) return true
-            val ok = tryUpdate(handle) { target.applyTo(it, it.recordedOn()) }
+            if (!target.needsWrite(written)) return true
+            val ok = tryUpdate(handle) { target.applyTo(it) }
             if (ok) written = target
             return ok
         }
@@ -581,7 +579,6 @@ class RecordActivity : ComponentActivity() {
                     onAddWord = app.moodWords::add,
                     modifier = Modifier.padding(top = 28.dp),
                 )
-                AboutWhen(choice.about, recordedOn, onChange = { choice = choice.copy(about = it) }, modifier = Modifier.padding(top = 28.dp))
                 if (discardable) {
                     Text(
                         stringResource(R.string.diary_discard_hint),
