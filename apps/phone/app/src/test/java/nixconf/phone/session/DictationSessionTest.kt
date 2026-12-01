@@ -102,6 +102,7 @@ class DictationSessionTest {
         override var tier: String = TIER_PERSONAL
         override var incognito = false
         override var composable = true
+        override var shown = true
         val commits = mutableListOf<String>()
         val composed = mutableListOf<String>()
         var composing = ""
@@ -337,6 +338,94 @@ class DictationSessionTest {
         advanceUntilIdle()
         assertEquals(DictationSession.FIELD_CHANGED, (s.state.value as SessionState.Kept).reason)
         assertTrue(editor.commits.isEmpty())
+    }
+
+    // The keyboard closed before the text came (the app opened another
+    // screen): typed, but kept PENDING until the field shows it again.
+    private fun TestScope.typedUnseen(s: DictationSession): Draft {
+        s.start("en", editor)
+        advanceUntilIdle()
+        editor.shown = false
+        s.stop()
+        advanceUntilIdle()
+        assertEquals(SessionState.Done("hello world"), s.state.value)
+        assertEquals(listOf("hello world "), editor.commits)
+        val d = onlyDraft()
+        assertEquals(DraftStatus.PENDING, d.status)
+        assertEquals("hello world", d.text)
+        editor.shown = true
+        return d
+    }
+
+    @Test
+    fun typed_unseen_is_delivered_once_the_field_shows_it() = runTest {
+        val s = session()
+        typedUnseen(s)
+        editor.token = "org.notes/42#2" // the same field, focused again
+        s.seen(editor)
+        assertEquals(DraftStatus.DELIVERED, onlyDraft().status)
+        s.newInput()
+        assertEquals(SessionState.Idle, s.state.value)
+    }
+
+    @Test
+    fun typed_unseen_and_lost_is_offered_back_in_its_field() = runTest {
+        val s = session()
+        val d = typedUnseen(s)
+        editor.content = "" // the app dropped it
+        editor.token = "org.notes/42#2"
+        s.seen(editor)
+        val kept = s.state.value as SessionState.Kept
+        assertEquals(DictationSession.LOST, kept.reason)
+        assertEquals(d.id, kept.draft.id)
+        assertEquals(DraftStatus.PENDING, onlyDraft().status)
+        s.newInput()
+        assertEquals(DictationSession.LOST, (s.state.value as SessionState.Kept).reason)
+        assertEquals(Delivery.TYPED, s.deliver(kept.draft, editor))
+        assertEquals(DraftStatus.DELIVERED, onlyDraft().status)
+    }
+
+    @Test
+    fun typed_unseen_is_offered_elsewhere_and_confirmed_back_in_its_field() = runTest {
+        val s = session()
+        typedUnseen(s)
+        val notes = editor.content
+        editor.token = "org.models/3"
+        editor.field = "org.models/3"
+        editor.content = ""
+        s.seen(editor)
+        assertEquals(DictationSession.UNSEEN, (s.state.value as SessionState.Kept).reason)
+        assertEquals(DraftStatus.PENDING, onlyDraft().status)
+
+        editor.token = "org.notes/42#3"
+        editor.field = "org.notes/42"
+        editor.content = notes
+        s.seen(editor)
+        assertEquals(DraftStatus.DELIVERED, onlyDraft().status)
+        assertEquals(SessionState.Idle, s.state.value)
+    }
+
+    @Test
+    fun typed_unseen_undone_is_not_offered_again() = runTest {
+        val s = session()
+        typedUnseen(s)
+        assertTrue(s.undo(editor))
+        s.seen(editor)
+        assertEquals(DictationSession.UNDONE, (s.state.value as SessionState.Kept).reason)
+        assertEquals(DraftStatus.CANCELLED, onlyDraft().status)
+    }
+
+    @Test
+    fun typed_unseen_into_an_incognito_field_keeps_no_draft() = runTest {
+        editor.incognito = true
+        val s = session()
+        s.start("en", editor)
+        advanceUntilIdle()
+        editor.shown = false
+        s.stop()
+        advanceUntilIdle()
+        assertEquals(listOf("hello world "), editor.commits)
+        assertTrue(tmp.root.listFiles()!!.isEmpty())
     }
 
     @Test

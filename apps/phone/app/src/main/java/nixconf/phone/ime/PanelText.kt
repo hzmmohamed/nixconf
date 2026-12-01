@@ -210,6 +210,8 @@ fun keptText(reason: String): String = when (reason) {
     DictationSession.LOCAL_FAILED -> "On-phone transcription failed: saved as draft"
     DictationSession.UNDONE -> "Removed from the field"
     DictationSession.STOPPED_WAITING -> "Stopped waiting: saved as draft"
+    DictationSession.UNSEEN -> "Typed with the keyboard closed: kept as draft"
+    DictationSession.LOST -> "Not in the field: saved as draft"
     else -> "Saved as draft: $reason"
 }
 

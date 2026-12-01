@@ -73,6 +73,8 @@ class PanelTextTest {
         assertEquals("Nothing heard: check the level bar", keptText(DictationSession.NOTHING_HEARD))
         assertEquals("Removed from the field", keptText(DictationSession.UNDONE))
         assertEquals("Stopped waiting: saved as draft", keptText(DictationSession.STOPPED_WAITING))
+        assertEquals("Typed with the keyboard closed: kept as draft", keptText(DictationSession.UNSEEN))
+        assertEquals("Not in the field: saved as draft", keptText(DictationSession.LOST))
         assertEquals("Saved as draft: odd", keptText("odd"))
     }
 
