@@ -88,6 +88,7 @@ import nixconf.core.ui.TopBar
 import nixconf.core.ui.TranscriptLine
 import nixconf.core.ui.Waveform
 import nixconf.grove.DiaryJson
+import nixconf.grove.DiaryLog
 import nixconf.grove.Entry
 import nixconf.grove.EntryStore
 import nixconf.grove.GroveServices
@@ -95,6 +96,7 @@ import nixconf.grove.Kind
 import nixconf.grove.LevelSummary
 import nixconf.grove.OpusPlayer
 import nixconf.grove.Photo
+import nixconf.grove.PhotoBatch
 import nixconf.grove.PhotoRole
 import nixconf.grove.R
 import nixconf.grove.Seek
@@ -216,7 +218,10 @@ internal fun EntryScreen(
     // that has started finishes even if this screen goes (the camera's orientation lock lifting
     // can recreate the activity). Shots that come back while the entry isn't open (the picker
     // stops the activity, which drops it) wait in [pending], in memory, until it is. A photo is
-    // a `page` on a paper entry and a plain `photo` anywhere else.
+    // a `page` on a paper entry and a plain `photo` anywhere else. Listing one re-reads meta,
+    // which needs the unlock window: when it has closed, the shot that failed and the rest go
+    // back to [pending] (its file already rolled back) and the unlock's reload, a new
+    // [readEntry], adds them then ([PhotoBatch]).
     val addFailedMessage = stringResource(R.string.diary_photo_add_failed)
     fun addShots(shots: List<Shot>) {
         if (shots.isEmpty()) return
@@ -228,20 +233,35 @@ internal fun EntryScreen(
         sealing++
         app.scope.launch {
             val role = if (read.entry.kind == Kind.paper) PhotoRole.page else PhotoRole.photo
-            val added = mutableListOf<Pair<Photo, Shot>>()
-            diaryIo(onRequestUnlock, { actionFailed = addFailedMessage }) {
-                for (shot in shots) {
+            val batch = withContext(Dispatchers.IO) {
+                PhotoBatch.addEach(shots, ::needsUnlock) { shot ->
                     val p = shot.prepared
-                    added += read.addPhoto(p.jpeg, role, shot.source, p.width, p.height, p.takenAt) to shot
+                    read.addPhoto(p.jpeg, role, shot.source, p.width, p.height, p.takenAt)
                 }
             }
+            batch.failure?.let { DiaryLog.w("adding a photo failed: ${it.javaClass.simpleName}") }
             if (readEntry === read) {
                 // No thumbnail of its own: left unset, so the thumbnail effect decrypts it.
-                for ((photo, shot) in added) shot.thumb?.let { thumbs[photo.id] = Thumb.Ready(it) }
+                for ((photo, shot) in batch.added) shot.thumb?.let { thumbs[photo.id] = Thumb.Ready(it) }
                 entrySnapshot = read.entry
             }
-            if (added.isNotEmpty()) app.entriesChanged()
+            if (batch.added.isNotEmpty()) app.entriesChanged()
             sealing--
+            when {
+                batch.needsUnlock -> {
+                    pending = pending + batch.requeue
+                    // Already reloaded meanwhile (unlocked): nothing will change [readEntry] again.
+                    val now = readEntry
+                    if (now != null && now !== read) {
+                        val waiting = pending
+                        pending = emptyList()
+                        addShots(waiting)
+                    } else {
+                        onRequestUnlock()
+                    }
+                }
+                batch.failure != null -> actionFailed = addFailedMessage
+            }
         }
     }
     LaunchedEffect(readEntry) {
