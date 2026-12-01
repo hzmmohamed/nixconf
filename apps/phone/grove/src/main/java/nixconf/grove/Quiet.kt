@@ -40,6 +40,21 @@ object QuietPolicy {
         if (s.owned && !capturing) QuietAction.Deactivate else QuietAction.None
 }
 
+/**
+ * The crash path (an uncaught exception kills the process, and nothing restarts Grove to run the
+ * failsafe): [lift] (quiet off, never allowed to throw) first, then the [previous] handler with
+ * the same thread and throwable, so Android's own crash handling still runs. Pure (QuietTest).
+ */
+fun liftingQuietOnCrash(previous: Thread.UncaughtExceptionHandler?, lift: () -> Unit): Thread.UncaughtExceptionHandler =
+    Thread.UncaughtExceptionHandler { thread, error ->
+        try {
+            lift()
+        } catch (_: Throwable) {
+            // Crashing already: nothing better to do than go on to the previous handler.
+        }
+        previous?.uncaughtException(thread, error)
+    }
+
 /** What is capturing: a recording, the Write screen, the paper loop. They can overlap. */
 enum class CaptureKind { Spoken, Typed, Paper }
 
@@ -146,6 +161,11 @@ class QuietMode(context: Context) {
     /** Any Grove start: an owned rule with nothing capturing (Grove was killed while quiet) goes off. */
     fun failsafe() = synchronized(this) {
         perform(sessions.appStart(state()))
+    }
+
+    /** The crash handler's call: Grove's rule off if Grove owns it (a crash ends every capture). */
+    fun liftOnCrash() = synchronized(this) {
+        if (owned()) deactivate()
     }
 
     /** Switches Grove's rule on (owned first, see the class doc). False if Android refused. */

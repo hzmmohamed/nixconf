@@ -62,6 +62,35 @@ class QuietTest {
     }
 
     @Test
+    fun crash_lifts_quiet_then_delegates() {
+        val calls = mutableListOf<String>()
+        var seen: Pair<Thread, Throwable>? = null
+        val previous = Thread.UncaughtExceptionHandler { t, e ->
+            calls += "previous"
+            seen = t to e
+        }
+        val handler = liftingQuietOnCrash(previous) { calls += "lift" }
+        val thread = Thread.currentThread()
+        val error = IllegalStateException("boom")
+        handler.uncaughtException(thread, error)
+        assertEquals(listOf("lift", "previous"), calls)
+        assertEquals(thread to error, seen)
+    }
+
+    @Test
+    fun crash_delegates_even_if_lifting_throws() {
+        var seen: Throwable? = null
+        val previous = Thread.UncaughtExceptionHandler { _, e -> seen = e }
+        val error = RuntimeException("boom")
+        liftingQuietOnCrash(previous) { throw SecurityException("no access") }.uncaughtException(Thread.currentThread(), error)
+        assertEquals(error, seen)
+        // No previous handler: lifting still runs, nothing throws.
+        var lifted = false
+        liftingQuietOnCrash(null) { lifted = true }.uncaughtException(Thread.currentThread(), error)
+        assertTrue(lifted)
+    }
+
+    @Test
     fun sessions_overlap_until_the_last_ends() {
         val s = QuietSessions()
         assertEquals(QuietAction.Activate, s.begin(CaptureKind.Typed, ready))

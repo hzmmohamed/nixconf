@@ -113,6 +113,9 @@ class GroveServices private constructor(context: Context) {
         // Quiet mode's failsafe (spec §5), next to recoverPaused for the same reason: nothing is
         // live at this point (Idle or Paused), so a rule Grove still owns was left on by a kill.
         quiet.failsafe()
+        // A crash kills the process and nothing restarts Grove to run that failsafe (DiaryService
+        // is START_NOT_STICKY), so the crash itself lifts quiet before Android's handler runs.
+        Thread.setDefaultUncaughtExceptionHandler(liftingQuietOnCrash(Thread.getDefaultUncaughtExceptionHandler(), quiet::liftOnCrash))
         // Spoken capture is quiet while the microphone is open: from Recording (start, resume)
         // until Paused, Saved, Discarded or Failed. On the transition only, as Recording
         // re-emits for every level update.
