@@ -310,6 +310,16 @@ class ProtocolTest(unittest.TestCase):
         self.put_meta(phone, rec, helpers.seal_meta(helpers.meta(rec, state="Interrupted")), 2)
         self.assertTrue(self.h.worker.run_once())
 
+    def test_paused_entry_waits(self):
+        phone = self.h.pair()
+        eid = helpers.new_entry_id()
+        self.put_audio(phone, eid, helpers.seal_audio([b"\x00" * 3200]))
+        self.put_meta(phone, eid, helpers.seal_meta(helpers.meta(eid, state="Paused")), 1)
+        self.assertFalse(self.h.worker.run_once())
+        self.assertEqual("waiting", phone.request("GET", f"/v1/entries/{eid}")[1]["transcript"]["status"])
+        self.put_meta(phone, eid, helpers.seal_meta(helpers.meta(eid, state="Done")), 2)
+        self.assertTrue(self.h.worker.run_once())
+
     def test_purge(self):
         phone = self.h.pair()
         eid = helpers.new_entry_id()

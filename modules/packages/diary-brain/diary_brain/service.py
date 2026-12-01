@@ -273,7 +273,7 @@ class Brain:
         if e["hidden"]:
             self.db.drop_derived(entry_id, self.clock())
             return
-        ready = e["meta_sha256"] and e["audio_sha256"] and e["codec"] and e["state"] != "Recording"
+        ready = e["meta_sha256"] and e["audio_sha256"] and e["codec"] and e["state"] not in ("Recording", "Paused")
         if ready and self.db.enqueue(entry_id, self.ingest_run, e["audio_sha256"], self.clock()):
             self.wake()
 
