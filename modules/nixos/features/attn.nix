@@ -9,8 +9,8 @@
 #   attn-sensor   user unit (graphical-session.target): media-aware idle,
 #                 shell cwd (fish hook, agent shells skipped), git activity.
 #   awatcher      user unit: wlroots window + idle watcher (aw-watcher-window
-#                 never worked on Wayland). The ActivityWatch Chromium and
-#                 VS Code extensions stay and post to attn the same way.
+#                 never worked on Wayland). The ActivityWatch Chromium,
+#                 Firefox and VS Code extensions post to attn the same way.
 #
 # Deferred: the s3:// sink and its AWS keys (the Alchemy stack), the watcher
 # token, attn secrets in sops (after the primary key leaves agent hosts) and
@@ -75,6 +75,10 @@
         # user's `agent-net set` override, only NetworkManager's metered flag.
         # Harmless with the dir:// sink; matters once uploads go to S3.
         networkStatusPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.agent-net;
+        # Firefox's aw-watcher-web (features/firefox.nix): its uuid is random
+        # per profile, so it can't be allowlisted by id like Chromium's.
+        # Admits Firefox extensions, never web pages (attn PR #12).
+        extraEnvironment.ATTN_ALLOW_MOZ_EXTENSIONS = "true";
       };
 
       # On the first deploy ActivityWatch's aw-server (a user unit) may still
