@@ -253,6 +253,8 @@ internal fun PaperFlowScreen(app: GroveServices, onLeave: () -> Unit, onRequestU
                 emptyCaption = stringResource(R.string.diary_paper_camera_caption),
                 skipLabel = stringResource(R.string.diary_paper_skip),
                 onSkip = { dispatch(PaperEvent.SkipPhotos) },
+                // Quiet covers the paper loop too; airplane and Wi-Fi a tap from their switches (A).
+                chips = { CaptureChipsBar(app, Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, bottom = Space.s)) },
             )
         }
         PaperStep.Read -> {

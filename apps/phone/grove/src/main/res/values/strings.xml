@@ -423,4 +423,64 @@
         <item quantity="other">%d photos weren’t kept. Add them later from the entry’s Add photo.</item>
     </plurals>
     <string name="diary_paper_reading_in">Being read aloud now. The recording shows here once it’s stopped.</string>
+
+    <!-- Pause, resume and quiet (design/grove-pause/decision.md, direction A). Fixed copy:
+         never entry content. -->
+    <string name="diary_paused_notification_you">Paused at %1$s</string>
+    <string name="diary_paused_notification_mic_app">%1$s took the microphone</string>
+    <string name="diary_paused_notification_mic_call">A call took the microphone</string>
+    <string name="diary_paused_notification_mic_unknown">Another app took the microphone</string>
+    <string name="diary_paused_notification_closed">Grove was closed while recording. Unlock to resume or stop.</string>
+    <string name="diary_paused_notification_refused">Couldn’t resume or stop it here. Open Grove to try again.</string>
+    <string name="diary_pause">Pause</string>
+    <string name="diary_pause_description">Pause recording</string>
+    <string name="diary_resume_description">Resume recording</string>
+    <string name="diary_stop_paused_description">Stop and save</string>
+    <string name="diary_needs_unlock">Needs the unlock first</string>
+    <string name="diary_paused">Paused</string>
+    <string name="diary_paused_at">Paused at %1$s</string>
+    <string name="diary_paused_you">Take your time. Quiet is off until you resume.</string>
+    <string name="diary_paused_mic_app">%1$s took the microphone, so Grove paused. Resume once it’s done.</string>
+    <string name="diary_paused_mic_call">A call took the microphone, so Grove paused. Resume once it’s done.</string>
+    <string name="diary_paused_mic_unknown">Another app took the microphone, so Grove paused. Resume once it’s done.</string>
+    <string name="diary_paused_closed">Grove closed while you were recording. All but the last 2 seconds are kept. Unlock to resume or stop.</string>
+    <string name="diary_paused_refused">That didn’t go through: the entry is still paused. Try again, or unlock the phone first.</string>
+    <string name="diary_paused_started">Started %1$s · length when unlocked</string>
+    <string name="diary_paused_length_when_unlocked">Length when unlocked</string>
+    <string name="diary_cancel_paused_body">Nothing of it is kept: the %1$s before the pause go too.</string>
+    <string name="diary_unlock_paused_title">Unlock Grove</string>
+    <string name="diary_unlock_paused_resume">To resume your paused entry</string>
+    <string name="diary_unlock_paused_stop">To stop your paused entry</string>
+    <string name="diary_paused_prompt_title">You have a paused entry</string>
+    <string name="diary_paused_prompt_body">%1$s from %2$s. Resume it, or save it as it is and start a new one?</string>
+    <string name="diary_paused_prompt_body_untimed">Resume the paused entry, or save it and start new?</string>
+    <string name="diary_save_start_new">Save it, start new</string>
+    <string name="diary_new_entry_caption">New entry</string>
+    <string name="diary_not_started">Not started yet</string>
+    <string name="diary_quiet_ask_title">Silence the phone while you record?</string>
+    <string name="diary_quiet_ask_title_capture">Silence the phone while you capture?</string>
+    <string name="diary_quiet_ask_body">Grove can hold every call, alarm and notification until you pause or stop. Android asks you once to give Grove Do Not Disturb access.</string>
+    <string name="diary_quiet_ask_not_now">Not now</string>
+    <string name="diary_quiet_ask_give">Give access</string>
+    <string name="diary_chip_quiet_on">Quiet</string>
+    <string name="diary_chip_quiet_on_description">Quiet on: nothing gets through. Tap to switch it off</string>
+    <string name="diary_chip_quiet_off">Quiet off</string>
+    <string name="diary_chip_quiet_off_description">Quiet off: tap to silence the phone</string>
+    <string name="diary_chip_not_silenced">Not silenced</string>
+    <string name="diary_chip_not_silenced_description">Not silenced: Grove has no Do Not Disturb access. Tap to give it</string>
+    <string name="diary_chip_your_dnd">Your DND</string>
+    <string name="diary_chip_your_dnd_description">Your own Do Not Disturb is on; Grove leaves it alone</string>
+    <string name="diary_chip_airplane_on">Airplane on</string>
+    <string name="diary_chip_airplane_off">Airplane off</string>
+    <string name="diary_chip_wifi_on">Wi-Fi on</string>
+    <string name="diary_chip_wifi_off">Wi-Fi off</string>
+    <string name="diary_chip_opens_switch">%1$s. Opens Android’s switch</string>
+    <string name="diary_home_paused_so_far">%1$s so far</string>
+    <string name="diary_home_paused_entry">A paused entry</string>
+    <string name="diary_home_paused_unlock_first">From %1$s · unlock first</string>
+    <string name="diary_home_paused_unlock_first_untimed">Unlock first</string>
+    <string name="diary_home_resume_paused">Resume the paused entry</string>
+    <string name="diary_settings_quiet">Quiet while capturing</string>
+    <string name="diary_settings_quiet_body">Nothing gets through while you record, write or read in paper: no calls, alarms or notifications.</string>
+    <string name="diary_settings_quiet_no_access">No Do Not Disturb access: the phone isn’t silenced.</string>
 </resources>

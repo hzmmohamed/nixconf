@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -95,6 +96,18 @@ class GroveServices private constructor(context: Context) {
     /** Which microphone the recording in progress uses; set by [DiaryService], shown on the record screen. */
     val micInput = MutableStateFlow(MicInput.Phone)
 
+    /**
+     * A Resume or Stop of the paused entry didn't go through (L3: the foreground refused, the
+     * device key locked, the mic wouldn't open): the record screen and the notification say so
+     * instead of only a log line. Cleared by the next attempt and once nothing is paused.
+     */
+    val pausedRefused = MutableStateFlow(false)
+
+    /** Who took the microphone, for a [PauseReason.MicTaken] pause: read when it paused ([micTaker]). */
+    val micTaker = MutableStateFlow<MicTaker>(MicTaker.Unknown)
+
+    private val audioManager = context.getSystemService(AudioManager::class.java)
+
     init {
         // RSA-3072 Keystore generation takes real time (seconds): done once here, off the main
         // thread, so the capture path (publicRecipients(), which can't choose its thread) and
@@ -132,7 +145,18 @@ class GroveServices private constructor(context: Context) {
         // at start, gone once it resumes, stops or is cancelled.
         scope.launch {
             recording.state.collect {
-                if (it is RecState.Paused) DiaryService.showPaused(context, it, recording.pausedNeedsKey()) else DiaryService.cancelPaused(context)
+                if (it !is RecState.Paused) pausedRefused.value = false
+                if (it is RecState.Paused && recording.pauseReason == PauseReason.MicTaken) micTaker.value = currentMicTaker()
+            }
+        }
+        scope.launch {
+            combine(recording.state, pausedRefused, micTaker) { state, refused, taker -> Triple(state, refused, taker) }.collect { (state, refused, taker) ->
+                if (state is RecState.Paused) {
+                    val needsKey = recording.pausedNeedsKey()
+                    DiaryService.showPaused(context, state, needsKey, pausedBody(recording.pauseReason, needsKey, refused), taker, recording.pausedAt)
+                } else {
+                    DiaryService.cancelPaused(context)
+                }
             }
         }
         // App start: transcripts that came in while closed, anything left unsent.
@@ -140,6 +164,13 @@ class GroveServices private constructor(context: Context) {
             sync.refresh()
             sync.kickNow()
         }
+    }
+
+    // Android names no other app's recording to ordinary apps (a recording's client package is
+    // system-only), so this is a call (the audio mode says so, no permission) or "another app".
+    private fun currentMicTaker(): MicTaker {
+        val mode = audioManager.mode
+        return micTaker(appLabel = null, inCall = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION)
     }
 
     /**

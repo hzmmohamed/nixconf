@@ -24,6 +24,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.io.FileOutputStream
 import java.time.DayOfWeek
@@ -146,6 +149,41 @@ internal fun SettingsScreen(
         )
 
         DayHeader(stringResource(R.string.diary_settings_capture))
+        // Quiet while capturing (decision.md "Settings"): off stops new sessions going quiet
+        // (an owned rule still ends with its session). Without DND access, a warning line
+        // under it gives the way to Android's access page.
+        val quietView by app.quiet.view.collectAsState()
+        var quietOn by remember { mutableStateOf(app.quiet.enabled) }
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle) {
+            // Back from Android's access page: whether it was given.
+            lifecycle.currentStateFlow.collect { if (it.isAtLeast(Lifecycle.State.RESUMED)) app.quiet.refresh() }
+        }
+        SettingsRow(
+            stringResource(R.string.diary_settings_quiet),
+            icon = CoreR.drawable.ic_notifications_off,
+            supporting = stringResource(R.string.diary_settings_quiet_body),
+            trailing = SettingsTrailing.Toggle(quietOn) { on ->
+                quietOn = on
+                app.quiet.enabled = on
+                app.quiet.refresh()
+            },
+        )
+        if (quietOn && !quietView.granted) {
+            Banner(
+                stringResource(R.string.diary_settings_quiet_no_access),
+                Tone.Warning,
+                Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.xs),
+                action = stringResource(R.string.diary_quiet_ask_give),
+                onAction = {
+                    try {
+                        context.startActivity(app.quiet.requestAccessIntent())
+                    } catch (e: android.content.ActivityNotFoundException) {
+                        nixconf.grove.DiaryLog.w("settings: no DND access page")
+                    }
+                },
+            )
+        }
         SettingsRow(
             stringResource(R.string.diary_mood_words),
             icon = CoreR.drawable.ic_list,

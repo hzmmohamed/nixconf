@@ -144,6 +144,7 @@ internal fun WriteScreen(app: GroveServices, lifecycle: Lifecycle, onLeave: () -
         wrapUp -> TypedWrapUp(app, lifecycle, savedId, draft.text, onDone = { set(current().done()) })
         else -> Editor(
             draft,
+            chips = { CaptureChipsBar(app, Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, bottom = Space.s)) },
             onEdit = { set(current().edit(it)) },
             onClose = { set(current().close()) },
             onSave = ::save,
@@ -156,6 +157,7 @@ internal fun WriteScreen(app: GroveServices, lifecycle: Lifecycle, onLeave: () -
 @Composable
 private fun Editor(
     draft: WriteDraft,
+    chips: @Composable () -> Unit,
     onEdit: (String) -> Unit,
     onClose: () -> Unit,
     onSave: () -> Unit,
@@ -176,6 +178,8 @@ private fun Editor(
                         QuietButton(stringResource(R.string.diary_save), onClick = onSave, enabled = draft.canSave, ink = true)
                     },
                 )
+                // Quiet, airplane and Wi-Fi (A): quiet covers typed entries too.
+                chips()
                 HorizontalDivider(thickness = Border.hairline, color = GroveTheme.colors.hairline)
             }
         },

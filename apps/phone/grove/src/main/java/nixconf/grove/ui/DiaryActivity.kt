@@ -59,6 +59,7 @@ import nixconf.grove.EntryStore
 import nixconf.grove.GroveServices
 import nixconf.grove.Listed
 import nixconf.grove.R
+import nixconf.grove.RecState
 import nixconf.grove.RecordActivity
 import nixconf.grove.keyBanner
 import nixconf.grove.keyStatusOf
@@ -202,12 +203,23 @@ internal suspend fun <T> diaryIo(onRequestUnlock: () -> Unit, onFailure: () -> U
     null
 }
 
-/** The platform BiometricPrompt, title "Open your diary" per the brief - strong biometric or device credential. */
-private fun showBiometricUnlock(activity: ComponentActivity, onSuccess: () -> Unit, onFailure: () -> Unit) {
-    val prompt = BiometricPrompt.Builder(activity)
-        .setTitle(activity.getString(R.string.diary_unlock_title))
+/**
+ * The platform BiometricPrompt, title "Open your diary" per the brief - strong biometric or
+ * device credential. The record screen's paused entry asks through it too ([title],
+ * [subtitle]: "Unlock Grove", "To resume your paused entry").
+ */
+internal fun showBiometricUnlock(
+    activity: ComponentActivity,
+    onSuccess: () -> Unit,
+    onFailure: () -> Unit,
+    title: String = activity.getString(R.string.diary_unlock_title),
+    subtitle: String? = null,
+) {
+    val builder = BiometricPrompt.Builder(activity)
+        .setTitle(title)
         .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-        .build()
+    if (subtitle != null) builder.setSubtitle(subtitle)
+    val prompt = builder.build()
     // A prompt that can't be shown (a missing permission, no screen lock set) is a failed
     // unlock, never a crash: the Locked screen stays and its Unlock can be tried again.
     try {
@@ -319,6 +331,8 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
         }
     }
     val syncView by app.sync.view.collectAsState()
+    // The paused entry's row on Home (A): from the recording itself, so it shows locked too.
+    val recState by app.recording.state.collectAsState()
 
     // Leaving the screen drops every decrypted entry (the list; EntryScreen drops its own);
     // coming back reloads - silently within the key's 300 s auth window, Locked (with its
@@ -375,6 +389,10 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                     onUnlock = ::requestUnlock,
                     syncWaiting = SyncText.homeGlyph(syncView),
                     onSync = { open(Page.Sync) },
+                    paused = (recState as? RecState.Paused)?.let {
+                        PausedHome(it.entryId, it.durationMs, app.recording.pausedNeedsKey(), app.recording.pausedAt)
+                    },
+                    onResumePaused = { activity.startActivity(RecordActivity.resumePausedIntent(activity)) },
                 )
                 is Page.Entry -> EntryScreen(
                     app = app,
@@ -385,7 +403,8 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                     onHidden = { entryHidden(page.id) },
                     onRequestUnlock = ::requestUnlock,
                 )
-                Page.Write -> WriteScreen(app, activity.lifecycle, onLeave = ::back)
+                // The once-only Do Not Disturb ask comes before the first capture of any kind.
+                Page.Write -> QuietAccessGate(app.quiet) { WriteScreen(app, activity.lifecycle, onLeave = ::back) }
                 Page.Settings -> SettingsScreen(
                     app,
                     listed = (homeState as? HomeLoadState.Loaded)?.listed,
@@ -404,7 +423,7 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                 Page.RecoveryKey -> RecoveryKeyScreen(app, onBack = ::back)
                 Page.MoodWords -> MoodWordsScreen(app, onBack = ::back)
                 Page.Sync -> SyncScreen(app, onBack = ::back)
-                Page.Paper -> PaperFlowScreen(app, onLeave = ::back, onRequestUnlock = ::requestUnlock)
+                Page.Paper -> QuietAccessGate(app.quiet) { PaperFlowScreen(app, onLeave = ::back, onRequestUnlock = ::requestUnlock) }
             }
         }
     }

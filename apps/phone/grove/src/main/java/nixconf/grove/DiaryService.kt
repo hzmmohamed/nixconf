@@ -66,10 +66,16 @@ class DiaryService : Service() {
                     // discarded without reopening the audio. An entry another process paused
                     // needs the private key, which only works unlocked; failing that it stays
                     // paused (its notification then opens the app instead, see showPaused).
+                    app.pausedRefused.value = false
                     app.scope.launch(Dispatchers.IO) {
                         val key = keyIfNeeded()
                         if (cancel) app.recording.cancel(key) else app.recording.stop(key)
-                        withContext(Dispatchers.Main) { if (!sawStarting) stopSelf(startId) }
+                        withContext(Dispatchers.Main) {
+                            // Still paused: it didn't go through (L3). Said on the record screen
+                            // and in the notification, whose actions then open Grove.
+                            if (app.recording.state.value is RecState.Paused) app.pausedRefused.value = true
+                            if (!sawStarting) stopSelf(startId)
+                        }
                     }
                 } else {
                     // Nothing running for this (or any) attempt - a stray/duplicate Stop (e.g.
@@ -90,8 +96,14 @@ class DiaryService : Service() {
             }
             ACTION_RESUME -> {
                 // Started with startForegroundService (the notification's Resume, the record
-                // screen): into the foreground first, whatever happens next.
-                if (!enterForeground()) return START_NOT_STICKY
+                // screen): into the foreground first, whatever happens next. Refused (no
+                // while-in-use mic access from where it was tapped): said, and the paused
+                // notification's Resume then opens the record screen instead (L3).
+                app.pausedRefused.value = false
+                if (!enterForeground()) {
+                    if (app.recording.state.value is RecState.Paused) app.pausedRefused.value = true
+                    return START_NOT_STICKY
+                }
                 val paused = app.recording.state.value as? RecState.Paused
                 val id = intent.getStringExtra(EXTRA_ENTRY_ID) ?: paused?.entryId
                 if (paused == null || paused.entryId != id) {
@@ -106,8 +118,12 @@ class DiaryService : Service() {
                     withContext(Dispatchers.Main) {
                         resuming = false
                         // Still paused (a key needed and locked, the codec changed, the mic
-                        // wouldn't open): out of the foreground again, the paused notification stays.
-                        if (!ok && app.recording.state.value is RecState.Paused) leave()
+                        // wouldn't open): out of the foreground again, the paused notification
+                        // stays and says so.
+                        if (!ok && app.recording.state.value is RecState.Paused) {
+                            app.pausedRefused.value = true
+                            leave()
+                        }
                     }
                 }
             }
@@ -262,27 +278,48 @@ class DiaryService : Service() {
 
         /**
          * The paused entry's ongoing notification, "Diary paused · m:ss" (no length when not
-         * known yet) with Resume and Stop. When the entry needs the device key (paused by
-         * another process: [DiaryRecording.pausedNeedsKey]) both open the record screen, which
-         * can ask for the unlock, instead of failing quietly in the background.
+         * known yet) with Resume and Stop, and a line for why ([body]: "Paused at 21:44", who
+         * took the microphone, "Grove was closed…", or that a Resume/Stop didn't go through).
+         * When the entry needs the device key (paused by another process:
+         * [DiaryRecording.pausedNeedsKey]) or the last try was refused, both open the record
+         * screen, which asks for the unlock and does that action ([RecordActivity.pausedActionIntent]),
+         * instead of failing quietly in the background.
+         *
+         * Android 14+ lets the user swipe even an ongoing notification away; Home's paused row
+         * stays, and the next state change (or Grove start) posts it again.
          */
-        fun showPaused(context: Context, state: RecState.Paused, needsKey: Boolean) {
+        fun showPaused(context: Context, state: RecState.Paused, needsKey: Boolean, body: PausedBody, taker: MicTaker, pausedAt: Long?) {
             ensureChannel(context)
-            val title = if (state.durationMs > 0) {
+            val title = if (state.durationMs > 0 && !needsKey) {
                 context.getString(R.string.diary_paused_notification, GroveFormat.duration(state.durationMs))
             } else {
                 context.getString(R.string.diary_paused_notification_untimed)
             }
+            val text = when (body) {
+                PausedBody.You -> pausedAt?.let {
+                    val t = java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+                    context.getString(R.string.diary_paused_notification_you, GroveFormat.time(t, GroveFormat.is24Hour(context), context.resources.configuration.locales[0]))
+                }
+                PausedBody.MicTaken -> when (taker) {
+                    is MicTaker.App -> context.getString(R.string.diary_paused_notification_mic_app, taker.name)
+                    MicTaker.Call -> context.getString(R.string.diary_paused_notification_mic_call)
+                    MicTaker.Unknown -> context.getString(R.string.diary_paused_notification_mic_unknown)
+                }
+                PausedBody.Closed -> context.getString(R.string.diary_paused_notification_closed)
+                PausedBody.Refused -> context.getString(R.string.diary_paused_notification_refused)
+            }
             val open = RecordActivity.recordIntent(context, RecordActivity.SOURCE_NOTIFICATION)
-            val resume = if (needsKey) {
-                open
+            val viaApp = needsKey || body == PausedBody.Refused
+            val resume = if (viaApp) {
+                RecordActivity.pausedActionIntent(context, PausedAction.Resume)
             } else {
                 PendingIntent.getForegroundService(context, REQUEST_RESUME, resumeIntent(context, state.entryId), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             }
-            val stop = if (needsKey) open else stopIntent(context)
+            val stop = if (viaApp) RecordActivity.pausedActionIntent(context, PausedAction.Stop) else stopIntent(context)
             val notification = Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_mic)
                 .setContentTitle(title)
+                .setContentText(text)
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
