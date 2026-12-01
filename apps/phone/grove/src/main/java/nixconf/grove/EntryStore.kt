@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import java.security.PrivateKey
@@ -21,6 +22,11 @@ import javax.crypto.spec.OAEPParameterSpec
 // is decrypt-only (see EntryCipher), so reading meta to change it (update,
 // setHidden) needs the private key only to read the current value - writing
 // it back always goes through a fresh EntryKey.new, i.e. public keys only.
+//
+// Resuming (spec §4 A): while audio.pdy may still grow, its file key is also kept by
+// ResumeKeys (saved when audio.pdy is created, deleted on finish/discard/dropAudio).
+// EntryStore.resume cuts the file back to its last whole frame and writes on from exactly the
+// number of whole frames there, through EntryKey.resumed, with one writer per entry at a time.
 
 private const val META_FILE = "meta.pdy"
 private const val META_TMP = "meta.pdy.tmp"
@@ -78,8 +84,11 @@ data class Listed(val entry: Entry?, val id: String, val error: String?, val cau
  */
 fun unreadableCount(listed: List<Listed>): Int = listed.count { it.entry == null }
 
+/** [EntryStore.resume] found no resume key (or a finished entry, or one whose audio has another key): it can't be resumed. Content-free. */
+class NotResumable(id: String) : Exception("entry $id can't be resumed")
+
 /** fsyncs [dir] itself, so a rename or a new file inside it survives a crash right after. */
-private fun fsyncDir(dir: File) {
+internal fun fsyncDir(dir: File) {
     FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
 }
 
@@ -95,6 +104,8 @@ class EntryStore(
     private val root: File,
     private val recipients: () -> List<Recipient>,
     private val now: () -> Long,
+    /** Keeps each growing audio file's key so a paused or crashed entry can be resumed ([KeystoreResumeKeys] in production). */
+    private val resumeKeys: ResumeKeys,
     /** OAEP spec to unwrap the device recipient with (Task 6: [OAEP_DEVICE] in production); defaults to [OAEP_SHA256] so existing callers/tests, which wrap with that spec, keep working. */
     private val openOaep: OAEPParameterSpec = OAEP_SHA256,
 ) {
@@ -110,14 +121,27 @@ class EntryStore(
      */
     private val sealing: MutableSet<File> = ConcurrentHashMap.newKeySet()
 
+    /**
+     * The meta this process last sealed for each entry still Recording or Paused (see
+     * [writeMeta]), so [resume] after a pause in this process needs no private key. After a
+     * kill it's empty, and [resume] decodes meta with the private key it's given.
+     */
+    private val liveMeta = ConcurrentHashMap<String, Entry>()
+
+    /** Makes [resume]'s check-and-claim of [activeId] atomic. */
+    private val claimLock = Any()
+
+    /** Test seam: told every frame index the audio keys this store makes or resumes encrypt. */
+    internal var onAudioEncrypt: (Long) -> Unit = {}
+
     /** Test seam: runs in [OpenEntry.dropAudio] once audio.pdy is deleted, before meta says so (what sync could see then). */
     internal var afterAudioDelete: (String) -> Unit = {}
 
     /** Test seam: runs in [OpenEntry.discard] before the entry's dir is deleted (what sync could see then; a throw is a failed delete). */
     internal var beforeEntryDelete: (String) -> Unit = {}
 
-    /** Test seam: lets a test inject a stream that fails partway through a write. Production default. */
-    internal var openAudioStream: (File) -> FileOutputStream = { f -> FileOutputStream(f) }
+    /** Test seam: lets a test inject a stream that fails partway through a write; (file, append). Production default. */
+    internal var openAudioStream: (File, Boolean) -> FileOutputStream = { f, append -> FileOutputStream(f, append) }
 
     /**
      * Test seam: how meta/audio unwrap the entry key off a header. Production default is just
@@ -174,9 +198,10 @@ class EntryStore(
     /**
      * Every entry dir under [root] except [activeId] (that one has its own live state, held by
      * its [OpenEntry]) and dirs with no meta file at all (never became an entry). An entry whose meta is unreadable is still listed, with [Listed.error] set
-     * instead of [Listed.entry]. An entry whose stored state is still Recording has no live writer
-     * here (this is a fresh [EntryStore], or it would be [activeId]): reported Interrupted, though
-     * the file on disk is left as Recording - a later writer may still resume it.
+     * instead of [Listed.entry]. An entry whose stored state is Recording or Paused has no live
+     * writer here (this is a fresh [EntryStore], or it would be [activeId]): reported Paused when
+     * a resume key is kept for it (it can be [resume]d), Interrupted otherwise. The file on disk
+     * is left as it is.
      */
     fun list(privateKey: PrivateKey): List<Listed> {
         val dirs = root.listFiles { f -> f.isDirectory } ?: emptyArray()
@@ -186,8 +211,7 @@ class EntryStore(
         return entries.filter { it.name != activeId }.map { dir ->
             try {
                 val entry = readMeta(dir, privateKey)
-                val reported = if (entry.state == State.Recording) entry.copy(state = State.Interrupted) else entry
-                Listed(reported, dir.name, null)
+                Listed(reported(dir.name, entry), dir.name, null)
             } catch (e: Exception) {
                 Listed(null, dir.name, "meta unreadable: ${e.javaClass.simpleName}", cause = e)
             }
@@ -205,9 +229,86 @@ class EntryStore(
         return ReadEntry(reported(id, readMeta(dir, privateKey)), dir, privateKey)
     }
 
-    /** An entry stored Recording with no live writer ([id] != [activeId]) reads as Interrupted. */
-    private fun reported(id: String, entry: Entry): Entry =
-        if (entry.state == State.Recording && id != activeId) entry.copy(state = State.Interrupted) else entry
+    /** An entry stored Recording or Paused with no live writer ([id] != [activeId]) reads as Paused if it has a resume key, else Interrupted. */
+    private fun reported(id: String, entry: Entry): Entry = when {
+        id == activeId || (entry.state != State.Recording && entry.state != State.Paused) -> entry
+        resumeKeys.has(id) -> entry.copy(state = State.Paused)
+        else -> entry.copy(state = State.Interrupted)
+    }
+
+    /**
+     * Reopens entry [id] for recording, appending to its audio.pdy with the key [ResumeKeys]
+     * kept (spec §4 A): after a pause, or after a kill cut a recording off. Refused
+     * ([IllegalStateException]) while any entry has a live writer ([activeId]); [NotResumable]
+     * when no resume key is kept, the entry is Done, or audio.pdy's nonce prefix isn't the
+     * key's. audio.pdy is cut back to its last whole frame ([wholeFramesEnd]), so a frame a kill
+     * left half-written goes, and the writer continues at exactly the number of whole frames
+     * left; then meta is re-sealed with state [State.Recording].
+     *
+     * Meta is what this process last sealed for [id] when it has that (a pause here: no key
+     * needed), else decoded with [privateKey] (after a kill; [KeyUnavailable]/[IllegalStateException]
+     * without one). No audio.pdy yet means the next [OpenEntry.appendAudio] starts it afresh.
+     */
+    fun resume(id: String, privateKey: PrivateKey? = null): OpenEntry {
+        require(id.isNotEmpty() && '/' !in id && id != "." && id != "..") { "not an entry id" }
+        val dir = File(root, id)
+        synchronized(claimLock) {
+            check(activeId == null) { "an entry is still recording" }
+            val (secret, noncePrefix) = resumeKeys.load(id) ?: throw NotResumable(id)
+            try {
+                val entry = liveMeta[id] ?: readMeta(dir, checkNotNull(privateKey) { "entry $id needs the private key to resume" })
+                if (entry.state == State.Done) throw NotResumable(id)
+                activeId = id
+                var out: FileOutputStream? = null
+                try {
+                    val file = File(dir, AUDIO_FILE)
+                    var writer: FrameWriter? = null
+                    if (file.isFile) {
+                        val opened = openAudioStream.invoke(file, true)
+                        out = opened
+                        writer = resumeWriter(id, opened, file, secret, noncePrefix)
+                    }
+                    val open = OpenEntry(entry, dir, out, writer)
+                    open.update { it.copy(state = State.Recording) }
+                    return open
+                } catch (e: Exception) {
+                    out?.let { closeQuietly(it) }
+                    if (activeId == id) activeId = null
+                    throw e
+                }
+            } finally {
+                secret.fill(0)
+                noncePrefix.fill(0)
+            }
+        }
+    }
+
+    /**
+     * Cuts [file] (open for append as [out]) back to its last whole frame and returns a writer
+     * that seals frame N next, N being the whole frames left. Frames are counted by their length
+     * prefixes alone - a whole frame that wouldn't authenticate still holds an index that was
+     * sealed once, so it's counted, never written over.
+     */
+    private fun resumeWriter(id: String, out: FileOutputStream, file: File, secret: ByteArray, noncePrefix: ByteArray): FrameWriter {
+        // out's channel is write-only: measure through a read channel, cut through out's.
+        val (headerBytes, end, frames) = FileInputStream(file).use { input ->
+            val header = readHeader(input)
+            if (!header.noncePrefix.contentEquals(noncePrefix)) throw NotResumable(id)
+            val headerLength = header.length()
+            val channel = input.channel
+            val end = wholeFramesEnd(channel, headerLength)
+            val headerBytes = ByteBuffer.allocate(headerLength)
+            while (headerBytes.hasRemaining()) {
+                if (channel.read(headerBytes, headerBytes.position().toLong()) < 0) throw IOException("truncated header")
+            }
+            Triple(headerBytes.array(), end, countFrames(channel, headerLength, end))
+        }
+        out.channel.truncate(end)
+        out.fd.sync()
+        val key = EntryKey.resumed(secret, noncePrefix, headerBytes, frames)
+        key.onEncrypt = { _, index -> onAudioEncrypt(index) }
+        return FrameWriter(out, key, ROLE_AUDIO, startIndex = frames)
+    }
 
     /**
      * Deletes `photo-<ULID>.pdy.tmp` leftovers of a seal cut off by a crash (ciphertext nothing
@@ -245,8 +346,10 @@ class EntryStore(
         if (!dir.isDirectory) return false
         synchronized(metaLock) {
             if (!dir.deleteRecursively()) throw IOException("cannot delete $dir")
+            liveMeta.remove(id)
         }
         fsyncDir(root)
+        resumeKeys.delete(id)
         return true
     }
 
@@ -375,6 +478,7 @@ class EntryStore(
             }
             if (!tmp.renameTo(File(dir, META_FILE))) throw IOException("cannot write $dir/$META_FILE")
             fsyncDir(dir)
+            if (entry.state == State.Recording || entry.state == State.Paused) liveMeta[dir.name] = entry else liveMeta.remove(dir.name)
         }
     }
 
@@ -402,11 +506,14 @@ class EntryStore(
         }
 
     /** A newly-created entry, still being recorded. Re-seals its own meta; needs no private key. */
-    inner class OpenEntry internal constructor(entry: Entry, private val dir: File) {
+    inner class OpenEntry internal constructor(
+        entry: Entry,
+        private val dir: File,
+        private var audioOut: FileOutputStream? = null,
+        private var audioWriter: FrameWriter? = null,
+    ) {
         var entry: Entry = entry
             private set
-        private var audioOut: FileOutputStream? = null
-        private var audioWriter: FrameWriter? = null
 
         /** Set once a frame write or sync fails; every later call fails fast instead of retrying. */
         @Volatile private var failed = false
@@ -416,24 +523,38 @@ class EntryStore(
          * On any failure mid-write (e.g. disk full), the file is truncated back to the position it
          * had before this call - so a half-written frame never lingers to confuse the next read -
          * and the entry is marked failed: nothing it writes again could use a fresh, unused frame
-         * index without risking nonce reuse against what's already on disk, so there is no retry.
+         * index without risking nonce reuse against what's already on disk, so there is no retry
+         * (a later [EntryStore.resume] counts what's on disk instead).
+         *
+         * Creating audio.pdy also saves its key with [ResumeKeys] (after the header is synced),
+         * so a recording a kill cuts off can be resumed; a failure there fails this call too,
+         * and the file is dropped, as for a failed header write.
          */
         fun appendAudio(chunk: ByteArray) {
             if (failed) throw IOException("entry closed after a write failure")
             if (audioWriter == null) {
                 val key = EntryKey.new(recipients())
+                key.onEncrypt = { _, index -> onAudioEncrypt(index) }
                 val file = File(dir, AUDIO_FILE)
-                val out = openAudioStream(file)
+                val out = openAudioStream(file, false)
                 try {
                     out.write(key.header())
                     out.fd.sync()
                     fsyncDir(dir)
+                    val (secret, noncePrefix) = key.resumeMaterial()
+                    try {
+                        resumeKeys.save(entry.id, secret, noncePrefix)
+                    } finally {
+                        secret.fill(0)
+                        noncePrefix.fill(0)
+                    }
                 } catch (e: Exception) {
                     // Nothing usable made it to disk (or the dir fsync itself failed): drop the
                     // file rather than leave a header-only audio.pdy a later read can't open.
                     failed = true
                     closeQuietly(out)
                     file.delete()
+                    deleteResumeKeyQuietly()
                     throw e
                 }
                 audioOut = out
@@ -513,6 +634,7 @@ class EntryStore(
                 val file = File(dir, AUDIO_FILE)
                 if (file.exists() && !file.delete()) throw IOException("cannot delete $file")
                 fsyncDir(dir)
+                resumeKeys.delete(entry.id)
                 afterAudioDelete(entry.id)
                 update { it.copy(state = State.Done, durationMs = 0, levels = emptyList(), marks = emptyList(), codecConfig = null) }
             }
@@ -538,24 +660,49 @@ class EntryStore(
                     false
                 } else {
                     if (!dir.deleteRecursively()) throw IOException("cannot delete $dir")
+                    liveMeta.remove(entry.id)
                     true
                 }
             }
             fsyncDir(root)
+            resumeKeys.delete(entry.id)
             if (activeId == entry.id) activeId = null
             return gone
         }
 
         /**
-         * Marks the entry Done, with its [levels] when there are any. Closes audio.pdy and
-         * clears [activeId] (if it was this entry) even if the meta write fails.
+         * Marks the entry Done, with its [levels] when there are any. Closes audio.pdy, deletes
+         * the resume key and clears [activeId] (if it was this entry) even if the meta write fails.
          */
         fun finish(durationMs: Long, levels: List<Int> = emptyList()) {
             try {
                 update { it.copy(state = State.Done, durationMs = durationMs, levels = levels.ifEmpty { it.levels }) }
             } finally {
                 audioOut?.let { closeQuietly(it) }
+                deleteResumeKeyQuietly()
                 if (activeId == entry.id) activeId = null
+            }
+        }
+
+        /**
+         * Lets go of the entry without finishing it (a pause): closes audio.pdy and clears
+         * [activeId], keeping the resume key, so [EntryStore.resume] can reopen it. This handle
+         * writes no more audio afterwards (the resumed handle owns the frame index now).
+         */
+        fun close() {
+            failed = true
+            audioOut?.let { closeQuietly(it) }
+            audioOut = null
+            audioWriter = null
+            if (activeId == entry.id) activeId = null
+        }
+
+        private fun deleteResumeKeyQuietly() {
+            try {
+                resumeKeys.delete(entry.id)
+            } catch (e: Exception) {
+                // Best effort: a leftover key file only makes a Done entry's audio openable
+                // without a fingerprint; it lists Done all the same.
             }
         }
     }

@@ -65,7 +65,7 @@ class KeyStatusTest {
      */
     @Test
     fun unwrap_failure_reports_key_lost() {
-        val store = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { 1_795_000_000_000L })
+        val store = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { 1_795_000_000_000L }, resumeKeys = InMemoryResumeKeys())
         val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
         open.finish(0)
 

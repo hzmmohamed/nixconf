@@ -48,6 +48,10 @@ const val MAX_FRAME_CT = 4_194_304
 private val MAGIC = byteArrayOf('P'.code.toByte(), 'D'.code.toByte(), 'Y'.code.toByte(), '1'.code.toByte())
 private const val NONCE_PREFIX_LEN = 4
 private const val KEY_BYTES = 32
+
+/** Length of a file's nonce prefix and of its AES-256 key, for whoever keeps them ([ResumeKeys]). */
+internal const val NONCE_PREFIX_BYTES = NONCE_PREFIX_LEN
+internal const val ENTRY_KEY_BYTES = KEY_BYTES
 private const val GCM_TAG_BITS = 128
 private const val GCM_TAG_BYTES = GCM_TAG_BITS / 8
 
@@ -84,14 +88,28 @@ class KeyUnavailable(cause: Throwable) : Exception(cause)
  * nonce reuse against frames already on disk. [FrameWriter] enforces this.
  * Task 3 re-seals an existing entry's meta from a fresh single-frame file
  * written with its own [new]-made key, never by resuming an opened one.
+ *
+ * The one sanctioned exception is [resumed]: the audio file key kept by [ResumeKeys], writable
+ * again from the number of whole frames already on disk. Every writable key refuses to encrypt
+ * an index below one it has already used ([encrypt]), so within one key no index is sealed twice.
  */
 class EntryKey private constructor(
     private val secret: ByteArray,
     private val noncePrefix: ByteArray,
     private val wrapped: Map<String, ByteArray>,
     internal val canEncrypt: Boolean,
+    firstIndex: Long = 0,
 ) {
     private val keySpec = SecretKeySpec(secret, "AES")
+
+    /** The lowest frame index this key may still encrypt: one past the highest it has used. */
+    private var nextIndex: Long = firstIndex
+
+    /** Test seam: told (role, frame index) after every encryption this key performs. */
+    internal var onEncrypt: ((Byte, Long) -> Unit)? = null
+
+    /** The file key and nonce prefix, for [ResumeKeys.save] only. Copies; the caller wipes them. */
+    internal fun resumeMaterial(): Pair<ByteArray, ByteArray> = secret.copyOf() to noncePrefix.copyOf()
 
     /** The exact header bytes for this entry: magic, recipients, nonce prefix. */
     fun header(): ByteArray = headerBytes(wrapped, noncePrefix)
@@ -102,11 +120,23 @@ class EntryKey private constructor(
     private fun aad(role: Byte, frameIndex: Long): ByteArray =
         ByteBuffer.allocate(MAGIC.size + 1 + 8).put(MAGIC).put(role).putLong(frameIndex).array()
 
+    /**
+     * Seals [plain] as frame [frameIndex]. Throws [IllegalStateException] for a decrypt-only key
+     * and for an index below [nextIndex] (already used by this key, or below where a resumed
+     * key starts): the nonce is prefix . index, so that would be nonce reuse.
+     */
     internal fun encrypt(plain: ByteArray, role: Byte, frameIndex: Long): ByteArray {
+        check(canEncrypt) { "EntryKey from open() is decrypt-only; FrameWriter needs a key from new()" }
+        synchronized(this) {
+            check(frameIndex >= nextIndex) { "frame index $frameIndex already used (next free is $nextIndex)" }
+            nextIndex = frameIndex + 1
+        }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(GCM_TAG_BITS, nonceFor(frameIndex)))
         cipher.updateAAD(aad(role, frameIndex))
-        return cipher.doFinal(plain)
+        val ct = cipher.doFinal(plain)
+        onEncrypt?.invoke(role, frameIndex)
+        return ct
     }
 
     /** Throws (AEADBadTagException or similar) on a bad tag; the caller treats that as end-of-stream. */
@@ -140,6 +170,22 @@ class EntryKey private constructor(
          */
         fun open(header: Header, privateKey: PrivateKey, idPrefix: String, oaep: OAEPParameterSpec = OAEP_SHA256): EntryKey =
             EntryKey(unwrapSecret(header, privateKey, idPrefix, oaep), header.noncePrefix, header.recipients, canEncrypt = false)
+
+        /**
+         * The audio file key [ResumeKeys] kept, writable again from frame [nextIndex]: the number
+         * of whole frames on disk after the file was cut back to [wholeFramesEnd]. [header] is
+         * the file's own header bytes; its nonce prefix must be [noncePrefix] (otherwise the key
+         * belongs to another file, and IllegalArgumentException). Only [EntryStore.resume] calls
+         * this, with one writer per entry at a time ([EntryStore.activeId]).
+         */
+        fun resumed(secret: ByteArray, noncePrefix: ByteArray, header: ByteArray, nextIndex: Long): EntryKey {
+            require(secret.size == KEY_BYTES && noncePrefix.size == NONCE_PREFIX_LEN) { "not an entry key" }
+            require(nextIndex >= 0) { "negative frame index" }
+            val parsed = readHeader(header.inputStream())
+            require(parsed.length() == header.size) { "trailing bytes after the header" }
+            require(parsed.noncePrefix.contentEquals(noncePrefix)) { "resume key belongs to another file" }
+            return EntryKey(secret.copyOf(), noncePrefix.copyOf(), parsed.recipients, canEncrypt = true, firstIndex = nextIndex)
+        }
     }
 }
 
@@ -228,6 +274,26 @@ fun wholeFramesEnd(file: FileChannel, headerLength: Int): Long {
     return off
 }
 
+/**
+ * How many frames lie between [headerLength] and [end] (a [wholeFramesEnd] of the same file),
+ * walking only the length prefixes: the frame index the next frame appended at [end] must use.
+ */
+fun countFrames(file: FileChannel, headerLength: Int, end: Long): Long {
+    var off = headerLength.toLong()
+    var n = 0L
+    val lenBuf = ByteBuffer.allocate(4)
+    while (off < end) {
+        lenBuf.clear()
+        while (lenBuf.hasRemaining()) {
+            if (file.read(lenBuf, off + lenBuf.position()) < 0) throw IOException("frame ends early")
+        }
+        off += 4 + lenBuf.getInt(0)
+        n++
+    }
+    check(off == end) { "frames don't end at $end" }
+    return n
+}
+
 /** Parses the header written by [EntryKey.header] off [input], positioned at its start. */
 fun readHeader(input: InputStream): Header {
     val magic = ByteArray(MAGIC.size)
@@ -268,17 +334,19 @@ private fun readU8(input: InputStream): Int {
 private fun readU16(input: InputStream): Int = (readU8(input) shl 8) or readU8(input)
 
 /**
- * Writes AES-GCM frames of [role] to [out] (positioned after the header), indexed from 0.
- * [key] must be one made by [EntryKey.new]: a key from [EntryKey.open] is decrypt-only
- * (reusing it to write risks a nonce/frame-index collision with what's already on disk),
- * and [write] throws [IllegalStateException] rather than let that happen.
+ * Writes AES-GCM frames of [role] to [out] (positioned after the header, or after the last
+ * whole frame when resuming), indexed from [startIndex]. [key] must be one made by
+ * [EntryKey.new] (start 0) or [EntryKey.resumed] (start = its nextIndex): a key from
+ * [EntryKey.open] is decrypt-only (reusing it to write risks a nonce/frame-index collision with
+ * what's already on disk), and [write] throws [IllegalStateException] rather than let that
+ * happen - as it does for an index the key has already used.
  */
-class FrameWriter(private val out: OutputStream, private val key: EntryKey, private val role: Byte) {
-    var frames: Long = 0
+class FrameWriter(private val out: OutputStream, private val key: EntryKey, private val role: Byte, startIndex: Long = 0) {
+    /** The index the next [write] seals: [startIndex] plus the frames written so far. */
+    var frames: Long = startIndex
         private set
 
     fun write(plain: ByteArray) {
-        check(key.canEncrypt) { "EntryKey from open() is decrypt-only; FrameWriter needs a key from new()" }
         val ct = key.encrypt(plain, role, frames)
         require(ct.size <= MAX_FRAME_CT) { "frame ciphertext ${ct.size} exceeds MAX_FRAME_CT ($MAX_FRAME_CT)" }
         out.write(ByteBuffer.allocate(4).putInt(ct.size).array())

@@ -52,12 +52,12 @@ class EntryStoreTest {
         Recipient("device:diary-device-v1", device.public),
         Recipient("recovery:abcd", recovery.public),
     )
-    private fun newStore() = EntryStore(tmp.root, ::recipients, { now })
+    private fun newStore() = EntryStore(tmp.root, ::recipients, { now }, resumeKeys = InMemoryResumeKeys())
 
     @Test
     fun create_and_write_need_no_private_key() {
         // Public recipients only - no private key anywhere in this block.
-        val store = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { now })
+        val store = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { now }, resumeKeys = InMemoryResumeKeys())
         val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
         open.appendAudio("chunk-0".toByteArray())
         open.appendAudio("chunk-1".toByteArray())
@@ -230,7 +230,7 @@ class EntryStoreTest {
         // is what actually exercises the truncate-back-to-position path (failing on call 4
         // instead would leave nothing of frame 1 to truncate, and the test would pass even
         // with truncation removed).
-        store.openAudioStream = { f -> FailingAfterWrites(f, failOnCall = 5) }
+        store.openAudioStream = { f, _ -> FailingAfterWrites(f, failOnCall = 5) }
 
         open.appendAudio("chunk-0".toByteArray())
         val audioFile = File(File(tmp.root, id), "audio.pdy")
@@ -266,7 +266,7 @@ class EntryStoreTest {
         val id = open.entry.id
 
         // Fail on the very first raw write(): the audio.pdy header itself.
-        store.openAudioStream = { f -> FailingAfterWrites(f, failOnCall = 1) }
+        store.openAudioStream = { f, _ -> FailingAfterWrites(f, failOnCall = 1) }
 
         try {
             open.appendAudio("chunk-0".toByteArray())
@@ -379,6 +379,7 @@ class EntryStoreTest {
                 recipients()
             },
             { now },
+            resumeKeys = InMemoryResumeKeys(),
         )
         val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
         val before = open.entry
@@ -469,6 +470,7 @@ class EntryStoreTest {
                 recipients()
             },
             { now },
+            resumeKeys = InMemoryResumeKeys(),
         )
         val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)
         try {
@@ -603,7 +605,7 @@ class EntryStoreTest {
     @Test
     fun failed_create_leaves_no_dir() {
         var noKeys = true
-        val store = EntryStore(tmp.root, { if (noKeys) throw NoRecipients() else recipients() }, { now })
+        val store = EntryStore(tmp.root, { if (noKeys) throw NoRecipients() else recipients() }, { now }, resumeKeys = InMemoryResumeKeys())
 
         try {
             store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
@@ -672,5 +674,245 @@ class EntryStoreTest {
         assertTrue(canDiscard(DISCARD_UNDER_MS - 1, uploaded = false))
         assertFalse(canDiscard(DISCARD_UNDER_MS, uploaded = false))
         assertFalse(canDiscard(1_000, uploaded = true))
+    }
+
+    // --- Resumable audio (pause/quiet Task 1) ---
+
+    private fun storeWith(keys: ResumeKeys) = EntryStore(tmp.root, ::recipients, { now }, resumeKeys = keys)
+
+    private fun audioOf(store: EntryStore, id: String): List<String> =
+        store.openForRead(id, device.private).useAudioFrames { seq -> seq.map { String(it) }.toList() }
+
+    private fun audioFile(id: String) = File(File(tmp.root, id), "audio.pdy")
+
+    @Test
+    fun resume_continues_frames() {
+        val keys = InMemoryResumeKeys()
+        val storeA = storeWith(keys)
+        val open = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        for (i in 0 until 3) open.appendAudio("chunk-$i".toByteArray())
+        // Killed: storeA and open are dropped without finish().
+
+        val storeB = storeWith(keys)
+        val resumed = storeB.resume(id, device.private)
+        assertEquals(id, storeB.activeId)
+        assertEquals(State.Recording, resumed.entry.state)
+        for (i in 3 until 5) resumed.appendAudio("chunk-$i".toByteArray())
+        resumed.finish(10_000)
+
+        assertEquals((0 until 5).map { "chunk-$it" }, audioOf(storeB, id))
+    }
+
+    @Test
+    fun resume_after_partial_frame_continues_index() {
+        val keys = InMemoryResumeKeys()
+        val storeA = storeWith(keys)
+        val open = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        for (i in 0 until 3) open.appendAudio("chunk-$i".toByteArray())
+        val whole = audioFile(id).length()
+        // A kill mid-frame: frame 3's length prefix and part of its ciphertext reached disk.
+        FileOutputStream(audioFile(id), true).use { out ->
+            out.write(byteArrayOf(0, 0, 0, 40))
+            out.write(ByteArray(13) { 7 })
+        }
+        assertTrue(audioFile(id).length() > whole)
+
+        val storeB = storeWith(keys)
+        val seen = mutableListOf<Long>()
+        storeB.onAudioEncrypt = { seen += it }
+        val resumed = storeB.resume(id, device.private)
+        assertEquals("the partial frame is cut", whole, audioFile(id).length())
+        resumed.appendAudio("chunk-3".toByteArray())
+        resumed.appendAudio("chunk-4".toByteArray())
+        resumed.finish(10_000)
+
+        assertEquals(listOf(3L, 4L), seen)
+        assertEquals((0 until 5).map { "chunk-$it" }, audioOf(storeB, id))
+    }
+
+    @Test
+    fun resume_twice_never_reuses_an_index() {
+        val keys = InMemoryResumeKeys()
+        val seen = mutableListOf<Long>()
+        val chunks = mutableListOf<String>()
+        fun write(open: EntryStore.OpenEntry, n: Int) = repeat(n) {
+            val c = "chunk-${chunks.size}"
+            open.appendAudio(c.toByteArray())
+            chunks += c
+        }
+
+        val storeA = storeWith(keys).apply { onAudioEncrypt = { seen += it } }
+        val first = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = first.entry.id
+        write(first, 3)
+        // Killed while recording.
+
+        val storeB = storeWith(keys).apply { onAudioEncrypt = { seen += it } }
+        val second = storeB.resume(id, device.private)
+        write(second, 2)
+        // Paused in this process, then resumed: meta comes from this process, no private key.
+        second.update { it.copy(state = State.Paused, pauses = it.pauses + 1_000) }
+        second.close()
+        assertNull(storeB.activeId)
+        val third = storeB.resume(id)
+        write(third, 1)
+        // Killed again, with a frame cut off halfway.
+        FileOutputStream(audioFile(id), true).use { it.write(byteArrayOf(0, 0, 0)) }
+
+        val storeC = storeWith(keys).apply { onAudioEncrypt = { seen += it } }
+        assertEquals(State.Paused, storeC.list(device.private).single().entry!!.state)
+        val fourth = storeC.resume(id, device.private)
+        write(fourth, 2)
+        fourth.finish(20_000)
+
+        assertEquals("an index was encrypted twice: $seen", seen.size, seen.toSet().size)
+        assertEquals((0L until 8L).toList(), seen)
+        assertEquals(chunks, audioOf(storeC, id))
+        assertEquals(listOf(1_000L), storeC.openForRead(id, device.private).entry.pauses)
+    }
+
+    @Test
+    fun closed_handle_writes_no_more() {
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        open.appendAudio("chunk-0".toByteArray())
+        open.close()
+        try {
+            open.appendAudio("chunk-1".toByteArray())
+            fail("a closed handle must not write: its frame index belongs to the next resume")
+        } catch (e: IOException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun resume_key_saved_on_first_audio_and_deleted_on_finish_and_discard() {
+        val keys = InMemoryResumeKeys()
+        val store = storeWith(keys)
+
+        val finished = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        assertFalse(keys.has(finished.entry.id))
+        finished.appendAudio("chunk".toByteArray())
+        assertTrue(keys.has(finished.entry.id))
+        finished.finish(1_000)
+        assertFalse(keys.has(finished.entry.id))
+
+        now += 1000
+        val cancelled = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        cancelled.appendAudio("chunk".toByteArray())
+        assertTrue(keys.has(cancelled.entry.id))
+        assertTrue(cancelled.discard())
+        assertFalse(keys.has(cancelled.entry.id))
+
+        now += 1000
+        val paused = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        paused.appendAudio("chunk".toByteArray())
+        paused.close()
+        assertTrue(store.discard(paused.entry.id))
+        assertFalse(keys.has(paused.entry.id))
+
+        now += 1000
+        val dropped = store.create(Kind.paper, Codec.opus, "Africa/Cairo")
+        dropped.appendAudio("chunk".toByteArray())
+        dropped.dropAudio()
+        assertFalse(keys.has(dropped.entry.id))
+    }
+
+    @Test
+    fun crashed_recording_lists_as_paused_with_key_else_interrupted() {
+        val keys = InMemoryResumeKeys()
+        val storeA = storeWith(keys)
+        val withAudio = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        withAudio.appendAudio("chunk".toByteArray())
+        now += 1000
+        val noAudio = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo") // no key: audio never started
+        // Killed.
+
+        val storeB = storeWith(keys)
+        val states = storeB.list(device.private).associate { it.id to it.entry!!.state }
+        assertEquals(State.Paused, states[withAudio.entry.id])
+        assertEquals(State.Interrupted, states[noAudio.entry.id])
+        assertEquals(State.Paused, storeB.openForRead(withAudio.entry.id, device.private).entry.state)
+
+        // A store whose keys are gone (another device, a lost Keystore key): Interrupted, as before.
+        val storeC = storeWith(InMemoryResumeKeys())
+        assertEquals(setOf(State.Interrupted), storeC.list(device.private).map { it.entry!!.state }.toSet())
+    }
+
+    @Test
+    fun resume_without_key_throws() {
+        val storeA = storeWith(InMemoryResumeKeys())
+        val open = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        open.appendAudio("chunk".toByteArray())
+
+        val storeB = storeWith(InMemoryResumeKeys())
+        try {
+            storeB.resume(open.entry.id, device.private)
+            fail("no resume key: not resumable")
+        } catch (e: NotResumable) {
+            // expected
+        }
+        assertNull(storeB.activeId)
+    }
+
+    @Test
+    fun resume_refuses_a_live_writer_and_a_finished_entry() {
+        val keys = InMemoryResumeKeys()
+        val store = storeWith(keys)
+        val paused = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        paused.appendAudio("chunk".toByteArray())
+        paused.close()
+        now += 1000
+        val live = store.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        try {
+            store.resume(paused.entry.id)
+            fail("only one writer at a time")
+        } catch (e: IllegalStateException) {
+            // expected
+        }
+        assertEquals(live.entry.id, store.activeId)
+        live.appendAudio("chunk".toByteArray())
+        val (secret, prefix) = keys.load(live.entry.id)!!
+        live.finish(1_000)
+        // Even if a key were left behind, a Done entry is never written to again.
+        keys.save(live.entry.id, secret, prefix)
+        try {
+            store.resume(live.entry.id, device.private)
+            fail("a finished entry is not resumable")
+        } catch (e: NotResumable) {
+            // expected
+        }
+        assertNull(store.activeId)
+    }
+
+    @Test
+    fun file_resume_keys_round_trip_and_bind_to_the_entry() {
+        val wrapping = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val keys = FileResumeKeys(tmp.root, { wrapping })
+        val a = "01M7Q5CQG00VKP61JMHXG1PGJ0"
+        val b = "01M7Q5CQG00VKP61JMHXG1PGJ1"
+        File(tmp.root, a).mkdirs()
+        File(tmp.root, b).mkdirs()
+        val secret = ByteArray(32) { it.toByte() }
+        val prefix = byteArrayOf(9, 8, 7, 6)
+
+        assertFalse(keys.has(a))
+        assertNull(keys.load(a))
+        keys.save(a, secret, prefix)
+        assertTrue(keys.has(a))
+        assertEquals(listOf("resume.key"), File(tmp.root, a).list()!!.toList())
+        val (s, p) = keys.load(a)!!
+        assertTrue(s.contentEquals(secret) && p.contentEquals(prefix))
+        assertFalse("never stored in the clear", contains(resumeKeyFile(tmp.root, a).readBytes(), secret))
+
+        // Copied into another entry's directory, it doesn't open there.
+        resumeKeyFile(tmp.root, a).copyTo(resumeKeyFile(tmp.root, b))
+        assertNull(keys.load(b))
+
+        keys.delete(a)
+        assertFalse(keys.has(a))
+        keys.delete(a) // nothing to delete is fine
     }
 }

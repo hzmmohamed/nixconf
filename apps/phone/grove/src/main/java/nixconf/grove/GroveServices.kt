@@ -40,7 +40,7 @@ class GroveServices private constructor(context: Context) {
 
     // The brain joins the recipients once paired (protocol §5.1); publicRecipients() still
     // decides alone whether there is anything this phone can seal to (NoRecipients).
-    val store: EntryStore = EntryStore(diaryRoot, { keys.publicRecipients() + sync.brainRecipients() }, System::currentTimeMillis, openOaep = OAEP_DEVICE)
+    val store: EntryStore = EntryStore(diaryRoot, { keys.publicRecipients() + sync.brainRecipients() }, System::currentTimeMillis, KeystoreResumeKeys(diaryRoot), openOaep = OAEP_DEVICE)
 
     /** Sync with diary-brain: off until paired. Transcripts are sealed to this phone's own keys only. */
     val sync = BrainSync(context, store, diaryRoot, ownRecipients = { keys.publicRecipients() })

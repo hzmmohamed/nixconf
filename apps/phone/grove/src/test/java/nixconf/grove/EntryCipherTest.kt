@@ -239,4 +239,64 @@ class EntryCipherTest {
 
         FrameWriter(ByteArrayOutputStream(), opened, ROLE_META).write("x".toByteArray())
     }
+
+    @Test
+    fun resumed_key_continues_from_its_index() {
+        val key = EntryKey.new(recipients())
+        val first = sealed(key, ROLE_AUDIO, frames(3))
+        val (secret, prefix) = key.resumeMaterial()
+        val header = key.header()
+
+        val resumed = EntryKey.resumed(secret, prefix, header, nextIndex = 3)
+        val writer = FrameWriter(first, resumed, ROLE_AUDIO, startIndex = 3)
+        writer.write("frame-3-payload".toByteArray())
+        writer.write("frame-4-payload".toByteArray())
+        assertEquals(5L, writer.frames)
+
+        val input = ByteArrayInputStream(first.toByteArray())
+        val opened = EntryKey.open(readHeader(input), device.private, "device:")
+        assertEquals(frames(5).map { String(it) }, FrameReader(input, opened, ROLE_AUDIO).asSequence().map { String(it) }.toList())
+    }
+
+    @Test
+    fun writable_keys_refuse_an_index_they_already_used() {
+        val key = EntryKey.new(recipients())
+        FrameWriter(ByteArrayOutputStream(), key, ROLE_AUDIO).write("a".toByteArray())
+        try {
+            FrameWriter(ByteArrayOutputStream(), key, ROLE_AUDIO).write("b".toByteArray())
+            assertFalse("index 0 sealed twice", true)
+        } catch (e: IllegalStateException) {
+            // expected
+        }
+
+        val (secret, prefix) = key.resumeMaterial()
+        val resumed = EntryKey.resumed(secret, prefix, key.header(), nextIndex = 5)
+        try {
+            FrameWriter(ByteArrayOutputStream(), resumed, ROLE_AUDIO, startIndex = 4).write("c".toByteArray())
+            assertFalse("a resumed key wrote below its start", true)
+        } catch (e: IllegalStateException) {
+            // expected
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun resumed_key_must_match_the_files_nonce_prefix() {
+        val key = EntryKey.new(recipients())
+        val other = EntryKey.new(recipients())
+        val (secret, prefix) = key.resumeMaterial()
+        EntryKey.resumed(secret, prefix, other.header(), nextIndex = 0)
+    }
+
+    @Test
+    fun count_frames_stops_at_the_last_whole_frame() {
+        val key = EntryKey.new(recipients())
+        val bytes = sealed(key, ROLE_AUDIO, frames(3)).toByteArray() + byteArrayOf(0, 0, 0, 40, 1, 2, 3)
+        val file = java.io.File.createTempFile("pdy", ".pdy").apply { deleteOnExit(); writeBytes(bytes) }
+        java.nio.channels.FileChannel.open(file.toPath()).use { ch ->
+            val headerLength = key.header().size
+            val end = wholeFramesEnd(ch, headerLength)
+            assertEquals(bytes.size - 7L, end)
+            assertEquals(3L, countFrames(ch, headerLength, end))
+        }
+    }
 }

@@ -223,7 +223,7 @@ class DiaryRecordingTest {
     private fun sine(n: Int) = ShortArray(n) { i -> (sin(2 * PI * 440 * i / sampleRate) * 10000).toInt().toShort() }
     private val samples = sine(3 * sampleRate) // 3 s
 
-    private fun newStore() = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { now })
+    private fun newStore() = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { now }, resumeKeys = InMemoryResumeKeys())
 
     private fun toBytes(s: ShortArray): ByteArray {
         val buf = ByteBuffer.allocate(s.size * 2).order(ByteOrder.LITTLE_ENDIAN)
@@ -293,7 +293,7 @@ class DiaryRecordingTest {
         val store = newStore()
         // 1st appendAudio (header + frame-0 len/ct: calls 1-3) succeeds; the 2nd's
         // first raw write (frame-1's length prefix, call 4) fails.
-        store.openAudioStream = { f -> DiaryFailingAfterWrites(f, failOnCall = 4) }
+        store.openAudioStream = { f, _ -> DiaryFailingAfterWrites(f, failOnCall = 4) }
         val audio = FakeAudioSource()
         val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, flushMs = 2000, now = { now })
 
@@ -670,7 +670,7 @@ class DiaryRecordingTest {
         // 1st appendAudio (header + frame-0: calls 1-3, at the 2 s flush) succeeds; the
         // 2nd appendAudio's first raw write (frame-1's length prefix, call 4, at the
         // 4 s flush - still inside SelfFlushingAudioSource.start()) fails.
-        store.openAudioStream = { f -> DiaryFailingAfterWrites(f, failOnCall = 4) }
+        store.openAudioStream = { f, _ -> DiaryFailingAfterWrites(f, failOnCall = 4) }
         val encoder = CountingCloseEncoder()
         val audio = SelfFlushingAudioSource(sine(5 * sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
         val rec = DiaryRecording(store, audio, { encoder }, { "Africa/Cairo" }, flushMs = 2000, now = { now })
@@ -730,7 +730,7 @@ class DiaryRecordingTest {
         // Neither a device key nor a recovery key: EntryStore.create's writeMeta throws
         // NoRecipients, not an IOException - start() must still report Failed with its message
         // rather than let it escape.
-        val store = EntryStore(tmp.root, { throw NoRecipients() }, { now })
+        val store = EntryStore(tmp.root, { throw NoRecipients() }, { now }, resumeKeys = InMemoryResumeKeys())
         val audio = FakeAudioSource()
         val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
 

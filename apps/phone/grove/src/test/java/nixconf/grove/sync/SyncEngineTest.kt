@@ -6,6 +6,7 @@ import java.security.KeyPairGenerator
 import nixconf.grove.Codec
 import nixconf.grove.DiaryLog
 import nixconf.grove.EntryStore
+import nixconf.grove.InMemoryResumeKeys
 import nixconf.grove.Kind
 import nixconf.grove.OAEP_SHA256
 import nixconf.grove.PhotoRole
@@ -45,7 +46,7 @@ class SyncEngineTest {
         DiaryLog.sink = { _, _ -> }
         dir = Files.createTempDirectory("sync-engine").toFile()
         root = File(dir, "diary").apply { mkdirs() }
-        store = EntryStore(root, { listOf(device) + if (paired) listOf(brainRecipient) else emptyList() }, { brain.now })
+        store = EntryStore(root, { listOf(device) + if (paired) listOf(brainRecipient) else emptyList() }, { brain.now }, resumeKeys = InMemoryResumeKeys())
         brain.devices[signer.deviceId] = signer.publicKeyDer
         engine = newEngine()
     }

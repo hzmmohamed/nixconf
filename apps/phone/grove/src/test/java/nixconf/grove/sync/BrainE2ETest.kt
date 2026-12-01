@@ -9,6 +9,7 @@ import java.util.Base64
 import nixconf.grove.Codec
 import nixconf.grove.DiaryLog
 import nixconf.grove.EntryStore
+import nixconf.grove.InMemoryResumeKeys
 import nixconf.grove.Kind
 import nixconf.grove.OAEP_SHA256
 import nixconf.grove.Recipient
@@ -78,7 +79,7 @@ class BrainE2ETest {
         val deviceKeys = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.genKeyPair()
         val device = Recipient("device:diary-device-v1", deviceKeys.public, OAEP_SHA256)
         var withBrain = false
-        val store = EntryStore(root, { listOf(device) + if (withBrain) listOf(brain) else emptyList() }, System::currentTimeMillis)
+        val store = EntryStore(root, { listOf(device) + if (withBrain) listOf(brain) else emptyList() }, System::currentTimeMillis, resumeKeys = InMemoryResumeKeys())
 
         // 1. The golden fixture, re-wrapped to the brain through its recovery key: Kotlin's
         //    re-wrap must pass the server's strict validation.

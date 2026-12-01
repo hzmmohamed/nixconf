@@ -17,7 +17,8 @@ private val SEALED_NAMES = listOf("meta.pdy", "audio.pdy")
  * A zip of every entry dir under [root]: just `<id>/meta.pdy`, `<id>/audio.pdy` and each
  * `<id>/photo-<photoId>.pdy` (whichever exist - a typed entry has no audio.pdy), stored without compression (ciphertext doesn't
  * compress, and compressing it would cost CPU for nothing). `meta.pdy.tmp` (a leftover from an
- * interrupted rewrite), a photo's `.tmp`/`.rewrap` and anything else under an entry's directory
+ * interrupted rewrite), a photo's `.tmp`/`.rewrap`, the wrapped resume key (`resume.key`: never
+ * exported, see [ResumeKeys]) and anything else under an entry's directory
  * is left out: apps/phone/grove/tools/diary_recover.py only ever reads the names above.
  */
 fun exportSealed(root: File, out: OutputStream) {

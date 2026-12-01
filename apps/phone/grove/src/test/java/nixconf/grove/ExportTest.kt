@@ -53,6 +53,20 @@ class ExportTest {
         assertEquals(setOf("entry-1/meta.pdy", "entry-1/$photo"), zipEntryNames(out))
     }
 
+    @Test
+    fun export_skips_resume_key() {
+        val entryDir = File(tmp.root, "entry-1").apply { mkdirs() }
+        File(entryDir, "meta.pdy").writeBytes("meta-ciphertext".toByteArray())
+        File(entryDir, "audio.pdy").writeBytes("audio-ciphertext".toByteArray())
+        File(entryDir, RESUME_KEY_FILE).writeBytes("wrapped-file-key".toByteArray())
+        File(entryDir, "$RESUME_KEY_FILE.tmp").writeBytes("half-written".toByteArray())
+
+        val out = ByteArrayOutputStream()
+        exportSealed(tmp.root, out)
+
+        assertEquals(setOf("entry-1/meta.pdy", "entry-1/audio.pdy"), zipEntryNames(out))
+    }
+
     private fun zipEntryNames(out: ByteArrayOutputStream): Set<String> {
         val names = mutableSetOf<String>()
         ZipInputStream(out.toByteArray().inputStream()).use { zip ->

@@ -93,7 +93,7 @@ class RewrapTest {
         val deviceKeys = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.genKeyPair()
         val device = Recipient("device:diary-device-v1", deviceKeys.public, OAEP_SHA256)
         val root = File(dir, "diary").apply { mkdirs() }
-        val store = EntryStore(root, { listOf(device) }, { 1_795_000_000_000L })
+        val store = EntryStore(root, { listOf(device) }, { 1_795_000_000_000L }, resumeKeys = InMemoryResumeKeys())
         val open = store.create(Kind.spoken, Codec.pcm_s16le, "Africa/Cairo")
         open.appendAudio(ByteArray(640) { it.toByte() })
         open.appendAudio(ByteArray(640) { (it * 3).toByte() })
@@ -122,7 +122,7 @@ class RewrapTest {
         val recoveryKeys = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.genKeyPair()
         var recipients = listOf(Recipient("device:diary-device-v1", deviceKeys.public, OAEP_SHA256))
         val root = File(dir, "diary").apply { mkdirs() }
-        val store = EntryStore(root, { recipients }, { 1_795_000_000_000L })
+        val store = EntryStore(root, { recipients }, { 1_795_000_000_000L }, resumeKeys = InMemoryResumeKeys())
 
         val typed = store.create(Kind.typed, Codec.opus, "Africa/Cairo", active = false).also { it.finish(0) }.entry.id
         assertEquals(listOf(Rewrap.Done, Rewrap.NoFile), store.addRecipients(typed, listOf(brain), deviceKeys.private))
@@ -145,7 +145,7 @@ class RewrapTest {
         val deviceKeys = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.genKeyPair()
         val device = Recipient("device:diary-device-v1", deviceKeys.public, OAEP_SHA256)
         val root = File(dir, "diary").apply { mkdirs() }
-        val store = EntryStore(root, { listOf(device) }, { 1_795_000_000_000L })
+        val store = EntryStore(root, { listOf(device) }, { 1_795_000_000_000L }, resumeKeys = InMemoryResumeKeys())
         val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)
         val jpeg = ByteArray(5000) { (it * 13).toByte() }
         val photos = listOf(

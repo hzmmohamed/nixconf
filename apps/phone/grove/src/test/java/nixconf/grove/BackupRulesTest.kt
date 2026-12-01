@@ -84,4 +84,18 @@ class BackupRulesTest {
         val fullBackup = parse("src/main/res/xml/backup_rules.xml")
         assertTrue("full-backup-content must exclude files/diary-sync/", hasExclude(fullBackup, "full-backup-content", "file", "diary-sync/"))
     }
+
+    @Test
+    fun resume_key_excluded_everywhere() {
+        // The wrapped resume key sits in the entry's own directory under files/diary/ (the
+        // store's root), so the diary/ exclusions cover it; its Keystore key never leaves.
+        val file = resumeKeyFile(File("diary"), "01M7Q5CQG00VKP61JMHXG1PGJ0")
+        assertTrue("resume.key must live under diary/", file.path.startsWith("diary" + File.separator))
+        val extraction = parse("src/main/res/xml/data_extraction_rules.xml")
+        for (section in listOf("cloud-backup", "device-transfer")) {
+            assertTrue("$section must exclude files/diary/", hasExclude(extraction, section, "file", "diary/"))
+        }
+        val fullBackup = parse("src/main/res/xml/backup_rules.xml")
+        assertTrue("full-backup-content must exclude files/diary/", hasExclude(fullBackup, "full-backup-content", "file", "diary/"))
+    }
 }
