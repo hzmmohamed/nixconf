@@ -173,4 +173,33 @@ class RewrapTest {
         assertTrue("no temp left", File(root, id).list()!!.none { it.endsWith(".rewrap") })
         assertEquals(List(4) { if (it == 1) Rewrap.NoFile else Rewrap.AlreadyThere }, store.addRecipients(id, listOf(brain), deviceKeys.private))
     }
+
+    @Test
+    fun a_paused_entrys_audio_is_left_to_its_next_writer() {
+        // A paused (or killed) entry's audio.pdy grows again on resume: a rewrap copying it
+        // meanwhile would swap a stale copy in and the resumed frames would go to an unlinked
+        // inode. While a resume key is kept, the audio is Busy; the backfill after Stop takes it.
+        val deviceKeys = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.genKeyPair()
+        val device = Recipient("device:diary-device-v1", deviceKeys.public, OAEP_SHA256)
+        val root = File(dir, "diary").apply { mkdirs() }
+        val keys = InMemoryResumeKeys()
+        val store = EntryStore(root, { listOf(device) }, { 1_795_000_000_000L }, resumeKeys = keys)
+        val open = store.create(Kind.spoken, Codec.pcm_s16le, "Africa/Cairo")
+        val id = open.entry.id
+        open.appendAudio(ByteArray(640) { it.toByte() })
+        open.update { it.copy(state = State.Paused, pauses = listOf(20L)) }
+        open.close()
+        assertEquals(null, store.activeId)
+        val before = File(root, "$id/audio.pdy").readBytes()
+
+        assertEquals(Rewrap.Busy, store.addRecipients(id, listOf(brain), deviceKeys.private)[1])
+        assertArrayEquals("paused audio untouched", before, File(root, "$id/audio.pdy").readBytes())
+
+        val resumed = store.resume(id)
+        resumed.appendAudio(ByteArray(640) { (it * 3).toByte() })
+        resumed.finish(40)
+        assertEquals(Rewrap.Done, store.addRecipients(id, listOf(brain), deviceKeys.private)[1])
+        val expected = ByteArray(640) { it.toByte() } + ByteArray(640) { (it * 3).toByte() }
+        assertArrayEquals(expected, frames(File(root, "$id/audio.pdy").readBytes(), brainKeys.private, "brain:", ROLE_AUDIO))
+    }
 }

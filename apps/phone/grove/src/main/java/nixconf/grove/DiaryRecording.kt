@@ -132,16 +132,48 @@ class DiaryRecording(
     private val offThread: (() -> Unit) -> Unit = { Thread(it, "mic-lost").start() },
 ) : PcmSink {
     init {
-        audio.onLost = { offThread { micLost() } }
+        // The session is read when the loss fires, on the recorder's thread: by the time the
+        // off-thread work runs, the user may have paused and resumed into a new one.
+        audio.onLost = {
+            val lostIn = session
+            offThread { micLost(lostIn) }
+        }
+        store.onDiscarded = ::entryGone
     }
+
+    /**
+     * Counts microphone sessions ([start], each [resume]); bumped under [lock] as one opens.
+     * A mic-lost signal carries the session it fired in and only ever pauses that one.
+     */
+    @Volatile private var session = 0L
 
     // Another app took the microphone: pause, so the entry stays resumable. With nothing
     // captured yet pause() refuses (nothing to resume into), so end the recording as a
-    // Stop would rather than leave a Recording with a dead microphone. A repeat signal, or
-    // one racing a stop/pause already under way, finds no running recording and does nothing.
-    private fun micLost() {
-        if (mutableState.value !is RecState.Recording) return
-        if (!pause(PauseReason.MicTaken) && mutableState.value is RecState.Recording) stop()
+    // Stop would rather than leave a Recording with a dead microphone. A repeat signal, one
+    // racing a stop/pause already under way, or a stale one from a session since paused and
+    // resumed, finds no running recording of its session and does nothing.
+    private fun micLost(lostIn: Long) {
+        if (mutableState.value !is RecState.Recording || session != lostIn) return
+        if (!pause(PauseReason.MicTaken, lostIn) && mutableState.value is RecState.Recording) stop(null, lostIn)
+    }
+
+    // [EntryStore.onDiscarded]: the paused entry was deleted (sync's purge, Delete everywhere):
+    // nothing is left to resume or stop, so it stops being paused (and its notification goes).
+    // A stop or cancel from paused deletes it itself and reports that instead.
+    private fun entryGone(id: String) {
+        synchronized(lock) {
+            if (stopping || pausing || resuming) return
+            forgetPausedLocked(id)
+        }
+    }
+
+    // Must be called holding [lock]. Paused [id] no longer exists: back to Idle.
+    private fun forgetPausedLocked(id: String) {
+        if ((mutableState.value as? RecState.Paused)?.entryId != id) return
+        pausedHere = null
+        pauseReason = null
+        mutableState.value = RecState.Idle
+        DiaryLog.i("entry $id: gone while paused")
     }
 
     private val mutableState = MutableStateFlow<RecState>(RecState.Idle)
@@ -339,6 +371,7 @@ class DiaryRecording(
             stopping = false
             intoPhotos = into is RecTarget.Into
             pausedHere = null
+            session++
         }
         val startedAt = now()
         try {
@@ -411,8 +444,12 @@ class DiaryRecording(
      * yet): queued as [pendingStop] instead of silently dropped - [start] honours it the
      * moment it reaches [RecState.Recording].
      */
-    fun stop(privateKey: PrivateKey? = null) {
+    fun stop(privateKey: PrivateKey? = null) = stop(privateKey, null)
+
+    // [onlySession]: a mic-lost stop, for that session only (see [micLost]).
+    private fun stop(privateKey: PrivateKey?, onlySession: Long?) {
         val entry = synchronized(lock) {
+            if (onlySession != null && (onlySession != session || mutableState.value !is RecState.Recording)) return
             if (mutableState.value is RecState.Starting || pausing || resuming) {
                 pendingStop = true
                 return
@@ -501,9 +538,13 @@ class DiaryRecording(
      * saved as a [stop] would (false too). A failure on the way fails the recording as a
      * stop's would. Storage I/O: call it off the main thread.
      */
-    fun pause(reason: PauseReason): Boolean {
+    fun pause(reason: PauseReason): Boolean = pause(reason, null)
+
+    // [onlySession]: a mic-lost pause, for that session only (see [micLost]).
+    private fun pause(reason: PauseReason, onlySession: Long?): Boolean {
         val entry = synchronized(lock) {
             if (mutableState.value !is RecState.Recording || stopping || pausing) return false
+            if (onlySession != null && onlySession != session) return false
             val e = open ?: return false
             if (samplesWritten == 0L && buffer.size() == 0 && !e.hasAudio()) return false
             pausing = true
@@ -599,8 +640,11 @@ class DiaryRecording(
         var reopened: EntryStore.OpenEntry? = null
         var enc: AudioEncoder? = null
         var samples = 0L
+        // Whether meta has the length now: a pause wrote it, or the cut a kill left was measured.
+        var measured = false
         try {
             val o = store.resume(entryId, privateKey)
+            measured = o.resumedFrom == State.Paused
             reopened = o
             val e = encoder()
             enc = e
@@ -610,13 +654,19 @@ class DiaryRecording(
                 samples = here.samples
                 summary = here.levels
             } else {
-                val ms = if (o.resumedFrom == State.Paused || privateKey == null) {
+                // Stored Paused: meta has the length. Stored Recording (a kill): only the audio
+                // does, so the key is needed even when this process has the meta (an edit since).
+                val ms = if (o.resumedFrom == State.Paused) {
                     o.entry.durationMs
                 } else {
-                    store.openForRead(entryId, privateKey).useAudioFrames { audioDurationMs(o.entry.codec, it) }
+                    val key = checkNotNull(privateKey) { "entry $entryId needs the private key to measure its audio" }
+                    store.openForRead(entryId, key).useAudioFrames { audioDurationMs(o.entry.codec, it) }
                 }
                 // A kill cut it off there: that is where it paused.
-                if (o.resumedFrom != State.Paused) o.update { it.copy(durationMs = ms, pauses = it.pauses + ms) }
+                if (o.resumedFrom != State.Paused) {
+                    o.update { it.copy(durationMs = ms, pauses = it.pauses + ms) }
+                    measured = true
+                }
                 samples = ms * SAMPLE_RATE / 1000
                 summary = LevelSummary()
             }
@@ -630,6 +680,7 @@ class DiaryRecording(
                 intoPhotos = o.entry.photos.isNotEmpty()
                 stopping = false
                 lastOpen = null
+                session++
             }
             audio.start(this)
         } catch (e: Exception) {
@@ -641,15 +692,19 @@ class DiaryRecording(
                 }
             }
             reopened?.let { o ->
-                // Back to paused on disk too, so a later resume doesn't take this for a kill.
+                // Back to paused on disk too, so a later resume doesn't take this for a kill -
+                // unless it was one and its cut is still unmeasured: then Recording again, so
+                // the next resume or stop measures it.
                 try {
-                    o.update { it.copy(state = State.Paused) }
+                    o.update { it.copy(state = if (measured) State.Paused else State.Recording) }
                 } catch (ignored: Exception) {
                     // Best effort: it lists Paused either way (its resume key is kept).
                 }
                 o.close()
             }
             enc?.let { closeQuietly(entryId, it) }
+            // Deleted meanwhile (sync's purge): nothing is left to stay paused for.
+            if (!store.exists(entryId)) synchronized(lock) { forgetPausedLocked(entryId) }
             finishResume()
             return false
         }
@@ -710,8 +765,10 @@ class DiaryRecording(
                 RecState.Discarded(id, kept = store.cancelPaused(id, privateKey))
             } else {
                 val done = store.finishPaused(id, privateKey) { stored ->
-                    if (here == null && stored.state == State.Recording && privateKey != null) {
-                        stored.copy(durationMs = store.openForRead(id, privateKey).useAudioFrames { audioDurationMs(stored.codec, it) })
+                    if (here == null && stored.state == State.Recording) {
+                        // A kill cut it off: only the audio has its length (meta's is stale).
+                        val key = checkNotNull(privateKey) { "entry $id needs the private key to measure its audio" }
+                        stored.copy(durationMs = store.openForRead(id, key).useAudioFrames { audioDurationMs(stored.codec, it) })
                     } else {
                         stored
                     }
@@ -720,8 +777,11 @@ class DiaryRecording(
                 RecState.Saved(id, done.entry.durationMs)
             }
         } catch (e: Exception) {
-            DiaryLog.w("entry $id: ${if (discard) "cancel" else "stop"} from paused failed, still paused: ${e.javaClass.simpleName}")
-            synchronized(lock) { stopping = false }
+            synchronized(lock) {
+                stopping = false
+                // Deleted meanwhile (sync's purge): nothing is left to stay paused for.
+                if (!store.exists(id)) forgetPausedLocked(id) else DiaryLog.w("entry $id: ${if (discard) "cancel" else "stop"} from paused failed, still paused: ${e.javaClass.simpleName}")
+            }
             return
         }
         synchronized(lock) {

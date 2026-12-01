@@ -958,4 +958,65 @@ class EntryStoreTest {
         assertFalse(keys.has(a))
         keys.delete(a) // nothing to delete is fine
     }
+
+    @Test
+    fun resume_refuses_a_last_frame_that_wont_authenticate() {
+        // Power loss can leave the last frame whole by its length but not its bytes. It is never
+        // cut and resealed (its index was sealed once: that would reuse the nonce), so frames
+        // after it would be unreadable: resume refuses, logged, and the entry can only be stopped.
+        val logged = mutableListOf<String>()
+        DiaryLog.sink = { _, msg -> logged += msg }
+        val keys = InMemoryResumeKeys()
+        val storeA = storeWith(keys)
+        val open = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        for (i in 0 until 2) open.appendAudio("chunk-$i".toByteArray())
+        // Killed; the last byte of the last frame's tag never made it.
+        val file = audioFile(id)
+        val bytes = file.readBytes()
+        bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0x5a).toByte()
+        file.writeBytes(bytes)
+
+        val storeB = storeWith(keys)
+        val seen = mutableListOf<Long>()
+        storeB.onAudioEncrypt = { seen += it }
+        try {
+            storeB.resume(id, device.private)
+            fail("resume must refuse a tail that won't authenticate")
+        } catch (e: NotResumable) {
+            // expected
+        }
+        assertTrue(seen.isEmpty())
+        assertNull(storeB.activeId)
+        assertTrue("nothing cut", bytes.contentEquals(file.readBytes()))
+        assertTrue(logged.any { "last frame" in it && id in it })
+        assertEquals(listOf("chunk-0"), audioOf(storeB, id))
+        // Stopping still works.
+        storeB.finishPaused(id, device.private)
+        assertFalse(keys.has(id))
+    }
+
+    @Test
+    fun read_entry_update_keeps_the_stored_recording_state() {
+        // A kill cut the recording off: meta is stored Recording and reported Paused. An edit
+        // through ReadEntry must write Recording back, or a resume would take it for a pause
+        // and trust its stale length.
+        val keys = InMemoryResumeKeys()
+        val storeA = storeWith(keys)
+        val open = storeA.create(Kind.spoken, Codec.opus, "Africa/Cairo")
+        val id = open.entry.id
+        open.appendAudio("chunk-0".toByteArray())
+        // Killed.
+
+        val storeB = storeWith(keys)
+        val read = storeB.openForRead(id, device.private)
+        assertEquals(State.Paused, read.entry.state)
+        read.update { it.copy(hidden = true) }
+        assertEquals(State.Paused, storeB.list(device.private).single().entry!!.state)
+
+        val resumed = storeWith(keys).resume(id, device.private)
+        assertEquals(State.Recording, resumed.resumedFrom)
+        assertTrue(resumed.entry.hidden)
+        resumed.close()
+    }
 }

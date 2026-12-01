@@ -1146,4 +1146,110 @@ class DiaryRecordingTest {
         assertEquals(80L, audioDurationMs(Codec.opus, sequenceOf(frame, frame)))
         assertEquals(1500L, audioDurationMs(Codec.pcm_s16le, sequenceOf(ByteArray(32_000), ByteArray(16_000))))
     }
+
+    // A kill mid-recording, then an edit through ReadEntry (the Entry screen) before the
+    // resume or stop: the cut must still be measured from the audio, not taken from meta.
+    private fun killedThenEdited(keys: InMemoryResumeKeys): Pair<EntryStore, String> {
+        val before = store(keys)
+        val audio1 = FakeAudioSource()
+        val rec1 = DiaryRecording(before, audio1, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        rec1.start()
+        val id = (rec1.state.value as RecState.Recording).entryId
+        audio1.push(sine(3 * sampleRate), chunk = 1600, flushEvery = 2 * sampleRate) // 2 s sealed
+        // Killed here.
+        val after = store(keys)
+        after.openForRead(id, device.private).update { it.copy(hidden = true) }
+        return after to id
+    }
+
+    @Test
+    fun crashed_entry_edited_then_resumed_measures_its_audio() {
+        val (after, id) = killedThenEdited(InMemoryResumeKeys())
+        val audio2 = FakeAudioSource()
+        val rec2 = DiaryRecording(after, audio2, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        assertEquals(id, rec2.recoverPaused())
+        assertFalse("measuring the cut needs the key", rec2.resume(id))
+        assertTrue(rec2.resume(id, device.private))
+        assertEquals(now - 2000, (rec2.state.value as RecState.Recording).startedAt)
+        audio2.push(sine(sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        rec2.stop()
+
+        assertEquals(RecState.Saved(id, 3000), rec2.state.value)
+        val entry = after.list(device.private).single().entry!!
+        assertEquals(3000L, entry.durationMs)
+        assertEquals(listOf(2000L), entry.pauses)
+        assertTrue(entry.hidden)
+    }
+
+    @Test
+    fun crashed_entry_edited_then_stopped_measures_its_audio() {
+        val (after, id) = killedThenEdited(InMemoryResumeKeys())
+        val rec2 = DiaryRecording(after, FakeAudioSource(), { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        assertEquals(id, rec2.recoverPaused())
+        rec2.stop() // no key: can't measure, stays paused
+        assertEquals(RecState.Paused(id, 0), rec2.state.value)
+        rec2.stop(device.private)
+
+        assertEquals(RecState.Saved(id, 2000), rec2.state.value)
+        assertEquals(2000L, after.list(device.private).single().entry!!.durationMs)
+    }
+
+    @Test
+    fun a_stale_mic_lost_signal_leaves_the_next_session_alone() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val queued = mutableListOf<() -> Unit>()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now }, offThread = { queued += it })
+
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(sine(sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        audio.onLost!!.invoke() // the "mic-lost" thread starts, but doesn't get to run yet
+        assertTrue(rec.pause(PauseReason.User))
+        assertTrue(rec.resume(id))
+        queued.forEach { it() } // ...and runs now, against the resumed session
+
+        assertTrue(rec.state.value is RecState.Recording)
+        assertTrue(audio.running)
+
+        // A loss in the new session still pauses it.
+        audio.onLost!!.invoke()
+        queued.last()()
+        assertEquals(PauseReason.MicTaken, rec.pauseReason)
+        assertTrue(rec.state.value is RecState.Paused)
+    }
+
+    @Test
+    fun deleting_the_paused_entry_clears_paused() {
+        val store = store(InMemoryResumeKeys())
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(sine(sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        assertTrue(rec.pause(PauseReason.User))
+
+        // Sync's purge (Delete everywhere) goes through the same store.
+        assertTrue(store.discard(id))
+        assertEquals(RecState.Idle, rec.state.value)
+        assertEquals(null, rec.pausedId)
+        assertEquals(null, rec.pauseReason)
+        assertTrue(rec.begin())
+    }
+
+    @Test
+    fun a_paused_entry_whose_directory_is_gone_clears_paused() {
+        val store = store(InMemoryResumeKeys())
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(sine(sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        assertTrue(rec.pause(PauseReason.User))
+
+        assertTrue(File(tmp.root, id).deleteRecursively()) // gone some other way
+        assertFalse(rec.resume(id))
+        assertEquals(RecState.Idle, rec.state.value)
+        assertFalse(audio.running)
+    }
 }

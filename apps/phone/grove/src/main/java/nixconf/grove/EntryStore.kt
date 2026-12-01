@@ -144,6 +144,15 @@ class EntryStore(
         activeId = handle.entry.id
     }
 
+    /**
+     * Told the id of every entry [discard] deleted (sync's purge, the wrap-up's Discard), after
+     * it is gone: [DiaryRecording] lets go of a paused entry that no longer exists.
+     */
+    @Volatile var onDiscarded: (String) -> Unit = {}
+
+    /** Whether entry [id]'s directory is there (a deleted entry's isn't). */
+    fun exists(id: String): Boolean = File(root, id).isDirectory
+
     /** Test seam: told every frame index the audio keys this store makes or resumes encrypt. */
     internal var onAudioEncrypt: (Long) -> Unit = {}
 
@@ -355,10 +364,15 @@ class EntryStore(
      * that seals frame N next, N being the whole frames left. Frames are counted by their length
      * prefixes alone - a whole frame that wouldn't authenticate still holds an index that was
      * sealed once, so it's counted, never written over.
+     *
+     * The last whole frame must authenticate, though: one that doesn't (power loss left its
+     * length but not its bytes) ends every reader there, so frames written after it could never
+     * be read. It can't be cut and its index sealed again (that would reuse the nonce), so the
+     * entry is [NotResumable] (logged), nothing on disk changed: it can only be stopped.
      */
     private fun resumeWriter(id: String, out: FileOutputStream, file: File, secret: ByteArray, noncePrefix: ByteArray): FrameWriter {
         // out's channel is write-only: measure through a read channel, cut through out's.
-        val (headerBytes, end, frames) = FileInputStream(file).use { input ->
+        val (headerBytes, end, frames, last) = FileInputStream(file).use { input ->
             val header = readHeader(input)
             if (!header.noncePrefix.contentEquals(noncePrefix)) throw NotResumable(id)
             val headerLength = header.length()
@@ -368,13 +382,46 @@ class EntryStore(
             while (headerBytes.hasRemaining()) {
                 if (channel.read(headerBytes, headerBytes.position().toLong()) < 0) throw IOException("truncated header")
             }
-            Triple(headerBytes.array(), end, countFrames(channel, headerLength, end))
+            Measured(headerBytes.array(), end, countFrames(channel, headerLength, end), lastFrame(channel, headerLength, end))
+        }
+        val key = EntryKey.resumed(secret, noncePrefix, headerBytes, frames)
+        if (last != null) {
+            try {
+                key.decrypt(last, ROLE_AUDIO, frames - 1)
+            } catch (e: java.security.GeneralSecurityException) {
+                DiaryLog.w("entry $id: last frame ${frames - 1} won't authenticate, not resumed")
+                throw NotResumable(id)
+            }
         }
         out.channel.truncate(end)
         out.fd.sync()
-        val key = EntryKey.resumed(secret, noncePrefix, headerBytes, frames)
         key.onEncrypt = { _, index -> onAudioEncrypt(index) }
         return FrameWriter(out, key, ROLE_AUDIO, startIndex = frames)
+    }
+
+    private data class Measured(val header: ByteArray, val end: Long, val frames: Long, val last: ByteArray?)
+
+    /** The ciphertext of the last frame ending at [end] (a [wholeFramesEnd]), walking the length prefixes; null for none. */
+    private fun lastFrame(channel: FileChannel, headerLength: Int, end: Long): ByteArray? {
+        var off = headerLength.toLong()
+        var lastAt = -1L
+        var lastLen = 0
+        val lenBuf = ByteBuffer.allocate(4)
+        while (off < end) {
+            lenBuf.clear()
+            while (lenBuf.hasRemaining()) {
+                if (channel.read(lenBuf, off + lenBuf.position()) < 0) throw IOException("frame ends early")
+            }
+            lastAt = off + 4
+            lastLen = lenBuf.getInt(0)
+            off = lastAt + lastLen
+        }
+        if (lastAt < 0) return null
+        val ct = ByteBuffer.allocate(lastLen)
+        while (ct.hasRemaining()) {
+            if (channel.read(ct, lastAt + ct.position()) < 0) throw IOException("frame ends early")
+        }
+        return ct.array()
     }
 
     /**
@@ -417,6 +464,7 @@ class EntryStore(
         }
         fsyncDir(root)
         resumeKeys.delete(id)
+        onDiscarded(id)
         return true
     }
 
@@ -427,12 +475,17 @@ class EntryStore(
      * device's [privateKey] to unwrap each file key, so it runs while the diary is unlocked;
      * a [needsUnlock] failure is thrown (the caller stops and tries again after the next
      * unlock). Each file is replaced atomically ([REWRAP_SUFFIX] temp, fsync, rename, fsync
-     * dir) with its frames byte for byte; the audio of the entry being recorded is left alone.
+     * dir) with its frames byte for byte. Audio that may still grow is left alone ([Rewrap.Busy]):
+     * the entry being recorded, and one a resume key is kept for (paused, or cut off by a kill),
+     * which [resume] appends to again - a copy renamed over it then would send every frame
+     * recorded until the next pause to the unlinked old file. A resume key exists from the
+     * moment audio.pdy can grow until it is finished for good, so the backfill after Stop
+     * takes it.
      */
     fun addRecipients(id: String, add: List<Recipient>, privateKey: PrivateKey): List<Rewrap> {
         val dir = File(root, id)
         val meta = synchronized(metaLock) { rewrapFile(dir, META_FILE, add, privateKey) }
-        val audio = if (id == activeId) Rewrap.Busy else rewrapFile(dir, AUDIO_FILE, add, privateKey)
+        val audio = if (id == activeId || resumeKeys.has(id)) Rewrap.Busy else rewrapFile(dir, AUDIO_FILE, add, privateKey)
         val photos = (dir.list()?.filter { PHOTO_FILE.matches(it) }?.sorted() ?: emptyList()).map { name ->
             // Under metaLock, like removePhotoFrom's delete: a rewrap never renames a removed photo back.
             synchronized(metaLock) { rewrapFile(dir, name, add, privateKey) }
@@ -844,12 +897,20 @@ class EntryStore(
          * never drop each other's photos or bring a removed one back. The in-memory [entry] is
          * replaced only *after* [writeMeta] succeeds - a failed write (NoRecipients, storage
          * full, ...) leaves it where it was, never ahead of what's on disk.
+         *
+         * [f] sees the entry as reported, but a writerless entry's Paused is a reading, not
+         * its state: unless [f] changed the state, the stored one (Recording after a kill,
+         * Paused after a pause) is written back, so [resume] and a stop from paused still
+         * know a kill cut it off and measure its audio rather than trust its stale length.
          */
         fun update(f: (Entry) -> Entry) {
             synchronized(metaLock) {
-                val updated = f(fresh())
+                val stored = readMeta(dir, privateKey)
+                val shown = reported(dir.name, stored)
+                val changed = f(shown)
+                val updated = if (shown.state == State.Paused && changed.state == State.Paused) changed.copy(state = stored.state) else changed
                 writeMeta(dir, updated)
-                entry = updated
+                entry = reported(dir.name, updated)
             }
         }
 
