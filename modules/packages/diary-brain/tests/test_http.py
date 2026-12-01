@@ -554,6 +554,14 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.h.call("rerun", model="not-configured")
 
+    def test_rerun_skips_paused_entries(self):
+        eid = helpers.new_entry_id()
+        self.phone.request("PUT", f"/v1/entries/{eid}/audio", helpers.seal_audio([b"\x00" * 3200]))
+        self.phone.request("PUT", f"/v1/entries/{eid}/meta?rev=1", helpers.seal_meta(helpers.meta(eid, state="Paused")))
+        r = self.h.call("rerun", model="fake-model-2")
+        self.assertEqual(0, r["queued"])
+        self.assertFalse(self.h.worker.run_once())
+
     def test_restart_keeps_the_queue(self):
         eid = helpers.new_entry_id()
         self.upload(eid)

@@ -367,8 +367,8 @@ class Database:
         return merged[:limit], len(merged) > limit
 
     def entries_for_run(self, from_ms: int | None, to_ms: int | None):
-        """Entries a re-run covers: audio present, not hidden, not still recording."""
-        q = "SELECT entry_id, audio_sha256 FROM entries WHERE audio_sha256 IS NOT NULL AND hidden = 0 AND (state IS NULL OR state != 'Recording') AND meta_sha256 IS NOT NULL"
+        """Entries a re-run covers: audio present, not hidden, not still recording or paused."""
+        q = "SELECT entry_id, audio_sha256 FROM entries WHERE audio_sha256 IS NOT NULL AND hidden = 0 AND (state IS NULL OR state NOT IN ('Recording', 'Paused')) AND meta_sha256 IS NOT NULL"
         args = []
         if from_ms is not None:
             q += " AND recorded_at >= ?"
