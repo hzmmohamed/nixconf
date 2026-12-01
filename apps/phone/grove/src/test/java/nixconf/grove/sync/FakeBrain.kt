@@ -10,6 +10,8 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import nixconf.grove.RecoveryKey
+import nixconf.grove.length
+import nixconf.grove.readHeader
 
 /** A software P-256 device key, as the tests' stand-in for AndroidKeyStore. */
 fun testSigner(): DeviceSigner {
@@ -34,6 +36,9 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
     var fail5xx = 0
     val reject = HashMap<Pair<String, String>, String>()
     var photoRoute = true
+    /** Like [offline] / [fail5xx], for the photo route only. */
+    var photoOffline = 0
+    var photoFail5xx = 0
 
     val devices = HashMap<String, ByteArray>() // device id -> SPKI
     val pending = HashMap<String, Pair<ByteArray, String>>() // device id -> (SPKI, code)
@@ -111,6 +116,14 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
         checkSignature(request, body, spki)?.let { return it }
         Regex("/v1/entries/([0-9A-Z]{26})/photos/([0-9A-Z]{26})").matchEntire(path)?.takeIf { photoRoute && request.method == "PUT" }?.let { pm ->
             val (eid, pid) = pm.destructured
+            if (photoOffline > 0) {
+                photoOffline--
+                throw IOException("unreachable")
+            }
+            if (photoFail5xx > 0) {
+                photoFail5xx--
+                return error(500, "internal")
+            }
             return if (eid in purged) error(410, "purged") else putPhoto(eid, pid, body)
         }
         val m = Regex("/v1/entries/([0-9A-Z]{26})(/[a-z-]+)?").matchEntire(path)
@@ -192,10 +205,20 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
         val result = when {
             old == null -> "stored"
             old.bytes.contentEquals(body) -> "unchanged"
+            // A re-wrap (§5.5): same frames under another header. The real brain also checks the
+            // file key and nonce prefix (sealed.same_frames); without the key, frames stand in.
+            frames(old.bytes)?.let { it.contentEquals(frames(body)) } == true -> "stored"
             else -> return error(409, "immutable")
         }
         if (result == "stored") photos[id to photoId] = Stored(body)
         return json(200, """{"entry_id":"$id","file":"photo","photo_id":"$photoId","result":"$result","sha256":"$sha","size":${body.size}}""")
+    }
+
+    /** The nonce prefix (the header's last bytes) and every frame. */
+    private fun frames(file: ByteArray): ByteArray? = try {
+        file.copyOfRange(readHeader(file.inputStream()).length() - 4, file.size) // PDY1 nonce prefix: 4 bytes
+    } catch (e: Exception) {
+        null
     }
 
     private fun putMeta(id: String, rev: Long, body: ByteArray): HttpResponse {

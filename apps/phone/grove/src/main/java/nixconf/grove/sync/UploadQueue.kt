@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 // What Grove knows about the brain's copy of each entry, and the pure rules for what to send
 // next (protocol §5.4): one upload at a time, oldest entry first, audio, photos, then meta
-// (photos never hold meta back); a 4xx is
+// (photos never hold meta back: one failing this pass lets its entry's meta go first); a 4xx is
 // never retried for the same bytes; network and 5xx errors back off 30 s doubling to 1 h.
 // No entry content here: ids, sizes, SHA-256s of ciphertext, revs, transcript states.
 
@@ -83,6 +83,8 @@ data class SyncState(
     val unpaired: Boolean = false,
     /** Whether the brain takes photos (§5.5: `max_photo_bytes` in `GET /v1/brain`); null: not asked yet. */
     val photosSupported: Boolean? = null,
+    /** The brain's `max_photo_bytes`: a larger photo isn't sent (it would only get `413`), it waits. */
+    val maxPhotoBytes: Long? = null,
 ) {
     fun entry(id: String): EntrySync = entries[id] ?: EntrySync()
 
@@ -154,14 +156,17 @@ object UploadQueue {
         return (BASE_DELAY_MS shl shift).coerceAtMost(MAX_DELAY_MS)
     }
 
-    /** The next thing to send, or null when the brain has everything it can take. */
-    fun next(state: SyncState, locals: List<LocalEntry>, activeId: String?): UploadTask? {
+    /**
+     * The next thing to send, or null when the brain has everything it can take. [photosFailed]:
+     * entries whose photo failed retryably (5xx, network) this pass, so their meta goes without them.
+     */
+    fun next(state: SyncState, locals: List<LocalEntry>, activeId: String?, photosFailed: Set<String> = emptySet()): UploadTask? {
         for (local in locals.sortedBy { it.id }) {
             if (local.id == activeId) continue
             val e = state.entry(local.id)
             if (e.purged) continue
             audioTask(local, e)?.let { return it }
-            if (state.photosSupported == true) photoTask(local, e)?.let { return it }
+            if (state.photosSupported == true && local.id !in photosFailed) photoTask(local, e, state.maxPhotoBytes)?.let { return it }
             // Never held back by a photo (refused, failing or unsupported): meta carries hide and edits.
             metaTask(local, e)?.let { return it }
         }
@@ -181,9 +186,10 @@ object UploadQueue {
     }
 
     /** By id (ULIDs sort by time: the order photos were added, which meta's list keeps). */
-    private fun photoTask(local: LocalEntry, e: EntrySync): UploadTask.Photo? {
+    private fun photoTask(local: LocalEntry, e: EntrySync, maxBytes: Long?): UploadTask.Photo? {
         for ((photoId, p) in local.photos.toSortedMap()) {
             if (!p.hasBrain || !p.hasFrames) continue
+            if (maxBytes != null && p.sendLength > maxBytes) continue // waits for a brain that takes it
             if (p.sha256 == e.brainPhotos[photoId]?.sha256 || e.rejected(filePhoto(photoId), p.sha256)) continue
             return UploadTask.Photo(local.id, photoId, p)
         }
@@ -214,7 +220,7 @@ object UploadQueue {
     }
 
     fun applied(state: SyncState, task: UploadTask, outcome: UploadOutcome): SyncState {
-        if (outcome == UploadOutcome.Unsupported) return state.copy(photosSupported = false)
+        if (outcome == UploadOutcome.Unsupported) return state.copy(photosSupported = false, maxPhotoBytes = null)
         return appliedTo(state, task, outcome)
     }
 

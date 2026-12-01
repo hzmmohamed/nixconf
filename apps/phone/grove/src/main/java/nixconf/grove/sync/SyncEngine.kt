@@ -205,11 +205,12 @@ class SyncEngine(
         }
     }
 
-    /** Once a pass, until the brain says yes: an update of the brain turns photo uploads on. */
+    /** Once a pass, until the brain says yes (and its cap is known): an update of the brain turns photo uploads on. */
     private fun checkPhotos() {
-        if (state.photosSupported == true) return
-        val supported = client.brainInfo().maxPhotoBytes != null
-        if (supported != state.photosSupported) save(state.copy(photosSupported = supported))
+        if (state.photosSupported == true && state.maxPhotoBytes != null) return
+        val max = client.brainInfo().maxPhotoBytes
+        val supported = max != null
+        if (supported != state.photosSupported || max != state.maxPhotoBytes) save(state.copy(photosSupported = supported, maxPhotoBytes = max))
     }
 
     private fun failed(why: String): PassResult {
@@ -225,17 +226,33 @@ class SyncEngine(
         // Bounded, and never the same task twice running, so a brain that keeps answering
         // oddly can't spin a pass; whatever is left goes in the next one.
         var last: UploadTask? = null
-        repeat(MAX_TASKS_PER_PASS) {
-            val task = UploadQueue.next(state, locals, activeId()) ?: return
-            if (task == last) return // (a meta after rev_conflict differs: it has a new rev)
+        // A photo failing retryably doesn't end the pass at once: its entry's meta (a hide, an
+        // edit) still goes, without that entry's photos; the pass then fails with the photo's error.
+        val photosFailed = HashSet<String>()
+        var photoError: Exception? = null
+        for (n in 1..MAX_TASKS_PER_PASS) {
+            val task = UploadQueue.next(state, locals, activeId(), photosFailed) ?: break
+            if (task == last) break // (a meta after rev_conflict differs: it has a new rev)
             last = task
             save(UploadQueue.sending(state, task))
-            save(UploadQueue.applied(state, task, perform(task)))
+            val outcome = try {
+                perform(task)
+            } catch (e: Exception) {
+                if (task !is UploadTask.Photo || !retryable(e)) throw e
+                photosFailed += task.id
+                photoError = photoError ?: e
+                continue
+            }
+            save(UploadQueue.applied(state, task, outcome))
             val again = scan.scanOne(task.id, state)
             locals = locals.map { if (it.id == task.id) again else it }
             save(withStamps(state, listOf(again)))
         }
+        photoError?.let { throw it }
     }
+
+    /** Errors a later pass retries (§5.4): network, 5xx, 429; not auth, nor a 4xx [outcomeOf] settles. */
+    private fun retryable(e: Exception): Boolean = e is IOException || (e is BrainError && (e.status >= 500 || e.status == 429))
 
     private fun withStamps(s: SyncState, locals: List<LocalEntry>): SyncState {
         var out = s

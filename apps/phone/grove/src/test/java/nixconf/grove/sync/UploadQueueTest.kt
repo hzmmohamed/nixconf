@@ -239,6 +239,51 @@ class UploadQueueTest {
     }
 
     @Test
+    fun a_rewrapped_photo_goes_again_and_replaces_the_stored_one() {
+        // The brain takes the same frames under a new header (§5.4 re-wrap): 200 stored, not 409.
+        val photo = UploadTask.Photo(a, p1, stamp("q1"))
+        val s = UploadQueue.applied(photosOn, photo, UploadOutcome.Stored(result(a, "photo", "q1")))
+        assertNull(UploadQueue.next(s, listOf(LocalEntry(a, null, null, mapOf(p1 to stamp("q1")))), null))
+        val rewrapped = listOf(LocalEntry(a, null, null, mapOf(p1 to stamp("q1b"))))
+        val again = UploadTask.Photo(a, p1, stamp("q1b"))
+        assertEquals(again, UploadQueue.next(s, rewrapped, null))
+        val stored = UploadQueue.applied(s, again, UploadOutcome.Stored(result(a, "photo", "q1b")))
+        assertEquals(mapOf(p1 to FileRef("q1b", 500)), stored.entry(a).brainPhotos)
+        assertNull(UploadQueue.next(stored, rewrapped, null))
+    }
+
+    @Test
+    fun photos_failing_this_pass_let_the_meta_go() {
+        val hidden = stamp("m-hidden", mtime = 3000)
+        val locals = listOf(LocalEntry(a, hidden, null, mapOf(p1 to stamp("q1"), p2 to stamp("q2"))), LocalEntry(b, stamp("mb"), null))
+        assertEquals(UploadTask.Photo(a, p1, stamp("q1")), UploadQueue.next(photosOn, locals, null))
+        // p1 failed retryably (5xx, network): the rest of a's photos wait for the next pass, its meta doesn't.
+        assertEquals(UploadTask.Meta(a, hidden, 3000), UploadQueue.next(photosOn, locals, null, photosFailed = setOf(a)))
+        val done = UploadQueue.applied(photosOn, UploadTask.Meta(a, hidden, 3000), UploadOutcome.Stored(result(a, "meta", "m-hidden", 3000)))
+        assertEquals(b, UploadQueue.next(done, locals, null, photosFailed = setOf(a))!!.id)
+        // Nothing recorded: the next pass starts with the photo again.
+        assertEquals(UploadTask.Photo(a, p1, stamp("q1")), UploadQueue.next(done, locals, null))
+        assertEquals(2, UploadQueue.summary(done, locals, null).photosWaiting)
+    }
+
+    @Test
+    fun photos_over_the_brain_cap_are_not_queued_but_wait() {
+        val big = stamp("q1").copy(size = 9_000, sendLength = 9_000)
+        val locals = listOf(LocalEntry(a, stamp("m"), null, mapOf(p1 to big, p2 to stamp("q2"))))
+        val capped = photosOn.copy(maxPhotoBytes = 8_999)
+        assertEquals(UploadTask.Photo(a, p2, stamp("q2")), UploadQueue.next(capped, locals, null))
+        val s = UploadQueue.applied(capped, UploadTask.Photo(a, p2, stamp("q2")), UploadOutcome.Stored(result(a, "photo", "q2")))
+        assertEquals(UploadTask.Meta(a, stamp("m"), 1000), UploadQueue.next(s, locals, null))
+        val done = UploadQueue.applied(s, UploadTask.Meta(a, stamp("m"), 1000), UploadOutcome.Stored(result(a, "meta", "m", 1000)))
+        assertNull(UploadQueue.next(done, locals, null))
+        val sum = UploadQueue.summary(done, locals, null)
+        assertEquals(1, sum.photosWaiting)
+        assertEquals(0, sum.rejected)
+        // Exactly at the cap goes; a brain that takes more sends it.
+        assertEquals(UploadTask.Photo(a, p1, big), UploadQueue.next(done.copy(maxPhotoBytes = 9_000), locals, null))
+    }
+
+    @Test
     fun purge_clears_photos() {
         val withPhoto = photosOn.with(a) { it.copy(brainMeta = FileRef("m", 1, 1), brainPhotos = mapOf(p1 to FileRef("q1", 500))) }
         val photo = UploadTask.Photo(a, p1, stamp("q2"))
@@ -255,6 +300,7 @@ class UploadQueueTest {
         val old = """{"cursor":3,"entries":{"$a":{"lastRev":5}}}"""
         val s = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(SyncState.serializer(), old)
         assertNull(s.photosSupported)
+        assertNull(s.maxPhotoBytes)
         assertEquals(emptyMap<String, FileRef>(), s.entry(a).brainPhotos)
         assertEquals(emptyMap<String, FileStamp>(), s.entry(a).photoStamps)
     }
