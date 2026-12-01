@@ -76,6 +76,7 @@
       compute_type = cfg.computeType;
       idle_unload_s = cfg.idleUnloadSec;
       max_audio_bytes = cfg.maxAudioBytes;
+      max_photo_bytes = cfg.maxPhotoBytes;
       public_url = "https://${tailnetName}.${self.tailnet.domain}:${toString cfg.tailscaleServePort}";
     });
   in {
@@ -142,6 +143,11 @@
         default = 256 * 1024 * 1024;
         description = "Largest audio.pdy accepted in one upload.";
       };
+      maxPhotoBytes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 8 * 1024 * 1024;
+        description = "Largest photo-<id>.pdy accepted in one upload.";
+      };
     };
 
     config = lib.mkIf cfg.enable (lib.mkMerge [
@@ -150,6 +156,11 @@
           {
             assertion = cfg.models ? ${cfg.model};
             message = "services.diary-brain.model (${cfg.model}) is not in services.diary-brain.models.";
+          }
+          {
+            # Grove seals a photo as one frame of up to 4 MiB plus the PDY1 header (recipients).
+            assertion = cfg.maxPhotoBytes >= 4 * 1024 * 1024 + 64 * 1024;
+            message = "services.diary-brain.maxPhotoBytes (${toString cfg.maxPhotoBytes}) must be at least 4 MiB + 64 KiB (4259840): Grove's photos are up to one 4 MiB frame plus the header, and smaller limits refuse them.";
           }
         ];
         warnings = lib.optional (!present) ''

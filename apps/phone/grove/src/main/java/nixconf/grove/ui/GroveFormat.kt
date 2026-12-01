@@ -8,6 +8,12 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 import nixconf.grove.About
+import nixconf.grove.Precision
+import nixconf.grove.Season
+import nixconf.grove.WrittenOn
+import nixconf.grove.WrittenOns
+import nixconf.grove.fromDate
+import nixconf.grove.toDate
 
 /**
  * Grove's dates, times and durations (design system §3, §5 `DayHeader`): names in the UI
@@ -38,6 +44,9 @@ object GroveFormat {
     fun longDate(date: LocalDate, today: LocalDate, locale: Locale): String =
         date.format(formatter(if (date.year == today.year) "EEEE d MMM" else "EEEE d MMM yyyy", locale))
 
+    /** "1 Dec 2026": a date with its year whatever today is (a paper entry's "read in"). */
+    fun fullDate(date: LocalDate, locale: Locale): String = date.format(formatter("d MMM yyyy", locale))
+
     /** "21:12", or "9:12 PM" when the phone uses a 12-hour clock. */
     fun time(time: LocalTime, is24Hour: Boolean, locale: Locale): String =
         time.format(formatter(if (is24Hour) "HH:mm" else "h:mm a", locale))
@@ -59,6 +68,70 @@ object GroveFormat {
         null -> null
         is About.Day -> LocalDate.parse(about.date).takeIf { it != recordedOn }?.let { shortDate(it, today, locale) }
         is About.Range -> shortDate(LocalDate.parse(about.from), today, locale) + " – " + shortDate(LocalDate.parse(about.to), today, locale)
+    }
+
+    /**
+     * When a paper entry was written: "14 Mar 2019", "Mar 2019", "Spring 2019" ("Winter
+     * 2019/20" across the year boundary), "2019"; "~" in front when the user guessed.
+     */
+    fun writtenOn(
+        w: WrittenOn,
+        today: LocalDate,
+        locale: Locale,
+        seasonName: (Season) -> String = ::englishSeasonName,
+    ): String {
+        val from = w.fromDate
+        val text = when (w.precision) {
+            Precision.day -> from.format(formatter("d MMM yyyy", locale))
+            Precision.month -> from.format(formatter("MMM yyyy", locale))
+            Precision.season -> {
+                val (y, season) = WrittenOns.seasonOf(from)
+                "${seasonName(season)} ${seasonYear(y, season)}"
+            }
+            Precision.year -> "${from.year}"
+        }
+        return if (w.guess) "~$text" else text
+    }
+
+    /** A season's year on a wheel or a label: "2019", or "2019/20" for the winter that starts in Dec 2019. */
+    fun seasonYear(year: Int, season: Season): String =
+        if (season == Season.winter) "%d/%02d".format(Locale.ROOT, year, (year + 1) % 100) else "$year"
+
+    /**
+     * What a written-on covers, under its label in the picker: the weekday of a day
+     * ("Thursday"), a season's months ("Mar – May 2019", "Dec 2019 – Feb 2020"); null for a
+     * month or a year, whose label already says it all.
+     */
+    fun span(w: WrittenOn, locale: Locale): String? = when (w.precision) {
+        Precision.day -> weekdayName(w.fromDate.dayOfWeek, locale)
+        Precision.season -> {
+            val from = w.fromDate
+            val to = w.toDate
+            if (from.year == to.year) {
+                from.format(formatter("MMM", locale)) + " – " + to.format(formatter("MMM yyyy", locale))
+            } else {
+                from.format(formatter("MMM yyyy", locale)) + " – " + to.format(formatter("MMM yyyy", locale))
+            }
+        }
+        Precision.month, Precision.year -> null
+    }
+
+    /**
+     * Where [label] (a written-on, "~" and all) sits in [text] ("Written ~Spring 2019"), for its
+     * dashed underline: the shared rule that a guess is "~" plus a dashed underline and a known
+     * date is plain. Null when it isn't a guess or isn't there.
+     */
+    fun guessRange(text: String, label: String, guess: Boolean): IntRange? {
+        if (!guess) return null
+        val at = text.indexOf(label)
+        return if (at < 0) null else at until at + label.length
+    }
+
+    private fun englishSeasonName(s: Season): String = when (s) {
+        Season.spring -> "Spring"
+        Season.summer -> "Summer"
+        Season.autumn -> "Autumn"
+        Season.winter -> "Winter"
     }
 
     /** "Thursday". */

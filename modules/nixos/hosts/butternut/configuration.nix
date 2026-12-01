@@ -45,6 +45,7 @@
       self.nixosModules.vault
       self.nixosModules.office
       self.nixosModules.docker
+      self.nixosModules.gitlab-runner # RouteLab CI (needs docker)
       self.nixosModules.media
       self.nixosModules.adb
       self.nixosModules.tailscale

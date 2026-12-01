@@ -14,7 +14,10 @@ sealed interface Page {
     data object MoodWords : Page
     data object Sync : Page
 
-    /** One string: "home", "entry:<id>", "write", "settings", "hidden", "recovery-key", "mood-words", "sync". */
+    /** From paper: the paper loop (PaperFlow.kt). */
+    data object Paper : Page
+
+    /** One string: "home", "entry:<id>", "write", "settings", "hidden", "recovery-key", "mood-words", "sync", "paper". */
     fun encode(): String = when (this) {
         Home -> "home"
         is Entry -> "entry:$id"
@@ -24,6 +27,7 @@ sealed interface Page {
         RecoveryKey -> "recovery-key"
         MoodWords -> "mood-words"
         Sync -> "sync"
+        Paper -> "paper"
     }
 
     companion object {
@@ -37,6 +41,7 @@ sealed interface Page {
             s == "recovery-key" -> RecoveryKey
             s == "mood-words" -> MoodWords
             s == "sync" -> Sync
+            s == "paper" -> Paper
             else -> null
         }
     }

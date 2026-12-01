@@ -130,6 +130,22 @@ def seal_audio(frames, to=None) -> bytes:
     return sealed.seal(frames, sealed.ROLE_AUDIO, to or recipients())
 
 
+def fake_jpeg(size=2048, salt=b""):
+    """Bytes that start like a JPEG (SOI + APP0) and end like one: the brain checks only the start."""
+    head = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + salt
+    return head + os.urandom(max(0, size - len(head) - 2)) + b"\xff\xd9"
+
+
+def seal_photo(jpeg=None, to=None) -> bytes:
+    """A photo-<id>.pdy as Grove writes it: one ROLE_PHOTO frame of JPEG."""
+    return sealed.seal([jpeg if jpeg is not None else fake_jpeg()], sealed.ROLE_PHOTO, to or recipients())
+
+
+def photos(*ids):
+    """meta["photos"] entries for [ids], shaped like Grove's Photo."""
+    return [{"id": i, "role": "page", "takenAt": 1795000000000, "width": 3000, "height": 2250, "source": "camera"} for i in ids]
+
+
 def new_entry_id(at_ms=1795000000000):
     return new_ulid(at_ms)
 
@@ -165,6 +181,7 @@ def make_env(**overrides) -> Env:
         compute_type="int8",
         idle_unload_s=300,
         max_audio_bytes=4 << 20,
+        max_photo_bytes=1 << 20,
     )
     cfg.update(overrides)
     return Env(d, config_mod.Config(**cfg))

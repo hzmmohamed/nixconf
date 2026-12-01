@@ -185,6 +185,15 @@ private class CloseThrowingEncoder : AudioEncoder {
     override fun close(): Unit = throw IllegalStateException("close also failed (test)")
 }
 
+/** A working encoder whose drain() blows up: a Stop's last step failing. */
+private class DrainThrowingEncoder(private val delegate: AudioEncoder = PcmPassthrough()) : AudioEncoder {
+    override val codec get() = delegate.codec
+    override val config get() = delegate.config
+    override fun encode(samples: ShortArray, n: Int) = delegate.encode(samples, n)
+    override fun drain(): List<ByteArray> = throw IllegalStateException("drain failed (test)")
+    override fun close() = delegate.close()
+}
+
 class DiaryRecordingTest {
     companion object {
         private lateinit var device: KeyPair
@@ -428,6 +437,197 @@ class DiaryRecordingTest {
         assertFalse(audio.running)
         assertTrue(store.list(device.private).isEmpty())
         assertFalse(rec.updateLast { it }) // nothing left for a wrap-up to write to
+    }
+
+    @Test
+    fun paper_recording_makes_a_paper_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        assertTrue(rec.begin(RecTarget.NewPaper))
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+
+        val id = (rec.state.value as RecState.Saved).entryId
+        val entry = store.openForRead(id, device.private).entry
+        assertEquals(Kind.paper, entry.kind)
+        assertEquals(null, entry.writtenOn)
+        // The next plain begin() records a spoken entry again.
+        assertTrue(rec.begin())
+        rec.start()
+        rec.stop()
+        val next = (rec.state.value as RecState.Saved).entryId
+        assertEquals(Kind.spoken, store.openForRead(next, device.private).entry.kind)
+    }
+
+    @Test
+    fun paper_recording_goes_into_the_photos_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        val paper = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        paper.addPhoto(byteArrayOf(1, 2, 3), PhotoRole.page, PhotoSource.camera, 10, 20, null)
+
+        assertTrue(rec.begin(RecTarget.Into(paper)))
+        rec.start()
+        assertEquals(paper.entry.id, (rec.state.value as RecState.Recording).entryId)
+        assertEquals(paper.entry.id, store.activeId)
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+
+        assertEquals(RecState.Saved(paper.entry.id, 3000), rec.state.value)
+        val listed = store.list(device.private).map { it.entry!! }
+        assertEquals(listOf(paper.entry.id), listed.map { it.id })
+        val entry = listed.single()
+        assertEquals(State.Done, entry.state)
+        assertEquals(Codec.pcm_s16le, entry.codec) // the encoder's, not the placeholder's
+        assertEquals(1, entry.photos.size)
+        assertArrayEquals(toBytes(samples), framesOf(store, entry.id).fold(ByteArray(0)) { a, b -> a + b })
+    }
+
+    @Test
+    fun cancel_into_a_photos_entry_keeps_it_without_audio() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        val paper = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        paper.addPhoto(byteArrayOf(1, 2, 3), PhotoRole.page, PhotoSource.camera, 10, 20, null)
+
+        assertTrue(rec.begin(RecTarget.Into(paper)))
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.mark()
+        // As the audio goes: still the active entry (sync skips it), never finished with its
+        // audio on disk.
+        var seen: Pair<String?, State>? = null
+        store.afterAudioDelete = { seen = store.activeId to store.openForRead(it, device.private).entry.state }
+        rec.cancel()
+
+        assertEquals(paper.entry.id to State.Recording, seen)
+        assertEquals(null, store.activeId)
+
+        assertEquals(RecState.Discarded(paper.entry.id, kept = true), rec.state.value)
+        val entry = store.openForRead(paper.entry.id, device.private).entry
+        assertEquals(State.Done, entry.state)
+        assertEquals(0L, entry.durationMs)
+        assertEquals(emptyList<Long>(), entry.marks)
+        assertEquals(1, entry.photos.size)
+        assertEquals(emptyList<ByteArray>(), framesOf(store, entry.id))
+    }
+
+    @Test
+    fun a_failed_audio_drop_keeps_the_photos_entry() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        val paper = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        val photo = paper.addPhoto(byteArrayOf(1, 2, 3), PhotoRole.page, PhotoSource.camera, 10, 20, null)
+        val id = paper.entry.id
+
+        assertTrue(rec.begin(RecTarget.Into(paper)))
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        // The audio file is gone, then the meta write saying so fails.
+        store.afterAudioDelete = { throw IOException("meta write fails (test)") }
+        rec.cancel()
+
+        val state = rec.state.value
+        assertTrue("not Discarded: $state", state is RecState.Failed)
+        assertEquals(FailReason.Cancel, (state as RecState.Failed).reason)
+        assertEquals(id, state.entryId)
+        assertEquals(null, store.activeId)
+        // Kept: the entry, its photo listed and readable; no audio file posing as the recording.
+        val dir = File(tmp.root, id)
+        assertTrue(dir.isDirectory)
+        assertFalse(File(dir, "audio.pdy").exists())
+        val listed = store.list(device.private).single { it.id == id }.entry!!
+        assertEquals(listOf(photo.id), listed.photos.map { it.id })
+        assertEquals(State.Interrupted, listed.state) // the normal recovery for a recording with no writer
+        assertArrayEquals(byteArrayOf(1, 2, 3), store.openForRead(id, device.private).readPhoto(photo.id))
+        assertEquals(emptyList<ByteArray>(), framesOf(store, id))
+    }
+
+    @Test
+    fun cancel_into_a_photos_entry_drops_the_audio_even_if_the_drain_fails() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { DrainThrowingEncoder() }, { "Africa/Cairo" }, now = { now })
+        val paper = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        paper.addPhoto(byteArrayOf(1, 2, 3), PhotoRole.page, PhotoSource.camera, 10, 20, null)
+
+        assertTrue(rec.begin(RecTarget.Into(paper)))
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.cancel()
+
+        // A cancelled reading needs no tail: never Failed into a Done entry with the audio.
+        assertEquals(RecState.Discarded(paper.entry.id, kept = true), rec.state.value)
+        assertEquals(null, store.activeId)
+        val entry = store.openForRead(paper.entry.id, device.private).entry
+        assertEquals(State.Done, entry.state)
+        assertEquals(0L, entry.durationMs)
+        assertEquals(emptyList<ByteArray>(), framesOf(store, entry.id))
+    }
+
+    @Test
+    fun cancel_does_not_drain_the_encoder() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val enc = CountingCloseEncoder()
+        val rec = DiaryRecording(store, audio, { enc }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.cancel()
+
+        assertEquals(RecState.Discarded(id), rec.state.value)
+        assertEquals(0, enc.drainCalls)
+        assertEquals(1, enc.closeCalls)
+    }
+
+    @Test
+    fun a_cancelled_entry_goes_while_it_is_still_the_active_one() {
+        for (target in listOf(RecTarget.Spoken, RecTarget.NewPaper)) {
+            val store = newStore()
+            val audio = FakeAudioSource()
+            val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+            assertTrue(rec.begin(target))
+            rec.start()
+            val id = (rec.state.value as RecState.Recording).entryId
+            audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+            // As it is deleted: still the active entry (sync skips it), never finished first.
+            var seen: Pair<String?, State>? = null
+            store.beforeEntryDelete = { seen = store.activeId to store.openForRead(it, device.private).entry.state }
+            rec.cancel()
+
+            assertEquals(id to State.Recording, seen)
+            assertEquals(RecState.Discarded(id), rec.state.value)
+            assertEquals(null, store.activeId)
+            assertFalse(File(tmp.root, id).exists())
+        }
+    }
+
+    @Test
+    fun a_cancelled_entry_that_cannot_be_deleted_is_saved_after_all() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        store.beforeEntryDelete = { throw IOException("cannot delete (test)") }
+        rec.cancel()
+
+        val state = rec.state.value
+        assertTrue("not Saved: $state", state is RecState.Saved)
+        assertEquals(id, (state as RecState.Saved).entryId)
+        assertEquals(null, store.activeId)
+        assertEquals(State.Done, store.openForRead(id, device.private).entry.state)
     }
 
     @Test

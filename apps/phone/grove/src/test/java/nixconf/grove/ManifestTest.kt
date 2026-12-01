@@ -35,4 +35,16 @@ class ManifestTest {
             assertTrue(never, !p.contains("android.permission.$never"))
         }
     }
+
+    @Test
+    fun camera_for_photos_but_no_media_read() {
+        // CAMERA: CameraScreen's in-app capture (ImageCapture into memory, never a file). The
+        // gallery goes through the system photo picker (PickVisualMedia), which needs no
+        // permission: Grove never reads the media store itself.
+        val p = permissions()
+        assertTrue(p.contains("android.permission.CAMERA"))
+        for (never in listOf("READ_MEDIA_IMAGES", "READ_MEDIA_VISUAL_USER_SELECTED", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE")) {
+            assertTrue(never, !p.contains("android.permission.$never"))
+        }
+    }
 }

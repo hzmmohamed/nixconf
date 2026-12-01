@@ -100,7 +100,17 @@
       loader.efi.canTouchEfiVariables = true;
 
       kernelParams = ["quiet"];
+
+      # Emergency mode gives a root shell on the console instead of "root
+      # account is locked" (2026-11-30: bad RAM corrupted the root fs, fsck
+      # stopped boot, and only a live USB could fix it). Stage 1 is only
+      # reached by someone at the keyboard, before or after the LUKS prompt.
+      initrd.systemd.emergencyAccess = true;
     };
+
+    # Same for stage 2: sulogin opens a shell even though root has no password.
+    systemd.services.emergency.environment.SYSTEMD_SULOGIN_FORCE = "1";
+    systemd.services.rescue.environment.SYSTEMD_SULOGIN_FORCE = "1";
 
     boot.plymouth.enable = true;
 

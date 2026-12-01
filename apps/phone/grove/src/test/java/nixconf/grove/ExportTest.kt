@@ -36,6 +36,23 @@ class ExportTest {
         assertTrue(out.size() > 0) // a valid empty zip still has an end-of-central-directory record
     }
 
+    @Test
+    fun export_includes_photos() {
+        val entryDir = File(tmp.root, "entry-1").apply { mkdirs() }
+        File(entryDir, "meta.pdy").writeBytes("meta-ciphertext".toByteArray())
+        val photo = "photo-01M7Q5CQG00VKP61JMHXG1PGJ0.pdy"
+        File(entryDir, photo).writeBytes("photo-ciphertext".toByteArray())
+        File(entryDir, "photo-01M7Q5CQG00VKP61JMHXG1PGJ0.pdy.tmp").writeBytes("half-sealed".toByteArray())
+        File(entryDir, "photo-01M7Q5CQG00VKP61JMHXG1PGJ0.pdy.rewrap").writeBytes("half-rewrapped".toByteArray())
+        File(entryDir, "photo-not-a-ulid.pdy").writeBytes("stray".toByteArray())
+        File(entryDir, "photo-01m7q5cqg00vkp61jmhxg1pgj0.pdy").writeBytes("lowercase".toByteArray())
+
+        val out = ByteArrayOutputStream()
+        exportSealed(tmp.root, out)
+
+        assertEquals(setOf("entry-1/meta.pdy", "entry-1/$photo"), zipEntryNames(out))
+    }
+
     private fun zipEntryNames(out: ByteArrayOutputStream): Set<String> {
         val names = mutableSetOf<String>()
         ZipInputStream(out.toByteArray().inputStream()).use { zip ->

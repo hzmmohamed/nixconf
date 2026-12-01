@@ -67,7 +67,7 @@ import nixconf.grove.needsUnlock
 /**
  * The diary's own home: unlock (Keystore-backed device key, biometric/device-credential),
  * and a small back stack of pages ([PageStack]): Home (HomeScreen.kt), one entry
- * (EntryScreen.kt), Write (WriteScreen.kt), and Settings (SettingsScreen.kt) with its
+ * (EntryScreen.kt), Write (WriteScreen.kt), From paper (PaperFlow.kt), and Settings (SettingsScreen.kt) with its
  * sub-pages Recovery key, Mood words, Hidden entries and Sync. Its own
  * launcher entry (manifest) - separate from [RecordActivity] (capture, which never needs
  * unlock).
@@ -370,6 +370,7 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                     onOpenEntry = { open(Page.Entry(it)) },
                     onRecord = { activity.startActivity(RecordActivity.intentFor(activity, RecordActivity.SOURCE_APP)) },
                     onWrite = { open(Page.Write) },
+                    onPaper = { open(Page.Paper) },
                     onSettings = { open(Page.Settings) },
                     onUnlock = ::requestUnlock,
                     syncWaiting = SyncText.homeGlyph(syncView),
@@ -403,6 +404,7 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                 Page.RecoveryKey -> RecoveryKeyScreen(app, onBack = ::back)
                 Page.MoodWords -> MoodWordsScreen(app, onBack = ::back)
                 Page.Sync -> SyncScreen(app, onBack = ::back)
+                Page.Paper -> PaperFlowScreen(app, onLeave = ::back, onRequestUnlock = ::requestUnlock)
             }
         }
     }

@@ -128,4 +128,32 @@ class EntryTest {
         val old = DiaryJson.decodeFromString(EntryBeforeMarks.serializer(), json)
         assertEquals("X", old.id)
     }
+
+    @Test
+    fun paper_entry_round_trips() {
+        val entry = Entry(
+            id = "P",
+            recordedAt = 1_700_000_000_000L,
+            zone = "UTC",
+            kind = Kind.paper,
+            codec = null,
+            writtenOn = WrittenOns.season(2019, Season.winter, guess = true),
+            photos = listOf(
+                Photo("a", PhotoRole.page, 1_600_000_000_000L, 3000, 4000, PhotoSource.camera),
+                Photo("b", PhotoRole.photo, null, 800, 600, PhotoSource.gallery),
+            ),
+        )
+        val decoded = DiaryJson.decodeFromString(Entry.serializer(), DiaryJson.encodeToString(Entry.serializer(), entry))
+        assertEquals(entry, decoded)
+    }
+
+    @Test
+    fun old_meta_without_new_fields_decodes() {
+        val raw = """
+            {"id":"X","recordedAt":1700000000000,"zone":"UTC","kind":"spoken","codec":"opus"}
+        """.trimIndent()
+        val decoded = DiaryJson.decodeFromString(Entry.serializer(), raw)
+        assertEquals(null, decoded.writtenOn)
+        assertEquals(emptyList<Photo>(), decoded.photos)
+    }
 }

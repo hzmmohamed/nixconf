@@ -159,7 +159,7 @@ class BrainSync(
     fun backfill(privateKey: PrivateKey) {
         val brain = brainRecipients().ifEmpty { return }
         val entries = LocalScan(diaryRoot) { brain[0].id }.scan(state).filter { e ->
-            listOfNotNull(e.meta, e.audio).any { !it.hasBrain }
+            (listOfNotNull(e.meta, e.audio) + e.photos.values).any { !it.hasBrain }
         }
         if (entries.isEmpty()) return
         var done = 0

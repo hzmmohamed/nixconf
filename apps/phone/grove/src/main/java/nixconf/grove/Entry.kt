@@ -13,7 +13,7 @@ import kotlinx.serialization.json.Json
 // plain text that is itself written sealed by the entry store (Task 2).
 
 /** How an entry was captured. Later plans add read_from_paper, imported_audio, imported_text, review. */
-enum class Kind { spoken, typed }
+enum class Kind { spoken, typed, paper }
 
 /** Audio codec of the sealed recording; null for a typed entry (no audio). */
 enum class Codec { opus, pcm_s16le }
@@ -45,6 +45,22 @@ data class Mood(
     val scale: Int? = null,
     val words: List<String> = emptyList(),
     val source: String = "user",
+)
+
+enum class PhotoRole { page, photo }
+
+enum class PhotoSource { camera, gallery }
+
+/** A picture attached to an entry: a scanned [PhotoRole.page] of a paper entry, or a plain photo. */
+@Serializable
+data class Photo(
+    val id: String,
+    val role: PhotoRole,
+    /** UTC epoch ms the picture was taken, when known. */
+    val takenAt: Long? = null,
+    val width: Int,
+    val height: Int,
+    val source: PhotoSource,
 )
 
 @Serializable
@@ -80,6 +96,9 @@ data class Entry(
      * typed entry and for recordings made before levels existed or never stopped (killed).
      */
     val levels: List<Int> = emptyList(),
+    /** When a paper entry was written (a span with a precision); null for everything else. */
+    val writtenOn: WrittenOn? = null,
+    val photos: List<Photo> = emptyList(),
     val format: Int = 1,
 )
 
@@ -97,7 +116,8 @@ val DiaryJson: Json = Json {
  * "about" date first, newest-recorded first within a date.
  */
 fun Entry.sortKey(): String {
-    val date = when (val about = about) {
+    val paperDay = if (kind == Kind.paper) (writtenOn?.from ?: recordedOn().toString()) else null
+    val date = paperDay ?: when (val about = about) {
         is About.Day -> about.date
         is About.Range -> about.from
         null -> recordedOn().toString()
@@ -106,6 +126,14 @@ fun Entry.sortKey(): String {
     // comparison matches numeric comparison.
     return "$date|${recordedAt.toString().padStart(19, '0')}"
 }
+
+/**
+ * The day this entry belongs to in the journal and the week strip: the day it was recorded,
+ * except a paper entry, which belongs to the day it was written. Null for a paper entry with
+ * no written-on date or only a period (month, season, year).
+ */
+fun Entry.journalDay(): LocalDate? =
+    if (kind != Kind.paper) recordedOn() else writtenOn?.takeIf { it.precision == Precision.day }?.fromDate
 
 /** The local day [Entry.recordedAt] fell on, in the zone it was recorded in. */
 fun Entry.recordedOn(): LocalDate = Instant.ofEpochMilli(recordedAt).atZone(ZoneId.of(zone)).toLocalDate()

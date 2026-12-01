@@ -95,6 +95,11 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
     implementation(libs.work.runtime)
+    // CameraScreen: in-app capture into memory (ImageCapture.takePicture's OnImageCapturedCallback,
+    // never to a file), PreviewView for the viewfinder.
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -40,12 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -54,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import nixconf.core.ui.GuessText
 import nixconf.core.ui.AddChip
 import nixconf.core.ui.Border
 import nixconf.core.ui.ChoiceChip
@@ -64,36 +62,25 @@ import nixconf.core.ui.MoodSteps
 import nixconf.core.ui.QuietButton
 import nixconf.core.ui.Radius
 import nixconf.core.ui.Space
-import nixconf.grove.AboutChoice
 import nixconf.grove.MoodWordList
 import nixconf.grove.R
 import nixconf.grove.WrapUp
 import nixconf.core.R as CoreR
 
-// The parts of the wrap-up sheet (Wrap-up A): the "Saved" header, "How do you feel?" (scale
-// and words) and "About when?". RecordActivity puts them under "Saved · m:ss", Write under
+// The parts of the wrap-up sheet (Wrap-up A): the "Saved" header and "How do you feel?"
+// (scale and words). RecordActivity puts them under "Saved · m:ss", Write under
 // "Saved · 38 words"; the Entry screen's Edit shows the same parts in a card.
 
 /** Keeps a [WrapUp] across rotation and process death as plain values (no Parcelable). */
 val WrapUpSaver: Saver<WrapUp, Any> = Saver(
     save = { w ->
-        val about = when (val a = w.about) {
-            AboutChoice.Today -> "today"
-            AboutChoice.Yesterday -> "yesterday"
-            is AboutChoice.Day -> a.date.toString()
-        }
-        arrayListOf(w.scale ?: 0, ArrayList(w.words), about)
+        arrayListOf(w.scale ?: 0, ArrayList(w.words))
     },
     restore = { saved ->
-        val (scale, words, about) = saved as List<*>
+        val (scale, words) = saved as List<*>
         WrapUp(
             scale = (scale as Int).takeIf { it in MoodSteps.range },
             words = (words as List<*>).filterIsInstance<String>(),
-            about = when (about) {
-                "today" -> AboutChoice.Today
-                "yesterday" -> AboutChoice.Yesterday
-                else -> AboutChoice.Day(LocalDate.parse(about as String))
-            },
         )
     },
 )
@@ -193,74 +180,8 @@ private fun AddWordField(onDone: (String) -> Unit, onCancel: () -> Unit) {
 }
 
 /**
- * "About when?": Today (preselected, stores nothing), Yesterday, and Pick a date, which opens
- * the M3 date picker (days up to [today]) and then shows the picked day on its chip. [today]
- * is the entry's own recorded day; for an older entry the first two chips name its days
- * ([todayLabel], [yesterdayLabel]) instead of saying Today and Yesterday.
- */
-@Composable
-fun AboutWhen(
-    value: AboutChoice,
-    today: LocalDate,
-    onChange: (AboutChoice) -> Unit,
-    modifier: Modifier = Modifier,
-    todayLabel: String = stringResource(R.string.diary_about_today),
-    yesterdayLabel: String = stringResource(R.string.diary_about_yesterday),
-) {
-    var picking by rememberSaveable { mutableStateOf(false) }
-    val locale = LocalConfiguration.current.locales[0]
-    Column(modifier) {
-        Text(
-            stringResource(R.string.diary_about_title),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(bottom = Space.m),
-        )
-        FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            ChoiceChip(
-                todayLabel,
-                selected = value == AboutChoice.Today,
-                onClick = { onChange(AboutChoice.Today) },
-                role = Role.RadioButton,
-            )
-            ChoiceChip(
-                yesterdayLabel,
-                selected = value == AboutChoice.Yesterday,
-                onClick = { onChange(AboutChoice.Yesterday) },
-                role = Role.RadioButton,
-            )
-            val day = value as? AboutChoice.Day
-            ChoiceChip(
-                day?.let { GroveFormat.shortDate(it.date, today, locale) } ?: stringResource(R.string.diary_about_pick_date),
-                selected = day != null,
-                onClick = { picking = true },
-                role = Role.RadioButton,
-                leading = { Icon(painterResource(CoreR.drawable.ic_calendar_today), contentDescription = null, modifier = Modifier.size(18.dp)) },
-            )
-        }
-    }
-    if (picking) {
-        DayPickerDialog(
-            initial = (value as? AboutChoice.Day)?.date ?: today,
-            latest = today,
-            onPick = { date ->
-                picking = false
-                onChange(
-                    when (date) {
-                        today -> AboutChoice.Today
-                        today.minusDays(1) -> AboutChoice.Yesterday
-                        else -> AboutChoice.Day(date)
-                    },
-                )
-            },
-            onDismiss = { picking = false },
-        )
-    }
-}
-
-/**
  * The M3 date picker in a paper dialog (radius 12, no tonal tint): days up to [latest],
- * [initial] selected; OK picks, Cancel or outside dismisses. Used by "About when?" and the
- * Entry screen's Change day.
+ * [initial] selected; OK picks, Cancel or outside dismisses. Reused wherever a day is picked.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -292,10 +213,11 @@ fun DayPickerDialog(initial: LocalDate, latest: LocalDate, onPick: (LocalDate) -
 
 /**
  * The top of a wrap-up: the ink check in a 40 dp circle, [title] ("Saved · 3:24", "Saved")
- * and [caption] ("Sun 29 Nov · 21:12 · on this phone"), announced when it appears.
+ * and [caption] ("Sun 29 Nov · 21:12 · on this phone"; [captionGuess] dashes a guessed date
+ * in it, the paper loop's "Written ~Spring 2019"), announced when it appears.
  */
 @Composable
-fun SavedHeader(title: String, caption: String?, modifier: Modifier = Modifier) {
+fun SavedHeader(title: String, caption: String?, modifier: Modifier = Modifier, captionGuess: IntRange? = null) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
         Box(Modifier.size(40.dp).background(GroveTheme.colors.accent, CircleShape), contentAlignment = Alignment.Center) {
             Icon(painterResource(CoreR.drawable.ic_check), contentDescription = null, tint = GroveTheme.colors.onAccent, modifier = Modifier.size(22.dp))
@@ -303,7 +225,7 @@ fun SavedHeader(title: String, caption: String?, modifier: Modifier = Modifier) 
         Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
             Text(title, style = MaterialTheme.typography.headlineSmall)
             if (caption != null) {
-                Text(caption, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                GuessText(caption, captionGuess, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

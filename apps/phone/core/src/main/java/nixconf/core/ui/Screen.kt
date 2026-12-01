@@ -96,7 +96,9 @@ data class MenuItem(val label: String, val icon: Int? = null, val destructive: B
  * start-aligned [title] (`title`, or `headline` when [large], as on Home) with an optional
  * caption [subtitle], at most two [actions] (more are ignored: put them in [overflow]), an
  * overflow menu when [overflow] is not empty ([overflowLabel] describes its button), and
- * [trailing] at the end for a text action (Write's Save). The menu is paper: low surface,
+ * [trailing] at the end for a text action (Write's Save). [titleGuess] dashes a guessed date
+ * in the title (a paper entry's "Written ~Spring 2019", see [GuessText]), [subtitleGuess] one in the
+ * caption (a photo of that entry). The menu is paper: low surface,
  * strong hairline, radius 12, no shadow.
  */
 @Composable
@@ -112,6 +114,8 @@ fun TopBar(
     overflow: List<MenuItem> = emptyList(),
     overflowLabel: String = "",
     trailing: @Composable RowScope.() -> Unit = {},
+    titleGuess: IntRange? = null,
+    subtitleGuess: IntRange? = null,
 ) {
     Row(
         modifier.fillMaxWidth().height(Sizes.topBar).padding(horizontal = Space.xs),
@@ -121,15 +125,17 @@ fun TopBar(
             IconButton(onClick = onNav) { Icon(painterResource(nav.icon), contentDescription = navLabel) }
         }
         Column(Modifier.weight(1f).padding(horizontal = Space.m).semantics { heading() }) {
-            Text(
+            GuessText(
                 title,
+                titleGuess,
                 style = if (large) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
-                Text(
+                GuessText(
                     subtitle,
+                    subtitleGuess,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

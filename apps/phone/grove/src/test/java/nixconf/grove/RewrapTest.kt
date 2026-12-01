@@ -139,4 +139,38 @@ class RewrapTest {
         orphan.finish(1000)
         assertEquals(listOf(Rewrap.NoKey, Rewrap.NoKey), store.addRecipients(orphan.entry.id, listOf(brain), deviceKeys.private))
     }
+
+    @Test
+    fun addRecipients_rewraps_photos() {
+        val deviceKeys = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.genKeyPair()
+        val device = Recipient("device:diary-device-v1", deviceKeys.public, OAEP_SHA256)
+        val root = File(dir, "diary").apply { mkdirs() }
+        val store = EntryStore(root, { listOf(device) }, { 1_795_000_000_000L })
+        val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)
+        val jpeg = ByteArray(5000) { (it * 13).toByte() }
+        val photos = listOf(
+            open.addPhoto(jpeg, PhotoRole.page, PhotoSource.camera, 10, 20, null),
+            open.addPhoto(jpeg.reversedArray(), PhotoRole.photo, PhotoSource.gallery, 30, 40, 1_794_000_000_000L),
+        )
+        open.finish(0)
+        val id = open.entry.id
+        val before = photos.map { File(root, "$id/${photoFileName(it.id)}").readBytes() }
+
+        assertEquals(listOf(Rewrap.Done, Rewrap.NoFile, Rewrap.Done, Rewrap.Done), store.addRecipients(id, listOf(brain), deviceKeys.private))
+        for ((i, photo) in photos.withIndex()) {
+            val after = File(root, "$id/${photoFileName(photo.id)}").readBytes()
+            val oldHeader = readHeader(ByteArrayInputStream(before[i]))
+            val newHeader = readHeader(ByteArrayInputStream(after))
+            assertEquals(oldHeader.recipients.keys.toList() + brain.id, newHeader.recipients.keys.toList())
+            assertArrayEquals(
+                "frames byte for byte",
+                before[i].copyOfRange(oldHeader.length(), before[i].size),
+                after.copyOfRange(newHeader.length(), after.size),
+            )
+            assertArrayEquals(frames(before[i], deviceKeys.private, "device:", ROLE_PHOTO), frames(after, brainKeys.private, "brain:", ROLE_PHOTO))
+        }
+        assertArrayEquals(jpeg, store.openForRead(id, deviceKeys.private).readPhoto(photos[0].id))
+        assertTrue("no temp left", File(root, id).list()!!.none { it.endsWith(".rewrap") })
+        assertEquals(List(4) { if (it == 1) Rewrap.NoFile else Rewrap.AlreadyThere }, store.addRecipients(id, listOf(brain), deviceKeys.private))
+    }
 }

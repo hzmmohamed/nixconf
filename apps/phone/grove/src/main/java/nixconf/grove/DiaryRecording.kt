@@ -18,8 +18,11 @@ sealed interface RecState {
     data class Recording(val entryId: String, val startedAt: Long, val level: Float) : RecState
     data class Saved(val entryId: String, val durationMs: Long) : RecState
 
-    /** Stopped by [DiaryRecording.cancel]: the entry is deleted, nothing of it kept. */
-    data class Discarded(val entryId: String) : RecState
+    /**
+     * Stopped by [DiaryRecording.cancel]: the entry is deleted, nothing of it kept - except a
+     * paper entry its photos made ([RecTarget.Into]), which is [kept] with its audio dropped.
+     */
+    data class Discarded(val entryId: String, val kept: Boolean = false) : RecState
     data class Failed(val entryId: String?, val message: String, val reason: FailReason = FailReason.Start) : RecState
 }
 
@@ -28,7 +31,7 @@ sealed interface RecState {
  * stays the fixed English text logs and tests read). [Storage] and [Encoder] stop a recording
  * that was running, so what came before is kept; the others never got an entry going.
  */
-enum class FailReason { Start, NoKey, Mic, Storage, Encoder, Background }
+enum class FailReason { Start, NoKey, Mic, Storage, Encoder, Background, Cancel }
 
 private const val SAMPLE_RATE = 16000
 
@@ -41,6 +44,18 @@ private const val STORAGE_FAILED_MESSAGE = "Storage is full: the recording was s
 private const val ENCODER_FAILED_MESSAGE = "Recording stopped: the audio encoder failed"
 private const val START_FAILED_MESSAGE = "Could not start a diary entry"
 private const val MIC_FAILED_MESSAGE = "Could not start the microphone"
+private const val CANCEL_FAILED_MESSAGE = "The cancelled reading could not be removed; the entry is kept"
+
+/**
+ * What [DiaryRecording.start] records into: a new spoken entry (every capture entry point), a
+ * new paper entry (the paper loop read aloud before any photo), or the paper entry its photos
+ * already made ([Into], public-key handle; see [EntryStore.OpenEntry.resume]).
+ */
+sealed interface RecTarget {
+    data object Spoken : RecTarget
+    data object NewPaper : RecTarget
+    data class Into(val entry: EntryStore.OpenEntry) : RecTarget
+}
 
 /** Below this length a just-saved recording may be discarded instead of hidden (D4). */
 const val DISCARD_UNDER_MS = 5_000L
@@ -139,6 +154,9 @@ class DiaryRecording(
      */
     private var discardOnStop = false
 
+    /** What this claim records into: set by [begin], [RecTarget.Spoken] for a [start] that claims itself. */
+    private var target: RecTarget = RecTarget.Spoken
+
     /**
      * Atomically claims the right to start one new entry: Idle/Saved/Failed -> [RecState.Starting].
      * False (no state change) if a recording is already Starting or Recording - the caller must
@@ -157,8 +175,9 @@ class DiaryRecording(
      * flips the state to Starting synchronously, before that subscription ever happens, so
      * there is no stale value left to misread.
      */
-    fun begin(): Boolean = synchronized(lock) {
+    fun begin(target: RecTarget = RecTarget.Spoken): Boolean = synchronized(lock) {
         if (mutableState.value is RecState.Starting || mutableState.value is RecState.Recording) return@synchronized false
+        this.target = target
         lastOpen = null
         pendingStop = false
         discardOnStop = false
@@ -197,6 +216,7 @@ class DiaryRecording(
                 }
                 is RecState.Recording -> false // already running: ignored, as before
                 else -> {
+                    target = RecTarget.Spoken
                     lastOpen = null
                     pendingStop = false
                     discardOnStop = false
@@ -208,8 +228,13 @@ class DiaryRecording(
         }
         if (!claimed) return
         val enc = encoder()
+        val into = synchronized(lock) { target }
         val openEntry = try {
-            store.create(Kind.spoken, enc.codec, zone())
+            when (into) {
+                RecTarget.Spoken -> store.create(Kind.spoken, enc.codec, zone())
+                RecTarget.NewPaper -> store.create(Kind.paper, enc.codec, zone())
+                is RecTarget.Into -> into.entry.also { it.resume(enc.codec) }
+            }
         } catch (e: Exception) {
             enc.close()
             val message = if (e is NoRecipients) e.message ?: START_FAILED_MESSAGE else START_FAILED_MESSAGE
@@ -316,6 +341,22 @@ class DiaryRecording(
         }
         audio.stop()
         val enc = synchronized(lock) { activeEncoder } ?: return
+        // A cancel needs no tail, so it is decided before the drain (whose failure would
+        // otherwise finish the entry with the audio the user cancelled). Either way the audio
+        // goes while the entry is still the active one, never finished with audio first: in
+        // between, sync would see a Done entry with audio and could send it to the brain.
+        val (cancelled, into) = synchronized(lock) {
+            if (open !== entry) return
+            discardOnStop to ((target as? RecTarget.Into)?.entry === entry)
+        }
+        if (cancelled && into) {
+            dropCancelledAudio(entry, enc)
+            return
+        }
+        if (cancelled) {
+            discardCancelled(entry, enc)
+            return
+        }
         val packets = try {
             enc.drain()
         } catch (e: IOException) {
@@ -341,7 +382,6 @@ class DiaryRecording(
             entry.finish(durationMs, synchronized(lock) { levels.bars() })
             synchronized(lock) { open = null; activeEncoder = null }
             enc.close()
-            if (synchronized(lock) { discardOnStop } && discardCancelled(entry.entry.id)) return
             lastOpen = entry
             mutableState.value = RecState.Saved(entry.entry.id, durationMs)
         } catch (e: IOException) {
@@ -363,12 +403,63 @@ class DiaryRecording(
         stop()
     }
 
-    // [stop]'s last step for a [cancel]: true once [id] is deleted and reported Discarded.
-    private fun discardCancelled(id: String): Boolean = try {
-        store.discard(id).also { if (it) mutableState.value = RecState.Discarded(id) }
-    } catch (e: Exception) {
-        DiaryLog.w("entry $id: cancel could not delete it, kept: ${e.javaClass.simpleName}")
-        false
+    // [stop] for a [cancel] into a photos entry: drops the audio (activeId held until it is
+    // gone) and reports it Discarded but kept. If that fails, the entry and its photos are still
+    // kept, never deleted and never "saved" from a half-dropped audio file: activeId is let go
+    // and the meta stays as it is on disk (Recording, which every reader reports as
+    // Interrupted - the normal recovery for a recording with no live writer), reported Failed
+    // with [FailReason.Cancel]. The audio is gone unless deleting the file itself failed.
+    private fun dropCancelledAudio(entry: EntryStore.OpenEntry, enc: AudioEncoder) {
+        val id = entry.entry.id
+        val dropped = try {
+            entry.dropAudio()
+            true
+        } catch (e: Exception) {
+            DiaryLog.w("entry $id: cancel could not drop the audio, entry kept: ${e.javaClass.simpleName}")
+            if (store.activeId == id) store.activeId = null
+            false
+        }
+        synchronized(lock) { open = null; activeEncoder = null }
+        try {
+            enc.close()
+        } catch (e: RuntimeException) {
+            DiaryLog.w("entry $id: closing the encoder after a cancel failed: ${e.javaClass.simpleName}")
+        }
+        mutableState.value = if (dropped) RecState.Discarded(id, kept = true) else RecState.Failed(id, CANCEL_FAILED_MESSAGE, FailReason.Cancel)
+    }
+
+    // [stop] for a [cancel] of a new entry (spoken, or paper read aloud before any photo): deletes
+    // it while it is still the active one ([EntryStore.OpenEntry.discard]) and reports it
+    // Discarded. If the delete fails the entry is saved after all, with what was sealed so far
+    // (the cancelled tail is never drained), never left half-gone.
+    private fun discardCancelled(entry: EntryStore.OpenEntry, enc: AudioEncoder) {
+        val id = entry.entry.id
+        val gone = try {
+            entry.discard()
+            true
+        } catch (e: Exception) {
+            DiaryLog.w("entry $id: cancel could not delete it, kept: ${e.javaClass.simpleName}")
+            false
+        }
+        synchronized(lock) { open = null; activeEncoder = null }
+        try {
+            enc.close()
+        } catch (e: RuntimeException) {
+            DiaryLog.w("entry $id: closing the encoder after a cancel failed: ${e.javaClass.simpleName}")
+        }
+        if (gone) {
+            mutableState.value = RecState.Discarded(id)
+            return
+        }
+        val durationMs = samplesWritten * 1000 / SAMPLE_RATE
+        try {
+            entry.finish(durationMs, synchronized(lock) { levels.bars() })
+        } catch (e: IOException) {
+            mutableState.value = RecState.Failed(id, STORAGE_FAILED_MESSAGE, FailReason.Storage)
+            return
+        }
+        lastOpen = entry
+        mutableState.value = RecState.Saved(id, durationMs)
     }
 
     /**

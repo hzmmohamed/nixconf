@@ -30,6 +30,8 @@ data class BrainInfo(
     @SerialName("public_key_pem") val publicKeyPem: String,
     @SerialName("max_meta_bytes") val maxMetaBytes: Long,
     @SerialName("max_audio_bytes") val maxAudioBytes: Long,
+    /** Present from the brain that takes photos (§5.5); null: an older one. */
+    @SerialName("max_photo_bytes") val maxPhotoBytes: Long? = null,
 )
 
 @Serializable
@@ -129,6 +131,8 @@ class BrainClient(
     fun device(): DeviceInfo = decode(call("GET", "/v1/device", null))
 
     fun putAudio(entryId: String, body: Body): UploadResult = decode(call("PUT", "/v1/entries/$entryId/audio", body))
+
+    fun putPhoto(entryId: String, photoId: String, body: Body): UploadResult = decode(call("PUT", "/v1/entries/$entryId/photos/$photoId", body))
 
     fun putMeta(entryId: String, rev: Long, body: Body): UploadResult = decode(call("PUT", "/v1/entries/$entryId/meta?rev=$rev", body))
 

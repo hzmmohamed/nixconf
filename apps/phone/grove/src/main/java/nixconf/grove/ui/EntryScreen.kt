@@ -1,6 +1,9 @@
 package nixconf.grove.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -12,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -33,6 +37,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -80,36 +87,50 @@ import nixconf.core.ui.Tone
 import nixconf.core.ui.TopBar
 import nixconf.core.ui.TranscriptLine
 import nixconf.core.ui.Waveform
-import nixconf.grove.About
+import nixconf.grove.DiaryJson
+import nixconf.grove.DiaryLog
 import nixconf.grove.Entry
 import nixconf.grove.EntryStore
 import nixconf.grove.GroveServices
+import nixconf.grove.Kind
 import nixconf.grove.LevelSummary
 import nixconf.grove.OpusPlayer
+import nixconf.grove.Photo
+import nixconf.grove.PhotoBatch
+import nixconf.grove.PhotoRole
 import nixconf.grove.R
 import nixconf.grove.Seek
 import nixconf.grove.Speed
 import nixconf.grove.State
 import nixconf.grove.WrapUp
+import nixconf.grove.WrittenOn
+import nixconf.grove.WrittenOns
 import nixconf.grove.applyEdit
+import nixconf.grove.fullImage
 import nixconf.grove.needsUnlock
 import nixconf.grove.recordedOn
 import nixconf.grove.sync.Sentence
 import nixconf.grove.sync.Transcript
 import nixconf.grove.sync.playingSentence
+import nixconf.grove.thumbnail
 import nixconf.grove.totalDurationMs
-import nixconf.grove.withDay
 import nixconf.grove.wrapUpOf
 
 /** Bars the Entry screen draws across its 328 dp waveform. */
 private const val WAVE_BARS = 48
 
+/** Photos the picker hands over at once (Add photo -> Gallery). */
+private const val GALLERY_PICK_MAX = 10
+
 /**
  * Entry B Docked player (design system §7): the weekday date with "21:12 · 3:24" in the top
- * bar, Change day and Hide in its overflow; the meta chips (mood, about, Edit), which Edit
- * turns into the wrap-up's mood and "About when?" in a card; then, for a recording, its
+ * bar, Hide (and Delete everywhere) in its overflow; the meta chips (mood, about, Edit), which
+ * Edit turns into the wrap-up's mood and words in a card; then, for a recording, its
  * transcript from diary-brain following the docked player, or before there is one the whole
  * entry's waveform and "No transcript yet…"; for a typed entry, its text in the reading size.
+ * Photos (mockup A "Entry"): a strip above the chips, with an Add tile (Camera or Gallery);
+ * without photos, an "Add photo" chip. A photo opens full screen ([PhotoViewer]), where it
+ * can be removed; the camera ([CameraScreen]) takes the whole screen while it is up.
  */
 @Composable
 internal fun EntryScreen(
@@ -135,6 +156,14 @@ internal fun EntryScreen(
     var actionFailed by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val syncView by app.sync.view.collectAsState()
+
+    // Photos. Thumbnails are decrypted, so they go with the entry when the screen stops.
+    val thumbs = remember { mutableStateMapOf<String, Thumb>() }
+    var pending by remember { mutableStateOf<List<Shot>>(emptyList()) }
+    var preparing by remember { mutableStateOf(false) }
+    var sealing by remember { mutableIntStateOf(0) }
+    var capturing by rememberSaveable { mutableStateOf(false) }
+    var viewing by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(id, globalReload) {
         val result = loadEntry(app, id)
@@ -163,6 +192,102 @@ internal fun EntryScreen(
         onDispose { player?.release() } // signals the decode thread; never joins (review #6)
     }
 
+    // Each listed photo's thumbnail, decrypted and decoded in memory, one at a time. A file
+    // that's missing or won't open is a placeholder; the unlock window having closed asks for
+    // the unlock (the reload after it loads them again).
+    LaunchedEffect(readEntry, entrySnapshot?.photos) {
+        val read = readEntry ?: return@LaunchedEffect
+        for (photo in read.entry.photos) {
+            if (photo.id in thumbs) continue
+            val thumb = withContext(Dispatchers.IO) {
+                try {
+                    thumbnail(read.readPhoto(photo.id))?.asImageBitmap()?.let { Thumb.Ready(it) } ?: Thumb.Broken
+                } catch (e: Exception) {
+                    if (needsUnlock(e)) null else Thumb.Broken
+                }
+            }
+            if (thumb == null) {
+                onRequestUnlock()
+                return@LaunchedEffect
+            }
+            thumbs[photo.id] = thumb
+        }
+    }
+
+    // New shots, sealed into the open entry (public keys only) in the app's scope, so a batch
+    // that has started finishes even if this screen goes (the camera's orientation lock lifting
+    // can recreate the activity). Shots that come back while the entry isn't open (the picker
+    // stops the activity, which drops it) wait in [pending], in memory, until it is. A photo is
+    // a `page` on a paper entry and a plain `photo` anywhere else. Listing one re-reads meta,
+    // which needs the unlock window: when it has closed, the shot that failed and the rest go
+    // back to [pending] (its file already rolled back) and the unlock's reload, a new
+    // [readEntry], adds them then ([PhotoBatch]).
+    val addFailedMessage = stringResource(R.string.diary_photo_add_failed)
+    fun addShots(shots: List<Shot>) {
+        if (shots.isEmpty()) return
+        val read = readEntry
+        if (read == null) {
+            pending = pending + shots
+            return
+        }
+        sealing++
+        app.scope.launch {
+            val role = if (read.entry.kind == Kind.paper) PhotoRole.page else PhotoRole.photo
+            val batch = withContext(Dispatchers.IO) {
+                PhotoBatch.addEach(shots, ::needsUnlock) { shot ->
+                    val p = shot.prepared
+                    read.addPhoto(p.jpeg, role, shot.source, p.width, p.height, p.takenAt)
+                }
+            }
+            batch.failure?.let { DiaryLog.w("adding a photo failed: ${it.javaClass.simpleName}") }
+            if (readEntry === read) {
+                // No thumbnail of its own: left unset, so the thumbnail effect decrypts it.
+                for ((photo, shot) in batch.added) shot.thumb?.let { thumbs[photo.id] = Thumb.Ready(it) }
+                entrySnapshot = read.entry
+            }
+            if (batch.added.isNotEmpty()) app.entriesChanged()
+            sealing--
+            when {
+                batch.needsUnlock -> {
+                    pending = pending + batch.requeue
+                    // Already reloaded meanwhile (unlocked): nothing will change [readEntry] again.
+                    val now = readEntry
+                    if (now != null && now !== read) {
+                        val waiting = pending
+                        pending = emptyList()
+                        addShots(waiting)
+                    } else {
+                        onRequestUnlock()
+                    }
+                }
+                batch.failure != null -> actionFailed = addFailedMessage
+            }
+        }
+    }
+    LaunchedEffect(readEntry) {
+        if (readEntry == null || pending.isEmpty()) return@LaunchedEffect
+        val waiting = pending
+        pending = emptyList()
+        addShots(waiting)
+    }
+
+    val notKeptMessage = stringResource(R.string.diary_photo_not_kept)
+    val context = LocalContext.current
+    // Registered before any early return below, so a result arrives even while the entry reloads.
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(GALLERY_PICK_MAX)) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        preparing = true
+        scope.launch {
+            val shots = withContext(Dispatchers.Default) {
+                uris.map { galleryShot(context, it) }
+            }
+            if (shots.any { it == null }) actionFailed = notKeptMessage
+            preparing = false
+            addShots(shots.filterNotNull())
+        }
+    }
+    fun pickFromGallery() = pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
     // Leaving the screen drops the decrypted entry and its player; Root's reload on the way
     // back (globalReload) loads it again.
     OnStopAndRestart(lifecycle, onStop = {
@@ -171,8 +296,24 @@ internal fun EntryScreen(
         readEntry = null
         entrySnapshot = null
         transcript = null
+        thumbs.clear()
         loadState = EntryLoadState.Loading
     })
+
+    // The camera takes the whole screen. It stays up (with its tray) while the entry itself
+    // reloads; the entry is still dropped when the screen stops, as above.
+    if (capturing) {
+        CameraScreen(
+            onShots = { shots ->
+                capturing = false
+                addShots(shots)
+            },
+            onCancel = { capturing = false },
+            title = stringResource(R.string.diary_add_photo),
+            subtitle = entrySnapshot?.let { GroveFormat.longDate(it.recordedOn(), LocalDate.now(), LocalConfiguration.current.locales[0]) },
+        )
+        return
+    }
 
     when (loadState) {
         EntryLoadState.Loading -> {
@@ -262,36 +403,134 @@ internal fun EntryScreen(
         }
     }
 
-    val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val today = LocalDate.now()
     val at = Instant.ofEpochMilli(entry.recordedAt).atZone(ZoneId.of(entry.zone))
     val recordedOn = at.toLocalDate()
     val time = GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale)
     val total = entry.totalDurationMs()
-    val spoken = entry.codec != null
+    val paper = entry.kind == Kind.paper
+    // A paper entry with neither a finished recording nor an interrupted one: photos only.
+    val spoken = entry.codec != null && !(paper && total == null && entry.state != State.Interrupted)
+    // Paper (mockup A Entry): "Written ~Spring 2019", and quietly when it was read in.
+    val readIn = if (paper) stringResource(R.string.diary_read_in_caption, GroveFormat.fullDate(recordedOn, locale)) else null
+    val lead = readIn ?: time
     val caption = when {
-        !spoken -> stringResource(R.string.diary_entry_written, time)
-        total != null -> stringResource(R.string.diary_entry_caption, time, GroveFormat.duration(total))
-        entry.state == State.Interrupted -> stringResource(R.string.diary_entry_caption, time, stringResource(R.string.diary_entry_interrupted))
-        else -> time
+        !spoken && !paper -> stringResource(R.string.diary_entry_written, time)
+        total != null -> stringResource(R.string.diary_entry_caption, lead, GroveFormat.duration(total))
+        entry.state == State.Interrupted -> stringResource(R.string.diary_entry_caption, lead, stringResource(R.string.diary_entry_interrupted))
+        else -> lead
     }
     val onBrain = syncView.paired && app.sync.uploaded(id)
     val subtitle = if (onBrain) stringResource(R.string.diary_entry_synced, caption) else caption
-    var changingDay by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
+    val writtenLabel = entry.writtenOn?.let { writtenOnLabel(it) }
+    val title = when {
+        !paper -> GroveFormat.longDate(recordedOn, today, locale)
+        writtenLabel != null -> stringResource(R.string.diary_written_on_title, writtenLabel)
+        else -> stringResource(R.string.diary_needs_date)
+    }
+    val titleGuess = if (writtenLabel != null) GroveFormat.guessRange(title, writtenLabel, entry.writtenOn?.guess == true) else null
+
+    // Change written-on (paper only): the loop's picker over the whole screen, saved on Save.
+    var changingWrittenOn by rememberSaveable { mutableStateOf(false) }
+    var draftJson by rememberSaveable { mutableStateOf<String?>(null) }
+    if (paper && changingWrittenOn) {
+        val draft = draftJson?.let { DiaryJson.decodeFromString(WrittenOn.serializer(), it) } ?: entry.writtenOn ?: WrittenOns.day(today)
+        fun close() {
+            changingWrittenOn = false
+            draftJson = null
+        }
+        BackHandler { close() }
+        WrittenOnScreen(
+            value = draft,
+            onChange = { draftJson = DiaryJson.encodeToString(WrittenOn.serializer(), it) },
+            onBack = ::close,
+            subtitle = title,
+            // No "same as the last page" here: there is no last page, only this entry's own date.
+            previous = null,
+            bottom = {
+                Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = Space.m, bottom = Space.l)) {
+                    InkButton(stringResource(R.string.diary_save), onClick = {
+                        close()
+                        applyUpdate { it.copy(writtenOn = draft) }
+                    }, modifier = Modifier.weight(1f), large = true)
+                }
+            },
+        )
+        return
+    }
+
+    val removeFailedMessage = stringResource(R.string.diary_photo_remove_failed)
+    fun removePhoto(photo: Photo) {
+        val at = entrySnapshot?.photos?.indexOfFirst { it.id == photo.id } ?: -1
+        scope.launch {
+            val ok = diaryIo(onRequestUnlock, { actionFailed = removeFailedMessage }) { readEntry?.removePhoto(photo.id) }
+            readEntry?.let { entrySnapshot = it.entry }
+            if (ok != null) {
+                thumbs.remove(photo.id)
+                app.entriesChanged()
+                // The viewer stays open on the neighbour (the next one, or the one before the
+                // last); it closes only when none are left.
+                val left = entrySnapshot?.photos.orEmpty()
+                viewing = left.getOrNull(at.coerceIn(0, (left.size - 1).coerceAtLeast(0)))?.id
+            }
+        }
+    }
+
+    val viewed = entry.photos.indexOfFirst { it.id == viewing }
+    if (viewed >= 0) {
+        PhotoViewer(
+            entry.photos,
+            start = viewed,
+            caption = title,
+            captionGuess = titleGuess,
+            load = { id ->
+                val read = readEntry
+                if (read == null) {
+                    null
+                } else {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            fullImage(read.readPhoto(id))?.asImageBitmap()
+                        } catch (e: Exception) {
+                            if (needsUnlock(e)) withContext(Dispatchers.Main) { onRequestUnlock() }
+                            null
+                        }
+                    }
+                }
+            },
+            thumb = { thumbs[it] ?: Thumb.Loading },
+            onClose = { viewing = null },
+            onRemove = ::removePhoto,
+        )
+        return
+    }
+
+    var addMenu by remember { mutableStateOf(false) }
+    val addPhoto: @Composable () -> Unit = {
+        AddPhotoMenu(
+            addMenu,
+            onDismiss = { addMenu = false },
+            onCamera = {
+                player?.pause()
+                capturing = true
+            },
+            onGallery = ::pickFromGallery,
+        )
+    }
 
     Screen(
         topBar = {
             TopBar(
-                GroveFormat.longDate(recordedOn, today, locale),
+                title,
                 nav = NavIcon.Back,
                 navLabel = stringResource(R.string.diary_back),
                 onNav = onBack,
                 subtitle = subtitle,
+                titleGuess = titleGuess,
                 // Share audio joins here once one entry can be exported on its own.
                 overflow = listOf(
-                    MenuItem(stringResource(R.string.diary_change_day), CoreR.drawable.ic_calendar_today) { changingDay = true },
                     MenuItem(stringResource(R.string.diary_hide), CoreR.drawable.ic_visibility_off) { hide() },
                 ) + if (syncView.paired) {
                     // Only when paired: unpaired, nothing is elsewhere (Discard covers a fresh one).
@@ -325,6 +564,16 @@ internal fun EntryScreen(
                 DangerButton(stringResource(R.string.diary_delete), onClick = ::deleteEverywhere)
             }
         }
+        if (entry.photos.isNotEmpty() || preparing || sealing > 0 || pending.isNotEmpty()) {
+            PhotoStrip(
+                entry,
+                load = { thumbs[it] ?: Thumb.Loading },
+                onAdd = { addMenu = true },
+                onOpen = { viewing = it },
+                busy = preparing || sealing > 0 || pending.isNotEmpty(),
+                addMenu = addPhoto,
+            )
+        }
         val motion = GroveTheme.motion
         AnimatedContent(
             targetState = editing,
@@ -335,12 +584,20 @@ internal fun EntryScreen(
             label = "edit",
         ) { open ->
             if (open) {
-                EditCard(app, entry, today, onDone = { initial, choice ->
+                EditCard(app, entry, onDone = { initial, choice ->
                     editing = false
-                    if (choice != initial) applyUpdate { choice.applyEdit(it, initial) }
+                    if (choice != initial) applyUpdate { choice.applyEdit(it) }
                 })
             } else {
-                MetaChips(entry, today, onEdit = { editing = true })
+                MetaChips(
+                    entry,
+                    today,
+                    onEdit = { editing = true },
+                    onChangeWrittenOn = if (paper) ({ changingWrittenOn = true }) else null,
+                    // With photos, the strip's own Add tile does this.
+                    onAddPhoto = if (entry.photos.isEmpty() && !preparing && sealing == 0 && pending.isEmpty()) ({ addMenu = true }) else null,
+                    addMenu = addPhoto,
+                )
             }
         }
         val sentences = transcript?.sentences.orEmpty()
@@ -349,6 +606,14 @@ internal fun EntryScreen(
                 player?.seekTo(ms)
                 player?.play()
             }
+        } else if (paper && !spoken) {
+            Text(
+                // Still being read in (the loop's recording into it hasn't stopped): not "photos only".
+                stringResource(if (entry.state == State.Recording) R.string.diary_paper_reading_in else R.string.diary_photos_only),
+                Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.xs, bottom = Space.xl),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         } else if (spoken) {
             val label = syncView.pairing?.label.orEmpty()
             val waveCaption = when (SyncText.noTranscript(syncView, onBrain, app.sync.transcriptStatus(id))) {
@@ -367,25 +632,22 @@ internal fun EntryScreen(
         }
     }
 
-    if (changingDay) {
-        DayPickerDialog(
-            initial = (entry.about as? About.Day)?.let { LocalDate.parse(it.date) } ?: recordedOn,
-            latest = recordedOn,
-            onPick = { day ->
-                changingDay = false
-                if (day != recordedOn || entry.about != null) applyUpdate { it.withDay(day) }
-            },
-            onDismiss = { changingDay = false },
-        )
-    }
 }
 
 /**
  * The row under the top bar: the mood (mark and words), what the entry is about when that's
- * another day, and Edit. Mic route joins when entries record it.
+ * another day, Edit, "Change written-on" for a paper entry ([onChangeWrittenOn]), and "Add photo" ([onAddPhoto], with [addMenu] anchored to it) while the
+ * entry has none. Mic route joins when entries record it.
  */
 @Composable
-private fun MetaChips(entry: Entry, today: LocalDate, onEdit: () -> Unit) {
+private fun MetaChips(
+    entry: Entry,
+    today: LocalDate,
+    onEdit: () -> Unit,
+    onChangeWrittenOn: (() -> Unit)? = null,
+    onAddPhoto: (() -> Unit)? = null,
+    addMenu: @Composable () -> Unit = {},
+) {
     val locale = LocalConfiguration.current.locales[0]
     FlowRow(
         Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, bottom = Space.m),
@@ -413,6 +675,23 @@ private fun MetaChips(entry: Entry, today: LocalDate, onEdit: () -> Unit) {
             Icon(painterResource(CoreR.drawable.ic_edit), contentDescription = null, tint = muted, modifier = Modifier.size(16.dp))
             ChipText(stringResource(R.string.diary_edit), color = muted)
         }
+        if (onChangeWrittenOn != null) {
+            MetaChip(onClick = onChangeWrittenOn) {
+                val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                Icon(painterResource(CoreR.drawable.ic_calendar_today), contentDescription = null, tint = muted, modifier = Modifier.size(16.dp))
+                ChipText(stringResource(R.string.diary_change_written_on), color = muted)
+            }
+        }
+        if (onAddPhoto != null) {
+            Box {
+                MetaChip(onClick = onAddPhoto) {
+                    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                    Icon(painterResource(CoreR.drawable.ic_photo_camera), contentDescription = null, tint = muted, modifier = Modifier.size(16.dp))
+                    ChipText(stringResource(R.string.diary_add_photo), color = muted)
+                }
+                addMenu()
+            }
+        }
     }
 }
 
@@ -435,17 +714,15 @@ private fun ChipText(text: String, color: Color = MaterialTheme.colorScheme.onSu
 }
 
 /**
- * Edit: the wrap-up's parts in a card ("How did you feel?", words, "About when?") with Done.
- * Back is Done too. For an entry recorded before today the day chips name its own days.
+ * Edit: the wrap-up's parts in a card ("How did you feel?", words) with Done.
+ * Back is Done too.
  */
 @Composable
-private fun EditCard(app: GroveServices, entry: Entry, today: LocalDate, onDone: (initial: WrapUp, choice: WrapUp) -> Unit) {
+private fun EditCard(app: GroveServices, entry: Entry, onDone: (initial: WrapUp, choice: WrapUp) -> Unit) {
     val words by app.moodWords.words.collectAsState()
     val initial by rememberSaveable(entry.id, stateSaver = WrapUpSaver) { mutableStateOf(wrapUpOf(entry)) }
     var choice by rememberSaveable(entry.id, stateSaver = WrapUpSaver) { mutableStateOf(initial) }
     BackHandler { onDone(initial, choice) }
-    val recordedOn = entry.recordedOn()
-    val locale = LocalConfiguration.current.locales[0]
     val shape = RoundedCornerShape(Radius.panel)
     Column(
         Modifier
@@ -462,15 +739,6 @@ private fun EditCard(app: GroveServices, entry: Entry, today: LocalDate, onDone:
             onAddWord = app.moodWords::add,
             title = stringResource(R.string.diary_edit_mood_title),
             optional = false,
-        )
-        val older = recordedOn != today
-        AboutWhen(
-            choice.about,
-            recordedOn,
-            onChange = { choice = choice.copy(about = it) },
-            modifier = Modifier.padding(top = Space.xl),
-            todayLabel = if (older) GroveFormat.shortDate(recordedOn, today, locale) else stringResource(R.string.diary_about_today),
-            yesterdayLabel = if (older) GroveFormat.shortDate(recordedOn.minusDays(1), today, locale) else stringResource(R.string.diary_about_yesterday),
         )
         Row(Modifier.fillMaxWidth().padding(top = Space.l), horizontalArrangement = Arrangement.End) {
             InkButton(stringResource(R.string.diary_done), onClick = { onDone(initial, choice) })

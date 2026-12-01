@@ -24,6 +24,7 @@ class Config:
     idle_unload_s: int = 300
     max_meta_bytes: int = 1 << 20
     max_audio_bytes: int = 256 << 20
+    max_photo_bytes: int = 8 << 20
     public_url: str = ""
 
     @property

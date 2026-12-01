@@ -17,6 +17,7 @@ log = logging.getLogger("diary_brain.http")
 
 ENROL_MAX = 16 << 10
 ID = r"(?P<id>[^/]+)"
+PHOTO_ID = r"(?P<photo_id>[^/]+)"  # a ULID, checked by the brain (400 bad_request), like ID
 
 
 class Route:
@@ -40,6 +41,13 @@ def _routes(brain):
         Route("GET", rf"/v1/entries/{ID}", "entry", lambda r: (200, brain.entry_state(r.match["id"]))),
         Route("PUT", rf"/v1/entries/{ID}/meta", "put-meta", lambda r: (200, brain.put_meta(r.device_id, r.match["id"], r.q("rev"), r.body)), cfg.max_meta_bytes),
         Route("PUT", rf"/v1/entries/{ID}/audio", "put-audio", lambda r: (200, brain.put_audio(r.device_id, r.match["id"], r.body)), cfg.max_audio_bytes),
+        Route(
+            "PUT",
+            rf"/v1/entries/{ID}/photos/{PHOTO_ID}",
+            "put-photo",
+            lambda r: (200, brain.put_photo(r.device_id, r.match["id"], r.match["photo_id"], r.body)),
+            cfg.max_photo_bytes,
+        ),
         Route("GET", rf"/v1/entries/{ID}/transcript", "transcript", lambda r: _transcript(brain, r)),
         Route("POST", rf"/v1/entries/{ID}/purge-request", "purge-request", lambda r: (202, brain.purge_request(r.match["id"], True))),
         Route("DELETE", rf"/v1/entries/{ID}/purge-request", "purge-cancel", lambda r: (200, brain.purge_request(r.match["id"], False))),

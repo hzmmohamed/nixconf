@@ -74,6 +74,29 @@ class EntryStoreTest {
     }
 
     @Test
+    fun resume_clears_what_described_the_old_audio() {
+        val store = newStore()
+        val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false, state = State.Done)
+        assertFalse(open.hasAudio())
+        // A reading that failed partway: some audio, its marks, levels and duration.
+        open.resume(Codec.pcm_s16le)
+        open.appendAudio("chunk-0".toByteArray())
+        open.update { it.copy(marks = listOf(400L), codecConfig = "head") }
+        open.finish(1500, listOf(3, 4, 5))
+        assertTrue(open.hasAudio())
+
+        open.resume(Codec.pcm_s16le)
+
+        val entry = store.openForRead(open.entry.id, device.private).entry
+        assertEquals(State.Recording, entry.state)
+        assertEquals(0L, entry.durationMs)
+        assertEquals(emptyList<Long>(), entry.marks)
+        assertEquals(emptyList<Int>(), entry.levels)
+        assertEquals(null, entry.codecConfig)
+        open.finish(0)
+    }
+
+    @Test
     fun update_after_finish_reseals_meta() {
         // OpenEntry.update after finish() is what RecordActivity's wrap-up relies on
         // (Task 7): the entry is Done, but update() must still work - meta is always re-sealed
@@ -368,6 +391,197 @@ class EntryStoreTest {
         }
 
         assertEquals(before, open.entry)
+    }
+
+    private val jpeg = "\u00ff\u00d8JPEG-SECRET-PIXELS".toByteArray(Charsets.ISO_8859_1) + ByteArray(2048) { (it * 7).toByte() }
+
+    private fun photoFiles(id: String) = File(tmp.root, id).list()!!.filter { it.startsWith("photo-") }.sorted()
+
+    @Test
+    fun addPhoto_seals_and_lists() {
+        val store = newStore()
+        val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)
+        open.finish(0)
+        val id = open.entry.id
+
+        val page = open.addPhoto(jpeg, PhotoRole.page, PhotoSource.camera, 1200, 1600, 1_794_000_000_000L)
+        assertEquals(listOf(page), open.entry.photos)
+        assertEquals(listOf(photoFileName(page.id)), photoFiles(id))
+        assertTrue(Regex("^photo-[0-9A-HJKMNP-TV-Z]{26}\\.pdy$").matches(photoFileName(page.id)))
+        assertEquals(PhotoRole.page, page.role)
+        assertEquals(PhotoSource.camera, page.source)
+        assertEquals(1200, page.width)
+        assertEquals(1600, page.height)
+        assertEquals(1_794_000_000_000L, page.takenAt)
+        tmp.root.walkTopDown().filter { it.isFile }.forEach { f ->
+            assertFalse("found photo bytes in $f", contains(f.readBytes(), "JPEG-SECRET-PIXELS".toByteArray(Charsets.US_ASCII)))
+        }
+
+        // A closed entry gets photos through ReadEntry, which holds the decoded meta.
+        val read = store.openForRead(id, device.private)
+        assertEquals(listOf(page), read.entry.photos)
+        val second = read.addPhoto(byteArrayOf(1, 2, 3), PhotoRole.photo, PhotoSource.gallery, 4, 3, null)
+        assertEquals(listOf(page, second), store.openForRead(id, device.private).entry.photos)
+        assertEquals(listOf(page, second), store.list(device.private).single().entry!!.photos)
+
+        val again = store.openForRead(id, device.private)
+        assertTrue(jpeg.contentEquals(again.readPhoto(page.id)))
+        assertTrue(byteArrayOf(1, 2, 3).contentEquals(again.readPhoto(second.id)))
+        assertTrue("no temp left", File(tmp.root, id).list()!!.none { it.endsWith(".tmp") })
+    }
+
+    @Test
+    fun readPhoto_needs_exactly_one_frame() {
+        val store = newStore()
+        val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)
+        open.finish(0)
+        val photo = open.addPhoto(jpeg, PhotoRole.page, PhotoSource.camera, 1, 1, null)
+        val file = File(File(tmp.root, open.entry.id), photoFileName(photo.id))
+        val good = file.readBytes()
+
+        // A second frame (sealed under the same key) after the first: not a photo file.
+        val key = EntryKey.new(recipients())
+        val twoFrames = java.io.ByteArrayOutputStream().also { out ->
+            out.write(key.header())
+            FrameWriter(out, key, ROLE_PHOTO).apply { write(jpeg); write(jpeg) }
+        }.toByteArray()
+        for (bad in listOf(twoFrames, good.copyOf(good.size - 1), good + byteArrayOf(0, 0, 0))) {
+            file.writeBytes(bad)
+            try {
+                store.openForRead(open.entry.id, device.private).readPhoto(photo.id)
+                fail("a photo file that isn't exactly one frame must not read")
+            } catch (e: IOException) {
+                // expected
+            }
+        }
+    }
+
+    @Test
+    fun addPhoto_rolls_back_on_meta_failure() {
+        // recipients() call 1 is create()'s meta, call 2 seals the photo, call 3 is the meta
+        // write that would list it: that one fails, so the sealed photo file must go too.
+        var calls = 0
+        val store = EntryStore(
+            tmp.root,
+            {
+                calls++
+                if (calls == 3) throw IOException("injected recipients failure (test)")
+                recipients()
+            },
+            { now },
+        )
+        val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)
+        try {
+            open.addPhoto(jpeg, PhotoRole.page, PhotoSource.camera, 1, 1, null)
+            fail("expected addPhoto() to propagate the injected failure")
+        } catch (e: IOException) {
+            // expected
+        }
+        assertTrue(open.entry.photos.isEmpty())
+        assertEquals(emptyList<String>(), photoFiles(open.entry.id))
+
+        // Too large for one frame: refused before anything is listed, nothing left on disk.
+        try {
+            open.addPhoto(ByteArray(MAX_FRAME_CT), PhotoRole.page, PhotoSource.camera, 1, 1, null)
+            fail("a photo over MAX_FRAME_CT must be refused")
+        } catch (e: IllegalArgumentException) {
+            // expected
+        }
+        assertTrue(open.entry.photos.isEmpty())
+        assertEquals(emptyList<String>(), photoFiles(open.entry.id))
+        assertTrue(store.openForRead(open.entry.id, device.private).entry.photos.isEmpty())
+    }
+
+    @Test
+    fun two_read_handles_never_drop_each_others_photos() {
+        // A screen reopened mid-batch holds a second ReadEntry on the same entry: every write
+        // re-reads meta, so neither handle's stale copy unlists the other's photos or brings a
+        // removed one back.
+        val store = newStore()
+        val open = store.create(Kind.spoken, Codec.opus, "Africa/Cairo", active = false)
+        open.finish(0)
+        val id = open.entry.id
+        val a = store.openForRead(id, device.private)
+        val b = store.openForRead(id, device.private)
+
+        val p1 = a.addPhoto(jpeg, PhotoRole.photo, PhotoSource.camera, 1, 1, null)
+        val p2 = b.addPhoto(jpeg, PhotoRole.photo, PhotoSource.gallery, 1, 1, null)
+        assertEquals(listOf(p1, p2), store.openForRead(id, device.private).entry.photos)
+        val p3 = a.addPhoto(jpeg, PhotoRole.photo, PhotoSource.camera, 1, 1, null)
+        assertEquals(listOf(p1, p2, p3), store.openForRead(id, device.private).entry.photos)
+
+        b.removePhoto(p1.id)
+        a.addPhoto(jpeg, PhotoRole.photo, PhotoSource.camera, 1, 1, null).also { p4 ->
+            assertEquals(listOf(p2, p3, p4), store.openForRead(id, device.private).entry.photos)
+            assertEquals(listOf(p2, p3, p4), a.entry.photos)
+        }
+        // A stale handle removing what the other already removed: still removed, nothing else lost.
+        a.removePhoto(p1.id)
+        assertFalse(store.openForRead(id, device.private).entry.photos.any { it.id == p1.id })
+
+        // A mood edit through a handle that never saw these photos keeps them all.
+        val stale = store.openForRead(id, device.private)
+        val p5 = a.addPhoto(jpeg, PhotoRole.photo, PhotoSource.camera, 1, 1, null)
+        stale.update { it.copy(mood = Mood(scale = 4)) }
+        val after = store.openForRead(id, device.private).entry
+        assertEquals(4, after.mood?.scale)
+        assertTrue(after.photos.any { it.id == p5.id })
+        assertEquals(4, after.photos.size)
+        assertEquals(after.photos.map { it.id }.sorted(), photoFiles(id).map { it.removePrefix("photo-").removeSuffix(".pdy") }.sorted())
+    }
+
+    @Test
+    fun openForRead_sweeps_stray_photo_temps() {
+        // A crash mid-seal leaves photo-<id>.pdy.tmp (ciphertext nothing lists): opening the
+        // entry removes it. Other temps (meta's, a rewrap's) and real photos stay.
+        val store = newStore()
+        val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)
+        open.finish(0)
+        val photo = open.addPhoto(jpeg, PhotoRole.page, PhotoSource.camera, 1, 1, null)
+        val dir = File(tmp.root, open.entry.id)
+        val stray = File(dir, photoFileName(Ulid.next(now)) + ".tmp").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val rewrap = File(dir, photoFileName(photo.id) + ".rewrap").apply { writeBytes(byteArrayOf(4)) }
+        val odd = File(dir, "photo-not-a-ulid.pdy.tmp").apply { writeBytes(byteArrayOf(5)) }
+
+        val read = store.openForRead(open.entry.id, device.private)
+        assertFalse(stray.exists())
+        assertTrue(rewrap.exists())
+        assertTrue(odd.exists())
+        assertEquals(listOf(photo), read.entry.photos)
+        assertTrue(jpeg.contentEquals(read.readPhoto(photo.id)))
+    }
+
+    @Test
+    fun removePhoto_deletes_file() {
+        val store = newStore()
+        val open = store.create(Kind.paper, Codec.opus, "Africa/Cairo", active = false)
+        val first = open.addPhoto(jpeg, PhotoRole.page, PhotoSource.camera, 1, 1, null)
+        val second = open.addPhoto(jpeg, PhotoRole.page, PhotoSource.camera, 1, 1, null)
+        open.finish(0)
+        val id = open.entry.id
+
+        open.removePhoto(first.id)
+        assertEquals(listOf(second), open.entry.photos)
+        assertEquals(listOf(photoFileName(second.id)), photoFiles(id))
+
+        val read = store.openForRead(id, device.private)
+        assertEquals(listOf(second), read.entry.photos)
+        // Not in meta: only a stray file, if there is one, goes.
+        val stray = Ulid.next(now)
+        File(File(tmp.root, id), photoFileName(stray)).writeBytes(byteArrayOf(9))
+        read.removePhoto(stray)
+        read.removePhoto(first.id)
+        assertEquals(listOf(photoFileName(second.id)), photoFiles(id))
+        read.removePhoto(second.id)
+        assertEquals(emptyList<String>(), photoFiles(id))
+        assertTrue(store.openForRead(id, device.private).entry.photos.isEmpty())
+
+        try {
+            read.removePhoto("../meta")
+            fail("a photo id that isn't a ULID must be refused")
+        } catch (e: IllegalArgumentException) {
+            // expected
+        }
     }
 
     @Test

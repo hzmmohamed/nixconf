@@ -3,7 +3,8 @@ package nixconf.grove.sync
 import kotlinx.serialization.Serializable
 
 // What Grove knows about the brain's copy of each entry, and the pure rules for what to send
-// next (protocol §5.4): one upload at a time, oldest entry first, audio before meta; a 4xx is
+// next (protocol §5.4): one upload at a time, oldest entry first, audio, photos, then meta
+// (photos never hold meta back: one failing this pass lets its entry's meta go first); a 4xx is
 // never retried for the same bytes; network and 5xx errors back off 30 s doubling to 1 h.
 // No entry content here: ids, sizes, SHA-256s of ciphertext, revs, transcript states.
 
@@ -24,8 +25,8 @@ data class FileStamp(
     val hasFrames: Boolean get() = sendLength > headerLength
 }
 
-/** An entry directory as the scan found it. */
-data class LocalEntry(val id: String, val meta: FileStamp?, val audio: FileStamp?)
+/** An entry directory as the scan found it; [photos] by photo id. */
+data class LocalEntry(val id: String, val meta: FileStamp?, val audio: FileStamp?, val photos: Map<String, FileStamp> = emptyMap())
 
 /** A 4xx for exactly these bytes of [file]: not sent again until the file changes. */
 @Serializable
@@ -40,6 +41,8 @@ data class EntrySync(
     /** What the brain has, from upload answers and the change feed. */
     val brainMeta: FileRef? = null,
     val brainAudio: FileRef? = null,
+    /** By photo id, from photo upload answers only (the change feed doesn't carry photos). */
+    val brainPhotos: Map<String, FileRef> = emptyMap(),
     /** The highest meta rev sent or seen: the next one is larger. */
     val lastRev: Long = 0,
     val metaAttempt: MetaAttempt? = null,
@@ -56,6 +59,7 @@ data class EntrySync(
     val cachedEtag: String? = null,
     val metaStamp: FileStamp? = null,
     val audioStamp: FileStamp? = null,
+    val photoStamps: Map<String, FileStamp> = emptyMap(),
 ) {
     val onBrain: Boolean get() = brainMeta != null || brainAudio != null
 
@@ -77,6 +81,10 @@ data class SyncState(
     val offlineSince: Long? = null,
     /** The brain said this device is revoked or unknown: nothing more until it pairs again. */
     val unpaired: Boolean = false,
+    /** Whether the brain takes photos (§5.5: `max_photo_bytes` in `GET /v1/brain`); null: not asked yet. */
+    val photosSupported: Boolean? = null,
+    /** The brain's `max_photo_bytes`: a larger photo isn't sent (it would only get `413`), it waits. */
+    val maxPhotoBytes: Long? = null,
 ) {
     fun entry(id: String): EntrySync = entries[id] ?: EntrySync()
 
@@ -86,10 +94,15 @@ data class SyncState(
 const val FILE_META = "meta"
 const val FILE_AUDIO = "audio"
 
+/** A photo's key in [Rejection.file]. */
+fun filePhoto(photoId: String) = "photo-$photoId"
+
 sealed interface UploadTask {
     val id: String
 
     data class Audio(override val id: String, val stamp: FileStamp) : UploadTask
+
+    data class Photo(override val id: String, val photoId: String, val stamp: FileStamp) : UploadTask
 
     data class Meta(override val id: String, val stamp: FileStamp, val rev: Long) : UploadTask
 
@@ -109,6 +122,9 @@ sealed interface UploadOutcome {
 
     data object Purged : UploadOutcome
 
+    /** `404` on the photo route: a brain from before photos (§5.4). Not a rejection: kept queued. */
+    data object Unsupported : UploadOutcome
+
     data class PurgeSet(val requested: Boolean) : UploadOutcome
 }
 
@@ -123,6 +139,10 @@ data class SyncSummary(
     val rejected: Int = 0,
     val transcribed: Int = 0,
     val transcribable: Int = 0,
+    /** Photos not on the brain yet (not counting refused ones). */
+    val photosWaiting: Int = 0,
+    /** Photos wait because the brain predates them (§5.4): it needs an update. */
+    val brainNeedsUpdate: Boolean = false,
 )
 
 object UploadQueue {
@@ -136,13 +156,18 @@ object UploadQueue {
         return (BASE_DELAY_MS shl shift).coerceAtMost(MAX_DELAY_MS)
     }
 
-    /** The next thing to send, or null when the brain has everything it can take. */
-    fun next(state: SyncState, locals: List<LocalEntry>, activeId: String?): UploadTask? {
+    /**
+     * The next thing to send, or null when the brain has everything it can take. [photosFailed]:
+     * entries whose photo failed retryably (5xx, network) this pass, so their meta goes without them.
+     */
+    fun next(state: SyncState, locals: List<LocalEntry>, activeId: String?, photosFailed: Set<String> = emptySet()): UploadTask? {
         for (local in locals.sortedBy { it.id }) {
             if (local.id == activeId) continue
             val e = state.entry(local.id)
             if (e.purged) continue
             audioTask(local, e)?.let { return it }
+            if (state.photosSupported == true && local.id !in photosFailed) photoTask(local, e, state.maxPhotoBytes)?.let { return it }
+            // Never held back by a photo (refused, failing or unsupported): meta carries hide and edits.
             metaTask(local, e)?.let { return it }
         }
         // Purge requests last: they only make sense for an entry the brain already holds.
@@ -158,6 +183,17 @@ object UploadQueue {
         if (!a.hasBrain || !a.hasFrames) return null
         if (a.sha256 == e.brainAudio?.sha256 || e.rejected(FILE_AUDIO, a.sha256)) return null
         return UploadTask.Audio(local.id, a)
+    }
+
+    /** By id (ULIDs sort by time: the order photos were added, which meta's list keeps). */
+    private fun photoTask(local: LocalEntry, e: EntrySync, maxBytes: Long?): UploadTask.Photo? {
+        for ((photoId, p) in local.photos.toSortedMap()) {
+            if (!p.hasBrain || !p.hasFrames) continue
+            if (maxBytes != null && p.sendLength > maxBytes) continue // waits for a brain that takes it
+            if (p.sha256 == e.brainPhotos[photoId]?.sha256 || e.rejected(filePhoto(photoId), p.sha256)) continue
+            return UploadTask.Photo(local.id, photoId, p)
+        }
+        return null
     }
 
     private fun metaTask(local: LocalEntry, e: EntrySync): UploadTask.Meta? {
@@ -183,12 +219,21 @@ object UploadQueue {
         else -> state
     }
 
-    fun applied(state: SyncState, task: UploadTask, outcome: UploadOutcome): SyncState = state.with(task.id) { e ->
+    fun applied(state: SyncState, task: UploadTask, outcome: UploadOutcome): SyncState {
+        if (outcome == UploadOutcome.Unsupported) return state.copy(photosSupported = false, maxPhotoBytes = null)
+        return appliedTo(state, task, outcome)
+    }
+
+    private fun appliedTo(state: SyncState, task: UploadTask, outcome: UploadOutcome): SyncState = state.with(task.id) { e ->
         when (outcome) {
             is UploadOutcome.Stored -> when (task) {
                 is UploadTask.Audio -> e.copy(
                     brainAudio = FileRef(outcome.result.sha256, outcome.result.size),
                     rejected = e.rejected.filterNot { it.file == FILE_AUDIO },
+                )
+                is UploadTask.Photo -> e.copy(
+                    brainPhotos = e.brainPhotos + (task.photoId to FileRef(outcome.result.sha256, outcome.result.size)),
+                    rejected = e.rejected.filterNot { it.file == filePhoto(task.photoId) },
                 )
                 is UploadTask.Meta -> {
                     val rev = outcome.result.rev ?: task.rev
@@ -209,13 +254,15 @@ object UploadQueue {
             is UploadOutcome.Rejected -> {
                 val (file, sha) = when (task) {
                     is UploadTask.Audio -> FILE_AUDIO to task.stamp.sha256
+                    is UploadTask.Photo -> filePhoto(task.photoId) to task.stamp.sha256
                     is UploadTask.Meta -> FILE_META to task.stamp.sha256
                     // A purge request the brain can't take (an entry it never saw): forget the wish.
                     is UploadTask.Purge -> return@with e.copy(purgeWanted = null)
                 }
                 e.copy(rejected = e.rejected.filterNot { it.file == file } + Rejection(file, sha, outcome.code), metaAttempt = if (file == FILE_META) null else e.metaAttempt)
             }
-            UploadOutcome.Purged -> e.copy(purged = true, brainMeta = null, brainAudio = null, metaAttempt = null)
+            UploadOutcome.Purged -> e.copy(purged = true, brainMeta = null, brainAudio = null, brainPhotos = emptyMap(), metaAttempt = null)
+            UploadOutcome.Unsupported -> e // handled in applied()
             is UploadOutcome.PurgeSet -> e.copy(brainPurgeRequested = outcome.requested)
         }
     }
@@ -226,7 +273,7 @@ object UploadQueue {
         for (f in changes.entries) {
             s = s.with(f.entryId) { e ->
                 if (f.purged) {
-                    e.copy(purged = true, brainMeta = null, brainAudio = null, transcript = null, brainPurgeRequested = false, metaAttempt = null)
+                    e.copy(purged = true, brainMeta = null, brainAudio = null, brainPhotos = emptyMap(), transcript = null, brainPurgeRequested = false, metaAttempt = null)
                 } else {
                     e.copy(
                         brainMeta = f.meta,
@@ -256,18 +303,24 @@ object UploadQueue {
         var rejected = 0
         var transcribed = 0
         var transcribable = 0
+        var photosWaiting = 0
         for (local in locals) {
             if (local.id == activeId) continue
             val e = state.entry(local.id)
             if (e.purged) continue
-            val files = listOfNotNull(local.audio?.takeIf { it.hasFrames }?.let { FILE_AUDIO to it }, local.meta?.let { FILE_META to it })
-            val unsent = files.filter { (file, f) ->
-                val brain = if (file == FILE_AUDIO) e.brainAudio else e.brainMeta
-                f.sha256 != brain?.sha256 && !(file == FILE_META && f.sha256 == e.metaSettled)
-            }
+            val photos = local.photos.filterValues { it.hasFrames }.map { (pid, f) -> Triple(filePhoto(pid), f, e.brainPhotos[pid]) }
+            val files = listOfNotNull(
+                local.audio?.takeIf { it.hasFrames }?.let { Triple(FILE_AUDIO, it, e.brainAudio) },
+                local.meta?.let { Triple(FILE_META, it, e.brainMeta) },
+            ) + photos
+            val unsent = files.filter { (file, f, brain) -> f.sha256 != brain?.sha256 && !(file == FILE_META && f.sha256 == e.metaSettled) }
             val isRejected = unsent.any { (file, f) -> e.rejected(file, f.sha256) }
             if (isRejected) rejected++
-            val pending = unsent.filterNot { (file, f) -> e.rejected(file, f.sha256) }
+            val pendingAll = unsent.filterNot { (file, f) -> e.rejected(file, f.sha256) }
+            val isPhoto = { t: Triple<String, FileStamp, FileRef?> -> t.first != FILE_AUDIO && t.first != FILE_META }
+            photosWaiting += pendingAll.count(isPhoto)
+            // Photos a brain from before them can't take don't keep the entry "waiting": they're shown on their own.
+            val pending = if (state.photosSupported == false) pendingAll.filterNot(isPhoto) else pendingAll
             if (pending.isNotEmpty()) {
                 waiting++
                 bytes += pending.sumOf { it.second.sendLength }
@@ -278,6 +331,6 @@ object UploadQueue {
                 if (e.transcript?.status == "done") transcribed++
             }
         }
-        return SyncSummary(waiting, bytes, unlock, rejected, transcribed, transcribable)
+        return SyncSummary(waiting, bytes, unlock, rejected, transcribed, transcribable, photosWaiting, state.photosSupported == false && photosWaiting > 0)
     }
 }

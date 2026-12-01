@@ -8,6 +8,8 @@ import nixconf.grove.DiaryLog
 import nixconf.grove.EntryStore
 import nixconf.grove.Kind
 import nixconf.grove.OAEP_SHA256
+import nixconf.grove.PhotoRole
+import nixconf.grove.PhotoSource
 import nixconf.grove.Recipient
 import nixconf.grove.Rewrap
 import org.junit.After
@@ -72,6 +74,15 @@ class SyncEngineTest {
         return open.entry.id
     }
 
+    /** A spoken entry with [n] photos (fake JPEG bytes: the fake brain doesn't open them). */
+    private fun withPhotos(n: Int = 2): Pair<String, List<String>> {
+        val open = store.create(Kind.spoken, Codec.pcm_s16le, "Africa/Cairo")
+        open.appendAudio(ByteArray(640) { it.toByte() })
+        val ids = (1..n).map { i -> open.addPhoto(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), i.toByte()), PhotoRole.page, PhotoSource.camera, 10, 20, null).id }
+        open.finish(durationMs = 1000)
+        return open.entry.id to ids
+    }
+
     private fun puts() = brain.calls.filter { it.startsWith("PUT") || it.startsWith("POST") || it.startsWith("DELETE") }
 
     @Test
@@ -85,6 +96,111 @@ class SyncEngineTest {
         brain.calls.clear()
         assertEquals(PassResult.Done, newEngine().pass())
         assertEquals(emptyList<String>(), puts())
+    }
+
+    @Test
+    fun uploads_entry_with_photos_end_to_end() {
+        val (id, photoIds) = withPhotos()
+        assertEquals(PassResult.Done, engine.pass())
+        val photoPut = "PUT /v1/entries/{id}/photos/{id}"
+        assertEquals(listOf("PUT /v1/entries/{id}/audio", photoPut, photoPut, "PUT /v1/entries/{id}/meta"), puts())
+        for (p in photoIds) assertArrayEquals(File(root, "$id/photo-$p.pdy").readBytes(), brain.photos[id to p]!!.bytes)
+        assertEquals(photoIds.toSet(), state().entry(id).brainPhotos.keys)
+        assertEquals(true, state().photosSupported)
+        assertEquals(8_388_608L, state().maxPhotoBytes)
+        assertEquals(1, brain.calls.count { it == "GET /v1/brain" })
+        brain.calls.clear()
+        assertEquals(PassResult.Done, newEngine().pass())
+        assertEquals(emptyList<String>(), puts())
+        assertFalse("known supported: not asked again", brain.calls.contains("GET /v1/brain"))
+        assertEquals(0, UploadQueue.summary(state(), LocalScan(root) { brain.recipientId }.scan(state()), null).photosWaiting)
+    }
+
+    @Test
+    fun an_old_brain_keeps_photos_queued_and_still_gets_meta() {
+        val (id, photoIds) = withPhotos(1)
+        brain.photoRoute = false
+        engine.pass()
+        // Not supported per GET /v1/brain: no photo PUT at all, meta goes.
+        assertEquals(listOf("PUT /v1/entries/{id}/audio", "PUT /v1/entries/{id}/meta"), puts())
+        assertEquals(false, state().photosSupported)
+        val sum = UploadQueue.summary(state(), LocalScan(root) { brain.recipientId }.scan(state()), null)
+        assertEquals(1, sum.photosWaiting)
+        assertTrue(sum.brainNeedsUpdate)
+        // A 404 on the route itself (the brain said yes, then didn't have it): unsupported, not rejected.
+        val hidden = SyncStateStore(File(dir, "sync/state.json"))
+        hidden.save(hidden.load().copy(photosSupported = true, maxPhotoBytes = 8_388_608))
+        brain.now += 5_000
+        store.setHidden(id, true, deviceKeys.private)
+        brain.calls.clear()
+        engine.pass()
+        assertEquals(listOf("PUT /v1/entries/{id}/photos/{id}", "PUT /v1/entries/{id}/meta"), puts())
+        assertEquals(false, state().photosSupported)
+        assertEquals(emptyList<Rejection>(), state().entry(id).rejected)
+        assertArrayEquals("the hidden meta reached the brain", File(root, "$id/meta.pdy").readBytes(), brain.meta[id]!!.bytes)
+        // Updated brain: the next pass asks again and the photo goes.
+        brain.photoRoute = true
+        brain.calls.clear()
+        engine.pass()
+        assertEquals(listOf("PUT /v1/entries/{id}/photos/{id}"), puts())
+        assertEquals(1, brain.calls.count { it == "GET /v1/brain" })
+        assertArrayEquals(File(root, "$id/photo-${photoIds[0]}.pdy").readBytes(), brain.photos[id to photoIds[0]]!!.bytes)
+    }
+
+    @Test
+    fun a_rejected_photo_does_not_hold_the_hide() {
+        val (id, photoIds) = withPhotos(1)
+        brain.reject[id to "photo-${photoIds[0]}"] = "bad_file"
+        engine.pass()
+        brain.now += 5_000
+        store.setHidden(id, true, deviceKeys.private)
+        brain.calls.clear()
+        engine.pass()
+        assertEquals(listOf("PUT /v1/entries/{id}/meta"), puts())
+        assertArrayEquals("the hidden meta reached the brain", File(root, "$id/meta.pdy").readBytes(), brain.meta[id]!!.bytes)
+        assertEquals(1, UploadQueue.summary(state(), LocalScan(root) { brain.recipientId }.scan(state()), null).rejected)
+    }
+
+    @Test
+    fun a_failing_photo_does_not_hold_the_hide() {
+        for (offline in listOf(false, true)) {
+            brain.calls.clear()
+            val (id, photoIds) = withPhotos(2)
+            brain.now += 5_000
+            store.setHidden(id, true, deviceKeys.private)
+            if (offline) brain.photoOffline = 100 else brain.photoFail5xx = 100
+            val photoPut = "PUT /v1/entries/{id}/photos/{id}"
+            // The photo fails (500 / network) and the pass still backs off, but the hidden meta goes first.
+            assertTrue(engine.pass() is PassResult.Retry)
+            assertEquals(listOf("PUT /v1/entries/{id}/audio", photoPut, "PUT /v1/entries/{id}/meta"), puts())
+            assertArrayEquals("the hidden meta reached the brain", File(root, "$id/meta.pdy").readBytes(), brain.meta[id]!!.bytes)
+            assertEquals(emptyList<Rejection>(), state().entry(id).rejected)
+            assertEquals(2, UploadQueue.summary(state(), LocalScan(root) { brain.recipientId }.scan(state()), null).photosWaiting)
+            // Once the brain takes photos again, both go and nothing else is resent.
+            brain.photoOffline = 0
+            brain.photoFail5xx = 0
+            brain.calls.clear()
+            assertEquals(PassResult.Done, engine.pass())
+            assertEquals(listOf(photoPut, photoPut), puts())
+            for (p in photoIds) assertArrayEquals(File(root, "$id/photo-$p.pdy").readBytes(), brain.photos[id to p]!!.bytes)
+        }
+    }
+
+    @Test
+    fun a_rewrapped_photo_replaces_the_stored_one() {
+        val (id, photoIds) = withPhotos(1)
+        engine.pass()
+        val first = brain.photos[id to photoIds[0]]!!.bytes
+        val extra = Recipient("recovery:extra", KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.genKeyPair().public, OAEP_SHA256)
+        store.addRecipients(id, listOf(extra), deviceKeys.private)
+        val rewrapped = File(root, "$id/photo-${photoIds[0]}.pdy").readBytes()
+        assertFalse(first.contentEquals(rewrapped))
+        brain.calls.clear()
+        engine.pass()
+        assertTrue(puts().contains("PUT /v1/entries/{id}/photos/{id}"))
+        assertArrayEquals("same frames, new header: stored, not 409", rewrapped, brain.photos[id to photoIds[0]]!!.bytes)
+        assertEquals(DiarySig.sha256Hex(rewrapped), state().entry(id).brainPhotos[photoIds[0]]!!.sha256)
+        assertFalse(state().entry(id).rejected.any { it.file.startsWith("photo-") })
     }
 
     @Test

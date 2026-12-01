@@ -85,7 +85,6 @@ import nixconf.core.ui.Space
 import nixconf.core.ui.StatusBlock
 import nixconf.core.ui.Tone
 import nixconf.core.ui.Waveform
-import nixconf.grove.ui.AboutWhen
 import nixconf.grove.ui.GroveFormat
 import nixconf.grove.ui.MoodAndWords
 import nixconf.grove.ui.SavedHeader
@@ -121,6 +120,22 @@ class RecordActivity : ComponentActivity() {
      */
     private var flushWrapUp: (() -> Unit)? = null
 
+    /**
+     * Set when the paper loop (DiaryActivity) opened this to read a page aloud: the entry its
+     * photos made, if any, and the step caption for the top line. A paper reading skips the
+     * wrap-up: Stop reports to the loop ([GroveServices.paperRead]) and closes.
+     */
+    private var paper by mutableStateOf<PaperLaunch?>(null)
+
+    private class PaperLaunch(val entryId: String?, val caption: String)
+
+    private fun paperOf(intent: Intent): PaperLaunch? =
+        if (intent.getStringExtra(EXTRA_SOURCE) != SOURCE_PAPER) {
+            null
+        } else {
+            PaperLaunch(intent.getStringExtra(EXTRA_PAPER_ENTRY)?.ifEmpty { null }, intent.getStringExtra(EXTRA_PAPER_CAPTION).orEmpty())
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enablePaperEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -136,8 +151,23 @@ class RecordActivity : ComponentActivity() {
         // retry that works once it is. Repeating this on every onResume would otherwise nag.
         if (!micGranted) askMic.launch(Manifest.permission.RECORD_AUDIO)
         dismissNudgeNotificationIfRecording(this.intent)
+        // Restored first: a paper mode kept across a notification tap isn't in the intent.
+        paper = if (savedInstanceState?.containsKey(STATE_PAPER) == true) paperFrom(savedInstanceState) else paperOf(this.intent)
         setContent { GroveTheme { Root() } }
     }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val p = paper
+        outState.putBoolean(STATE_PAPER, p != null)
+        if (p != null) {
+            outState.putString(EXTRA_PAPER_ENTRY, p.entryId)
+            outState.putString(EXTRA_PAPER_CAPTION, p.caption)
+        }
+    }
+
+    private fun paperFrom(state: Bundle): PaperLaunch? =
+        if (!state.getBoolean(STATE_PAPER)) null else PaperLaunch(state.getString(EXTRA_PAPER_ENTRY), state.getString(EXTRA_PAPER_CAPTION).orEmpty())
 
     override fun onResume() {
         super.onResume()
@@ -153,6 +183,10 @@ class RecordActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         dismissNudgeNotificationIfRecording(intent)
+        // The recording notification's tap during a paper reading keeps it one: its Stop still
+        // goes back to the loop.
+        val live = app.recording.state.value.let { it is RecState.Starting || it is RecState.Recording }
+        paper = paperOf(intent) ?: paper.takeIf { live && intent.getStringExtra(EXTRA_SOURCE) == SOURCE_NOTIFICATION }
         launchToken++
     }
 
@@ -193,18 +227,27 @@ class RecordActivity : ComponentActivity() {
             stagePayload = payload
         }
 
+        val paperLaunch = paper
         LaunchedEffect(launchId, recState) {
             if (cancelledThisLaunch(Seen(seenStarted, seenEntryId), recState)) {
+                val discarded = recState as RecState.Discarded
+                if (paperLaunch != null) app.paperRead.value = PaperRead(discarded.entryId, discarded.kept)
                 finish()
                 return@LaunchedEffect
             }
             if (!claimed) {
                 claimed = true
+                // The paper loop's reading goes into the entry its photos made, or makes a new
+                // paper entry; anything else records a spoken one.
+                val target = when {
+                    paperLaunch == null -> RecTarget.Spoken
+                    else -> app.paperEntry?.takeIf { it.entry.id == paperLaunch.entryId }?.let { RecTarget.Into(it) } ?: RecTarget.NewPaper
+                }
                 // begin() refusing means a recording is already under way (this is a second
                 // tap landing on an already-live activity, not a fresh one) - RecordActivity
                 // must not then also start a second service for it; the UI below still shows
                 // whatever is actually happening, via the state read right after this call.
-                if (app.recording.begin()) startForegroundService(Intent(this@RecordActivity, DiaryService::class.java))
+                if (app.recording.begin(target)) startForegroundService(Intent(this@RecordActivity, DiaryService::class.java))
             }
             // Always primed from the *current* value, not the recState captured above - begin()
             // may have just moved it synchronously (Idle/stale-terminal -> Starting), which the
@@ -215,8 +258,24 @@ class RecordActivity : ComponentActivity() {
             seenEntryId = nextSeen.entryId
         }
 
+        // A paper reading that saved: back to the loop, which dates it (no mood step). Only for
+        // a paper entry: a spoken recording already under way when the loop opened this keeps
+        // its own wrap-up.
+        val paperSaved = (stage as? Stage.WrapUp)?.takeIf { paperLaunch != null }?.let { wrap ->
+            app.recording.lastSavedEntry()?.takeIf { it.entry.id == wrap.entryId && it.entry.kind == Kind.paper }
+        }
+        if (paperSaved != null) {
+            LaunchedEffect(paperSaved) {
+                app.paperEntry = paperSaved
+                app.paperRead.value = PaperRead(paperSaved.entry.id, kept = true)
+                finish()
+            }
+            Screen(scroll = false) {}
+            return
+        }
+
         when (stage) {
-            Stage.Recording -> RecordingScreen(recState, onStop = ::stopRecording, onMark = ::mark, onCancel = ::cancelRecording)
+            Stage.Recording -> RecordingScreen(recState, paperLaunch?.caption, onStop = ::stopRecording, onMark = ::mark, onCancel = ::cancelRecording)
             is Stage.WrapUp -> WrapUpScreen(stage)
             is Stage.Error -> ErrorScreen(stage.reason, onRetry = { launchToken++ }, onClose = { finish() })
         }
@@ -259,7 +318,7 @@ class RecordActivity : ComponentActivity() {
 
     /** The record screen's top line: "Grove" (or the lock and "Phone locked") and the mic route. */
     @Composable
-    private fun TopLine(locked: Boolean, input: MicInput?) {
+    private fun TopLine(locked: Boolean, input: MicInput?, stepCaption: String? = null) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.s).heightIn(min = 32.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -268,7 +327,12 @@ class RecordActivity : ComponentActivity() {
             val muted = MaterialTheme.colorScheme.onSurfaceVariant
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (locked) Icon(painterResource(CoreR.drawable.ic_lock), contentDescription = null, tint = muted, modifier = Modifier.size(16.dp))
-                Text(stringResource(if (locked) R.string.diary_phone_locked else R.string.app_name), style = caption, color = muted)
+                Text(
+                    if (locked) stringResource(R.string.diary_phone_locked) else stepCaption ?: stringResource(R.string.app_name),
+                    style = caption,
+                    color = muted,
+                    maxLines = 1,
+                )
             }
             if (input != null) RouteChip(input)
         }
@@ -305,7 +369,7 @@ class RecordActivity : ComponentActivity() {
      * "Getting the microphone", a flat line and a disabled Stop with a spinner.
      */
     @Composable
-    private fun RecordingScreen(recState: RecState, onStop: () -> Unit, onMark: () -> Unit, onCancel: () -> Unit) {
+    private fun RecordingScreen(recState: RecState, paperCaption: String?, onStop: () -> Unit, onMark: () -> Unit, onCancel: () -> Unit) {
         val startedAt = (recState as? RecState.Recording)?.startedAt
         val starting = startedAt == null
         val keyguard = remember { getSystemService(KeyguardManager::class.java) }
@@ -342,7 +406,7 @@ class RecordActivity : ComponentActivity() {
         BackHandler(enabled = confirmCancel) { confirmCancel = false }
 
         Screen(scroll = false) {
-            TopLine(locked, input)
+            TopLine(locked, input, paperCaption)
             Column(Modifier.fillMaxWidth().padding(top = Space.xxxl, start = Space.gutter, end = Space.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (starting) {
                     Text(
@@ -355,10 +419,10 @@ class RecordActivity : ComponentActivity() {
                 } else {
                     Text(GroveFormat.duration(elapsedMs), style = MaterialTheme.typography.displayMedium, maxLines = 1)
                     val at = Instant.ofEpochMilli(startedAt!!).atZone(ZoneId.systemDefault())
-                    Caption(
-                        GroveFormat.shortDate(at.toLocalDate(), at.toLocalDate(), locale) + " · " +
-                            GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale),
-                    )
+                    val whenText = GroveFormat.shortDate(at.toLocalDate(), at.toLocalDate(), locale) + " · " +
+                        GroveFormat.time(at.toLocalTime(), GroveFormat.is24Hour(context), locale)
+                    // A page read in now was written another time: say which this is.
+                    Caption(if (paperCaption != null) stringResource(R.string.diary_paper_read_in_at, whenText) else whenText)
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Space.gutter), contentAlignment = Alignment.Center) {
@@ -467,8 +531,8 @@ class RecordActivity : ComponentActivity() {
 
     /**
      * Wrap-up A: the ink check and "Saved · m:ss" with when and where, then the optional mood
-     * scale, words and "About when?" (Today preselected), Discard (only for a very short
-     * recording that never left the phone, D4) and Done. Back is Done; leaving (Home, screen
+     * scale and words, Discard (only for a very short recording that never left the phone, D4)
+     * and Done. Back is Done; leaving (Home, screen
      * off) writes the choice too ([flushWrapUp]). Nothing chosen writes nothing.
      */
     @Composable
@@ -477,7 +541,6 @@ class RecordActivity : ComponentActivity() {
         val words by app.moodWords.words.collectAsState()
         val handle = remember(stage.entryId) { app.recording.lastSavedEntry()?.takeIf { it.entry.id == stage.entryId } }
         val saved = handle?.entry
-        val recordedOn = saved?.recordedOn() ?: LocalDate.now()
         var choice by rememberSaveable(stage.entryId, stateSaver = WrapUpSaver) { mutableStateOf(WrapUp()) }
         var written by rememberSaveable(stage.entryId, stateSaver = WrapUpSaver) { mutableStateOf(WrapUp()) }
         var saveFailed by rememberSaveable(stage.entryId) { mutableStateOf(false) }
@@ -485,8 +548,8 @@ class RecordActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
 
         suspend fun write(target: WrapUp): Boolean {
-            if (!target.needsWrite(written, recordedOn)) return true
-            val ok = tryUpdate(handle) { target.applyTo(it, it.recordedOn()) }
+            if (!target.needsWrite(written)) return true
+            val ok = tryUpdate(handle) { target.applyTo(it) }
             if (ok) written = target
             return ok
         }
@@ -581,7 +644,6 @@ class RecordActivity : ComponentActivity() {
                     onAddWord = app.moodWords::add,
                     modifier = Modifier.padding(top = 28.dp),
                 )
-                AboutWhen(choice.about, recordedOn, onChange = { choice = choice.copy(about = it) }, modifier = Modifier.padding(top = 28.dp))
                 if (discardable) {
                     Text(
                         stringResource(R.string.diary_discard_hint),
@@ -633,7 +695,7 @@ class RecordActivity : ComponentActivity() {
      */
     @Composable
     private fun ErrorScreen(reason: FailReason, onRetry: () -> Unit, onClose: () -> Unit) {
-        val stopped = reason == FailReason.Storage || reason == FailReason.Encoder
+        val stopped = reason == FailReason.Storage || reason == FailReason.Encoder || reason == FailReason.Cancel
         val body = when (reason) {
             FailReason.Start -> R.string.diary_error_start_body
             FailReason.NoKey -> R.string.diary_error_no_key_body
@@ -641,6 +703,7 @@ class RecordActivity : ComponentActivity() {
             FailReason.Background -> R.string.diary_error_background_body
             FailReason.Storage -> R.string.diary_error_storage_body
             FailReason.Encoder -> R.string.diary_error_encoder_body
+            FailReason.Cancel -> R.string.diary_error_cancel_body
         }
         Screen(scroll = false) {
             TopLine(locked = false, input = null)
@@ -669,6 +732,10 @@ class RecordActivity : ComponentActivity() {
         const val SOURCE_NUDGE = "nudge"
         const val SOURCE_APP = "app"
         const val SOURCE_NOTIFICATION = "notification"
+        const val SOURCE_PAPER = "paper"
+        const val EXTRA_PAPER_ENTRY = "paper_entry"
+        const val EXTRA_PAPER_CAPTION = "paper_caption"
+        private const val STATE_PAPER = "paper"
 
         // One PendingIntent request code per source, and the source in the Intent's data URI
         // too (not just the extra, which doesn't factor into Intent/PendingIntent identity) -
@@ -692,6 +759,14 @@ class RecordActivity : ComponentActivity() {
         fun intentFor(context: Context, source: String): Intent =
             Intent(ACTION_RECORD, Uri.parse("grove://record?source=$source"), context, RecordActivity::class.java)
                 .putExtra(EXTRA_SOURCE, source)
+
+        /**
+         * The paper loop's read-aloud step: records into [entryId] (the entry its photos made,
+         * held in [GroveServices.paperEntry]) or, with none, a new paper entry; [caption] ("3
+         * pages · step 2 of 3") on the top line.
+         */
+        fun paperIntent(context: Context, entryId: String?, caption: String): Intent =
+            intentFor(context, SOURCE_PAPER).putExtra(EXTRA_PAPER_ENTRY, entryId.orEmpty()).putExtra(EXTRA_PAPER_CAPTION, caption)
 
         /**
          * A [PendingIntent] that opens [RecordActivity] for [source] - its own request code and

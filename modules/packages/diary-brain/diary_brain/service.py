@@ -5,12 +5,13 @@ import hashlib
 import json
 import logging
 import re
+import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import auth, db, now_ms, sealed
 from .metrics import Metrics
-from .store import Store, valid_entry_id
+from .store import Store, valid_entry_id, valid_photo_id
 from .transcribe import Transcriber
 
 log = logging.getLogger("diary_brain")
@@ -45,6 +46,9 @@ class Brain:
         Path(config.state_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = db.Database(config.db_path, Path(config.db_key_file).read_text())
         self.store = Store(config.entries_dir)
+        # Photos live only on disk (no DB rows), so their check-then-write, the prune after
+        # a meta and purge serialise on this instead of a transaction.
+        self.photo_lock = threading.Lock()
         self.metrics = Metrics()
         self.transcriber = transcriber or Transcriber(config.models, config.device, config.compute_type, config.idle_unload_s)
         if config.model not in config.models:
@@ -100,6 +104,7 @@ class Brain:
             "public_key_pem": sealed.public_pem(self.public_key),
             "max_meta_bytes": self.config.max_meta_bytes,
             "max_audio_bytes": self.config.max_audio_bytes,
+            "max_photo_bytes": self.config.max_photo_bytes,
         }
 
     def enrol(self, method: str, target: str, headers, body: bytes) -> dict:
@@ -175,13 +180,17 @@ class Brain:
             self.metrics.inc("diary_brain_uploads_total", file="meta", result="rejected")
             raise ApiError(422, e.code, str(e)) from e
         sha = sealed.sha256_hex(data)
-        try:
-            result = self.db.put_meta(
-                entry_id, sha, rev, len(data), device_id, meta, self.clock(), lambda: self.store.write(entry_id, "meta", data)
-            )
-        except db.Conflict as e:
-            self.metrics.inc("diary_brain_uploads_total", file="meta", result="conflict")
-            raise ApiError(409, e.code, **e.extra) from e
+        with self.photo_lock:
+            try:
+                result = self.db.put_meta(
+                    entry_id, sha, rev, len(data), device_id, meta, self.clock(), lambda: self.store.write(entry_id, "meta", data)
+                )
+            except db.Conflict as e:
+                self.metrics.inc("diary_brain_uploads_total", file="meta", result="conflict")
+                raise ApiError(409, e.code, **e.extra) from e
+            # `unchanged` too: a retry after a prune that failed (or a photo left since) still prunes.
+            if result in ("stored", "unchanged"):
+                self._prune_photos(entry_id, meta)
         self.metrics.inc("diary_brain_uploads_total", file="meta", result=result)
         if result == "stored":
             self._schedule(entry_id)
@@ -216,6 +225,47 @@ class Brain:
         if result == "stored":
             self._schedule(entry_id)
         return {"entry_id": entry_id, "file": "audio", "result": result, "sha256": sha, "size": len(data)}
+
+    def put_photo(self, device_id: str, entry_id: str, photo_id: str, data: bytes) -> dict:
+        """Protocol §5.5: immutable once stored; a re-wrap (same key, nonce prefix, frames) replaces it.
+
+        Files only, no DB row: like audio, accepted before the entry's meta arrives."""
+        self._entry_id(entry_id)
+        if not valid_photo_id(photo_id):
+            raise ApiError(400, "bad_request", "photo id")
+        try:
+            new = sealed.open_photo(data, self.key, self.recipient_id)
+        except sealed.BadFile as e:
+            self.metrics.inc("diary_brain_uploads_total", file="photo", result="rejected")
+            raise ApiError(422, e.code, str(e)) from e
+        sha = sealed.sha256_hex(data)
+        with self.photo_lock:
+            if self.db.is_purged(entry_id):  # purged while this one was in flight
+                raise ApiError(410, "purged")
+            old = self.store.read_photo(entry_id, photo_id)
+            if old is not None and sealed.sha256_hex(old) == sha:
+                result = "unchanged"
+            elif old is None or self._same_photo(old, new):
+                self.store.write_photo(entry_id, photo_id, data)
+                result = "stored"
+            else:
+                self.metrics.inc("diary_brain_uploads_total", file="photo", result="conflict")
+                raise ApiError(409, "immutable", "a different photo is stored under this id")
+        self.metrics.inc("diary_brain_uploads_total", file="photo", result=result)
+        return {"entry_id": entry_id, "file": "photo", "photo_id": photo_id, "result": result, "sha256": sha, "size": len(data)}
+
+    def _same_photo(self, old: bytes, new: sealed.Opened) -> bool:
+        try:
+            return sealed.same_frames(sealed.open_photo(old, self.key, self.recipient_id), new)
+        except sealed.BadFile:
+            return False
+
+    def _prune_photos(self, entry_id: str, meta: dict):
+        """After a stored or unchanged meta (under photo_lock): photos it doesn't list are deleted."""
+        listed = meta.get("photos")
+        keep = {p["id"] for p in listed if isinstance(p, dict) and isinstance(p.get("id"), str)} if isinstance(listed, list) else set()
+        for pid in self.store.photo_ids(entry_id) - keep:
+            self.store.delete_photo(entry_id, pid)
 
     def _schedule(self, entry_id: str):
         """After an upload: hide drops derived rows; a finished recording with audio is queued."""
@@ -438,7 +488,9 @@ class Brain:
     def admin_purge(self, entry_id: str):
         if not valid_entry_id(entry_id):
             raise ValueError("not an entry id")
-        if not self.db.purge(entry_id, self.clock(), lambda: self.store.delete(entry_id)):
+        with self.photo_lock:  # no photo upload lands between the tombstone and the unlink
+            purged = self.db.purge(entry_id, self.clock(), lambda: self.store.delete(entry_id))
+        if not purged:
             raise ValueError("already purged")
         log.info("an entry was purged")
         return {"purged": entry_id}

@@ -23,13 +23,14 @@ import javax.crypto.spec.SecretKeySpec
 //         u16 wrapped_len, wrapped (RSA-OAEP-SHA256 of the 32-byte entry key)
 //         | 4-byte nonce_prefix
 // frames: repeated  u32 ct_len | ct  (AES-256-GCM, nonce = nonce_prefix . u64 frame_index,
-//         AAD = "PDY1" . file_role byte (0x01 meta, 0x02 audio, 0x03 transcript) . u64 frame_index)
+//         AAD = "PDY1" . file_role byte (0x01 meta, 0x02 audio, 0x03 transcript, 0x04 photo)
+//         . u64 frame_index)
 //         ct_len is capped at MAX_FRAME_CT (4 MiB) and must be at least 16
 //         (the GCM tag alone); outside that range a reader treats it as
 //         end of stream rather than trusting it as an allocation size.
 //
-// A meta file has exactly one frame; an audio file has one frame per flushed
-// chunk. Readers stop at the first frame that is short, out of range or fails
+// A meta file has exactly one frame, and so does a photo file (the whole JPEG);
+// an audio file has one frame per flushed chunk. Readers stop at the first frame that is short, out of range or fails
 // authentication, and keep everything decoded before it (see FrameReader).
 
 const val ROLE_META: Byte = 1
@@ -37,6 +38,9 @@ const val ROLE_AUDIO: Byte = 2
 
 /** A transcript diary-brain sent back, cached sealed next to the entry (protocol §6.2): one frame of JSON. */
 const val ROLE_TRANSCRIPT: Byte = 3
+
+/** One picture attached to an entry (photo-<id>.pdy): exactly one frame, the JPEG bytes. */
+const val ROLE_PHOTO: Byte = 4
 
 /** Largest ciphertext a single frame may carry; a larger ct_len is rejected (write) or treated as end of stream (read). */
 const val MAX_FRAME_CT = 4_194_304
