@@ -278,12 +278,13 @@ private fun ChannelRow(c: ChannelInfo, selected: Boolean, onToggle: () -> Unit) 
         Column(Modifier.weight(1f).padding(vertical = Space.xs)) {
             Text(
                 c.name,
+                Modifier.fillMaxWidth(),
                 style = MaterialTheme.typography.bodyLarge,
                 textDecoration = if (c.state.blocked) TextDecoration.LineThrough else null,
                 color = if (c.state.blocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             )
             val sub = listOfNotNull(c.description.ifBlank { null }, c.group.ifBlank { null }).joinToString(" · ")
-            if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (sub.isNotEmpty()) Text(sub, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         StatePill(c.state)
     }
@@ -316,7 +317,7 @@ private fun ActionBar(ui: UiState) {
             horizontalArrangement = Arrangement.spacedBy(Space.s),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("${ui.selected.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text("${ui.selected.size} picked", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             PaperButton("Silent", onClick = { Prune.apply(Action.Silent) }, enabled = !ui.applying)
             PaperButton("No buzz", onClick = { Prune.apply(Action.NoBuzz) }, enabled = !ui.applying)
             InkButton("Block", onClick = { Prune.apply(Action.Block) }, enabled = !ui.applying)

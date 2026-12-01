@@ -86,7 +86,7 @@ modules/
   wrappedPrograms/   perSystem.packages with baked-in config (fish, kitty, git, neovim, …)
   packages/          other perSystem packages
   vms/               test VMs
-apps/phone/          Android apps, one Gradle project: Pollen (app/), Grove diary (grove/), shared core/ (nix run .#phone-app)
+apps/phone/          Android apps, one Gradle project: Pollen (app/), Grove diary (grove/), Prune notification cleanup (prune/), shared core/ (nix run .#phone-app)
 docs/plans/          designs, backlog, user action list
 secrets/             sops files (see secrets/README.md)
 scripts/             install-host.sh (nixos-anywhere)

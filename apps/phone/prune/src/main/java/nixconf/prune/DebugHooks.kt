@@ -23,6 +23,7 @@ import nixconf.prune.model.Importance
  *     Block, then restore, reading each back; results to logcat tag PruneSelfTest.
  *   adb shell am start -n nixconf.prune.alpha/nixconf.prune.ui.PruneActivity --ez fixtures true
  *     Shows made-up channels instead of a scan (screenshots); actions on them fail as "gone".
+ *     With --ez selectPromos true, the promos are selected (the action bar).
  */
 object DebugHooks {
     private const val TAG = "PruneSelfTest"
@@ -30,7 +31,14 @@ object DebugHooks {
     fun handle(context: Context, intent: Intent?) {
         if (!BuildConfig.DEBUG || intent == null) return
         intent.getStringExtra("selftest")?.let { selfTest(context, it) }
-        if (intent.getBooleanExtra("fixtures", false)) Prune.showFixtures(fixtures)
+        if (intent.getBooleanExtra("fixtures", false)) {
+            Prune.showFixtures(fixtures)
+            // Input injection needs Xiaomi's "USB debugging (Security settings)": select from here.
+            if (intent.getBooleanExtra("selectPromos", false)) {
+                val ui = Prune.ui.value
+                Prune.select(fixtures.filter { ui.verdict(it.key) == nixconf.prune.model.Verdict.Promo && !it.state.blocked }.map { it.key }, true)
+            }
+        }
     }
 
     private fun selfTest(context: Context, pkg: String) {
