@@ -75,7 +75,7 @@ fun Waveform(levels: List<Float>, modifier: Modifier = Modifier, played: Float? 
         if (n == 0) return@Canvas
         val gap = 2.dp.toPx()
         // Each pause takes a gap's width out of the bars: before bar [at], a dashed line in it.
-        val gapAt = pauses.map { (it.coerceIn(0f, 1f) * n).roundToInt().coerceIn(1, n - 1) }.distinct().sorted().takeIf { n > 1 }.orEmpty()
+        val gapAt = if (n < 2) emptyList() else pauses.map { (it.coerceIn(0f, 1f) * n).roundToInt().coerceIn(1, n - 1) }.distinct()
         val pauseW = 10.dp.toPx()
         val bw = ((size.width - (n - 1) * gap - gapAt.size * pauseW) / n).coerceAtLeast(1f)
         val radius = minOf(bw / 2, 2.dp.toPx())
