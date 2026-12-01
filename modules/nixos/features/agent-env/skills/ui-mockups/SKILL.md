@@ -151,8 +151,13 @@ The reply is the same decision, smaller. In order:
 3. **At most three lines of text:** what the round covers, and anything
    the user must know that is on neither card nor page. No list of
    variants, no recap of the recommendation.
-4. **The answer format**, last, with this page's real ids:
+4. **The answer format**, with this page's real ids:
    ``Reply like `1A 2:yes`.``
+5. **Then ask**, when the user is attended: call the question tool with
+   the open decisions (the card's numbers, labels and order, the
+   recommended option first), so the thread shows as waiting for input
+   instead of done. More than four open decisions: ask the four that
+   block the most work.
 
 Outside T3 Code (no `html_render`): steps 2–4, plus one line per
 decision: `1. question: 1A (rec) / 1B. Why in ten words`.
