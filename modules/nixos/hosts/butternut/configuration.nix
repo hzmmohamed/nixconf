@@ -121,9 +121,12 @@
 
     preferences.bibata-cursor.enable = true;
 
-    # SharePoint (TfC): read-only rclone mounts under ~/sharepoint and synced
+    # SharePoint (TfC): read-only rclone mounts and synced
     # copies under ~/data/sharepoint for agents (features/sharepoint.nix).
     # Sign in once (`sharepoint login`), connect libraries with `sharepoint add`.
+    # Mounts in ~/work/tfc/sharepoint/<library>; agents' copies stay in ~/data.
+    preferences.sharepoint.mountDir = "work/tfc/sharepoint";
+    preferences.sharepoint.bookmark = "TfC SharePoint";
     # preferences.sharepoint.libraries.<remote> = {};
     # preferences.sharepoint.syncs.<name> = {remote = "<remote>"; path = "<folder>";};
     # preferences.sharepoint.backups.<name> = {remote = "<remote>"; budget = "400G";};

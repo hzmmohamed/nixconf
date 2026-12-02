@@ -1172,6 +1172,16 @@ in {
         default = "sharepoint";
         description = "Mount root, relative to home.";
       };
+      bookmark = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = "SharePoint";
+        example = "TfC SharePoint";
+        description = ''
+          File-manager sidebar entry (GTK bookmarks: Thunar, Nautilus) for
+          the mount root, under this name; null for none. Added to the
+          existing bookmarks file, never replacing it.
+        '';
+      };
       syncDir = lib.mkOption {
         type = lib.types.str;
         default = "data/sharepoint";
@@ -1187,6 +1197,35 @@ in {
         # Library, SharePoint Backups), where vicinae is enabled; built like
         # the wallpaper one (vicinae-wallpapers.nix) from its package-lock.
         imports = [
+          # Sidebar entry: one line in ~/.config/gtk-3.0/bookmarks, replaced
+          # in place (the user's other bookmarks stay; home-manager's
+          # gtk.gtk3.bookmarks would own the whole file).
+          ({lib, ...}: {
+            home.activation.sharepointBookmark = lib.mkIf (cfg.bookmark != null) (
+              lib.hm.dag.entryAfter ["writeBoundary"] ''
+                sp_dir="$HOME/${cfg.mountDir}"
+                sp_file="''${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/bookmarks"
+                run mkdir -p "$sp_dir" "$(dirname "$sp_file")"
+                sp_name=${lib.escapeShellArg cfg.bookmark}
+                sp_tmp="$sp_file.sharepoint.tmp"
+                # Drop this entry wherever it pointed before (same name or same
+                # place), keep every other line, then add it back.
+                {
+                  if [ -f "$sp_file" ]; then
+                    while IFS= read -r sp_line || [ -n "$sp_line" ]; do
+                      case "$sp_line" in
+                        "file://$sp_dir" | "file://$sp_dir "*) ;;
+                        *" $sp_name") [ "''${sp_line#* }" = "$sp_name" ] || echo "$sp_line" ;;
+                        *) echo "$sp_line" ;;
+                      esac
+                    done <"$sp_file"
+                  fi
+                  echo "file://$sp_dir $sp_name"
+                } >"$sp_tmp"
+                run mv "$sp_tmp" "$sp_file"
+              ''
+            );
+          })
           ({config, ...}: {
             programs.vicinae.extensions = lib.mkIf config.programs.vicinae.enable [
               (config.lib.vicinae.mkExtension {
