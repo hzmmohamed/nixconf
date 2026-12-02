@@ -1,5 +1,5 @@
 # SharePoint / OneDrive for Business on Linux, through rclone (onedrive
-# backend). Two layers, both systemd user services of the owner:
+# backend). Three layers, all systemd user services of the owner:
 #
 #   mounts  ~/sharepoint/<remote>      read-only FUSE mount per library, full
 #                                      VFS cache: browse the tree, a file
@@ -12,8 +12,8 @@
 #   backups ~/backup/sharepoint/<name> whole libraries (or folders), daily:
 #                                      current/ is the mirror, versions/<date>/
 #                                      holds what was deleted or overwritten
-#                                      upstream, kept `keepDays`; a size budget
-#                                      refuses runs that won't fit
+#                                      upstream, kept `keepDays`, within an
+#                                      optional size budget
 #
 # Declarative and ad hoc side by side: libraries/syncs/backups in Nix get
 # their own units; `sharepoint mount <remote>` and `sharepoint copy <name>
@@ -35,15 +35,42 @@
 # TfC app registration (if the tenant blocks user consent to third-party
 # apps). Anything running as the owner (agents too) can read the token.
 #
+# State: `sharepoint-core` (Python, stdlib) owns ~/.local/state/sharepoint/
+# status.json (every run, check and pause, written atomically under a lock)
+# and remotes.json (site, library and web address of each `add`ed remote).
+# Each copy gets a `.sharepoint.json` at its root (source, web link, last
+# good run; excluded from the sync). For agents: `sharepoint where <path>`
+# (source and web link), `fresh <copy> --within 2h` (exit code) and
+# `status --json`. Copies removed (`uncopy`, or dropped from Nix) and the
+# hidden account remote are left out of what readers see.
+#
+# Runs: files a copy deletes or replaces (local edits, an upstream rename
+# tripping the delete guard) are set aside in $state/set-aside/<name>/<stamp>,
+# kept 30 days. A stop or shutdown mid-run (exit 130/143, no errors) is not a
+# failure. `--stats 24h` is deliberate: rclone logs the final stats line only
+# with an interval set. Copies pause on metered links (`pauseOnMetered`) or
+# while $state/paused exists; a fresh $state/once/<name> (a notification's or
+# the launcher's "copy now anyway") lets one run past the pause.
+#
 # Logins die quietly (refresh token lifetime, the tenant's Conditional
-# Access): `sharepoint-check` lists every remote hourly, writes
-# ~/.local/state/sharepoint/status and status.json. Notifications come from
-# status.json (`sharepoint-core notify-scan`, run by sharepoint-notify after
-# every run and on each change): one per problem with a button for the fix
-# (sign in again, copy past the delete guard, show set-aside edits, copy on
-# a metered link, open a backup near its budget), replaced rather than
-# repeated, closed once the problem clears. Copies pause on metered links
-# (`pauseOnMetered`).
+# Access): `sharepoint-check` lists every remote hourly and records each in
+# status.json, classed by the core (offline is not an expired sign-in).
+# Notifications come from status.json (`sharepoint-core notify-scan`, run by
+# sharepoint-notify after every run and on each change): one per problem
+# with a button for the fix (sign in again, copy past the delete guard,
+# show set-aside edits, copy on a metered link, open a backup near its
+# budget), replaced rather than repeated, closed once the problem clears.
+# Waybar shows a glyph (custom/sharepoint, refreshed by SIGRTMIN+14), quiet
+# when all is well, with the problem count otherwise.
+#
+# Backups keep a journal per run (journal/<stamp>.txt: + added, * changed,
+# - deleted): `sharepoint changes|versions|restore` (restore copies to
+# ~/Restored/<backup>/, never overwriting). Over budget, a run prunes the
+# oldest versions first and refuses only when upstream alone doesn't fit.
+#
+# The launcher (vicinae extension: SharePoint, Connect SharePoint Library,
+# SharePoint Backups) reads `status --json`; its file search uses the daily
+# `sharepoint-index` listings in ~/.cache/sharepoint/index.
 #
 # SharePoint rewrites Office files after upload (metadata), so their size and
 # hash never match what was uploaded: syncs pass --ignore-size and
