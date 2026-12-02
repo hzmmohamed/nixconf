@@ -131,11 +131,23 @@ def locked_status():
 
 
 def load_remotes():
+    """remotes.json, or {} when missing, unreadable, truncated or not an object."""
     try:
         with open(os.path.join(state_dir(), "remotes.json"), encoding="utf-8") as f:
-            return json.load(f)
+            r = json.load(f)
     except (OSError, ValueError):
         return {}
+    return r if isinstance(r, dict) else {}
+
+
+def cmd_remember(a):
+    """Record a connected library (site, library, drive webUrl) in remotes.json."""
+    os.makedirs(state_dir(), exist_ok=True)
+    with open(os.path.join(state_dir(), "remotes.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        r = load_remotes()
+        r[a.remote] = {"site": a.site, "library": a.library, "web_url": a.web_url or None}
+        write_atomic(os.path.join(state_dir(), "remotes.json"), json.dumps(r, indent=1, ensure_ascii=False) + "\n")
 
 
 def split_source(source):
@@ -352,6 +364,12 @@ def parser():
     q.add_argument("state", choices=("ok", "signin", "error", "unset"))
     q.add_argument("--error")
     q.set_defaults(fn=cmd_record_remote)
+    q = sub.add_parser("remember")
+    q.add_argument("remote")
+    q.add_argument("--site", required=True)
+    q.add_argument("--library", required=True)
+    q.add_argument("--web-url", default="")
+    q.set_defaults(fn=cmd_remember)
     q = sub.add_parser("status")
     q.add_argument("--json", action="store_true")
     q.set_defaults(fn=cmd_status)

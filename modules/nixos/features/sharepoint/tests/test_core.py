@@ -234,6 +234,24 @@ sys.exit(1)
         self.run_core("record-remote", "alex", "ok")
         self.assertEqual(self.bar()["class"], "ok")
 
+    def remotes(self):
+        return json.loads((self.sp / "remotes.json").read_text())
+
+    def test_remember_merges(self):
+        self.write_remotes()
+        self.run_core("remember", "b", "--site", "Your OneDrive", "--library", "OneDrive", "--web-url", "")
+        r = self.remotes()
+        self.assertEqual(sorted(r), ["alex", "b"])
+        self.assertEqual(r["b"], {"site": "Your OneDrive", "library": "OneDrive", "web_url": None})
+
+    def test_remember_truncated_file(self):
+        self.sp.mkdir(parents=True, exist_ok=True)
+        for bad in ('{"a": {"site": "A"}}\n{"b":', '[1, 2]', ''):
+            (self.sp / "remotes.json").write_text(bad)
+            self.run_core("remember", "c", "--site", "S", "--library", "L", "--web-url", "https://t/x")
+            self.assertEqual(self.remotes(), {"c": {"site": "S", "library": "L", "web_url": "https://t/x"}}, bad)
+        self.assertEqual([p.name for p in self.sp.iterdir() if p.name.startswith(".tmp-")], [])
+
     def test_status_json_without_systemctl(self):
         s = json.loads(self.run_core("status", "--json").stdout)
         self.assertEqual(s["mounts"], {"alex": "inactive"})

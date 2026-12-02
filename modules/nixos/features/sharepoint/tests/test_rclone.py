@@ -10,7 +10,9 @@ import json
 import os
 import shutil
 import subprocess
+import signal
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -79,6 +81,28 @@ class SyncRunTests(unittest.TestCase):
         aside = self.sp / "set-aside/renamed"
         for n in removed:
             self.assertTrue(list(aside.glob(f"*/{n}")), f"{n} removed from the copy but not set aside")
+
+    def test_killed_run_not_left_running(self):
+        # A slow run (bandwidth-limited) stopped like systemd would: SIGTERM.
+        (self.src / "big.bin").write_bytes(os.urandom(4 * 1024 * 1024))
+        p = subprocess.Popen([SYNC_RUN, "slow", str(self.src), "none", "--bwlimit", "64k"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                if self.status()["copies"]["slow"]["state"] == "running":
+                    break
+            except (OSError, ValueError, KeyError):
+                pass
+            time.sleep(0.1)
+        time.sleep(1)
+        p.send_signal(signal.SIGTERM)
+        _, err = p.communicate(timeout=30)
+        self.assertNotEqual(p.returncode, 0)
+        c = self.status()["copies"]["slow"]
+        self.assertEqual(c["state"], "failed", err)
+        self.assertIsNone(c["last_ok"])
 
     def test_adhoc_kind_and_old_set_aside_pruned(self):
         (self.src / "a.txt").write_text("a\n")

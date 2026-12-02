@@ -83,18 +83,43 @@
         aside="$state/set-aside/$name"
         stamp=$(date +%Y-%m-%dT%H%M%S)
         mkdir -p "$dest" "$state/logs"
-        sharepoint-core record-start copy "$name" --source "$src" --dir "$dest" --kind "''${SHAREPOINT_COPY_KIND:-nix}"
         started=$(date +%s)
+        # status.json trouble never blocks the copy itself.
+        sharepoint-core record-start copy "$name" --source "$src" --dir "$dest" --kind "''${SHAREPOINT_COPY_KIND:-nix}" || true
+        # record-end exactly once, however the run ends (an error, a stop or
+        # timeout from systemd), so a copy is never left `running`.
+        ended=0 child=""
+        finish() {
+          [ "$ended" = 0 ] || return 0
+          ended=1
+          sharepoint-core record-end copy "$name" --log "$log" --exit "$1" --started "$started" || true
+        }
+        # shellcheck disable=SC2329 # called from the traps below
+        stop() {
+          if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+          fi
+          finish "$1"
+          exit "$1"
+        }
+        trap 'finish "$?"' EXIT
+        trap 'stop 143' TERM
+        trap 'stop 130' INT
         : >"$log"
         args=(--ignore-size --ignore-checksum --transfers 4
           --log-level NOTICE --use-json-log --log-file "$log" --stats-log-level NOTICE --stats 24h
           --exclude /.sharepoint.json --backup-dir "$aside/$stamp")
         [ "$maxdel" = none ] || args+=(--max-delete "$maxdel")
         rc=0
-        rclone sync "$src" "$dest" "''${args[@]}" "$@" || rc=$?
+        # In the background, so a TERM reaches the trap while rclone runs.
+        rclone sync "$src" "$dest" "''${args[@]}" "$@" &
+        child=$!
+        wait "$child" || rc=$?
+        child=""
         # The journal gets the errors; the full log stays in $log.
         jq -r 'select(.level == "error") | .msg' "$log" 2>/dev/null | tail -20 >&2 || true
-        sharepoint-core record-end copy "$name" --log "$log" --exit "$rc" --started "$started" || true
+        finish "$rc"
         cutoff=$(date -d "-30 days" +%Y-%m-%dT%H%M%S)
         shopt -s nullglob
         for d in "$aside"/*/; do
@@ -203,19 +228,19 @@ in {
     # reach (Graph /sites?search=*), then the site's libraries, and creates
     # the library remote from the account's token: no second browser login.
     # Microsoft refresh tokens survive being redeemed, so copies stay valid.
-    # For the launcher: `sites --json` and `libraries <site> --json` list
-    # [{id, name, web_url}], and `add <remote> <site> <library>` runs without
-    # a prompt; these never start a sign-in (exit 3 when it is needed).
+    # Only `login` ever starts a sign-in; everything else exits 3 ("run
+    # sharepoint login") without a valid one. For the launcher: `sites
+    # --json` and `libraries <site> --json` list [{id, name, web_url}], and
+    # `add <remote> <site> <library>` runs without a prompt.
     # `add` records the site, library and the library's web address in
     # ~/.local/state/sharepoint/remotes.json (for `sharepoint where`).
     login = pkgs.writeShellApplication {
       name = "sharepoint-login";
-      runtimeInputs = [pkgs.rclone pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.util-linux pkgs.fzf];
+      runtimeInputs = [pkgs.rclone pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.util-linux pkgs.fzf core];
       text = ''
         account=${lib.escapeShellArg cfg.auth.accountRemote}
         scopes=${lib.escapeShellArg cfg.auth.scopes}
         marker=sharepoint-nix
-        state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
         auth=()
         ${lib.optionalString (cfg.auth.clientId != null) ''
           auth+=(client_id=${lib.escapeShellArg cfg.auth.clientId})
@@ -252,20 +277,11 @@ in {
         }
 
         # A current access token: listing the account refreshes it if needed.
+        # Never signs in (only `login` does): exit 3 without a valid sign-in.
         token() {
-          has "$account" || signin >&2
-          if ! rclone lsf --max-depth 1 "$account:" >/dev/null 2>&1; then
-            echo "Sign-in expired." >&2
-            signin >&2
-          fi
-          conf "$account" token | jq -r .access_token
-        }
-
-        # The same without ever signing in: for the launcher and scripts.
-        token_quiet() {
           if ! has "$account" || ! rclone lsf --max-depth 1 "$account:" >/dev/null 2>&1; then
-            echo "Not signed in, or the sign-in expired: run sharepoint login." >&2
-            return 3
+            echo "Not signed in: run \`sharepoint login\`" >&2
+            exit 3
           fi
           conf "$account" token | jq -r .access_token
         }
@@ -319,23 +335,13 @@ in {
           fi
         }
 
-        remember() { # remote site library web_url -> remotes.json
-          local rj="$state/remotes.json" tmp
-          mkdir -p "$state"
-          tmp=$(mktemp "$state/.remotes.XXXXXX")
-          { jq -c 'if type == "object" then . else {} end' "$rj" 2>/dev/null || echo '{}'; } |
-            jq --arg r "$1" --arg site "$2" --arg lib "$3" --arg url "$4" \
-              '. + {($r): {site: $site, library: $lib, web_url: (if $url == "" then null else $url end)}}' >"$tmp"
-          mv "$tmp" "$rj"
+        remember() { # remote site library web_url -> remotes.json (atomic, locked)
+          sharepoint-core remember "$1" --site "$2" --library "$3" --web-url "$4"
         }
 
         add() {
           remote=''${1:-} site=''${2:-} library=''${3:-}
-          if [ -n "$remote" ] && [ -n "$site" ] && [ -n "$library" ]; then
-            TOKEN=$(token_quiet) # everything given: no prompt, no sign-in
-          else
-            TOKEN=$(token)
-          fi
+          TOKEN=$(token)
           if [ -z "$site" ]; then
             site=$( { printf 'Your OneDrive\tonedrive\n'; sites | awk -F'\t' '{printf "%s  (%s)\t%s\n", $1, $2, $3}'; } |
               pick "Site") || true
@@ -403,7 +409,7 @@ in {
           add) shift; add "$@" ;;
           sites)
             if [ "''${2:-}" = --json ]; then
-              TOKEN=$(token_quiet)
+              TOKEN=$(token)
               sites_json
             else
               TOKEN=$(token)
@@ -413,7 +419,7 @@ in {
           libraries)
             [ $# -ge 2 ] || usage
             if [ "''${3:-}" = --json ]; then
-              TOKEN=$(token_quiet)
+              TOKEN=$(token)
               drives_of "$2" | jq -s -f ${./sharepoint/graph-drives.jq}
             else
               TOKEN=$(token)
