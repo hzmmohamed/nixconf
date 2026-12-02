@@ -1,0 +1,77 @@
+# SharePoint: daily UX, decided
+
+Picked by the user on 2026-12-02: `1A 2:yes 3:yes 4:yes 5:yes 6:yes`.
+Review page: `sharepoint.html` (same folder). Backend:
+`modules/nixos/features/sharepoint.nix`.
+
+## Decisions
+
+1. **1A Launcher.** One vicinae command lists every copy with its age, with
+   whatever needs attention first, and holds every action (copy again, open
+   folder, open on SharePoint, copy link, sign in again, keep offline / stop,
+   browse a library, cache). A bar glyph only says whether to look. It is
+   packaged like the wallpaper extension (`features/vicinae-wallpapers.nix`).
+   - *Taken from others:* none. The page suggested taking 1B's two Thunar
+     right-click entries ("Open on SharePoint", "Copy SharePoint link"); the
+     user picked plain 1A. They are cheap, so they can be added later if the
+     launcher's file search turns out not to be enough.
+   - *Rejected:* 1B Files (a dot can't say how old or why; per-file dots
+     are fragile). 1C Console (a whole program to maintain; `sharepoint
+     status` covers SSH).
+2. **Notifications with a one-step fix: yes.** Four messages: sign-in
+   expired ("Sign in again"), a copy stopped itself (delete guard), your
+   local edits were replaced, copying paused on a metered link. One
+   notification per problem, replaced rather than repeated, and closed when
+   the problem clears.
+3. **Ad hoc folders without a deploy: yes.** *Already built* (commit
+   4eef36f): `sharepoint mount|unmount`, `sharepoint copy|uncopy`, template
+   units `sharepoint-mount@` and `sharepoint-copy@`, and `ls` marking each
+   one nix or ad hoc. This differs from the page's sketch (a `syncs.json`
+   list merged with Nix): one env file per copy under
+   `~/.local/state/sharepoint/adhoc/`. Declared ones keep their own units.
+   The launcher's "Keep this folder offline" calls `sharepoint copy`.
+4. **Agent's view: yes.** `sharepoint where <path>` (library, SharePoint
+   link, age), `sharepoint fresh <copy> --within <age>` (exit code),
+   `sharepoint status --json`, and a `.sharepoint.json` at each copy's root
+   (excluded from the sync). Plus three lines in the agent guidelines.
+5. **Backups as their own section: yes.** In the launcher: size against
+   budget, last run, versions kept, restore a deleted or older file by name,
+   what changed this week, and a nearly-full state. Backend on top of
+   `preferences.sharepoint.backups`: per-run change journal,
+   `sharepoint restore`, `sharepoint changes --since`, budget warnings at
+   80% and 95% with oldest versions pruned first, and a version index for
+   name search.
+6. **Sign in by picking from lists: yes.** *Mostly built* (commits
+   3c7b774, c94e365): `sharepoint login` (one sign-in, token handed to
+   every library), `sharepoint add` (site, then library pickers),
+   read-only scopes. Still to do: the launcher's three-step connect flow
+   and "Sign in again" button (decision 2), an hourly check that also runs
+   before each copy, and read-only access stated up front in the flow.
+
+## Shared base (every decision needs it)
+
+- `~/.local/state/sharepoint/status.json`, written atomically by the check
+  and by every run. It holds per-remote state and per-copy and per-backup
+  state, times, counts and error class (sign-in, delete guard, throttled,
+  network, other). The line status file and `synced-<name>` stamps stay.
+- Each remote's web address stored once (from Graph at `add`), so a local
+  path maps to a browser link. Not `rclone link`, which creates a sharing
+  link.
+- A waybar custom module reading `status.json`, refreshed by signal.
+
+## Open questions
+
+- Whether TfC's tenant lets rclone's default app sign in with read-only
+  scopes, or whether it needs admin consent or its own app registration
+  (`auth.clientId`). The first real `sharepoint login` answers it.
+- Copies of one refresh token: Microsoft documents that redeeming one
+  doesn't revoke it. Confirm in practice after a week of hourly refreshes.
+- Isolated T3 agents (`agent-<name>` users) can't read the copies; that is
+  a separate change (a dedicated `sharepoint` system user).
+
+## Tokens
+
+The kit (`kit.css`, here rather than `design/_kit/`) mirrors the desktop
+palette. Its `NEW` classes (`.badge`, `.meter`) are mockup-only: the
+launcher draws with vicinae's own theme, and `.emb` (Thunar emblems) went
+with 1B.
