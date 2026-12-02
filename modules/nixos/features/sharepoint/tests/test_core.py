@@ -441,5 +441,143 @@ class NotifyTests(CoreCase):
         self.assertEqual(self.paused(args=["--copy", "c"]), 0, "a stale one-off flag is ignored")
 
 
+class BackupTests(CoreCase):
+    """budget-plan, changes, versions, restore and backup records."""
+
+    def setUp(self):
+        super().setUp()
+        self.bdir = self.home / "backup/sharepoint/b"
+
+    def put(self, rel, data):
+        p = self.bdir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data if isinstance(data, bytes) else data.encode())
+        return p
+
+    def stamp(self, days_ago):
+        return (datetime.now() - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H%M")
+
+    def test_budget_prunes_oldest_versions_first(self):
+        self.put("versions/2026-11-01T0000/old.bin", b"x" * 60)
+        self.put("journal/2026-11-01T0000.txt", "- old.bin\n")
+        self.put("versions/2026-11-15T0000/newer.bin", b"x" * 60)
+        self.put("current/c.bin", b"x" * 100)
+        self.run_core("record-start", "backup", "b", "--source", "alex:", "--dir", str(self.bdir), "--budget", "200")
+        r = self.run_core("budget-plan", "b", "--upstream-bytes", "100")
+        self.assertEqual(r.stdout.split(), ["2026-11-01T0000"])
+        self.assertEqual(sorted(p.name for p in (self.bdir / "versions").iterdir()), ["2026-11-15T0000"])
+        self.assertFalse((self.bdir / "journal/2026-11-01T0000.txt").exists(), "its journal goes with it")
+        self.assertEqual((self.bdir / "current/c.bin").stat().st_size, 100, "current/ is never touched")
+        b = self.status()["backups"]["b"]
+        self.assertEqual((b["budget_bytes"], b["bytes_versions"], b["versions"]), (200, 60, 1))
+
+    def test_budget_refuses_when_upstream_too_big(self):
+        self.put("versions/2026-11-01T0000/old.bin", b"x" * 60)
+        self.put("versions/2026-11-15T0000/newer.bin", b"x" * 60)
+        self.put("current/c.bin", b"x" * 100)
+        r = self.run_core("budget-plan", "b", "--upstream-bytes", "300", "--budget", "200", "--dir", str(self.bdir),
+                          check=False)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("budget", r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(len(list((self.bdir / "versions").iterdir())), 2, "nothing removed")
+
+    def test_budget_iec_and_keep_days(self):
+        old, new = self.stamp(100), self.stamp(1)
+        self.put(f"versions/{old}/a", b"a")
+        self.put(f"journal/{old}.txt", "* a\n")
+        self.put(f"versions/{new}/b", b"b")
+        self.put("versions/not-a-stamp/c", b"c")
+        r = self.run_core("budget-plan", "b", "--upstream-bytes", "0", "--budget", "1K", "--keep-days", "90",
+                          "--dir", str(self.bdir))
+        self.assertEqual(r.stdout.split(), [old])
+        self.assertTrue((self.bdir / f"versions/{new}").exists())
+        self.assertTrue((self.bdir / "versions/not-a-stamp").exists(), "unknown folders are left alone")
+        self.assertFalse((self.bdir / f"journal/{old}.txt").exists())
+        r = self.run_core("budget-plan", "b", "--upstream-bytes", "5", "--budget", "none", "--dir", str(self.bdir))
+        self.assertEqual(r.stdout, "")
+
+    def test_budget_refusal_recorded(self):
+        self.run_core("record-start", "backup", "b", "--source", "alex:", "--dir", str(self.bdir), "--budget", "200")
+        log = self.write_log("l.json", [])
+        self.run_core("record-end", "backup", "b", "--log", str(log), "--exit", "3", "--error-class", "budget",
+                      "--error", "upstream 300 B alone exceeds the budget 200 B")
+        b = self.status()["backups"]["b"]
+        self.assertEqual((b["state"], b["error_class"]), ("failed", "budget"))
+        self.assertIn("exceeds", b["error"])
+        self.assertIn("exceeds", (self.sp / "backup-b.error").read_text())
+        probs = core.problems(self.status())
+        self.assertIn("budget:b", probs)
+
+    def test_backup_record_journal_counts_and_sizes(self):
+        self.put("current/a", b"x" * 10)
+        self.put("versions/2026-11-15T0000/b", b"x" * 5)
+        j = self.put("journal/2026-11-20T0000.txt", "+ a\n+ n\n* c\n- d\n- e\n- f\n")
+        self.run_core("record-start", "backup", "b", "--source", "alex:", "--dir", str(self.bdir), "--budget", "1G",
+                      "--keep-days", "30")
+        log = self.write_log("l.json", [])
+        (self.sp / "backup-b.error").write_text("old\n")
+        self.run_core("record-end", "backup", "b", "--log", str(log), "--exit", "0", "--journal", str(j))
+        b = self.status()["backups"]["b"]
+        self.assertEqual((b["added"], b["changed"], b["deleted"]), (2, 1, 3))
+        self.assertEqual((b["bytes_current"], b["bytes_versions"], b["versions"]), (10, 5, 1))
+        self.assertEqual((b["budget_bytes"], b["keep_days"]), (1024 ** 3, 30))
+        self.assertTrue(b["oldest_version"].startswith("2026-11-15T00:00"))
+        legacy = (self.sp / "backup-b").read_text()
+        self.assertRegex(legacy, r"(?m)^last=.+\ncurrent=.+\nversions=.+ in 1 runs, kept 30 days\nbudget=1\.0G$")
+        self.assertFalse((self.sp / "backup-b.error").exists())
+
+    def test_changes_since(self):
+        recent, old = self.stamp(2), self.stamp(10)
+        self.put(f"journal/{recent}.txt", "+ new file.txt\n* تقارير/ملف 1.xlsx\n")
+        self.put(f"journal/{old}.txt", "- gone.txt\n")
+        r = self.run_core("changes", "--backup", "b", "--since", "7d")
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 2, r.stdout)
+        self.assertEqual([ln.split(" ", 2)[1:] for ln in lines], [["+", "new file.txt"], ["*", "تقارير/ملف 1.xlsx"]])
+        self.assertTrue(datetime.fromisoformat(lines[0].split(" ")[0]))
+        r = self.run_core("changes", "--since", "30d", "--json")
+        out = json.loads(r.stdout)
+        self.assertEqual(len(out), 3)
+        self.assertEqual({x["backup"] for x in out}, {"b"})
+        self.assertEqual(out[0]["path"], "gone.txt", "oldest first")
+
+    def test_versions_query(self):
+        self.put("versions/2026-11-01T0000/Reports/Q1.xlsx", b"12345")
+        self.put("versions/2026-11-15T0000/Reports/q1.xlsx", b"123")
+        self.put("versions/2026-11-15T0000/other.txt", b"1")
+        out = json.loads(self.run_core("versions", "b", "q1").stdout)
+        self.assertEqual(out, [{"path": "Reports/q1.xlsx", "stamp": "2026-11-15T0000", "size": 3},
+                               {"path": "Reports/Q1.xlsx", "stamp": "2026-11-01T0000", "size": 5}])
+        self.assertEqual(len(json.loads(self.run_core("versions", "b").stdout)), 3)
+
+    def test_restore_unicode_path(self):
+        rel = "تقارير/ملف 1.xlsx"
+        self.put(f"versions/2026-11-15T0000/{rel}", "old version")
+        self.put(f"current/{rel}", "current version")
+        r = self.run_core("restore", "b", rel, "--version", "2026-11-15T0000")
+        first = self.home / "Restored/b/تقارير/ملف 1.xlsx"
+        self.assertEqual(r.stdout.strip(), str(first))
+        self.assertEqual(first.read_text(), "old version")
+        r = self.run_core("restore", "b", rel)
+        second = self.home / "Restored/b/تقارير/ملف 1 (2).xlsx"
+        self.assertEqual(r.stdout.strip(), str(second))
+        self.assertEqual(second.read_text(), "current version")
+        self.assertEqual(first.read_text(), "old version", "never overwritten")
+        r = self.run_core("restore", "b", rel)
+        self.assertTrue(r.stdout.strip().endswith("ملف 1 (3).xlsx"))
+
+    def test_restore_refuses_escapes(self):
+        self.put("current/a.txt", "a")
+        (self.home / "secret.txt").write_text("s")
+        for args in (["../../../secret.txt"], ["/etc/passwd"], ["a.txt", "--version", "../current"],
+                     ["missing.txt"]):
+            r = self.run_core("restore", "b", *args, check=False)
+            self.assertNotEqual(r.returncode, 0, args)
+        r = self.run_core("restore", "../b", "a.txt", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.home / "Restored").exists() and any((self.home / "Restored").rglob("secret.txt")))
+
+
 if __name__ == "__main__":
     unittest.main()

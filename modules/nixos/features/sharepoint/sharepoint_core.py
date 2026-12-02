@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """SharePoint core: shared state (status.json), rclone run classification,
 `where`, `fresh`, `status --json`, the waybar `bar`, notifications
-(`notify-scan`, `act`) and the pause on metered links (`paused`). Stdlib only.
+(`notify-scan`, `act`), the pause on metered links (`paused`) and backups
+(`budget-plan`, `changes`, `versions`, `restore`). Stdlib only.
 
 State lives in $XDG_STATE_HOME/sharepoint (default ~/.local/state/sharepoint).
 Writers take an flock on status.lock and replace the file atomically, so
@@ -14,12 +15,13 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 NOTE = "Read-only mirror of SharePoint; local edits are replaced on the next copy."
@@ -180,15 +182,23 @@ def cmd_record_start(a):
         e.update(source=a.source, dir=a.dir, state="running", last_attempt=now_iso())
         if a.what == "copy":
             e["kind"] = a.kind
+        else:
+            if a.budget is not None:
+                e["budget_bytes"] = parse_size(a.budget)
+            if a.keep_days is not None:
+                e["keep_days"] = a.keep_days
 
 
 def cmd_record_end(a):
     lines = read_log(a.log)
     cls, msg = classify(lines)
     ok = a.exit == 0
+    if not ok and a.error_class:
+        cls, msg = a.error_class, a.error or msg or a.error_class
     if not ok and cls is None:
         cls, msg = "other", f"rclone exited {a.exit}"
     stats = parse_stats(lines)
+    counts = journal_counts(a.journal) if a.what == "backup" and a.journal else None
     stamp = now_iso()
     with locked_status() as s:
         e = section(s, a.what).setdefault(a.name, new_copy() if a.what == "copy" else new_backup())
@@ -203,7 +213,12 @@ def cmd_record_end(a):
             if a.edits is not None:
                 e["edits_set_aside"] = a.edits
         else:
-            e.update(added=stats["transferred"], deleted=stats["deleted"])
+            if counts is not None:
+                e.update(counts)
+            else:
+                e.update(added=stats["transferred"], changed=0, deleted=stats["deleted"])
+            if e.get("dir"):
+                e.update(backup_sizes(e["dir"]))
         remote, path = split_source(e["source"])
         if remote:
             if not ok and cls == "signin":
@@ -211,9 +226,12 @@ def cmd_record_end(a):
             elif ok:
                 s["remotes"][remote] = {"state": "ok", "checked": stamp, "error": None}
         source, dirpath, kind = e["source"], e["dir"], e.get("kind", "nix")
-    if ok:
-        # Legacy stamps (line formats the older scripts wrote).
-        write_atomic(os.path.join(state_dir(), ("synced-" if a.what == "copy" else "backup-") + a.name), stamp + "\n")
+        entry = dict(e)
+    if a.what == "backup":
+        write_backup_legacy(a.name, entry, ok, stamp)
+    elif ok:
+        # Legacy stamp (the line format the older scripts wrote).
+        write_atomic(os.path.join(state_dir(), "synced-" + a.name), stamp + "\n")
         if a.what == "copy" and dirpath:
             remote, path = split_source(source)
             wu = load_remotes().get(remote, {}).get("web_url")
@@ -440,7 +458,12 @@ def problems(s):
             continue
         used = (b.get("bytes_current") or 0) + (b.get("bytes_versions") or 0)
         ratio = used / budget
-        if ratio >= 0.95 or b.get("error_class") == "budget":
+        if b.get("error_class") == "budget" and b.get("state") == "failed":
+            out[f"budget:{n}"] = (f"{n} backup stopped: it doesn't fit its budget",
+                                  f"{b.get('error') or 'Over budget.'} Raise the budget in the host config.",
+                                  [("open", "Open backup")])
+            continue
+        if ratio >= 0.95:
             p = 95
         elif ratio >= 0.80:
             p = 80
@@ -652,6 +675,296 @@ def cmd_act(a):
     return act(a.action, a.problem)
 
 
+# --- Backups ------------------------------------------------------------------
+#
+# <backupDir>/<name>/current/ mirrors upstream; files a run replaces or deletes
+# move to versions/<stamp>/ (rclone --backup-dir), and the run's changes
+# (`+ path`, `* path`, `- path`) go to journal/<stamp>.txt. Stamps are local
+# time, %Y-%m-%dT%H%M (the format the backup script always used).
+
+STAMP_FMT = "%Y-%m-%dT%H%M"
+IEC = {"": 1, "B": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4, "P": 1024 ** 5}
+
+
+def parse_size(s):
+    """Bytes from '200', '400G', '1.5T' (IEC, like numfmt --from=iec); None for 'none'."""
+    if s is None or str(s).strip().lower() in ("", "none"):
+        return None
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([KMGTPB]?)(?:i?B)?", str(s).strip().upper())
+    if not m:
+        raise ValueError(f"bad size: {s!r} (use 200, 400G, 1T)")
+    return int(float(m.group(1)) * IEC[m.group(2)])
+
+
+def human(n):
+    """Like du -h / numfmt --to=iec: 512, 1.5K, 20G."""
+    n = float(n or 0)
+    for unit in ("", "K", "M", "G", "T"):
+        if n < 1024 or unit == "T":
+            return f"{int(n)}" if unit == "" else f"{n:.1f}{unit}"
+        n /= 1024
+
+
+def parse_stamp(name):
+    try:
+        return datetime.strptime(name, STAMP_FMT).astimezone()
+    except ValueError:
+        return None
+
+
+def tree_bytes(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def version_dirs(bdir):
+    """[(stamp, datetime, path)] of versions/<stamp>/, oldest first; folders
+    that aren't a stamp are left out (and so never pruned)."""
+    root = os.path.join(bdir, "versions")
+    out = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return out
+    for n in names:
+        t = parse_stamp(n)
+        p = os.path.join(root, n)
+        if t is not None and os.path.isdir(p) and not os.path.islink(p):
+            out.append((n, t, p))
+    return sorted(out, key=lambda x: x[1])
+
+
+def backup_sizes(bdir):
+    vs = version_dirs(bdir)
+    return {"bytes_current": tree_bytes(os.path.join(bdir, "current")),
+            "bytes_versions": tree_bytes(os.path.join(bdir, "versions")),
+            "versions": len(vs), "oldest_version": vs[0][1].isoformat(timespec="seconds") if vs else None}
+
+
+def journal_lines(path):
+    """(op, path) of a journal's +, * and - lines."""
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.rstrip("\n")
+                if len(line) > 2 and line[0] in "+-*" and line[1] == " ":
+                    out.append((line[0], line[2:]))
+    except OSError:
+        pass
+    return out
+
+
+def journal_counts(path):
+    ops = [op for op, _ in journal_lines(path)]
+    return {"added": ops.count("+"), "changed": ops.count("*"), "deleted": ops.count("-")}
+
+
+def write_backup_legacy(name, e, ok, stamp):
+    """$state/backup-<name> (the key=value lines `sharepoint status` shows) on
+    success; $state/backup-<name>.error while the last run failed."""
+    err = os.path.join(state_dir(), f"backup-{name}.error")
+    if not ok:
+        write_atomic(err, f"backup {name} failed ({e.get('error_class')}): {e.get('error')}\n")
+        return
+    try:
+        os.unlink(err)
+    except OSError:
+        pass
+    budget = e.get("budget_bytes")
+    write_atomic(os.path.join(state_dir(), f"backup-{name}"),
+                 f"last={stamp}\ncurrent={human(e.get('bytes_current'))}\n"
+                 f"versions={human(e.get('bytes_versions'))} in {e.get('versions', 0)} runs, "
+                 f"kept {e.get('keep_days')} days\nbudget={human(budget) if budget else 'none'}\n")
+
+
+def backup_root():
+    return os.environ.get("SHAREPOINT_BACKUP_DIR") or os.path.join(os.environ.get("HOME", "."), "backup/sharepoint")
+
+
+def valid_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name or ""):
+        raise ValueError(f"bad backup name: {name!r}")
+    return name
+
+
+def backup_dir(name, s=None):
+    s = load_status() if s is None else s
+    d = s["backups"].get(name, {}).get("dir")
+    return d or os.path.join(backup_root(), valid_name(name))
+
+
+def all_backups(s):
+    out = {n: b.get("dir") or os.path.join(backup_root(), n) for n, b in s["backups"].items()}
+    try:
+        for n in os.listdir(backup_root()):
+            if n not in out and os.path.isdir(os.path.join(backup_root(), n, "journal")):
+                out[n] = os.path.join(backup_root(), n)
+    except OSError:
+        pass
+    return out
+
+
+def remove_tree(path):
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def cmd_budget_plan(a):
+    """Make room before a backup run: drop versions older than --keep-days,
+    then the oldest versions until upstream + versions fit the budget.
+    Prints the removed stamps. Exit 3 (nothing removed) when upstream alone
+    doesn't fit. current/ is never touched."""
+    s = load_status()
+    e = s["backups"].get(a.backup, {})
+    bdir = a.dir or backup_dir(a.backup, s)
+    budget = parse_size(a.budget) if a.budget is not None else e.get("budget_bytes")
+    if budget is not None and a.upstream_bytes > budget:
+        print(f"backup {a.backup}: upstream {human(a.upstream_bytes)} alone exceeds the budget {human(budget)}",
+              file=sys.stderr)
+        with locked_status() as st:
+            st["backups"].setdefault(a.backup, new_backup())["budget_bytes"] = budget
+        return 3
+    vs = version_dirs(bdir)
+    sizes = {n: tree_bytes(p) for n, _, p in vs}
+    used = sum(sizes.values())
+    removed = []
+    cutoff = datetime.now().astimezone() - timedelta(days=a.keep_days) if a.keep_days is not None else None
+    for n, t, p in vs:  # oldest first: stop at the first one that may stay
+        aged = cutoff is not None and t < cutoff
+        over = budget is not None and a.upstream_bytes + used > budget
+        if not (aged or over):
+            break
+        remove_tree(p)
+        removed.append(n)
+        used -= sizes[n]
+    jdir = os.path.join(bdir, "journal")
+    try:
+        journals = os.listdir(jdir)
+    except OSError:
+        journals = []
+    for f in journals:
+        t = parse_stamp(f[:-4]) if f.endswith(".txt") else None
+        if t is not None and (f[:-4] in removed or (cutoff is not None and t < cutoff)):
+            try:
+                os.unlink(os.path.join(jdir, f))
+            except OSError:
+                pass
+    for n in removed:
+        print(n)
+    with locked_status() as st:
+        b = st["backups"].setdefault(a.backup, new_backup())
+        b["budget_bytes"] = budget
+        if not b.get("dir"):
+            b["dir"] = bdir
+        b.update(backup_sizes(bdir))
+    return 0
+
+
+def cmd_changes(a):
+    s = load_status()
+    since = datetime.now().astimezone() - timedelta(seconds=parse_duration(a.since))
+    backups = {a.backup: backup_dir(a.backup, s)} if a.backup else all_backups(s)
+    rows = []
+    for name, bdir in sorted(backups.items()):
+        try:
+            files = os.listdir(os.path.join(bdir, "journal"))
+        except OSError:
+            continue
+        for f in files:
+            t = parse_stamp(f[:-4]) if f.endswith(".txt") else None
+            if t is None or t < since:
+                continue
+            for op, path in journal_lines(os.path.join(bdir, "journal", f)):
+                rows.append({"backup": name, "stamp": t.isoformat(timespec="seconds"), "op": op, "path": path,
+                             "_t": t})
+    rows.sort(key=lambda r: r["_t"])
+    for r in rows:
+        del r["_t"]
+    if a.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=1))
+    else:
+        for r in rows:
+            path = r["path"] if a.backup else f"{r['backup']}:{r['path']}"
+            print(f"{r['stamp']} {r['op']} {path}")
+    return 0
+
+
+def cmd_versions(a):
+    bdir = backup_dir(valid_name(a.backup))
+    q = (a.query or "").casefold()
+    out = []
+    for stamp, _, p in version_dirs(bdir):
+        for root, _, files in os.walk(p):
+            for f in files:
+                full = os.path.join(root, f)
+                rel = os.path.relpath(full, p).replace(os.sep, "/")
+                if q in rel.casefold():
+                    try:
+                        size = os.lstat(full).st_size
+                    except OSError:
+                        continue
+                    out.append({"path": rel, "stamp": stamp, "size": size})
+    out.sort(key=lambda x: x["stamp"], reverse=True)
+    out.sort(key=lambda x: x["path"].casefold())  # stable: a path's newest version first
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+    return 0
+
+
+def inside(base, rel):
+    """base/rel, refusing absolute paths and anything resolving outside base."""
+    if not rel or os.path.isabs(rel):
+        raise ValueError(f"not a path inside the backup: {rel!r}")
+    base = os.path.realpath(base)
+    p = os.path.realpath(os.path.join(base, rel))
+    if p == base or not p.startswith(base + os.sep):
+        raise ValueError(f"not a path inside the backup: {rel!r}")
+    return p
+
+
+def unique_dest(path):
+    """path, or 'name (2).ext', 'name (3).ext', ... when it exists."""
+    if not os.path.lexists(path):
+        return path
+    d, base = os.path.split(path)
+    stem, ext = os.path.splitext(base)
+    if os.path.isdir(path):
+        stem, ext = base, ""
+    i = 2
+    while os.path.lexists(os.path.join(d, f"{stem} ({i}){ext}")):
+        i += 1
+    return os.path.join(d, f"{stem} ({i}){ext}")
+
+
+def cmd_restore(a):
+    name = valid_name(a.backup)
+    bdir = backup_dir(name)
+    if a.version:
+        if parse_stamp(a.version) is None:
+            raise ValueError(f"bad version stamp: {a.version!r} (as `sharepoint versions` lists them)")
+        root = os.path.join(bdir, "versions", a.version)
+    else:
+        root = os.path.join(bdir, "current")
+    src = inside(root, a.path.rstrip("/"))
+    if not os.path.exists(src):
+        print(f"{a.path}: not in {root}", file=sys.stderr)
+        return 1
+    home = os.environ.get("HOME", ".")
+    dest = unique_dest(os.path.join(home, "Restored", name, os.path.relpath(src, os.path.realpath(root))))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if os.path.isdir(src):
+        shutil.copytree(src, dest, symlinks=True)
+    else:
+        shutil.copy2(src, dest, follow_symlinks=False)
+    print(dest)
+    return 0
+
+
 def parser():
     p = argparse.ArgumentParser(prog="sharepoint-core")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -663,12 +976,18 @@ def parser():
             q.add_argument("--source", required=True)
             q.add_argument("--dir", required=True)
             q.add_argument("--kind", choices=("nix", "adhoc"), default="nix")
+            q.add_argument("--budget", help="backups: size budget (400G, 1T, none)")
+            q.add_argument("--keep-days", type=int, help="backups: days versions are kept")
             q.set_defaults(fn=cmd_record_start)
         else:
             q.add_argument("--log", required=True)
             q.add_argument("--exit", type=int, required=True)
             q.add_argument("--started", type=int)
             q.add_argument("--edits", type=int, help="local edits set aside by this run")
+            q.add_argument("--journal", help="backups: this run's journal (+, *, - lines) to count")
+            q.add_argument("--error-class", choices=("signin", "delete-guard", "throttled", "network", "budget", "other"),
+                           help="a failure's class when it isn't rclone's (e.g. budget)")
+            q.add_argument("--error", help="its message")
             q.set_defaults(fn=cmd_record_end)
     q = sub.add_parser("record-remote")
     q.add_argument("remote")
@@ -702,6 +1021,27 @@ def parser():
     q.add_argument("action", choices=("login", "force", "force-all", "open-web", "show", "open"))
     q.add_argument("problem")
     q.set_defaults(fn=cmd_act)
+    q = sub.add_parser("budget-plan", help="prune versions so upstream + versions fit; exit 3 if upstream alone doesn't")
+    q.add_argument("backup")
+    q.add_argument("--upstream-bytes", type=int, required=True)
+    q.add_argument("--budget", help="400G, 1T or none (default: status.json's budget_bytes)")
+    q.add_argument("--dir", help="the backup's folder (default: status.json, else $SHAREPOINT_BACKUP_DIR/<backup>)")
+    q.add_argument("--keep-days", type=int, help="also drop versions older than this")
+    q.set_defaults(fn=cmd_budget_plan)
+    q = sub.add_parser("changes", help="what backups saw change upstream")
+    q.add_argument("--backup")
+    q.add_argument("--since", required=True, help="90s, 15m, 2h, 7d")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(fn=cmd_changes)
+    q = sub.add_parser("versions", help="kept versions of a backup's files (JSON)")
+    q.add_argument("backup")
+    q.add_argument("query", nargs="?", default="")
+    q.set_defaults(fn=cmd_versions)
+    q = sub.add_parser("restore", help="copy a file from a backup to ~/Restored/<backup>/, never overwriting")
+    q.add_argument("backup")
+    q.add_argument("path")
+    q.add_argument("--version", help="a versions/<stamp> (default: current/)")
+    q.set_defaults(fn=cmd_restore)
     return p
 
 

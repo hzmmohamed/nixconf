@@ -152,6 +152,90 @@
         exit "$rc"
       '';
     };
+
+  # One backup run (<dest> = <backupDir>/<name>): mirror the source into
+  # current/, files the run replaces or deletes moved to versions/<stamp>/,
+  # and its changes (+ added, * changed, - deleted) kept in
+  # journal/<stamp>.txt. Before syncing, `sharepoint-core budget-plan` drops
+  # versions older than <keep> days, then the oldest versions until upstream
+  # (`rclone size`) plus versions fit <budget>; when upstream alone doesn't
+  # fit it exits 3 and the run fails with error class `budget`. Recorded in
+  # status.json like copies (record-start first, record-end exactly once);
+  # the last run's rclone log is $state/logs/backup-<name>.jsonl, and the
+  # core writes the legacy $state/backup-<name> lines.
+  mkBackupRun = pkgs: core:
+    pkgs.writeShellApplication {
+      name = "sharepoint-backup";
+      runtimeInputs = [pkgs.rclone pkgs.jq pkgs.coreutils pkgs.gnugrep core];
+      text = ''
+        name=$1 src=$2 dest=$3 keep=$4 budget=$5
+        shift 5
+        state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
+        log="$state/logs/backup-$name.jsonl"
+        combined="$state/logs/backup-$name.combined"
+        stamp=$(date +%Y-%m-%dT%H%M)
+        journal="$dest/journal/$stamp.txt"
+        mkdir -p "$state/logs" "$dest/current" "$dest/versions" "$dest/journal"
+        started=$(date +%s)
+        sharepoint-core record-start backup "$name" --source "$src" --dir "$dest" \
+          --budget "$budget" --keep-days "$keep" || true
+        ended=0 child="" why=()
+        finish() {
+          [ "$ended" = 0 ] || return 0
+          ended=1
+          # Only what changed: added, changed (*) and deleted lines.
+          if [ -s "$combined" ]; then
+            grep -E '^[-+*] ' "$combined" >>"$journal" || true
+          fi
+          rm -f -- "$combined"
+          local j=()
+          if [ -s "$journal" ]; then j=(--journal "$journal"); fi
+          sharepoint-core record-end backup "$name" --log "$log" --exit "$1" --started "$started" \
+            "''${j[@]}" "''${why[@]}" || true
+        }
+        # shellcheck disable=SC2329 # called from the traps below
+        stop() {
+          if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+          fi
+          finish "$1"
+          exit "$1"
+        }
+        trap 'finish "$?"' EXIT
+        trap 'stop 143' TERM
+        trap 'stop 130' INT
+        : >"$log"
+        rm -f -- "$combined"
+        logargs=(--log-level NOTICE --use-json-log --log-file "$log")
+        upstream=0
+        if [ "$budget" != none ]; then
+          upstream=$(rclone size --json "$src" "''${logargs[@]}" | jq .bytes)
+        fi
+        rc=0
+        plan=$(sharepoint-core budget-plan "$name" --upstream-bytes "$upstream" --dir "$dest" \
+          --budget "$budget" --keep-days "$keep" 2>"$state/logs/backup-$name.budget") || rc=$?
+        cat "$state/logs/backup-$name.budget" >&2
+        if [ "$rc" = 3 ]; then
+          why=(--error-class budget --error "$(<"$state/logs/backup-$name.budget")")
+          exit 3
+        elif [ "$rc" != 0 ]; then
+          exit "$rc"
+        fi
+        if [ -n "$plan" ]; then echo "Pruned versions: $plan"; fi
+        # In the background, so a TERM reaches the trap while rclone runs.
+        rclone sync "$src" "$dest/current" --backup-dir "$dest/versions/$stamp" \
+          --ignore-size --ignore-checksum --transfers 4 "''${logargs[@]}" \
+          --stats-log-level NOTICE --stats 24h --combined "$combined" "$@" &
+        child=$!
+        wait "$child" || rc=$?
+        child=""
+        # The journal gets the errors; the full log stays in $log.
+        jq -r 'select(.level == "error") | .msg' "$log" 2>/dev/null | tail -20 >&2 || true
+        finish "$rc"
+        exit "$rc"
+      '';
+    };
 in {
   flake.nixosModules.sharepoint = {
     config,
@@ -176,6 +260,7 @@ in {
     coreEnv = {
       SHAREPOINT_MOUNT_DIR = "${home}/${cfg.mountDir}";
       SHAREPOINT_SYNC_DIR = "${home}/${cfg.syncDir}";
+      SHAREPOINT_BACKUP_DIR = cfg.backupDir;
       SHAREPOINT_NIX_MOUNTS = lib.concatStringsSep " " mountRemotes;
       SHAREPOINT_NIX_SYNCS = lib.concatStringsSep " " (lib.attrNames cfg.syncs);
       SHAREPOINT_PAUSE_ON_METERED =
@@ -460,45 +545,7 @@ in {
       '';
     };
 
-    # One backup run: size budget check, mirror into current/ with replaced
-    # and deleted files moved to versions/<stamp>/, prune old versions, write
-    # ~/.local/state/sharepoint/backup-<name> for `sharepoint status`.
-    backupRun = pkgs.writeShellApplication {
-      name = "sharepoint-backup";
-      runtimeInputs = [pkgs.rclone pkgs.jq pkgs.coreutils];
-      text = ''
-        name=$1 src=$2 dest=$3 keep=$4 budget=$5
-        shift 5
-        state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
-        mkdir -p "$state" "$dest/current" "$dest/versions"
-        if [ "$budget" != none ]; then
-          limit=$(numfmt --from=iec "$budget")
-          upstream=$(rclone size --json "$src" | jq .bytes)
-          kept=$(du -sb "$dest/versions" | cut -f1)
-          if [ $((upstream + kept)) -gt "$limit" ]; then
-            echo "backup $name over budget: upstream $(numfmt --to=iec "$upstream") + versions $(numfmt --to=iec "$kept") > $budget" | tee "$state/backup-$name.error" >&2
-            exit 1
-          fi
-        fi
-        stamp=$(date +%Y-%m-%dT%H%M)
-        rclone sync "$src" "$dest/current" --backup-dir "$dest/versions/$stamp" \
-          --ignore-size --ignore-checksum --transfers 4 --log-level NOTICE "$@"
-        cutoff=$(date -d "-$keep days" +%Y-%m-%dT%H%M)
-        shopt -s nullglob
-        for v in "$dest"/versions/*/; do
-          b=$(basename "$v")
-          if [[ $b < $cutoff ]]; then rm -rf -- "$v"; fi
-        done
-        versions=("$dest"/versions/*/)
-        rm -f "$state/backup-$name.error"
-        {
-          echo "last=$(date -Is)"
-          echo "current=$(du -sh "$dest/current" | cut -f1)"
-          echo "versions=$(du -sh "$dest/versions" | cut -f1) in ''${#versions[@]} runs, kept $keep days"
-          echo "budget=$budget"
-        } >"$state/backup-$name"
-      '';
-    };
+    backupRun = mkBackupRun pkgs core;
 
     cli = pkgs.writeShellApplication {
       name = "sharepoint";
@@ -535,6 +582,14 @@ in {
           uncopy <name>                   stop an ad hoc copy (its files stay)
           sync [name]                     run a copy now (all without a name)
           backup [name]                   run a backup now (all without a name)
+          changes --since <age> [--backup <name>] [--json]
+                                          what backups saw added (+), changed (*)
+                                          or deleted (-) upstream, e.g. --since 7d
+          versions <backup> [text]        kept old versions of files (JSON), whose
+                                          path contains <text> (any case)
+          restore <backup> <path> [--version <stamp>]
+                                          copy a file (current, or a kept version)
+                                          to ~/Restored/<backup>/, never overwriting
           check                           test every library's sign-in now
           restart                         restart mounts after a config change
 
@@ -716,6 +771,11 @@ in {
             else
               for b in "''${nix_backups[@]}"; do systemctl --user start --no-block "sharepoint-backup-$b.service"; done
             fi
+            ;;
+          changes | versions | restore)
+            cmd=$1
+            shift
+            exec sharepoint-core "$cmd" "$@"
             ;;
           restart) start_units ;;
           -h | --help | help) usage ;;
@@ -1120,6 +1180,7 @@ in {
       cp -r ${./sharepoint} sharepoint
       export HOME=$TMPDIR
       export SHAREPOINT_SYNC_RUN=${pkgs.lib.getExe (mkSyncRun pkgs (mkCore pkgs {} []) "data/sharepoint")}
+      export SHAREPOINT_BACKUP_RUN=${pkgs.lib.getExe (mkBackupRun pkgs (mkCore pkgs {} []))}
       python3 -m unittest discover -s sharepoint/tests -v
       touch $out
     '';

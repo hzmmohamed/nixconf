@@ -146,6 +146,67 @@ class SyncRunTests(unittest.TestCase):
         self.assertFalse((self.sp / "once/once").exists(), "the flag is used once")
 
 
+BACKUP_RUN = os.environ.get("SHAREPOINT_BACKUP_RUN")
+
+
+@unittest.skipUnless(BACKUP_RUN, "SHAREPOINT_BACKUP_RUN not set")
+class BackupRunTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.state = self.root / "state"
+        self.src = self.root / "src"
+        for d in (self.home, self.state, self.src):
+            d.mkdir()
+        self.env = dict(os.environ, HOME=str(self.home), XDG_STATE_HOME=str(self.state))
+        self.dest = self.home / "backup/sharepoint/lib"
+        self.sp = self.state / "sharepoint"
+
+    def run_backup(self, budget="none", keep="90"):
+        return subprocess.run([BACKUP_RUN, "lib", str(self.src), str(self.dest), keep, budget], capture_output=True,
+                              text=True, env=self.env, timeout=120)
+
+    def status(self):
+        return json.loads((self.sp / "status.json").read_text())["backups"]["lib"]
+
+    def test_backup_journal_and_versions(self):
+        for n in ("changed.txt", "deleted.txt", "same.txt"):
+            (self.src / n).write_text(f"{n} v1\n")
+        r = self.run_backup()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        b = self.status()
+        self.assertEqual((b["state"], b["added"]), ("ok", 3))
+        later = time.time() + 120
+        (self.src / "changed.txt").write_text("changed.txt v2, longer\n")
+        os.utime(self.src / "changed.txt", (later, later))
+        (self.src / "deleted.txt").unlink()
+        r = self.run_backup()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        journal = "".join(p.read_text() for p in sorted((self.dest / "journal").glob("*.txt")))
+        self.assertIn("* changed.txt\n", journal)
+        self.assertIn("- deleted.txt\n", journal)
+        self.assertNotIn("= same.txt", journal, "only +, - and * lines are kept")
+        for n in ("changed.txt", "deleted.txt"):
+            self.assertTrue(list((self.dest / "versions").glob(f"*/{n}")), f"{n} not kept under versions/<stamp>/")
+        self.assertEqual((self.dest / "current/changed.txt").read_text(), "changed.txt v2, longer\n")
+        b = self.status()
+        self.assertEqual((b["state"], b["changed"], b["deleted"]), ("ok", 1, 1))
+        self.assertGreater(b["bytes_versions"], 0)
+        self.assertRegex((self.sp / "backup-lib").read_text(), r"(?m)^versions=.+ in 1 runs, kept 90 days$")
+        self.assertTrue((self.sp / "logs/backup-lib.jsonl").exists())
+
+    def test_backup_refuses_over_budget(self):
+        (self.src / "big.bin").write_bytes(b"x" * 4096)
+        r = self.run_backup(budget="1K")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        b = self.status()
+        self.assertEqual((b["state"], b["error_class"], b["budget_bytes"]), ("failed", "budget", 1024))
+        self.assertFalse((self.dest / "current/big.bin").exists())
+        self.assertTrue((self.sp / "backup-lib.error").exists())
+
+
 JQ = shutil.which("jq")
 
 
