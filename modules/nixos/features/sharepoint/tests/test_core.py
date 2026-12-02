@@ -92,6 +92,7 @@ class CoreCase(unittest.TestCase):
         self.home.mkdir()
         self.fb = FakeBin(self.root / "fb")
         self.fb.add("systemctl", exit=3)
+        self.fb.add("rclone", exit=1)  # never a real rclone; tests that need one use fake_rclone
         self.env = self.fb.env(
             HOME=str(self.home),
             XDG_STATE_HOME=str(self.state),

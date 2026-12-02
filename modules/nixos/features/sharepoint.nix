@@ -303,6 +303,10 @@ in {
       SHAREPOINT_DRAFTS_DIR = "${home}/${cfg.draftsDir}";
       # The sign-in's own remote: checked, but not a library (readers skip it).
       SHAREPOINT_ACCOUNT_REMOTE = cfg.auth.accountRemote;
+      # The separate read-write sign-in, used only to send (sp_write, send).
+      SHAREPOINT_WRITE_REMOTE = cfg.auth.writeRemote;
+      # Folders agents may write in, from the host config (can't be denied by hand).
+      SHAREPOINT_NIX_WRITABLE = lib.concatStringsSep "\n" cfg.writable;
       # waybar custom/sharepoint refresh: pkill -RTMIN+14 waybar after each status.json write.
       SHAREPOINT_BAR_SIGNAL = "14";
       SHAREPOINT_PAUSE_ON_METERED =
@@ -437,6 +441,8 @@ in {
       text = ''
         account=${lib.escapeShellArg cfg.auth.accountRemote}
         scopes=${lib.escapeShellArg cfg.auth.scopes}
+        write_remote=${lib.escapeShellArg cfg.auth.writeRemote}
+        write_scopes=${lib.escapeShellArg cfg.auth.writeScopes}
         marker=sharepoint-nix
         auth=()
         ${lib.optionalString (cfg.auth.clientId != null) ''
@@ -471,6 +477,40 @@ in {
             n=$((n + 1))
           done < <(rclone config dump | jq -r --arg m "$marker" 'to_entries[] | select(.value.description == $m) | .key')
           echo "Signed in; $n libraries updated."
+        }
+
+        # The second, read-write sign-in (9A): its own remote, never handed the
+        # read token (its description isn't sharepoint-nix*), used only by
+        # `sharepoint send`, `undo` and `doctor`'s probe.
+        signin_write() {
+          echo "A second sign-in, for sending agents' changes back to SharePoint."
+          echo "It asks Microsoft for full access to your files (read and write);"
+          echo "sharepoint uses it only to send a working copy to a folder you allowed"
+          echo "(sharepoint allow-write). Mounts, copies and backups keep the read-only one."
+          echo "Over SSH: reconnect with 'ssh -L 53682:localhost:53682 <host>' and open"
+          echo "the http://127.0.0.1:53682/auth?... link it prints on your machine."
+          if has "$write_remote"; then
+            rclone config update "$write_remote" access_scopes="$write_scopes" config_refresh_token=true
+          else
+            # The account's app (client id/secret), as `add` does.
+            extra=()
+            for k in client_id client_secret; do
+              v=$(conf "$account" "$k")
+              [ -z "$v" ] || extra+=("$k=$v")
+            done
+            if [ "''${#extra[@]}" -eq 0 ] && [ "''${#auth[@]}" -gt 0 ]; then
+              read -rsp "Client secret of the app registration (kept obscured in rclone.conf): " secret
+              echo
+              extra=("''${auth[@]}" client_secret="$secret")
+              rclone config create "$write_remote" onedrive access_scopes="$write_scopes" \
+                description=sharepoint-write "''${extra[@]}"
+            else
+              # Copied values are already obscured.
+              rclone config create "$write_remote" onedrive access_scopes="$write_scopes" \
+                description=sharepoint-write "''${extra[@]}" --no-obscure
+            fi
+          fi
+          echo "Signed in for writing ($write_remote)."
         }
 
         # A current access token: listing the account refreshes it if needed.
@@ -606,9 +646,15 @@ in {
           echo "  preferences.sharepoint.syncs.<name> = {remote = \"$remote\"; path = \"<folder>\";};"
         }
 
-        usage() { echo "usage: sharepoint-login login | add [remote] [site] [library] | sites [--json] | libraries <site> [--json]" >&2; exit 2; }
+        usage() { echo "usage: sharepoint-login login [--write] | add [remote] [site] [library] | sites [--json] | libraries <site> [--json]" >&2; exit 2; }
         case "''${1:-}" in
-          login) signin ;;
+          login)
+            case "''${2:-}" in
+              "") signin ;;
+              --write) signin_write ;;
+              *) usage ;;
+            esac
+            ;;
           add) shift; add "$@" ;;
           sites)
             if [ "''${2:-}" = --json ]; then
@@ -692,13 +738,21 @@ in {
 
           status [--json]                 everything at a glance (default); --json:
                                           status.json plus live mounts
-          where <path>                    the SharePoint source and web link of a file
-                                          in a copy or mount (JSON)
+          where <path> [--offline]        the SharePoint source and web link of a file
+                                          in a copy, mount or drafts folder, whether
+                                          agents may write it, who changed it last
+                                          (JSON; --offline: no SharePoint call)
           fresh <copy> --within <age>     exit 0 when the copy's last good run is
                                           within <age> (90s, 15m, 2h, 3d), 1 if not
           ls                              mounts and copies, nix or ad hoc
           login                           sign in (or again, when it expired): every
                                           library picks up the new sign-in
+          login --write                   the second sign-in, read-write, used only
+                                          to send agents' changes to allowed folders
+          allow-write <path|remote:path>  let agents write in this folder (you only:
+                                          from a terminal or the launcher)
+          deny-write <path|remote:path>   stop agents writing there
+          writable [--json]               folders agents may write in
           add [remote] [site] [library]   pick a site, then a library, and connect it
           open <link|path|name> [--print|--json] [--connect]
                                           the local file of a pasted SharePoint link
@@ -837,6 +891,10 @@ in {
           ls) list ;;
           check) sharepoint-check ;;
           login | reconnect)
+            if [ "''${2:-}" = --write ]; then
+              exec sharepoint-login login --write
+            fi
+            [ $# -le 1 ] || { usage; exit 2; }
             sharepoint-login login
             start_units
             ;;
@@ -855,8 +913,14 @@ in {
           sites) shift; sharepoint-login sites "$@" ;;
           libraries) shift; sharepoint-login libraries "$@" ;;
           where)
-            [ $# -eq 2 ] || { usage; exit 2; }
-            exec sharepoint-core where "$2"
+            shift
+            [ $# -ge 1 ] || { usage; exit 2; }
+            exec sharepoint-core where "$@"
+            ;;
+          allow-write | deny-write | writable)
+            # The core refuses allow/deny without a terminal or
+            # SHAREPOINT_FROM_LAUNCHER=1, and refreshes AGENTS.md after a change.
+            exec sharepoint-core "$@"
             ;;
           open | search)
             verb=$1
@@ -1005,7 +1069,9 @@ in {
     };
 
     # coreEnv as systemd Environment= entries (quoted: values may hold spaces).
-    coreEnvUnit = lib.mapAttrsToList (k: v: ''"${k}=${v}"'') coreEnv;
+    # Newlines (SHAREPOINT_NIX_WRITABLE) as C escapes: systemd unescapes
+    # quoted Environment= values, and a raw newline would end the line.
+    coreEnvUnit = lib.mapAttrsToList (k: v: ''"${k}=${lib.replaceStrings ["\n"] ["\\n"] v}"'') coreEnv;
 
     # rclone mount through sharepoint-mount-run (where it mounts comes from
     # the core: the project folder or <mountDir>/<remote>).
@@ -1115,6 +1181,20 @@ in {
             rclone remote holding the sign-in (your OneDrive); library
             remotes get their tokens from it. Not mounted.
           '';
+        };
+        writeRemote = lib.mkOption {
+          type = lib.types.str;
+          default = "sharepoint-write";
+          description = ''
+            rclone remote of the second, read-write sign-in (`sharepoint
+            login --write`), used only to send agents' working copies to
+            folders allowed for writing. Never mounted or copied.
+          '';
+        };
+        writeScopes = lib.mkOption {
+          type = lib.types.str;
+          default = "Files.ReadWrite.All Sites.Read.All offline_access";
+          description = "Microsoft Graph scopes of the write sign-in (rclone access_scopes).";
         };
         clientId = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
@@ -1296,6 +1376,17 @@ in {
           libraries' mounts, offline/ links to its copies, drafts/ and an
           AGENTS.md. Libraries connected before it was set move there with
           `sharepoint migrate-projects`. null: mounts stay in `mountDir`.
+        '';
+      };
+      writable = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [];
+        example = ["tfc-proposals:Proposals" "wri-numo:Reports/2026"];
+        description = ''
+          Folders agents may write in (through `sharepoint edit` and `send`),
+          as "remote:path in the library" ("remote:" for the whole library).
+          Added to those allowed by hand (`sharepoint allow-write`); these
+          can't be denied by hand.
         '';
       };
       draftsDir = lib.mkOption {

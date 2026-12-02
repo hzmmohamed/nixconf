@@ -215,6 +215,20 @@ def locate(path):
     return None
 
 
+def locate_or_guess(path):
+    """locate(), else a remote not known yet under the mount root (its first
+    segment, as a mount)."""
+    loc = locate(path)
+    if loc is not None:
+        return loc
+    mroot = os.path.realpath(core.mount_root())
+    rp = os.path.realpath(os.path.expanduser(path))
+    if not core.under(rp, mroot) or rp == mroot:
+        return None
+    parts = os.path.relpath(rp, mroot).split(os.sep)
+    return {"remote": parts[0], "rel": "/".join(parts[1:]), "kind": "mount", "root": os.path.join(mroot, parts[0])}
+
+
 # --- mount-dir ------------------------------------------------------------------------
 
 def runtime_file(remote):
@@ -285,23 +299,9 @@ def projects(remotes=None):
 
 
 def writable_entries():
-    """(remote, path) pairs agents may write to: writable.json and Nix's
-    SHAREPOINT_NIX_WRITABLE (the formats Task 3's sp_write owns)."""
-    out = []
-    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ.get("HOME", "."), ".config")
-    try:
-        with open(os.path.join(cfg, "sharepoint", "writable.json"), encoding="utf-8") as f:
-            w = json.load(f)
-    except (OSError, ValueError):
-        w = []
-    for x in w if isinstance(w, list) else []:
-        if isinstance(x, dict) and x.get("remote"):
-            out.append((x["remote"], (x.get("path") or "").strip("/")))
-    for line in os.environ.get("SHAREPOINT_NIX_WRITABLE", "").splitlines():
-        r, sep, p = line.strip().partition(":")
-        if r and sep:
-            out.append((r, p.strip("/")))
-    return list(dict.fromkeys(out))
+    """(remote, path) pairs agents may write to (sp_write owns the list)."""
+    import sp_write
+    return [(x["remote"], x["path"]) for x in sp_write.entries()]
 
 
 def project_copies(rs):

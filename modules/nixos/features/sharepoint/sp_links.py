@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import sharepoint_core as core
 import sp_graph
+import sp_projects
 
 SELECT = ("$select=id,name,webUrl,file,folder,size,lastModifiedDateTime,lastModifiedBy,"
           "parentReference,sharepointIds")
@@ -134,29 +135,10 @@ def connected_remotes():
 
 
 def locate_local(path):
-    """(remote, rel) of a local path in a copy or a mount, else None."""
-    path = os.path.realpath(os.path.expanduser(path))
-    best = None
-    for name, c in core.load_status()["copies"].items():
-        d = c.get("dir")
-        if d and c.get("source") and core.under(path, os.path.realpath(d)):
-            if best is None or len(d) > best[0]:
-                remote, base = core.split_source(c["source"])
-                rest = os.path.relpath(path, os.path.realpath(d))
-                rest = "" if rest == "." else rest.replace(os.sep, "/")
-                best = (len(d), remote, "/".join(x for x in (base.strip("/"), rest) if x))
-    if best:
-        return best[1], best[2]
-    for remote in connected_remotes() + os.environ.get("SHAREPOINT_NIX_MOUNTS", "").split():
-        d = os.path.realpath(core.remote_mount_dir(remote))
-        if core.under(path, d):
-            rest = os.path.relpath(path, d)
-            return remote, "" if rest == "." else rest.replace(os.sep, "/")
-    root = os.path.realpath(core.mount_root())
-    if core.under(path, root) and path != root:
-        parts = os.path.relpath(path, root).split(os.sep)
-        return parts[0], "/".join(parts[1:])
-    return None
+    """(remote, rel) of a local path in a mount, copy or drafts folder, else
+    None: sp_projects' locate, so open, where and edit agree."""
+    loc = sp_projects.locate_or_guess(path)
+    return (loc["remote"], loc["rel"]) if loc else None
 
 
 # --- info ------------------------------------------------------------------------

@@ -444,20 +444,36 @@ def under(path, root):
     return path == root or path.startswith(root + os.sep)
 
 
+def last_change(remote, rel):
+    """(when, by) of remote:rel from one Graph GET (5 s), else (None, None).
+    Every failure (no sign-in, offline, no drive id, not found) is (None, None)."""
+    import sp_graph
+    try:
+        did = sp_graph.drive_id(remote)
+        if not did:
+            return None, None
+        item = "/root" + (":/" + "/".join(quote(x, safe="") for x in rel.split("/") if x) if rel else "")
+        st, _, body = sp_graph.Graph("read").request(
+            "GET", f"/drives/{quote(did, safe='!')}{item}?$select=lastModifiedBy,lastModifiedDateTime", timeout=5)
+    except Exception:  # noqa: BLE001 -- a nicety: never changes where's answer
+        return None, None
+    if not 200 <= st < 300 or not isinstance(body, dict):
+        return None, None
+    by = body.get("lastModifiedBy") or {}
+    who = next((by[k].get("displayName") for k in ("user", "application")
+                if isinstance(by.get(k), dict) and by[k].get("displayName")), None)
+    return body.get("lastModifiedDateTime") or None, who
+
+
 def cmd_where(a):
     import sp_projects
+    import sp_write
     path = os.path.normpath(os.path.abspath(os.path.expanduser(a.path)))
     s, remotes = load_status(), load_remotes()
-    loc = sp_projects.locate(path)
+    loc = sp_projects.locate_or_guess(path)
     if loc is None:
-        # A remote not known yet under the mount root: its first segment.
-        mroot = os.path.realpath(mount_root())
-        rp = os.path.realpath(path)
-        if not under(rp, mroot) or rp == mroot:
-            print("not under a SharePoint mount or copy", file=sys.stderr)
-            return 1
-        parts = os.path.relpath(rp, mroot).split(os.sep)
-        loc = {"remote": parts[0], "rel": "/".join(parts[1:]), "kind": "mount"}
+        print("not under a SharePoint mount or copy", file=sys.stderr)
+        return 1
     remote, rel = loc["remote"], loc["rel"]
     wu = (remotes.get(remote) or {}).get("web_url")
     out = {"source": f"{remote}:{rel}", "kind": loc["kind"], "web_url": web_link(wu, rel) if wu else None,
@@ -465,6 +481,16 @@ def cmd_where(a):
     if loc["kind"] == "copy":
         c = s["copies"].get(loc.get("name"), {})
         out.update(kind=c.get("kind", "nix"), last_ok=c.get("last_ok"), age_s=age_s(c.get("last_ok")))
+    ok, _ = sp_write.allowed(remote, rel, is_dir=os.path.isdir(path))
+    out["write"] = {"allowed": ok, "how": sp_write.HOW if ok else None,
+                    "why": None if ok else sp_write.refusal(remote, rel), "signed_in": sp_write.write_signed_in()}
+    when, by = (None, None) if a.offline else last_change(remote, rel)
+    if when is None:
+        try:
+            when = datetime.fromtimestamp(os.stat(path).st_mtime).astimezone().isoformat(timespec="seconds")
+        except OSError:
+            when = None
+    out["changed"] = {"when": when, "by": by}
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -1198,6 +1224,7 @@ def parser():
     q.set_defaults(fn=cmd_status)
     q = sub.add_parser("where")
     q.add_argument("path")
+    q.add_argument("--offline", action="store_true", help="no Graph call: changed.by stays null")
     q.set_defaults(fn=cmd_where)
     q = sub.add_parser("fresh")
     q.add_argument("copy")
@@ -1237,9 +1264,11 @@ def parser():
     q.set_defaults(fn=cmd_restore)
     import sp_links  # siblings import this module; loaded late to avoid a cycle
     import sp_projects
+    import sp_write
 
     sp_links.register(sub)
     sp_projects.register(sub)
+    sp_write.register(sub)
     return p
 
 
