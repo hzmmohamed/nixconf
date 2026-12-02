@@ -171,10 +171,36 @@ class OpenTests(LinkCase):
         self.assertEqual(self.g.calls, [])
 
     def test_open_signed_out_is_exit_6(self):
-        fake_rclone(self.fb, self.dump, lsf_exit=1)
+        fake_rclone(self.fb, self.dump, lsf_exit=1, lsf_stderr=(
+            "couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with "
+            '"rclone config reconnect acct:"\n'))
         r = self.run_core("open", SHARE, check=False)
         self.assertEqual(r.returncode, 6, r.stderr)
         self.assertIn("sharepoint login", r.stderr)
+
+    def test_open_offline_is_exit_1_not_signin(self):
+        fake_rclone(self.fb, self.dump, lsf_exit=1, lsf_stderr=(
+            'couldn\'t fetch token: Post "https://login.microsoftonline.com/common/oauth2/v2.0/token": '
+            "dial tcp: lookup login.microsoftonline.com: no such host\n"))
+        r = self.run_core("open", SHARE, check=False)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertNotIn("sharepoint login", r.stderr)
+        self.assertIn("no such host", r.stderr)
+
+    def test_open_server_error_is_exit_1_not_no_access(self):
+        self.share_route({"error": {"code": "serviceNotAvailable"}}, status=503)
+        r, info = self.open_json(SHARE)
+        self.assertEqual((r.returncode, info["exit"]), (1, 1))
+        self.assertIn("503", info["error"])
+        self.assertNotIn("address-bar", r.stderr)
+
+    def test_open_throttled_plain_link_is_exit_1(self):
+        url = "https://t.sharepoint.com/sites/y/Shared%20Documents/c.docx"
+        self.g.route("GET", "/sites/t.sharepoint.com:/sites/y?$select=id,displayName,webUrl",
+                     {"error": {"code": "activityLimitReached"}}, status=429)
+        r = self.run_core("open", url, check=False)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("429", r.stderr)
 
     def test_open_copy_listed_first(self):
         d = self.home / "data/sharepoint/field"

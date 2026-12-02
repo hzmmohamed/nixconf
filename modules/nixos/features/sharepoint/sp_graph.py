@@ -56,11 +56,26 @@ def token(kind="read"):
     try:
         r = subprocess.run(["rclone", "lsf", "--max-depth", "1", f"{remote}:"],
                            capture_output=True, text=True, timeout=60)
-        if r.returncode != 0:
+    except subprocess.TimeoutExpired as e:
+        raise GraphError(f"rclone lsf {remote}: timed out") from e
+    except OSError as e:
+        raise GraphError(f"rclone lsf {remote}: {e}") from e
+    if r.returncode != 0:
+        # Only a dead sign-in is exit 6; offline, throttled or anything else
+        # is a transient failure, not "run sharepoint login".
+        cls, _ = core.classify_msgs(r.stderr.splitlines())
+        if cls == "signin":
             raise SignInError(kind)
+        try:
+            known = remote in rclone_dump()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            known = True
+        if not known:
+            raise SignInError(kind)  # never signed in: no such remote
+        last = ([x for x in r.stderr.splitlines() if x.strip()] or [f"exit {r.returncode}"])[-1]
+        raise GraphError(f"rclone lsf {remote}: {last}")
+    try:
         tok = json.loads(rclone_dump()[remote]["token"])["access_token"]
-    except SignInError:
-        raise
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
         raise SignInError(kind) from e
     if not isinstance(tok, str) or not tok:

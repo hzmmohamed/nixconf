@@ -65,9 +65,10 @@ class FakeGraph:
         return [c[1] for c in self.calls if method is None or c[0] == method]
 
 
-def fake_rclone(fb, dump, lsf_exit=0):
+def fake_rclone(fb, dump, lsf_exit=0, lsf_stderr=""):
     """A fake `rclone` in FakeBin `fb`: `config dump` prints `dump` (JSON),
-    `lsf` exits `lsf_exit`; every call is logged like FakeBin.add's."""
+    `lsf` prints `lsf_stderr` and exits `lsf_exit`; every call is logged
+    like FakeBin.add's."""
     calls_file = fb.calls_dir / "rclone.jsonl"
     script = fb.bin_dir / "rclone"
     script.write_text("\n".join([
@@ -80,6 +81,7 @@ def fake_rclone(fb, dump, lsf_exit=0):
         f"    sys.stdout.write({json.dumps(dump)!r})",
         "    sys.exit(0)",
         "if a[:1] == ['lsf']:",
+        f"    sys.stderr.write({lsf_stderr!r})",
         f"    sys.exit({lsf_exit!r})",
         "sys.exit(1)",
     ]) + "\n")

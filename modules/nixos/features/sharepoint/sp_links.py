@@ -201,6 +201,7 @@ def item_rel(item):
     if parent is None:
         return ""  # the drive's root
     _, _, after = parent.partition("root:")
+    # Unverified on the tenant whether Graph percent-encodes this path (doctor / user check).
     return "/".join(_segs(unquote(after)) + [item.get("name") or ""]).strip("/")
 
 
@@ -301,7 +302,9 @@ def resolve(text, connect=False):
         if item is None:
             if st == 401:
                 raise sp_graph.SignInError("read")
-            return 4, {"error": NO_ACCESS, "status": st}
+            if st in (400, 403, 404):
+                return 4, {"error": NO_ACCESS, "status": st}
+            return 1, {"error": f"SharePoint answered HTTP {st}; try again later.", "status": st}
         info = item_info(g, item)
     except sp_graph.SignInError as e:
         return 6, {"error": str(e)}
