@@ -76,10 +76,28 @@ palette. Its `NEW` classes (`.badge`, `.meter`) are mockup-only: the
 launcher draws with vicinae's own theme, and `.emb` (Thunar emblems) went
 with 1B.
 
-## Round 2 (open, 2026-12-02)
+## Round 2 (decided, 2026-12-02)
 
-Round 1 above is built. Round 2 is on the same page (`sharepoint.html`,
-decisions 7 to 11); nothing is picked yet. Real use since round 1: the
+Picked by the user: `7A 8B 9A 10:yes 11A` (all recommended; about 9.5 days).
+
+- **7A** Paste a link, path or name in the launcher's search; an unconnected
+  library gets "Connect and show". Agents get `sharepoint open <link>`.
+- **8B** Agents edit a working copy (`sharepoint edit`) and send it back
+  (`sharepoint send`) only if SharePoint's file is unchanged since; no
+  delete or rename; a "Sent by agents" list with undo.
+- **9A** Nothing is writable until a folder is allowed (launcher); writing
+  uses a second, separate read-write sign-in; mounts, copies and backups keep
+  the read-only one. The folder limit is enforced locally (a guard against
+  mistakes, not a security boundary).
+- **10 yes** The lock stays; Thunar's right-click on SharePoint files gets
+  "Open on SharePoint", "Copy SharePoint link", "Edit a copy", and on a
+  working copy "Send to SharePoint". (This brings back 1B's right-click
+  entries.)
+- **11A** `~/work/tfc/<project>/` per site: its libraries, offline copies,
+  drafts and a generated `AGENTS.md`; a new project is paste the site link,
+  tick libraries, Enter. Old paths stay as links.
+
+Round 2 was drawn before any picks; the context it was drawn from: Real use since round 1: the
 libraries were found in the launcher but not in the file manager (fixed with
 the "TfC SharePoint" sidebar entry), and the lock Thunar draws on every
 mounted file was a surprise.
