@@ -664,9 +664,16 @@ def problems(s):
         out[f"budget:{n}"] = (f"{n} backup at {p}% of its budget",
                               f"{human(used)} of {human(budget)} (current and kept versions).", [("open", "Open backup")])
     # Working copies queued behind Word (sp_drafts): drafts.json, not status.json.
+    import sp_drafts
     for path, d in sorted(load_json("drafts.json").items()):
         if isinstance(d, dict) and d.get("state") == "queued":
             name = os.path.basename(d.get("path") or path)
+            if sp_drafts.queue_expired(d):  # send-queued no longer tries it
+                out[f"queued:{path}"] = (
+                    "1 file was not sent: open in Word for a week",
+                    f"{name} stays a working copy. Send it again, or as a copy.",
+                    [("send-copy", "Send as a copy")])
+                continue
             out[f"queued:{path}"] = (
                 "1 file is waiting: open in Word",
                 f"{name} is open on someone's PC. It will be sent when it's closed, or send it as a copy.",
@@ -901,15 +908,14 @@ def act(action, problem):
         if not isinstance(e, dict):
             print(f"no working copy {name!r}", file=sys.stderr)
             return 1
-        rc = sp_drafts.send_one(name, e.get("note") or "sent as a copy", as_copy=True, wait=False)
-        run(["systemctl", "--user", "start", "--no-block", "sharepoint-notify.service"])
-        return rc
+        # Leaving the queue refreshes the notifications (sp_drafts).
+        return sp_drafts.send_one(name, e.get("note") or "sent as a copy", as_copy=True, wait=False)
     if action == "review":  # the launcher's "Sent by agents"
         import sp_drafts
         return run(["vicinae", "deeplink", sp_drafts.SENT_DEEPLINK])
     if action == "undo-sent":  # sent:<id>,<id>...
         import sp_drafts
-        return max([sp_drafts.undo(i) for i in name.split(",") if i] or [2])
+        return sp_drafts.undo_batch([i for i in name.split(",") if i])
     print(f"unknown action {action!r}", file=sys.stderr)
     return 2
 

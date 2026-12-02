@@ -536,17 +536,27 @@ def crumbs(remote, rel):
     return " › ".join([e.get("site") or remote, e.get("library") or remote] + sp_write.segs(rel))
 
 
+def env_seconds(name, default):
+    """A number of seconds from the environment; missing or not a number: the default."""
+    try:
+        v = float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    return v if v == v and v not in (float("inf"), float("-inf")) else default
+
+
 def lock_retry_s():
-    return max(0, int(os.environ.get("SHAREPOINT_LOCK_RETRY_S") or 60))
+    # Tests set it near 0; never a busy loop.
+    return max(0.05, env_seconds("SHAREPOINT_LOCK_RETRY_S", 60))
 
 
 def lock_wait_s():
-    return max(0, int(os.environ.get("SHAREPOINT_LOCK_WAIT_S") or 600))
+    return max(0, env_seconds("SHAREPOINT_LOCK_WAIT_S", 600))
 
 
 def span(s):
     if s < 60:
-        return f"{s} s"
+        return f"{s:g} s"
     m = round(s / 60)
     return "1 minute" if m == 1 else f"{m} minutes"
 
@@ -586,6 +596,11 @@ def send_one(draft, note, as_copy=False, wait=True):
     return enqueue(path, remote, rel, note, as_copy)
 
 
+def refresh_notifications():
+    """notify-scan now: a queued draft's notification opens or closes at once."""
+    core.run(["systemctl", "--user", "start", "--no-block", "sharepoint-notify.service"])
+
+
 def enqueue(path, remote, rel, note, as_copy):
     """Still open in Word: the draft waits in the queue (send-queued), the
     owner gets a notification. An entry already queued keeps its clock."""
@@ -604,7 +619,7 @@ def enqueue(path, remote, rel, note, as_copy):
     line("queued", f"still open at {hhmm(core.now_iso())}. It stays in the queue; the owner has been told. "
                    "Your working copy is safe.")
     if not was:
-        core.run(["systemctl", "--user", "start", "--no-block", "sharepoint-notify.service"])
+        refresh_notifications()
     return 5
 
 
@@ -707,6 +722,8 @@ def _send(path, remote, rel, note, as_copy):
         "note": note, "by": os.environ.get("T3_THREAD_ID") or os.getcwd(),
         "size_before": (before or {}).get("size"), "size_after": after.get("size", size),
         "new_file": new, "as_copy": as_copy, "undone": False})
+    if (e or {}).get("state") == "queued":  # it left the queue
+        refresh_notifications()
     if before:
         line("checked", f"unchanged on SharePoint since {hhmm(e.get('modified'))}")
     line("sent", f"{hhmm(sent_at)}, {crumbs(remote, target_rel)}")
@@ -786,7 +803,11 @@ def waiting_rows():
 
 
 def cmd_sent(a):
-    since = core.parse_duration(a.since)
+    try:
+        since = core.parse_duration(a.since)
+    except ValueError as ex:
+        print(f"sharepoint sent: {ex}", file=sys.stderr)
+        return 2
     cut = datetime.now().astimezone() - timedelta(seconds=since)
     rows = [e for e in load_journal() if (parse_time(e.get("time")) or cut) >= cut]
     rows.sort(key=lambda e: parse_time(e.get("time")) or cut, reverse=True)
@@ -834,22 +855,26 @@ def mark_undone(iid):
         core.write_atomic(journal_file(), "".join(x + "\n" for x in out))
 
 
-def undo(iid):
-    """Put back the version a send replaced; the exit code."""
+def undoable(e):
+    """A send that replaced an earlier version (not a new file or a copy)."""
+    return not e.get("new_file") and not e.get("as_copy") and bool(e.get("version_before"))
+
+
+def undo_one(iid):
+    """Put back the version a send replaced: (exit code, the line to print,
+    a short reason for a notification)."""
     e = next((x for x in load_journal() if x.get("id") == iid), None)
     if e is None:
-        print(f"{iid}: no such send (sharepoint sent --json lists them)", file=sys.stderr)
-        return 2
+        return 2, f"{iid}: no such send (sharepoint sent --json lists them)", "no such send"
     name = os.path.basename(e.get("path") or "")
     if e.get("undone"):
-        print(f"already undone: {name}")
-        return 0
+        return 0, f"already undone: {name}", None
     if e.get("new_file") or e.get("as_copy"):
-        print("undo of a new file would be a delete: remove it on SharePoint", file=sys.stderr)
-        return 1
+        return (1, "undo of a new file would be a delete: remove it on SharePoint",
+                "a new file: remove it on SharePoint")
     if not e.get("version_before") or not e.get("item_id") or not e.get("drive_id"):
-        print(f"{name}: no earlier version was recorded; open the version history instead", file=sys.stderr)
-        return 1
+        return (1, f"{name}: no earlier version was recorded; open the version history instead",
+                "no earlier version recorded: open the version history")
     item = by_id(e["drive_id"], e["item_id"])
     vb = quote(str(e["version_before"]), safe="")
     g = sp_graph.Graph("write")
@@ -859,32 +884,54 @@ def undo(iid):
         if st == 401:
             raise sp_graph.SignInError("write")
         if st == 404:
-            print(f"{name}: gone or moved on SharePoint", file=sys.stderr)
-            return 3
+            return 3, f"{name}: gone or moved on SharePoint", "gone or moved on SharePoint"
         if not ok(st) or not isinstance(body, dict):
-            print(f"{name}: {error_text(st, body)}", file=sys.stderr)
-            return 1
+            return 1, f"{name}: {error_text(st, body)}", error_text(st, body)
         current = ((body.get("value") or [{}])[0] or {}).get("id")
         if current is None or current != e.get("version_after"):
-            print(f"{name}: changed since the agent's send; open the version history instead")
-            return 3
+            return (3, f"{name}: changed since the agent's send; open the version history instead",
+                    "changed since: open the version history")
         st, _, v = g.request("GET", f"{item}/versions/{vb}", timeout=TIMEOUT)
         then = v.get("lastModifiedDateTime") if ok(st) and isinstance(v, dict) else None
         st, _, body = g.request("POST", f"{item}/versions/{vb}/restoreVersion", body={}, timeout=TIMEOUT)
         if st == 401:
             raise sp_graph.SignInError("write")
         if not ok(st):
-            print(f"{name}: SharePoint refused the restore: {error_text(st, body)}", file=sys.stderr)
-            return 1
+            why = f"SharePoint refused the restore: {error_text(st, body)}"
+            return 1, f"{name}: {why}", why
     except sp_graph.SignInError:
-        print(WRITE_SIGNIN, file=sys.stderr)
-        return 6
+        return 6, WRITE_SIGNIN, "write sign-in missing: sharepoint login --write"
     except sp_graph.GraphError as ex:
-        print(f"SharePoint unreachable, nothing was undone: {ex}", file=sys.stderr)
-        return 1
+        return 1, f"SharePoint unreachable, nothing was undone: {ex}", "SharePoint unreachable"
     mark_undone(iid)
-    print(f"undone: {name} is back to the version of {hhmm(then) if then else e.get('version_before')}")
-    return 0
+    return 0, f"undone: {name} is back to the version of {hhmm(then) if then else e.get('version_before')}", None
+
+
+def undo(iid):
+    rc, text, _ = undo_one(iid)
+    print(text, file=sys.stdout if rc in (0, 3) else sys.stderr)
+    return rc
+
+
+def undo_batch(ids):
+    """The notification's Undo: the undoable ones of `ids`, then one message
+    saying what happened. The exit code is the worst one."""
+    journal = {e.get("id"): e for e in load_journal()}
+    put_back, failed, worst = 0, [], 0
+    for i in ids:
+        e = journal.get(i)
+        if e is None or not undoable(e):
+            continue
+        rc, _, why = undo_one(i)
+        worst = max(worst, rc)
+        if rc == 0:
+            put_back += 1
+        else:
+            failed.append(f"{os.path.basename(e.get('path') or '')}: {why}")
+    title = f"Put back {put_back} file{'' if put_back == 1 else 's'}"
+    argv = ["notify-send", "-a", "SharePoint", title] + (["\n".join(failed)] if failed else [])
+    core.run(argv)
+    return worst
 
 
 def cmd_undo(a):
@@ -924,16 +971,18 @@ def cmd_notify_sent(a):
         folders = and_list(unique(folder_of(e) for e in batch))
         title = f"An agent sent {n} file{'s' if n != 1 else ''} to {sites}"
         body = f"{names}, in {folders}. The earlier versions are kept on SharePoint."
-        undo_label = "Undo" if n == 1 else "Undo both" if n == 2 else "Undo all"
-        argv = ["notify-send", "-a", "SharePoint", "--action=review=Review", f"--action=undo={undo_label}",
-                "--wait", title, body]
+        u = len([e for e in batch if undoable(e)])
+        argv = ["notify-send", "-a", "SharePoint", "--action=review=Review"]
+        if u:
+            argv.append("--action=undo=" + ("Undo" if u == 1 else "Undo both" if u == 2 else "Undo all"))
+        argv += ["--wait", title, body]
         try:
             r = subprocess.run(argv, capture_output=True, text=True)
             action = (r.stdout or "").strip().splitlines()[-1:] or [""]
         except (OSError, subprocess.SubprocessError) as ex:
             print(f"notify-send: {ex}", file=sys.stderr)
             return 1
-        key = "sent:" + ",".join(e["id"] for e in batch)
+        key = "sent:" + ",".join(e["id"] for e in batch)  # undo_batch skips what can't be undone
         if action[0] == "review":
             core.act("review", key)
         elif action[0] == "undo":
@@ -1003,7 +1052,10 @@ def cmd_discard(a):
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.move(path, dest)
     with locked_drafts() as d:
-        known = d.pop(path, None) is not None
+        gone = d.pop(path, None)
+    known = gone is not None
+    if isinstance(gone, dict) and gone.get("state") == "queued":
+        refresh_notifications()
     if dest is None and not known:
         print(f"{a.draft}: no such working copy", file=sys.stderr)
         return 2

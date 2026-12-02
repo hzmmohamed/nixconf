@@ -401,6 +401,54 @@ class QueueTests(DraftCase):
         self.assertEqual(sp_drafts.lock_text(60, 600), "Trying again every minute for 10 minutes.")
         self.assertEqual(sp_drafts.lock_text(30, 90), "Trying again every 30 s for 2 minutes.")
 
+    def test_lock_env_clamped_and_defaults(self):
+        with mock.patch.dict(os.environ, {"SHAREPOINT_LOCK_RETRY_S": "0", "SHAREPOINT_LOCK_WAIT_S": "soon"}):
+            self.assertEqual((sp_drafts.lock_retry_s(), sp_drafts.lock_wait_s()), (0.05, 600))
+        with mock.patch.dict(os.environ, {"SHAREPOINT_LOCK_RETRY_S": "x", "SHAREPOINT_LOCK_WAIT_S": "-5"}):
+            self.assertEqual((sp_drafts.lock_retry_s(), sp_drafts.lock_wait_s()), (60, 0))
+
+    def notify_starts(self):
+        return [c for c in self.fb.calls("systemctl")
+                if c[1:] == ["--user", "start", "--no-block", "sharepoint-notify.service"]]
+
+    def test_leaving_the_queue_refreshes_notifications(self):
+        self.queue()
+        self.assertEqual(len(self.notify_starts()), 1)
+        # Sent by hand.
+        self.g.route("PUT", ITEM + "/content", meta(etag="E2"))
+        self.assertEqual(self.run_core("send", str(self.draft), "-m", "x").returncode, 0)
+        self.assertEqual(len(self.notify_starts()), 2)
+        # A plain send of a draft that wasn't queued: no refresh.
+        self.serve_item(meta())
+        self.draft.write_bytes(b"agent v3")
+        self.run_core("send", str(self.draft), "-m", "y")
+        self.assertEqual(len(self.notify_starts()), 2)
+        # Queued again, then discarded.
+        self.serve_item(meta())
+        self.locked()
+        self.assertEqual(self.run_core("send", str(self.draft), "-m", "z", check=False).returncode, 5)
+        self.assertEqual(len(self.notify_starts()), 3)
+        self.run_core("discard", str(self.draft))
+        self.assertEqual(len(self.notify_starts()), 4)
+
+    def test_expired_queue_problem(self):
+        self.queue()
+        d = self.drafts()
+        d[str(self.draft)]["queued_at"] = (datetime.now().astimezone() - timedelta(days=8)).isoformat()
+        (self.sp / "drafts.json").write_text(json.dumps(d))
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            p = core.problems(core.load_status())
+        self.assertEqual(p[f"queued:{self.draft}"], (
+            "1 file was not sent: open in Word for a week",
+            "Tech v3.docx stays a working copy. Send it again, or as a copy.",
+            [("send-copy", "Send as a copy")]))
+
+    def test_sent_bad_since_exit_2(self):
+        r = self.run_core("sent", "--since", "bad", check=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
     def test_send_423_waits_then_queues_exit_5(self):
         r = self.queue()
         out = r.stdout.splitlines()
@@ -466,6 +514,13 @@ class QueueTests(DraftCase):
         self.assertEqual(self.g.calls, [])
         self.assertEqual(self.drafts()[str(self.draft)]["state"], "queued")
         self.assertTrue(self.run_core("drafts").stdout.splitlines()[1].startswith("queued 7+ days: not retried"))
+
+    def test_send_queued_success_refreshes_notifications(self):
+        self.queue()
+        n = len([c for c in self.fb.calls("systemctl") if "sharepoint-notify.service" in c])
+        self.g.route("PUT", ITEM + "/content", meta(etag="E2"))
+        self.run_core("send-queued")
+        self.assertEqual(len([c for c in self.fb.calls("systemctl") if "sharepoint-notify.service" in c]), n + 1)
 
     def test_queued_problem_and_send_copy_action(self):
         self.queue()
@@ -593,6 +648,43 @@ class JournalTests(DraftCase):
         self.assertIn("--action=undo=Undo", argv)
         self.assertEqual(argv[-2], "An agent sent 1 file to X")
         self.assertEqual(self.fb.calls("vicinae")[-1][1:], ["deeplink", "vicinae://launch/@hfahmi/sharepoint/sent"])
+
+    def route_undo(self, iid="I1", current="2.0"):
+        item = f"/drives/b!D/items/{iid}"
+        self.g.route("GET", item + "/versions?$top=1", {"value": [{"id": current}]})
+        self.g.route("GET", item + "/versions/1.0", {"id": "1.0", "lastModifiedDateTime": "2026-12-02T09:00:00Z"})
+        self.g.route("POST", item + "/versions/1.0/restoreVersion", b"", status=204)
+
+    def test_notify_sent_undo_mixed_batch(self):
+        self.write_journal(self.entry("1-a"), self.entry("2-new", path="Proposals/New.md", item_id="N1",
+                                                         new_file=True, version_before=None))
+        self.route_undo()
+        self.fb.add("notify-send", stdout="undo\n")
+        self.assertEqual(self.run_core("notify-sent").returncode, 0)
+        calls = self.fb.calls("notify-send")
+        self.assertIn("--action=undo=Undo", calls[0])
+        self.assertEqual(self.calls("POST", "/restoreVersion")[0][1], ITEM + "/versions/1.0/restoreVersion")
+        self.assertEqual(len(self.calls("POST", "")), 1)
+        self.assertEqual(calls[1][1:], ["-a", "SharePoint", "Put back 1 file"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([e["undone"] for e in self.journal()], [True, False])
+
+    def test_undo_sent_outcome_lists_failures(self):
+        self.write_journal(self.entry("1-a"), self.entry("3-b", path="Proposals/B.docx", item_id="I2"))
+        self.route_undo()
+        self.route_undo("I2", current="3.0")
+        r = self.run_core("act", "undo-sent", "sent:1-a,3-b", check=False)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(self.fb.calls("notify-send")[-1][1:],
+                         ["-a", "SharePoint", "Put back 1 file", "B.docx: changed since: open the version history"])
+
+    def test_notify_sent_new_files_only_no_undo(self):
+        self.write_journal(self.entry("1-n", path="Proposals/a.md", new_file=True, version_before=None),
+                           self.entry("2-c", path="Proposals/b.md", as_copy=True))
+        self.run_core("notify-sent")
+        argv = self.fb.calls("notify-send")[0]
+        self.assertFalse([x for x in argv if x.startswith("--action=undo")], argv)
+        self.assertIn("--action=review=Review", argv)
 
 
 class DraftsTests(DraftCase):
