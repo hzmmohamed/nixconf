@@ -26,13 +26,19 @@ from urllib.parse import quote
 
 NOTE = "Read-only mirror of SharePoint; local edits are replaced on the next copy."
 
-# First matching class wins, in this order.
+# Across a run's error lines the first class here wins (a dead sign-in
+# outranks the network errors it may cause).
 CLASSES = [
-    ("signin", ("invalid_grant", "AADSTS700082", "401 Unauthorized")),
+    ("signin", ("invalid_grant", "AADSTS700082", "401 Unauthorized", r"\berror 401\b",
+                r"(?i)\bunauthori[sz]ed\b", r"(?i)\bunauthenticated\b")),
     ("delete-guard", ("max-delete threshold reached",)),
     ("throttled", (r"\b429\b", "activityLimitReached")),
-    ("network", ("no such host", "i/o timeout", "connection refused")),
+    ("network", ("no such host", "i/o timeout", "connection refused", "network is unreachable",
+                 "(?i)temporary failure in name resolution", "TLS handshake timeout", "dial tcp")),
 ]
+# Within one line, a network needle wins: "couldn't fetch token: ... no
+# such host" is being offline, not an expired sign-in.
+LINE_ORDER = ["network", "signin", "delete-guard", "throttled"]
 
 
 def state_dir():
@@ -46,14 +52,35 @@ def now_iso():
 
 def classify(log_lines):
     """(error_class, message) from error-level lines of an rclone JSON log."""
-    msgs = [str(x.get("msg", "")) for x in log_lines if x.get("level") == "error"]
+    return classify_msgs([str(x.get("msg", "")) for x in log_lines if x.get("level") == "error"])
+
+
+def line_class(m):
+    needles = dict(CLASSES)
+    for cls in LINE_ORDER:
+        if any(re.search(n, m) for n in needles[cls]):
+            return cls
+    return "other"
+
+
+def classify_msgs(msgs):
+    """(error_class, message) from error messages: per line, then by CLASSES."""
+    msgs = [m for m in msgs if m.strip()]
     if not msgs:
         return None, None
-    for cls, needles in CLASSES:
-        for m in msgs:
-            if any(re.search(n, m) for n in needles):
+    found = [(line_class(m), m) for m in msgs]
+    for cls, _ in CLASSES:
+        for c, m in found:
+            if c == cls:
                 return cls, m
     return "other", msgs[-1]
+
+
+def cmd_classify_text(a):
+    """The class of free error text on stdin (the hourly check's rclone
+    stderr), so the check and runs agree on what is a sign-in problem."""
+    cls, _ = classify_msgs(sys.stdin.read().splitlines())
+    print(cls or "other")
 
 
 def parse_stats(log_lines):
@@ -191,9 +218,60 @@ def section(s, what):
     return s["copies"] if what == "copy" else s["backups"]
 
 
+def nix_syncs():
+    """Copies declared in Nix, or None when SHAREPOINT_NIX_SYNCS is unset (the
+    units and the CLI always set it; unset means no filtering, as in tests)."""
+    v = os.environ.get("SHAREPOINT_NIX_SYNCS")
+    return None if v is None else v.split()
+
+
+def adhoc_copies():
+    out = set()
+    try:
+        for f in os.listdir(os.path.join(state_dir(), "adhoc")):
+            m = re.fullmatch(r"copy-(.+)\.env", f)
+            if m:
+                out.add(m.group(1))
+    except OSError:
+        pass
+    return out
+
+
+def known_copy(name, syncs=None, adhoc=None):
+    """A copy still declared (Nix) or set up (ad hoc). One removed from Nix,
+    or `uncopy`'d, may linger in status.json; readers skip it."""
+    syncs = nix_syncs() if syncs is None else syncs
+    if syncs is None:
+        return True
+    return name in syncs or name in (adhoc_copies() if adhoc is None else adhoc)
+
+
+def account_remote():
+    return os.environ.get("SHAREPOINT_ACCOUNT_REMOTE") or None
+
+
+def view(s):
+    """status.json as readers see it: without copies no longer set up and
+    without the hidden account remote (the sign-in, not a library)."""
+    s = dict(s)
+    syncs, adhoc = nix_syncs(), adhoc_copies()
+    s["copies"] = {n: c for n, c in s["copies"].items() if known_copy(n, syncs, adhoc)}
+    acct = account_remote()
+    s["remotes"] = {r: v for r, v in s["remotes"].items() if r != acct}
+    return s
+
+
+def cmd_forget(a):
+    """Drop a copy from status.json (`sharepoint uncopy`)."""
+    with locked_status() as s:
+        section(s, a.what).pop(a.name, None)
+
+
 def cmd_record_start(a):
     with locked_status() as s:
         e = section(s, a.what).setdefault(a.name, new_copy() if a.what == "copy" else new_backup())
+        if e.get("state") != "running":
+            e["prev_state"] = e.get("state") or "never"  # back to it if the run is interrupted
         e.update(source=a.source, dir=a.dir, state="running", last_attempt=now_iso())
         if a.what == "copy":
             e["kind"] = a.kind
@@ -204,10 +282,22 @@ def cmd_record_start(a):
                 e["keep_days"] = a.keep_days
 
 
+INTERRUPTED = (130, 143)  # SIGINT, SIGTERM (a stop, logout or shutdown)
+
+
 def cmd_record_end(a):
     lines = read_log(a.log)
     cls, msg = classify(lines)
     ok = a.exit == 0
+    if a.exit in INTERRUPTED and cls is None and not a.error_class:
+        # Stopped, not failed: back to the state before the run, its
+        # last_ok and error left as they were.
+        with locked_status() as s:
+            e = section(s, a.what).get(a.name)
+            if e is not None:
+                prev = e.pop("prev_state", None)
+                e["state"] = prev if prev and prev != "running" else ("ok" if e.get("last_ok") else "never")
+        return
     if not ok and a.error_class:
         cls, msg = a.error_class, a.error or msg or a.error_class
     if not ok and cls is None:
@@ -217,6 +307,7 @@ def cmd_record_end(a):
     stamp = now_iso()
     with locked_status() as s:
         e = section(s, a.what).setdefault(a.name, new_copy() if a.what == "copy" else new_backup())
+        e.pop("prev_state", None)
         if a.started:
             e["duration_s"] = max(0, int(time.time()) - a.started)
         if ok:
@@ -300,7 +391,7 @@ def mount_root():
 def cmd_status(a):
     """status.json plus what readers (the launcher) need live: mounts and
     their root, and remotes.json as `libraries`."""
-    s = load_status()
+    s = view(load_status())
     s["mounts"] = mounts_live(s)
     s["mount_dir"] = mount_root()
     s["libraries"] = load_remotes()
@@ -359,26 +450,38 @@ def cmd_fresh(a):
     return 0 if age is not None and age <= parse_duration(a.within) else 1
 
 
+def attention(s):
+    """{key: tooltip line}: what the bar counts. Everything problems()
+    notifies about (but the pause, which has its own look), remotes that
+    can't be reached, and failed runs no notification covers. A sign-in
+    is one problem, however many libraries it stops."""
+    s = view(s)
+    out = {}
+    for k, (title, _, _) in problems(s).items():
+        if k == "paused":
+            continue
+        if k == "signin":
+            title = ("Sign-in expired (" + ", ".join(signin_remotes(s)) + "): run `sharepoint login`")
+        out[k] = title
+    for r, v in sorted(s["remotes"].items()):
+        if v.get("state") == "error":
+            out[f"remote:{r}"] = f"{r}: {v.get('error') or 'error'}"
+    for kind, covered in (("copies", "delete-guard"), ("backups", "budget")):
+        for n, c in sorted(s[kind].items()):
+            if c.get("state") != "failed" or c.get("error_class") == "signin":  # signin lives on the remote
+                continue
+            if c.get("error_class") == covered and f"{covered}:{n}" in out:
+                continue
+            out[f"failed-{kind}:{n}"] = f"{n}: {c.get('error_class')}: {c.get('error') or 'failed'}"
+    return out
+
+
 def cmd_bar(a):
-    s = load_status()
-    problems, signin = [], set()
-    for r, v in s["remotes"].items():
-        if v.get("state") == "signin":
-            signin.add(r)
-        elif v.get("state") == "error":
-            problems.append(f"{r}: {v.get('error') or 'error'}")
-    busy = []
-    for kind in ("copies", "backups"):
-        for n, c in s[kind].items():
-            if c.get("state") == "running":
-                busy.append(n)
-            elif c.get("state") == "failed":
-                if c.get("error_class") != "signin":  # signin lives on the remote
-                    problems.append(f"{n}: {c.get('error_class')}: {c.get('error') or 'failed'}")
-    tip = [f"{r}: sign-in expired, run `sharepoint login`" for r in sorted(signin)] + problems
-    n = len(signin) + len(problems)
-    if n:
-        out = {"text": str(n), "class": "attention", "tooltip": "\n".join(tip)}
+    s = view(load_status())
+    att = attention(s)
+    busy = [n for kind in ("copies", "backups") for n, c in s[kind].items() if c.get("state") == "running"]
+    if att:
+        out = {"text": str(len(att)), "class": "attention", "tooltip": "\n".join(att.values())}
     elif busy:
         out = {"text": "", "class": "busy", "tooltip": "Syncing: " + ", ".join(busy)}
     elif s.get("paused"):
@@ -451,10 +554,15 @@ SIGNIN_TITLE = "Sign in to SharePoint again"
 PAUSED_TITLE = "Copying paused on a metered link"
 
 
+def signin_remotes(s):
+    return sorted(r for r, v in s["remotes"].items() if v.get("state") == "signin")
+
+
 def problems(s):
     """{key: (title, body, [(action, label)])} from status.json."""
+    s = view(s)
     out = {}
-    signin = sorted(r for r, v in s["remotes"].items() if v.get("state") == "signin")
+    signin = signin_remotes(s)
     if signin:
         out["signin"] = (SIGNIN_TITLE, "The sign-in expired for " + ", ".join(signin)
                          + ". Copies and mounts wait until you sign in.", [("login", "Sign in")])
@@ -493,7 +601,7 @@ def problems(s):
         else:
             continue
         out[f"budget:{n}"] = (f"{n} backup at {p}% of its budget",
-                              f"{used} of {budget} bytes (current and kept versions).", [("open", "Open backup")])
+                              f"{human(used)} of {human(budget)} (current and kept versions).", [("open", "Open backup")])
     return out
 
 
@@ -561,7 +669,30 @@ def spawn_waiter(key, argv):
     return p, (int(line) if line.isdigit() else None)
 
 
+def status_sig():
+    try:
+        st = os.stat(os.path.join(state_dir(), "status.json"))
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
+SCAN_PASSES = 5
+
+
 def cmd_notify_scan(a):
+    """Scan until status.json holds still: a change while this oneshot runs
+    merges into the running job (PathChanged, ExecStopPost) instead of
+    starting another scan, so the scan looks again itself."""
+    for _ in range(SCAN_PASSES):
+        sig = status_sig()
+        scan_once()
+        if status_sig() == sig:
+            break
+    return 0
+
+
+def scan_once():
     want = problems(load_status())
     boot = boot_id()
     started = []
@@ -599,7 +730,6 @@ def cmd_notify_scan(a):
             p.stdin.close()
         except OSError:
             pass
-    return 0
 
 
 def notify_child(key, argv_json):
@@ -633,15 +763,7 @@ def copy_unit(name, kind=None):
 
 
 def all_copies(s):
-    names = set(s["copies"]) | set(os.environ.get("SHAREPOINT_NIX_SYNCS", "").split())
-    try:
-        for f in os.listdir(os.path.join(state_dir(), "adhoc")):
-            m = re.fullmatch(r"copy-(.+)\.env", f)
-            if m:
-                names.add(m.group(1))
-    except OSError:
-        pass
-    return sorted(names)
+    return sorted(set(view(s)["copies"]) | set(nix_syncs() or []) | adhoc_copies())
 
 
 def run_once(s, name, text):
@@ -660,6 +782,12 @@ def run(argv):
         return 1
 
 
+def launch(argv):
+    """A GUI program, in its own transient unit (like `login`): not in
+    sharepoint-notify's cgroup, where a restart of the scan would take it."""
+    return run(["systemd-run", "--user", "--collect", "--quiet", "--", *argv])
+
+
 def act(action, problem):
     s = load_status()
     _, _, name = problem.partition(":")
@@ -674,22 +802,28 @@ def act(action, problem):
         for c in all_copies(s):
             run_once(s, c, "")
         return 0
+    if action == "once":  # one copy now, past the pause (the launcher's "Copy Again Now")
+        if name not in all_copies(s):
+            print(f"no copy {name!r}", file=sys.stderr)
+            return 1
+        run_once(s, name, "")
+        return 0
     if action == "open-web":
         c = s["copies"].get(name, {})
         remote, path = split_source(c.get("source", ""))
         wu = load_remotes().get(remote, {}).get("web_url")
         target = web_link(wu, path) if wu else c.get("dir")
-        return run(["xdg-open", target]) if target else 1
+        return launch(["xdg-open", target]) if target else 1
     if action == "show":
         root = os.path.join(state_dir(), "set-aside", name)
         try:
             runs = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
         except OSError:
             runs = []
-        return run(["xdg-open", os.path.join(root, runs[-1]) if runs else root])
+        return launch(["xdg-open", os.path.join(root, runs[-1]) if runs else root])
     if action == "open":
         d = s["backups"].get(name, {}).get("dir")
-        return run(["xdg-open", d]) if d else 1
+        return launch(["xdg-open", d]) if d else 1
     print(f"unknown action {action!r}", file=sys.stderr)
     return 2
 
@@ -1017,6 +1151,12 @@ def parser():
     q.add_argument("state", choices=("ok", "signin", "error", "unset"))
     q.add_argument("--error")
     q.set_defaults(fn=cmd_record_remote)
+    q = sub.add_parser("forget", help="drop a copy or backup from status.json")
+    q.add_argument("what", choices=("copy", "backup"))
+    q.add_argument("name")
+    q.set_defaults(fn=cmd_forget)
+    q = sub.add_parser("classify-text", help="error class of rclone error text on stdin")
+    q.set_defaults(fn=cmd_classify_text)
     q = sub.add_parser("remember")
     q.add_argument("remote")
     q.add_argument("--site", required=True)
@@ -1041,7 +1181,7 @@ def parser():
     q = sub.add_parser("notify-scan", help="show, replace and close notifications to match status.json")
     q.set_defaults(fn=cmd_notify_scan)
     q = sub.add_parser("act", help="run a notification's action")
-    q.add_argument("action", choices=("login", "force", "force-all", "open-web", "show", "open"))
+    q.add_argument("action", choices=("login", "force", "force-all", "once", "open-web", "show", "open"))
     q.add_argument("problem")
     q.set_defaults(fn=cmd_act)
     q = sub.add_parser("budget-plan", help="prune versions so upstream + versions fit; exit 3 if upstream alone doesn't")

@@ -263,6 +263,8 @@ in {
       SHAREPOINT_BACKUP_DIR = cfg.backupDir;
       SHAREPOINT_NIX_MOUNTS = lib.concatStringsSep " " mountRemotes;
       SHAREPOINT_NIX_SYNCS = lib.concatStringsSep " " (lib.attrNames cfg.syncs);
+      # The sign-in's own remote: checked, but not a library (readers skip it).
+      SHAREPOINT_ACCOUNT_REMOTE = cfg.auth.accountRemote;
       # waybar custom/sharepoint refresh: pkill -RTMIN+14 waybar after each status.json write.
       SHAREPOINT_BAR_SIGNAL = "14";
       SHAREPOINT_PAUSE_ON_METERED =
@@ -322,7 +324,9 @@ in {
             record "$r" ok
           else
             failed=1
-            if grep -qiE 'invalid_grant|AADSTS|token|unauthori[sz]ed|401' <<<"$err"; then
+            # The core's classifier, so the check and the runs agree (being
+            # offline mentions "token" too).
+            if [ "$(sharepoint-core classify-text <<<"$err" || true)" = signin ]; then
               echo "login $r: sign-in expired; run: sharepoint login" >>"$out"
               record "$r" signin --error "sign-in expired; run: sharepoint login"
             else
@@ -565,7 +569,11 @@ in {
           echo "SharePoint copies paused; index left as it is."
           exit 0
         fi
-        mapfile -t remotes < <(jq -r '.remotes // {} | to_entries[] | select(.value.state == "ok") | .key' "$state/status.json" 2>/dev/null || true)
+        # Not the account remote: it is the sign-in (a whole personal OneDrive), not a library.
+        acct=${lib.escapeShellArg cfg.auth.accountRemote}
+        rm -f -- "$idx/$acct.txt"
+        mapfile -t remotes < <(jq -r --arg acct "$acct" \
+          '.remotes // {} | to_entries[] | select(.value.state == "ok" and .key != $acct) | .key' "$state/status.json" 2>/dev/null || true)
         failed=0
         for r in "''${remotes[@]}"; do
           if rclone lsf -R --files-only "$r:" >"$idx/.$r.tmp"; then
@@ -785,6 +793,7 @@ in {
             [ -f "$adhoc/copy-$name.env" ] || { echo "No ad hoc copy '$name'." >&2; exit 1; }
             systemctl --user disable --now "sharepoint-copy@$name.timer" || true
             rm -f "$adhoc/copy-$name.env" "$state/synced-$name"
+            sharepoint-core forget copy "$name" || true
             drop_timer_override "$name"
             systemctl --user daemon-reload
             echo "Stopped $name; its files stay in ~/${cfg.syncDir}/$name (delete them yourself if unneeded)."

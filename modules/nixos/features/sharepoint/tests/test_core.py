@@ -46,6 +46,18 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(core.classify([err("weird")])[0], "other")
         self.assertEqual(core.classify([err("i/o timeout"), err("401 Unauthorized")])[0], "signin")
 
+    def test_classify_network_beats_token_mention(self):
+        offline = ('couldn\'t fetch token: Post "https://login.microsoftonline.com/common/oauth2/v2.0/token": '
+                   'dial tcp: lookup login.microsoftonline.com: no such host')
+        self.assertEqual(core.classify([err(offline)])[0], "network")
+        expired = ("couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with "
+                   '"rclone config reconnect alex:"')
+        self.assertEqual(core.classify([err(expired)])[0], "signin")
+        self.assertEqual(core.classify([err("AADSTS700082: The refresh token has expired due to inactivity")])[0],
+                         "signin")
+        self.assertEqual(core.classify([err("HTTP error 401 (401 Unauthorized) returned body: {}")])[0], "signin")
+        self.assertEqual(core.classify([err("cannot read report 401.xlsx")])[0], "other")
+
     def test_classify_ok(self):
         self.assertEqual(core.classify([{"level": "notice", "msg": "hello"}]), (None, None))
         self.assertEqual(core.classify([]), (None, None))
@@ -207,6 +219,23 @@ class CliTests(CoreCase):
     def bar(self):
         return json.loads(self.run_core("bar").stdout)
 
+    def classify_text(self, text):
+        r = subprocess.run([sys.executable, str(SCRIPT), "classify-text"], input=text, capture_output=True,
+                           text=True, env=self.env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_classify_text_for_the_check(self):
+        offline = ('2026/12/02 10:00:00 ERROR : couldn\'t fetch token: Post "https://login.microsoftonline.com/x": '
+                   "dial tcp: lookup login.microsoftonline.com: no such host\n"
+                   "2026/12/02 10:00:00 CRITICAL: Failed to create file system: failed to get root\n")
+        self.assertEqual(self.classify_text(offline), "network")
+        expired = ("ERROR : couldn't fetch token: invalid_grant: AADSTS700082: The refresh token has expired\n"
+                   "Failed to create file system\n")
+        self.assertEqual(self.classify_text(expired), "signin")
+        self.assertEqual(self.classify_text("something odd\n"), "other")
+        self.assertEqual(self.classify_text(""), "other")
+
     def test_bar_states(self):
         self.assertEqual(self.bar()["class"], "ok")
         self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
@@ -220,6 +249,105 @@ class CliTests(CoreCase):
         b = self.bar()
         self.assertEqual((b["class"], b["text"]), ("attention", "1"))
         self.assertIn("sharepoint login", b["tooltip"])
+
+    def test_bar_one_signin_problem_and_no_account_remote(self):
+        self.env["SHAREPOINT_ACCOUNT_REMOTE"] = "sharepoint-account"
+        for r in ("alex", "bea", "sharepoint-account"):
+            self.run_core("record-remote", r, "signin")
+        b = self.bar()
+        self.assertEqual((b["class"], b["text"]), ("attention", "1"))
+        self.assertIn("alex, bea", b["tooltip"])
+        self.assertNotIn("sharepoint-account", b["tooltip"])
+        s = json.loads(self.run_core("status", "--json").stdout)
+        self.assertEqual(sorted(s["remotes"]), ["alex", "bea"])
+        self.assertNotIn("sharepoint-account", self.with_env(core.problems)["signin"][1])
+        self.run_core("record-remote", "alex", "ok")
+        self.run_core("record-remote", "bea", "ok")
+        self.assertEqual(self.bar()["class"], "ok", "the account remote alone never shows")
+
+    def test_bar_counts_what_notifies(self):
+        log = self.write_log("ok.json", [])
+        self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
+        self.run_core("record-end", "copy", "c", "--log", str(log), "--exit", "0", "--edits", "2")
+        b = self.bar()
+        self.assertEqual((b["class"], b["text"]), ("attention", "1"), "edits set aside")
+        self.assertIn("2 local edits set aside", b["tooltip"])
+        self.run_core("record-end", "copy", "c", "--log", str(log), "--exit", "0", "--edits", "0")
+        s = self.status()
+        bk = core.new_backup()
+        bk.update(budget_bytes=100, bytes_current=70, bytes_versions=15)
+        s["backups"]["lib"] = bk
+        (self.sp / "status.json").write_text(json.dumps(s))
+        b = self.bar()
+        self.assertEqual((b["class"], b["text"]), ("attention", "1"), "budget at 80%")
+        self.assertIn("80%", b["tooltip"])
+        # A failed delete-guard copy is one problem, not two.
+        bk.update(bytes_current=10)
+        s["backups"]["lib"] = bk
+        (self.sp / "status.json").write_text(json.dumps(s))
+        glog = self.write_log("g.json", [err("Got fatal error on delete: --max-delete threshold reached")])
+        self.run_core("record-end", "copy", "c", "--log", str(glog), "--exit", "1")
+        self.assertEqual(self.bar()["text"], "1")
+
+    def test_removed_copies_are_ignored(self):
+        self.env["SHAREPOINT_NIX_SYNCS"] = "kept"
+        for n in ("kept", "dropped", "adh", "gone"):
+            self.run_core("record-start", "copy", n, "--source", "alex:P", "--dir", str(self.root / n))
+            log = self.write_log(f"{n}.json", [err("boom")])
+            self.run_core("record-end", "copy", n, "--log", str(log), "--exit", "1")
+        (self.sp / "adhoc").mkdir()
+        (self.sp / "adhoc/copy-adh.env").write_text('SRC="alex:P"\nMAXDELETE=200\n')
+        b = self.bar()
+        self.assertEqual(b["text"], "2", b["tooltip"])
+        s = json.loads(self.run_core("status", "--json").stdout)
+        self.assertEqual(sorted(s["copies"]), ["adh", "kept"])
+        self.assertEqual(self.with_env(core.all_copies), ["adh", "kept"], "force-all starts only these")
+
+    def with_env(self, fn):
+        old = dict(os.environ)
+        os.environ.update(self.env)
+        try:
+            return fn(core.load_status())
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
+    def test_forget_copy(self):
+        self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
+        self.run_core("record-start", "copy", "d", "--source", "alex:P", "--dir", str(self.root / "d"))
+        self.run_core("forget", "copy", "c")
+        self.run_core("forget", "copy", "never-there")
+        self.assertEqual(sorted(self.status()["copies"]), ["d"])
+
+    def test_interrupted_run_keeps_previous_state(self):
+        log = self.write_log("ok.json", [])
+        self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
+        self.run_core("record-end", "copy", "c", "--log", str(log), "--exit", "0")
+        before = self.status()["copies"]["c"]
+        for rc in ("143", "130"):
+            self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
+            self.run_core("record-end", "copy", "c", "--log", str(log), "--exit", rc)
+            c = self.status()["copies"]["c"]
+            self.assertEqual((c["state"], c["last_ok"], c["error_class"], c["error"]),
+                             ("ok", before["last_ok"], None, None), rc)
+            self.assertNotIn("prev_state", c)
+        self.assertEqual(self.bar()["class"], "ok")
+        # A failed copy stopped mid-run stays failed, with its error.
+        flog = self.write_log("f.json", [err("boom")])
+        self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
+        self.run_core("record-end", "copy", "c", "--log", str(flog), "--exit", "1")
+        self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
+        self.run_core("record-end", "copy", "c", "--log", str(log), "--exit", "143")
+        c = self.status()["copies"]["c"]
+        self.assertEqual((c["state"], c["error"]), ("failed", "boom"))
+        # A first run interrupted: never copied, not failed.
+        self.run_core("record-start", "backup", "b", "--source", "alex:", "--dir", str(self.root / "b"))
+        self.run_core("record-end", "backup", "b", "--log", str(log), "--exit", "143")
+        self.assertEqual(self.status()["backups"]["b"]["state"], "never")
+        # TERM with error lines logged: a real failure.
+        self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
+        self.run_core("record-end", "copy", "c", "--log", str(flog), "--exit", "143")
+        self.assertEqual(self.status()["copies"]["c"]["state"], "failed")
 
     def test_status_json_mounts(self):
         # Fake systemctl: only the exact expected unit names are active/enabled.
@@ -387,6 +515,31 @@ class NotifyTests(CoreCase):
         self.assertEqual(titles, {"Copying paused on a metered link", "lib backup at 95% of its budget"})
         self.assertTrue(any("--action=force-all=Copy now anyway" in a for a in argvs))
         self.assertTrue(any("--action=open=Open backup" in a for a in argvs))
+        s["backups"]["lib"].update(budget_bytes=400 * 1024 ** 3, bytes_current=300 * 1024 ** 3,
+                                   bytes_versions=30 * 1024 ** 3)
+        self.assertEqual(core.problems(s)["budget:lib"][1], "330.0G of 400.0G (current and kept versions).")
+
+    def test_scan_rescans_when_status_changes_meanwhile(self):
+        # notify-send that, while the first scan shows the sign-in problem,
+        # clears it (as a check finishing meanwhile would).
+        script = self.fb.bin_dir / "notify-send"
+        script.write_text(f"""#!{sys.executable}
+import json, os, sys
+with open({str(self.fb.calls_dir / "notify-send.jsonl")!r}, "a") as f:
+    f.write(json.dumps(sys.argv) + chr(10))
+p = {str(self.sp / "status.json")!r}
+s = json.load(open(p))
+if s["remotes"]["alex"]["state"] == "signin":
+    s["remotes"]["alex"]["state"] = "ok"
+    open(p + ".new", "w").write(json.dumps(s))
+    os.replace(p + ".new", p)
+print(42, flush=True)
+""")
+        script.chmod(0o755)
+        self.run_core("record-remote", "alex", "signin")
+        self.scan()
+        self.assertEqual(len(self.calls("busctl")), 1, "the second pass closed what the first showed")
+        self.assertEqual(self.notified(), {})
 
     def test_reboot_renotifies(self):
         self.run_core("record-remote", "alex", "signin")
@@ -417,16 +570,29 @@ class NotifyTests(CoreCase):
         self.assertEqual(self.calls("systemd-run")[0][1:], ["--user", "--collect", "--quiet", "--", "/x/bin/sharepoint", "login"])
         self.env["SHAREPOINT_NIX_SYNCS"] = "nixy"
         self.fail_copy("adh", "boom", kind="adhoc")
+        self.fail_copy("uncopied", "boom", kind="adhoc")  # no env file any more
+        (self.sp / "adhoc").mkdir()
+        (self.sp / "adhoc/copy-adh.env").write_text('SRC="alex:P"\nMAXDELETE=200\n')
         self.run_core("act", "force-all", "paused")
         started = sorted(c[-1] for c in self.calls("systemctl") if "start" in c)
         self.assertEqual(started, ["sharepoint-copy@adh.service", "sharepoint-sync-nixy.service"])
         self.assertEqual((self.sp / "once/adh").read_text().strip(), "")
 
+    def test_act_once(self):
+        self.env["SHAREPOINT_NIX_SYNCS"] = "nixy"
+        self.run_core("act", "once", "copy:nixy")
+        self.assertEqual(self.calls("systemctl")[-1][1:], ["--user", "start", "--no-block", "sharepoint-sync-nixy.service"])
+        self.assertEqual((self.sp / "once/nixy").read_text(), "", "a plain one-off run: the delete guard stays")
+        self.assertEqual(self.run_core("act", "once", "copy:nope", check=False).returncode, 1)
+
     def test_act_open_web(self):
         self.write_remotes()
         self.fail_copy("field", "max-delete threshold reached")
         self.run_core("act", "open-web", "delete-guard:field")
-        self.assertEqual(self.calls("xdg-open")[0][1], "https://t.sharepoint.com/sites/x/Shared%20Documents/Field%20Data")
+        self.assertEqual(self.calls("systemd-run")[0][1:], [
+            "--user", "--collect", "--quiet", "--", "xdg-open",
+            "https://t.sharepoint.com/sites/x/Shared%20Documents/Field%20Data"])
+        self.assertEqual(self.calls("xdg-open"), [], "launched in its own unit, not from the scan's cgroup")
 
     def paused(self, **env):
         r = subprocess.run([sys.executable, str(SCRIPT), "paused", *env.pop("args", [])], capture_output=True,
@@ -586,6 +752,19 @@ class BackupTests(CoreCase):
         self.assertEqual(first.read_text(), "old version", "never overwritten")
         r = self.run_core("restore", "b", rel)
         self.assertTrue(r.stdout.strip().endswith("ملف 1 (3).xlsx"))
+
+    def test_restore_awkward_names(self):
+        rel = 'Q1 #2 %/it\'s "x".xlsx'
+        self.put(f"current/{rel}", "now")
+        self.put(f"versions/2026-11-15T0000/{rel}", "then")
+        first = self.home / "Restored/b" / rel
+        self.assertEqual(self.run_core("restore", "b", rel).stdout.strip(), str(first))
+        second = self.home / 'Restored/b/Q1 #2 %/it\'s "x" (2).xlsx'
+        r = self.run_core("restore", "b", rel, "--version", "2026-11-15T0000")
+        self.assertEqual(r.stdout.strip(), str(second))
+        self.assertEqual((first.read_text(), second.read_text()), ("now", "then"))
+        out = json.loads(self.run_core("versions", "b", "#2 %").stdout)
+        self.assertEqual([x["path"] for x in out], [rel])
 
     def test_restore_refuses_escapes(self):
         self.put("current/a.txt", "a")

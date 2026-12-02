@@ -50,15 +50,19 @@ const signInAction = (title = "Sign In Again") => (
 	/>
 );
 
-const syncAction = (name: string, reload: () => void) => (
+// While copies are paused (metered link) a plain `sharepoint sync` would be
+// skipped by the unit's pause check: go past it once, as the notification's
+// "Copy now anyway" does, for this one copy.
+const syncAction = (name: string, reload: () => void, paused = false) => (
 	<Action
-		title="Copy Again Now"
+		title={paused ? "Copy Again Now (Past the Pause)" : "Copy Again Now"}
 		icon={Icon.ArrowClockwise}
 		shortcut={shortcut("r")}
 		onAction={async () => {
 			await withToast(`Copying ${name}…`, async () => {
-				await run(["sync", name]);
-				return `Copying ${name} in the background`;
+				if (paused) await coreAct("once", `copy:${name}`);
+				else await run(["sync", name]);
+				return paused ? `Copying ${name} now, though copies are paused` : `Copying ${name} in the background`;
 			});
 			reload();
 		}}
@@ -67,10 +71,19 @@ const syncAction = (name: string, reload: () => void) => (
 
 function problems(s: Status, reload: () => void, openBackups: ReactNode): Problem[] {
 	const out: Problem[] = [];
+	// One sign-in serves every library: one row, however many it stops.
+	const signedOut = Object.entries(s.remotes).filter(([, v]) => v.state === "signin");
+	if (signedOut.length > 0) {
+		const since = signedOut.map(([, v]) => v.checked).sort()[0] ?? null;
+		out.push({
+			key: "signin",
+			title: "Sign in to SharePoint again",
+			subtitle: `${signedOut.map(([r]) => r).join(", ")} · since ${ago(since)}`,
+			fix: signInAction(),
+		});
+	}
 	for (const [r, v] of Object.entries(s.remotes)) {
-		if (v.state === "signin")
-			out.push({ key: `signin:${r}`, title: `${r}: sign in again`, subtitle: `since ${ago(v.checked)}`, fix: signInAction() });
-		else if (v.state === "error")
+		if (v.state === "error")
 			out.push({
 				key: `error:${r}`,
 				title: `${r}: can't be reached`,
@@ -110,7 +123,7 @@ function problems(s: Status, reload: () => void, openBackups: ReactNode): Proble
 					}}
 				/>
 			) : (
-				syncAction(n, reload)
+				syncAction(n, reload, s.paused)
 			),
 		});
 	}
@@ -205,7 +218,7 @@ function CopyItem(props: { name: string; c: Copy; s: Status; reload: () => void;
 						<Action.Open title="Open Folder" target={c.dir} icon={Icon.Folder} />
 						<Action title="Open on SharePoint" icon={Icon.Globe01} shortcut={shortcut("o")} onAction={web(open)} />
 						<Action title="Copy Link" icon={Icon.Link} shortcut={shortcut("l")} onAction={web((u) => Clipboard.copy(u))} />
-						{syncAction(name, props.reload)}
+						{syncAction(name, props.reload, s.paused)}
 						{s.remotes[remote]?.state === "signin" && signInAction()}
 						{c.kind === "adhoc" && (
 							<Action

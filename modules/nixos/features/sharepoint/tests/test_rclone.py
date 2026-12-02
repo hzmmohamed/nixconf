@@ -101,7 +101,9 @@ class SyncRunTests(unittest.TestCase):
         _, err = p.communicate(timeout=30)
         self.assertNotEqual(p.returncode, 0)
         c = self.status()["copies"]["slow"]
-        self.assertEqual(c["state"], "failed", err)
+        # Interrupted, not failed: back to its state before the run (never
+        # copied), with no error to alarm the bar.
+        self.assertEqual((c["state"], c["error_class"]), ("never", None), err)
         self.assertIsNone(c["last_ok"])
 
     def test_adhoc_kind_and_old_set_aside_pruned(self):
