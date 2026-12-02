@@ -3,8 +3,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -106,6 +106,21 @@ class AllowTests(WriteCase):
         self.assertIn("host config", r.stderr)
         self.assertIn("(host config)", self.core("writable").stdout)
 
+    def test_nix_entry_wins_over_the_same_file_entry(self):
+        self.assertEqual(self.launcher("allow-write", "alex:Proposals").returncode, 0)
+        self.env["SHAREPOINT_NIX_WRITABLE"] = "alex:proposals"
+        w = json.loads(self.core("writable", "--json").stdout)
+        self.assertEqual([(x["remote"], x["path"], x["nix"]) for x in w], [("alex", "Proposals", True)])
+        r = self.launcher("deny-write", "alex:Proposals")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("comes from the host config", r.stderr)
+        self.assertEqual(json.loads(self.core("writable", "--json").stdout)[0]["nix"], True)
+        # Covered by the host config: no file entry added.
+        r = self.launcher("allow-write", str(self.mnt / "Proposals/2026"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("host config", r.stdout)
+        self.assertEqual([x["path"] for x in self.file_entries()], ["Proposals"])
+
 
 class AllowedTests(unittest.TestCase):
     def setUp(self):
@@ -132,6 +147,8 @@ class AllowedTests(unittest.TestCase):
         self.assertEqual(sp_write.refusal("alex", "Contracts/2026/a.pdf"),
                          "write no: agents may not write in Contracts. Ask the owner, or put a new file in a "
                          "folder that allows it.")
+        self.assertIn("in Contracts.", sp_write.refusal("alex", "Contracts", is_dir=True))
+        self.assertIn("in alex.", sp_write.refusal("alex", "Contracts"), "a file in the root: the library")
 
 
 class WhereTests(WriteCase):
@@ -143,13 +160,14 @@ class WhereTests(WriteCase):
         w = self.where("Proposals/2026/y.md", "--offline")
         self.assertEqual(w["write"], {"allowed": True, "how": "sharepoint edit <file>, then sharepoint send",
                                       "why": None, "signed_in": False})
-        self.assertEqual(w["changed"]["by"], None)
-        self.assertEqual(datetime.fromisoformat(w["changed"]["when"]).timestamp(), 1764583200)
+        self.assertEqual(w["changed"], {"when": None, "by": None}, "offline: never the local mtime")
         w = self.where("Contracts/a.pdf", "--offline")
         self.assertEqual(w["write"], {"allowed": False, "how": None, "signed_in": False, "why":
                                       "write no: agents may not write in Contracts. Ask the owner, or put a new "
                                       "file in a folder that allows it."})
-        self.assertEqual(w["changed"], {"when": None, "by": None}, "no file here, no Graph: nothing")
+        self.assertEqual(w["changed"], {"when": None, "by": None})
+        w = self.where("Contracts", "--offline")
+        self.assertIn("may not write in Contracts.", w["write"]["why"], "a folder is named as itself")
         w = self.where("top.docx", "--offline")
         self.assertIn("may not write in Docs.", w["write"]["why"])
         self.assertTrue(self.where("Proposals", "--offline")["write"]["allowed"], "the allowed folder itself")
@@ -183,6 +201,15 @@ class WhereTests(WriteCase):
                     lsf_stderr="couldn't fetch token: invalid_grant: AADSTS700082 expired")
         self.env.update(SHAREPOINT_GRAPH_URL="http://127.0.0.1:9", SHAREPOINT_ACCOUNT_REMOTE="acct")
         w = self.where("Contracts/a.pdf")
+        self.assertEqual(w["changed"], {"when": None, "by": None})
+        self.assertFalse(w["write"]["signed_in"])
+
+    def test_where_stays_quick_when_rclone_hangs(self):
+        self.fb.add("rclone", sleep=30)
+        self.env.update(SHAREPOINT_GRAPH_URL="http://127.0.0.1:9", SHAREPOINT_ACCOUNT_REMOTE="acct")
+        t = time.monotonic()
+        w = self.where("Contracts/a.pdf")
+        self.assertLess(time.monotonic() - t, 14)
         self.assertEqual(w["changed"], {"when": None, "by": None})
         self.assertFalse(w["write"]["signed_in"])
 

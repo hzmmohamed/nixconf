@@ -445,16 +445,22 @@ def under(path, root):
 
 
 def last_change(remote, rel):
-    """(when, by) of remote:rel from one Graph GET (5 s), else (None, None).
-    Every failure (no sign-in, offline, no drive id, not found) is (None, None)."""
+    """(when, by) of remote:rel from SharePoint, else (None, None), within
+    about 8 s: the token's rclone calls get 6 s each (usually one runs),
+    the GET what is left of 8 s (1 to 5 s). Every failure (no sign-in,
+    offline, timeout, no drive id, not found) is (None, None)."""
     import sp_graph
+    start = time.monotonic()
     try:
-        did = sp_graph.drive_id(remote)
+        did = sp_graph.drive_id(remote, timeout=3)
         if not did:
             return None, None
+        g = sp_graph.Graph("read", token_timeout=6)
+        g._token = sp_graph.token("read", timeout=6)  # now, so the GET gets the rest of the budget
+        left = min(5.0, max(1.0, 8 - (time.monotonic() - start)))
         item = "/root" + (":/" + "/".join(quote(x, safe="") for x in rel.split("/") if x) if rel else "")
-        st, _, body = sp_graph.Graph("read").request(
-            "GET", f"/drives/{quote(did, safe='!')}{item}?$select=lastModifiedBy,lastModifiedDateTime", timeout=5)
+        st, _, body = g.request(
+            "GET", f"/drives/{quote(did, safe='!')}{item}?$select=lastModifiedBy,lastModifiedDateTime", timeout=left)
     except Exception:  # noqa: BLE001 -- a nicety: never changes where's answer
         return None, None
     if not 200 <= st < 300 or not isinstance(body, dict):
@@ -481,15 +487,13 @@ def cmd_where(a):
     if loc["kind"] == "copy":
         c = s["copies"].get(loc.get("name"), {})
         out.update(kind=c.get("kind", "nix"), last_ok=c.get("last_ok"), age_s=age_s(c.get("last_ok")))
-    ok, _ = sp_write.allowed(remote, rel, is_dir=os.path.isdir(path))
+    is_dir = os.path.isdir(path)
+    ok, _ = sp_write.allowed(remote, rel, is_dir=is_dir)
     out["write"] = {"allowed": ok, "how": sp_write.HOW if ok else None,
-                    "why": None if ok else sp_write.refusal(remote, rel), "signed_in": sp_write.write_signed_in()}
+                    "why": None if ok else sp_write.refusal(remote, rel, is_dir=is_dir),
+                    "signed_in": sp_write.write_signed_in(timeout=3)}
+    # SharePoint's own answer only: a draft's mtime is the agent's edit, not SharePoint's.
     when, by = (None, None) if a.offline else last_change(remote, rel)
-    if when is None:
-        try:
-            when = datetime.fromtimestamp(os.stat(path).st_mtime).astimezone().isoformat(timespec="seconds")
-        except OSError:
-            when = None
     out["changed"] = {"when": when, "by": by}
     print(json.dumps(out, ensure_ascii=False))
     return 0

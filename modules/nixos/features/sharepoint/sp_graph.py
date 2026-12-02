@@ -38,8 +38,8 @@ def remote_of(kind):
     return core.account_remote()
 
 
-def rclone_dump():
-    r = subprocess.run(["rclone", "config", "dump"], capture_output=True, text=True, timeout=60)
+def rclone_dump(timeout=60):
+    r = subprocess.run(["rclone", "config", "dump"], capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise OSError(r.stderr.strip() or "rclone config dump failed")
     d = json.loads(r.stdout)
@@ -48,14 +48,15 @@ def rclone_dump():
     return d
 
 
-def token(kind="read"):
-    """A current access token of the read (account) or write remote."""
+def token(kind="read", timeout=60):
+    """A current access token of the read (account) or write remote. Each
+    rclone call gets `timeout` seconds; running out is a GraphError."""
     remote = remote_of(kind)
     if not remote:
         raise SignInError(kind)
     try:
         r = subprocess.run(["rclone", "lsf", "--max-depth", "1", f"{remote}:"],
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         raise GraphError(f"rclone lsf {remote}: timed out") from e
     except OSError as e:
@@ -67,7 +68,7 @@ def token(kind="read"):
         if cls == "signin":
             raise SignInError(kind)
         try:
-            known = remote in rclone_dump()
+            known = remote in rclone_dump(timeout)
         except (OSError, ValueError, subprocess.SubprocessError):
             known = True
         if not known:
@@ -75,7 +76,9 @@ def token(kind="read"):
         last = ([x for x in r.stderr.splitlines() if x.strip()] or [f"exit {r.returncode}"])[-1]
         raise GraphError(f"rclone lsf {remote}: {last}")
     try:
-        tok = json.loads(rclone_dump()[remote]["token"])["access_token"]
+        tok = json.loads(rclone_dump(timeout)[remote]["token"])["access_token"]
+    except subprocess.TimeoutExpired as e:
+        raise GraphError("rclone config dump: timed out") from e
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
         raise SignInError(kind) from e
     if not isinstance(tok, str) or not tok:
@@ -88,20 +91,21 @@ def share_id(url):
     return "u!" + base64.urlsafe_b64encode(url.encode("utf-8")).decode("ascii").rstrip("=")
 
 
-def drive_id(remote):
+def drive_id(remote, timeout=60):
     """A remote's drive id: remotes.json first, then rclone.conf."""
     v = (core.load_remotes().get(remote) or {}).get("drive_id")
     if v:
         return v
     try:
-        return (rclone_dump().get(remote) or {}).get("drive_id") or None
+        return (rclone_dump(timeout).get(remote) or {}).get("drive_id") or None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
 class Graph:
-    def __init__(self, kind="read"):
+    def __init__(self, kind="read", token_timeout=60):
         self.kind = kind
+        self.token_timeout = token_timeout
         self.base = base_url()
         self._token = None
 
@@ -118,7 +122,7 @@ class Graph:
         h = dict(headers or {})
         if url == self.base or url.startswith(self.base + "/"):
             if self._token is None:
-                self._token = token(self.kind)
+                self._token = token(self.kind, self.token_timeout)
             h.setdefault("Authorization", f"Bearer {self._token}")
         if body is not None:
             data = json.dumps(body).encode("utf-8")

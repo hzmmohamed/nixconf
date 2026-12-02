@@ -60,13 +60,16 @@ def nix_entries():
 def entries():
     """The file's entries, then the host config's ({"remote", "path",
     "added", "nix"}); one per (remote, path), case-insensitive."""
+    nix = nix_entries()
+    nix_keys = {(x["remote"], x["path"].casefold()) for x in nix}
     out, seen = [], set()
     for x in [{"remote": x["remote"], "path": norm(x.get("path")), "added": x.get("added"), "nix": False}
-              for x in load_file()] + nix_entries():
+              for x in load_file()] + nix:
         k = (x["remote"], x["path"].casefold())
         if k not in seen:
             seen.add(k)
-            out.append(x)
+            # In the host config too: that one decides (it can't be denied by hand).
+            out.append(dict(x, nix=True) if k in nix_keys else x)
     return out
 
 
@@ -93,19 +96,20 @@ def library_name(remote):
     return (e.get("library") if isinstance(e, dict) else None) or remote
 
 
-def refusal(remote, rel):
-    folder = segs(rel)[:-1]
+def refusal(remote, rel, is_dir=False):
+    folder = segs(rel) if is_dir else segs(rel)[:-1]
     where = folder[0] if folder else library_name(remote)
     return (f"write no: agents may not write in {where}. Ask the owner, or put a new file in a folder "
             "that allows it.")
 
 
-def write_signed_in():
-    """The write remote exists (rclone listremotes); False when rclone fails."""
+def write_signed_in(timeout=30):
+    """The write remote exists (rclone listremotes); False when rclone fails
+    or takes longer than `timeout` seconds."""
     import sp_graph
     remote = sp_graph.remote_of("write")
     try:
-        r = subprocess.run(["rclone", "listremotes"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(["rclone", "listremotes"], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return False
     return r.returncode == 0 and f"{remote}:" in r.stdout.splitlines()
@@ -181,6 +185,10 @@ def cmd_allow(a):
     if remote is None:
         print(path, file=sys.stderr)
         return 2
+    by_nix = [x["path"] for x in nix_entries() if x["remote"] == remote and covers(x["path"], segs(path))]
+    if by_nix:
+        print(f"Agents may write in {remote}:{path} already: the host config allows {remote}:{by_nix[0]}.")
+        return 0
     with locked():
         items = load_file()
         if not any(x["remote"] == remote and norm(x.get("path")).casefold() == path.casefold() for x in items):
@@ -199,12 +207,11 @@ def cmd_deny(a):
     if remote is None:
         print(path, file=sys.stderr)
         return 2
-    same = [x for x in entries() if x["remote"] == remote and x["path"].casefold() == path.casefold()]
-    if any(x["nix"] for x in same):
+    if any(x["remote"] == remote and x["path"].casefold() == path.casefold() for x in nix_entries()):
         print(f"{remote}:{path} comes from the host config (preferences.sharepoint.writable): "
               "remove it there and deploy.", file=sys.stderr)
         return 1
-    if not same:
+    if not any(x["remote"] == remote and norm(x.get("path")).casefold() == path.casefold() for x in load_file()):
         ok, via = allowed(remote, path, is_dir=True)
         if ok:
             print(f"{remote}:{path} is allowed through {remote}:{via}; deny that instead.", file=sys.stderr)
