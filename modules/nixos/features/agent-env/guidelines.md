@@ -158,6 +158,7 @@ individual edit-tool calls; show the script or summarise what it changed.
 
 ## SharePoint data
 
-- Copies under `~/data/sharepoint` are read-only mirrors; never edit them.
-- Before relying on one, check `sharepoint fresh <copy> --within <age>`; cite `sharepoint where <file>` for provenance.
-- Never run `sharepoint login`: when the sign-in has expired, ask the user.
+- Copies (`~/data/sharepoint`) and mounts are read-only; never write under them.
+- Before relying on a copy, check `sharepoint fresh <copy> --within <age>`; cite `sharepoint where <file>` for provenance. Given a SharePoint link, `sharepoint open <link> --print` prints the local path.
+- To change a SharePoint file: `sharepoint edit <file>`, change the working copy it prints, then `sharepoint send <working copy> -m "<what changed>"`. Exit 3: it changed on SharePoint meanwhile; `edit --refresh` and redo, never force. Exit 4: not a folder agents may write in; say so. No deletes, no renames.
+- Never run `sharepoint login` (or `--write`) or `allow-write`: when a sign-in has expired or writing isn't set up, ask the user.

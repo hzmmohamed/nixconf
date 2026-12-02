@@ -4,8 +4,9 @@
 FakeGraph serves canned answers on 127.0.0.1 (the nix build sandbox allows
 loopback). Routes are keyed by (method, unquoted path with query), e.g.
 ("GET", "/drives/b!D?$select=name,webUrl"); an unknown route answers 404
-itemNotFound. Every request lands in `.calls` as (method, unquoted path,
-headers, body bytes).
+itemNotFound. A route may hold a list of answers, served in turn (the last
+one sticks), for an item that changes between requests. Every request lands
+in `.calls` as (method, unquoted path, headers, body bytes).
 """
 import json
 import sys
@@ -18,6 +19,7 @@ class FakeGraph:
     def __init__(self):
         self.routes = {}
         self.calls = []
+        self.lock = threading.Lock()
 
     def __enter__(self):
         fake = self
@@ -30,9 +32,12 @@ class FakeGraph:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(n) if n else b""
                 path = unquote(self.path)
-                fake.calls.append((self.command, path, dict(self.headers), body))
-                status, out, headers = fake.routes.get(
-                    (self.command, path), (404, {"error": {"code": "itemNotFound"}}, {}))
+                with fake.lock:
+                    fake.calls.append((self.command, path, dict(self.headers), body))
+                    r = fake.routes.get((self.command, path), (404, {"error": {"code": "itemNotFound"}}, {}))
+                    if isinstance(r, list):
+                        r = r.pop(0) if len(r) > 1 else r[0]
+                status, out, headers = r
                 if isinstance(out, (dict, list)):
                     data = json.dumps(out).encode()
                     headers = {"Content-Type": "application/json", **(headers or {})}
@@ -60,6 +65,10 @@ class FakeGraph:
 
     def route(self, method, path, body, status=200, headers=None):
         self.routes[(method, path)] = (status, body, headers or {})
+
+    def route_seq(self, method, path, answers):
+        """Answers [(status, body) or (status, body, headers)] in turn; the last sticks."""
+        self.routes[(method, path)] = [(a[0], a[1], a[2] if len(a) > 2 else {}) for a in answers]
 
     def paths(self, method=None):
         return [c[1] for c in self.calls if method is None or c[0] == method]

@@ -112,6 +112,14 @@ def drive_id(remote, timeout=60):
         return None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # the 3xx comes back as a status; the caller follows it
+
+
+_NO_REDIRECT = urllib.request.build_opener(_NoRedirect)
+
+
 class Graph:
     def __init__(self, kind="read"):
         self.kind = kind
@@ -131,9 +139,11 @@ class Graph:
         # non-ASCII) safe on the wire without re-quoting existing escapes.
         return quote(u, safe="%/:?&=$!,;@+'()*~[]")
 
-    def request(self, method, path_or_url, body=None, headers=None, data=None, timeout=60):
+    def request(self, method, path_or_url, body=None, headers=None, data=None, timeout=60, redirect=True):
         """(status, headers, parsed JSON or bytes). HTTP errors come back as
-        a status; only network failures raise (GraphError)."""
+        a status; only network failures raise (GraphError). redirect=False
+        returns a 3xx as it is (urllib would carry the Authorization header
+        along to the redirect's host)."""
         url = self.url(path_or_url)
         h = dict(headers or {})
         if url == self.base or url.startswith(self.base + "/"):
@@ -144,7 +154,7 @@ class Graph:
             h.setdefault("Content-Type", "application/json")
         req = urllib.request.Request(url, data=data, method=method, headers=h)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with (urllib.request.urlopen if redirect else _NO_REDIRECT.open)(req, timeout=timeout) as resp:
                 return self._result(resp.status, resp.headers, resp.read())
         except urllib.error.HTTPError as e:
             try:

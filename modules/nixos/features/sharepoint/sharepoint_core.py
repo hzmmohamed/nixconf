@@ -1270,10 +1270,12 @@ def parser():
     q.add_argument("path")
     q.add_argument("--version", help="a versions/<stamp> (default: current/)")
     q.set_defaults(fn=cmd_restore)
+    import sp_drafts
     import sp_links  # siblings import this module; loaded late to avoid a cycle
     import sp_projects
     import sp_write
 
+    sp_drafts.register(sub)
     sp_links.register(sub)
     sp_projects.register(sub)
     sp_write.register(sub)

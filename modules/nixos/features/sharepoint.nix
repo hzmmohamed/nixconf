@@ -753,6 +753,18 @@ in {
                                           from a terminal or the launcher)
           deny-write <path|remote:path>   stop agents writing there
           writable [--json]               folders agents may write in
+          edit <file> [--refresh] [--json]
+                                          a working copy of a SharePoint file in an
+                                          allowed folder, in the drafts folder
+                                          (--refresh: SharePoint's version again,
+                                          yours kept as <name>.mine)
+          send <working copy> -m <note> [--as-copy] [--no-wait]
+                                          send it back; exit 3 (nothing sent) when
+                                          SharePoint's file changed meanwhile or the
+                                          name is taken, 4 not allowed there, 5 open
+                                          in Word, 6 no write sign-in
+          drafts [--json]                 working copies and their state
+          discard <working copy>          move a working copy aside and forget it
           add [remote] [site] [library]   pick a site, then a library, and connect it
           open <link|path|name> [--print|--json] [--connect]
                                           the local file of a pasted SharePoint link
@@ -920,6 +932,10 @@ in {
           allow-write | deny-write | writable)
             # The core refuses allow/deny without a terminal or
             # SHAREPOINT_FROM_LAUNCHER=1, and refreshes AGENTS.md after a change.
+            exec sharepoint-core "$@"
+            ;;
+          edit | send | drafts | discard)
+            # Working copies (sp_drafts.py): allow-list checked in the core.
             exec sharepoint-core "$@"
             ;;
           open | search)
