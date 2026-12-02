@@ -85,6 +85,7 @@
       self.nixosModules.remote-deploy
       self.nixosModules.wifi-home
       self.nixosModules.syncthing
+      self.nixosModules.sharepoint
 
       self.nixosModules.powersave
 
@@ -119,6 +120,12 @@
     time.timeZone = "Africa/Cairo";
 
     preferences.bibata-cursor.enable = true;
+
+    # SharePoint (TfC): read-only rclone mounts under ~/sharepoint and synced
+    # copies under ~/data/sharepoint for agents (features/sharepoint.nix).
+    # Remotes are made once by hand: `sharepoint setup <remote>`.
+    # preferences.sharepoint.libraries.<remote> = {};
+    # preferences.sharepoint.syncs.<name> = {remote = "<remote>"; path = "<folder>";};
 
     # Swap behind zram, for big builds on top of agents.
     preferences.memoryGuard.swapfileSize = 16 * 1024;
