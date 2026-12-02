@@ -16,8 +16,9 @@
 #                                      refuses runs that won't fit
 #
 # Each remote is an rclone remote in ~/.config/rclone/rclone.conf, one per
-# document library, made once with `sharepoint setup <remote> <site-url>`
-# (log in in the browser, pick the library). The config holds the OAuth
+# document library (TfC: a SharePoint site per project). `sharepoint login`
+# signs in once; `sharepoint add` picks a site, then a library, and makes
+# its remote from that sign-in. The config holds the OAuth
 # token and rclone rewrites it on every refresh, so it can't be a read-only
 # sops file. Units of a remote that isn't configured yet are skipped, not
 # failed.
@@ -31,7 +32,7 @@
 # Logins die quietly (refresh token lifetime, the tenant's Conditional
 # Access): `sharepoint-check` lists every remote daily, writes
 # ~/.local/state/sharepoint/status, and a failed check, mount or sync raises
-# a notification naming the fix (`sharepoint reconnect <remote>`).
+# a notification naming the fix (`sharepoint login`, which renews them all).
 #
 # SharePoint rewrites Office files after upload (metadata), so their size and
 # hash never match what was uploaded: syncs pass --ignore-size and
@@ -69,7 +70,7 @@
       runtimeInputs = [pkgs.libnotify pkgs.coreutils pkgs.gnugrep];
       text = ''
         unit="''${1:-sharepoint}"
-        msg="$unit failed. Details: journalctl --user -u $unit -n 30. If the login expired: sharepoint reconnect <remote>."
+        msg="$unit failed. Details: journalctl --user -u $unit -n 30. If the sign-in expired: sharepoint login."
         if [ -f "''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint/status" ]; then
           msg="$msg $(grep -v '^ok ' "''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint/status" | head -3 | tr '\n' ' ')"
         fi
@@ -90,7 +91,7 @@
         configured=$(rclone listremotes 2>/dev/null || true)
         for r in ${lib.escapeShellArgs allRemotes}; do
           if ! grep -qxF "$r:" <<<"$configured"; then
-            echo "unset $r: not configured; run: sharepoint setup $r" >>"$out"
+            echo "unset $r: not connected; run: sharepoint add $r" >>"$out"
             continue
           fi
           if err=$(timeout 90 rclone lsf --max-depth 1 "$r:" 2>&1 >/dev/null); then
@@ -98,7 +99,7 @@
           else
             failed=1
             if grep -qiE 'invalid_grant|AADSTS|token|unauthori[sz]ed|401' <<<"$err"; then
-              echo "login $r: login expired; run: sharepoint reconnect $r" >>"$out"
+              echo "login $r: sign-in expired; run: sharepoint login" >>"$out"
             else
               echo "error $r: $(tail -1 <<<"$err")" >>"$out"
             fi
@@ -110,76 +111,149 @@
       '';
     };
 
-    # `sharepoint setup|reconnect`. rclone logs in (browser on this machine;
-    # over SSH forward its port: ssh -L 53682:localhost:53682 <host>), then
-    # the library is picked here through Graph (rclone's `config create`
-    # takes defaults and can't ask), and pinned with drive_id.
+    # Sign in once, add libraries by picking them. `sharepoint login` signs
+    # in the hidden account remote (rclone's browser flow; over SSH forward
+    # its port: ssh -L 53682:localhost:53682 <host>) and hands the fresh
+    # token to every library remote. `sharepoint add` lists the sites you can
+    # reach (Graph /sites?search=*), then the site's libraries, and creates
+    # the library remote from the account's token: no second browser login.
+    # Microsoft refresh tokens survive being redeemed, so copies stay valid.
     login = pkgs.writeShellApplication {
       name = "sharepoint-login";
-      runtimeInputs = [pkgs.rclone pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnugrep pkgs.gnused];
+      runtimeInputs = [pkgs.rclone pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.util-linux pkgs.fzf];
       text = ''
-        mode=$1 remote=$2 url=''${3:-} library=''${4:-}
-        echo "Log in as yourself in the browser window rclone opens."
-        echo "Over SSH: reconnect with 'ssh -L 53682:localhost:53682 <host>' and"
-        echo "open the http://127.0.0.1:53682/auth?... link it prints on your machine."
-        exists=0
-        rclone listremotes | grep -qxF "$remote:" && exists=1
-
-        if [ "$mode" = reconnect ]; then
-          [ "$exists" = 1 ] || { echo "No remote '$remote'. Run: sharepoint setup $remote <site-url>" >&2; exit 1; }
-          conf=$(rclone config dump | jq --arg r "$remote" '.[$r]')
-          drive_id=$(jq -r '.drive_id // empty' <<<"$conf")
-          drive_type=$(jq -r '.drive_type // empty' <<<"$conf")
-          # A fresh login re-runs rclone's drive choice with defaults, so
-          # put the library back afterwards.
-          rclone config update "$remote" access_scopes=${lib.escapeShellArg cfg.auth.scopes} config_refresh_token=true
-          if [ -n "$drive_id" ]; then
-            rclone config update "$remote" drive_id="$drive_id" drive_type="$drive_type" config_refresh_token=false >/dev/null
-          fi
-        else
-          [ "$exists" = 0 ] || { echo "Remote '$remote' exists. Log in again with: sharepoint reconnect $remote" >&2; exit 1; }
-          [ -n "$url" ] || { echo "usage: sharepoint setup <remote> <https://<tenant>.sharepoint.com/sites/<site>|onedrive> [library]" >&2; exit 2; }
-          args=(access_scopes=${lib.escapeShellArg cfg.auth.scopes})
-          ${lib.optionalString (cfg.auth.clientId != null) ''
-          args+=(client_id=${lib.escapeShellArg cfg.auth.clientId})
-          read -rsp "Client secret of the app registration (stored obscured in rclone.conf): " secret
-          echo
-          args+=(client_secret="$secret")
+        account=${lib.escapeShellArg cfg.auth.accountRemote}
+        scopes=${lib.escapeShellArg cfg.auth.scopes}
+        marker=sharepoint-nix
+        auth=()
+        ${lib.optionalString (cfg.auth.clientId != null) ''
+          auth+=(client_id=${lib.escapeShellArg cfg.auth.clientId})
         ''}
-          # Default drive first (your OneDrive); the library replaces it below.
-          rclone config create "$remote" onedrive "''${args[@]}"
-          if [ "$url" != onedrive ]; then
-            host=$(sed -E 's#^https?://([^/]+).*#\1#' <<<"$url")
-            spath=$(sed -nE 's#^https?://[^/]+(/(sites|teams)/[^/?]+).*#\1#p' <<<"$url")
-            if [ -z "$spath" ]; then
-              echo "Expected a site URL like https://<tenant>.sharepoint.com/sites/<site>; got $url" >&2
-              rclone config delete "$remote"; exit 2
+
+        has() { rclone listremotes | grep -qxF "$1:"; }
+        conf() { rclone config dump | jq -r --arg r "$1" --arg k "$2" '.[$r][$k] // empty'; }
+
+        signin() {
+          echo "Sign in as yourself in the browser window rclone opens (read-only access)."
+          echo "Over SSH: reconnect with 'ssh -L 53682:localhost:53682 <host>' and open"
+          echo "the http://127.0.0.1:53682/auth?... link it prints on your machine."
+          if has "$account"; then
+            rclone config update "$account" access_scopes="$scopes" config_refresh_token=true
+          else
+            ${
+          if cfg.auth.clientId != null
+          then ''
+            read -rsp "Client secret of the app registration (kept obscured in rclone.conf): " secret
+            echo
+            auth+=(client_secret="$secret")
+          ''
+          else ""
+        }
+            rclone config create "$account" onedrive access_scopes="$scopes" description="$marker-account" "''${auth[@]}"
+          fi
+          tok=$(conf "$account" token)
+          n=0
+          while read -r r; do
+            rclone config update "$r" token="$tok" config_refresh_token=false --non-interactive >/dev/null
+            n=$((n + 1))
+          done < <(rclone config dump | jq -r --arg m "$marker" 'to_entries[] | select(.value.description == $m) | .key')
+          echo "Signed in; $n libraries updated."
+        }
+
+        # A current access token: listing the account refreshes it if needed.
+        token() {
+          has "$account" || signin >&2
+          if ! rclone lsf --max-depth 1 "$account:" >/dev/null 2>&1; then
+            echo "Sign-in expired." >&2
+            signin >&2
+          fi
+          conf "$account" token | jq -r .access_token
+        }
+
+        graph() {
+          local url="https://graph.microsoft.com/v1.0$1"
+          while [ -n "$url" ]; do
+            page=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$url")
+            jq -c '.value[]' <<<"$page"
+            url=$(jq -r '."@odata.nextLink" // empty' <<<"$page")
+          done
+        }
+
+        pick() { # stdin: "label<TAB>value" lines; prints the value
+          if [ -t 0 ] || [ -t 2 ]; then
+            fzf --delimiter='\t' --with-nth=1 --prompt="$1 > " --height=60% --reverse | cut -f2
+          else
+            head -1 | cut -f2
+          fi
+        }
+
+        slug() { tr '[:upper:]' '[:lower:]' <<<"$1" | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g'; }
+
+        sites() {
+          graph "/sites?search=*&\$select=id,displayName,webUrl" |
+            jq -r '[.displayName, .webUrl, .id] | @tsv' | sort -f
+        }
+
+        add() {
+          remote=''${1:-} site=''${2:-} library=''${3:-}
+          TOKEN=$(token)
+          if [ -z "$site" ]; then
+            site=$( { printf 'Your OneDrive\tonedrive\n'; sites | awk -F'\t' '{printf "%s  (%s)\t%s\n", $1, $2, $3}'; } |
+              pick "Site") || true
+            [ -n "$site" ] || { echo "No site picked." >&2; exit 1; }
+          fi
+          if [ "$site" = onedrive ]; then
+            drive=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/me/drive?\$select=id,name")
+            id=$(jq -r .id <<<"$drive"); type=business; sname=onedrive; library=OneDrive
+          else
+            if [[ $site == http* ]]; then
+              host=$(sed -E 's#^https?://([^/]+).*#\1#' <<<"$site")
+              spath=$(sed -nE 's#^https?://[^/]+(/(sites|teams)/[^/?]+).*#\1#p' <<<"$site")
+              [ -n "$spath" ] || { echo "Expected https://<tenant>.sharepoint.com/sites/<site>; got $site" >&2; exit 2; }
+              site=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/sites/$host:$spath?\$select=id" | jq -r .id)
             fi
-            token=$(rclone config dump | jq -r --arg r "$remote" '.[$r].token | fromjson | .access_token')
-            drives=$(curl -fsS -H "Authorization: Bearer $token" \
-              "https://graph.microsoft.com/v1.0/sites/$host:$spath:/drives?\$select=id,name,webUrl") || {
-              echo "Could not list the site's libraries (wrong URL, or no access)." >&2
-              rclone config delete "$remote"; exit 1
-            }
-            mapfile -t names < <(jq -r '.value[].name' <<<"$drives")
+            sinfo=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/sites/$site?\$select=displayName,webUrl")
+            sname=$(jq -r .displayName <<<"$sinfo")
+            drives=$(graph "/sites/$site/drives?\$select=id,name,webUrl")
             if [ -z "$library" ]; then
-              if [ "''${#names[@]}" -eq 1 ]; then
-                library=''${names[0]}
+              if [ "$(grep -c . <<<"$drives")" -eq 1 ]; then
+                library=$(jq -r .name <<<"$drives")
               else
-                echo "Libraries on $spath:"
-                for i in "''${!names[@]}"; do echo "  $((i + 1))) ''${names[$i]}"; done
-                read -rp "Library number: " n
-                library=''${names[$((n - 1))]}
+                library=$(jq -r '[.name, .name] | @tsv' <<<"$drives" | pick "Library in $sname") || true
               fi
             fi
-            id=$(jq -r --arg n "$library" '.value[] | select(.name == $n) | .id' <<<"$drives")
-            [ -n "$id" ] || { echo "No library '$library' on $spath." >&2; rclone config delete "$remote"; exit 1; }
-            rclone config update "$remote" drive_id="$id" drive_type=documentLibrary config_refresh_token=false >/dev/null
-            echo "$remote → $library ($url)"
+            id=$(jq -r --arg n "$library" 'select(.name == $n) | .id' <<<"$drives")
+            [ -n "$id" ] || { echo "No library '$library' in $sname." >&2; exit 1; }
+            type=documentLibrary
           fi
-        fi
-        echo "Top level of $remote:"
-        rclone lsf --max-depth 1 "$remote:" | head -20
+          if [ -z "$remote" ]; then
+            remote=$(slug "$sname")
+            case "$library" in Documents | "Shared Documents" | OneDrive) ;; *) remote="$remote-$(slug "$library")" ;; esac
+            if [ -t 0 ]; then read -rei "$remote" -p "Name for it: " remote; fi
+          fi
+          has "$remote" && { echo "'$remote' exists already." >&2; exit 1; }
+          extra=()
+          for k in client_id client_secret; do
+            v=$(conf "$account" "$k")
+            [ -z "$v" ] || extra+=("$k=$v")
+          done
+          rclone config create "$remote" onedrive token="$(conf "$account" token)" \
+            drive_id="$id" drive_type="$type" access_scopes="$scopes" description="$marker" \
+            "''${extra[@]}" config_refresh_token=false --non-interactive --no-obscure >/dev/null
+          echo "$remote → $sname / $library"
+          rclone lsf --max-depth 1 "$remote:" | head -10 | sed 's/^/  /'
+          echo
+          echo "Mount it, or copy a folder of it, in the host config, then deploy:"
+          echo "  preferences.sharepoint.libraries.$remote = {};"
+          echo "  preferences.sharepoint.syncs.<name> = {remote = \"$remote\"; path = \"<folder>\";};"
+        }
+
+        case "$1" in
+          login) signin ;;
+          add) shift; add "$@" ;;
+          sites) TOKEN=$(token); sites | cut -f1,2 | column -t -s "$(printf '\t')" ;;
+          *) echo "usage: sharepoint-login login|add [remote] [site] [library]|sites" >&2; exit 2 ;;
+        esac
       '';
     };
 
@@ -237,10 +311,11 @@
 
           status                          units, last check, sync and backup state
           check                           test every remote's login now
-          setup <remote> <site-url> [lib] log in, pick the site's library, start
-                                          units (site-url: https://<tenant>.sharepoint.com/sites/<site>,
-                                          or "onedrive" for your own OneDrive)
-          reconnect <remote>              log in again (expired or revoked)
+          login                           sign in (or again, when it expired): every
+                                          library picks up the new login
+          add [remote] [site] [library]   pick a site, then a library, and connect
+                                          it (no arguments: interactive pickers)
+          sites                           the SharePoint sites you can reach
           sync [name]                     run a synced copy now (all without a name)
           backup [name]                   run a backup now (all without a name)
           restart                         restart mounts after a config change
@@ -269,16 +344,16 @@
             done
             ;;
           check) sharepoint-check ;;
-          setup)
-            [ $# -ge 3 ] || { usage; exit 2; }
-            sharepoint-login setup "$2" "$3" "''${4:-}"
+          login | reconnect)
+            sharepoint-login login
             start_units
             ;;
-          reconnect)
-            [ $# -eq 2 ] || { usage; exit 2; }
-            sharepoint-login reconnect "$2"
+          add | setup)
+            shift
+            sharepoint-login add "$@"
             start_units
             ;;
+          sites) sharepoint-login sites ;;
           sync)
             if [ $# -ge 2 ]; then
               systemctl --user start "sharepoint-sync-$2.service"
@@ -428,13 +503,21 @@
             reconnect`.
           '';
         };
+        accountRemote = lib.mkOption {
+          type = lib.types.str;
+          default = "sharepoint-account";
+          description = ''
+            rclone remote holding the sign-in (your OneDrive); library
+            remotes get their tokens from it. Not mounted.
+          '';
+        };
         clientId = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
           description = ''
             Application (client) ID of an Entra app registration to log in
             through instead of rclone's own (needed when the tenant blocks
-            user consent to third-party apps). `sharepoint setup` asks for
+            user consent to third-party apps). `sharepoint login` asks for
             its client secret and keeps it in rclone.conf. Not a secret.
           '';
         };
