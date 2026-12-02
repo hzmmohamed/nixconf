@@ -75,3 +75,30 @@ The kit (`kit.css`, here rather than `design/_kit/`) mirrors the desktop
 palette. Its `NEW` classes (`.badge`, `.meter`) are mockup-only: the
 launcher draws with vicinae's own theme, and `.emb` (Thunar emblems) went
 with 1B.
+
+## Round 2 (open, 2026-12-02)
+
+Round 1 above is built. Round 2 is on the same page (`sharepoint.html`,
+decisions 7 to 11); nothing is picked yet. Real use since round 1: the
+libraries were found in the launcher but not in the file manager (fixed with
+the "TfC SharePoint" sidebar entry), and the lock Thunar draws on every
+mounted file was a surprise.
+
+| # | Question | Options (recommended first) | Cost |
+|---|----------|-----------------------------|------|
+| 7 | A pasted SharePoint link becomes the local file | **7A** paste in the launcher / 7B offer on copy / 7C catch every click (not recommended) | 2 / 3 / 3 days |
+| 8 | How an agent changes a SharePoint file | **8B** edit a copy, send it back / 8A in place (writable mount) / 8C drafts beside the original | 3.5 / 1.5 / 2 days |
+| 9 | Where agents may write | **9A** only folders you mark / 9B whole libraries | 1 / 0.5 day |
+| 10 | Confirm: the lock stays, right-click offers what to do | **yes** / no | 1 day |
+| 11 | A project (site) as the unit | **11A** a folder per project / 11B grouped in the launcher only | 2 / 0.5 days |
+
+Dependencies: 9A needs 8B or 8C (a writable mount is writable as a whole);
+10's "Edit a copy" and "Send to SharePoint" entries need 8B or 8C.
+
+To verify on the tenant before building 7 and 8: `/shares/{id}/driveItem`
+with read-only scopes for organisation-scoped links; `If-Match` on upload
+sessions; what an upload returns while the file is open in Word for the web.
+
+Kit: six glyphs and a stand-in for Thunar's read-only emblem were added;
+nothing `NEW`. Links to `#10A`/`#11A` are percent-encoded in the page
+because the mockup checker reads them as colour literals.
