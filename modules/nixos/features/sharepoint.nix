@@ -549,6 +549,38 @@ in {
 
     backupRun = mkBackupRun pkgs core;
 
+    # File-name index for the launcher's search: one `rclone lsf -R` listing
+    # per signed-in remote (status.json, at run time, so ad hoc libraries
+    # count too) in ~/.cache/sharepoint/index/<remote>.txt, replaced whole.
+    # Skipped while copies are paused (metered link): listing a big library
+    # is many Graph calls.
+    index = pkgs.writeShellApplication {
+      name = "sharepoint-index";
+      runtimeInputs = [pkgs.rclone pkgs.coreutils pkgs.jq core];
+      text = ''
+        state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
+        idx="''${XDG_CACHE_HOME:-$HOME/.cache}/sharepoint/index"
+        mkdir -p "$idx"
+        if sharepoint-core paused; then
+          echo "SharePoint copies paused; index left as it is."
+          exit 0
+        fi
+        mapfile -t remotes < <(jq -r '.remotes // {} | to_entries[] | select(.value.state == "ok") | .key' "$state/status.json" 2>/dev/null || true)
+        failed=0
+        for r in "''${remotes[@]}"; do
+          if rclone lsf -R --files-only "$r:" >"$idx/.$r.tmp"; then
+            mv "$idx/.$r.tmp" "$idx/$r.txt"
+            echo "$r: $(wc -l <"$idx/$r.txt") files"
+          else
+            rm -f "$idx/.$r.tmp"
+            echo "$r: listing failed; the previous index stays" >&2
+            failed=1
+          fi
+        done
+        exit "$failed"
+      '';
+    };
+
     cli = pkgs.writeShellApplication {
       name = "sharepoint";
       runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk check login core];
@@ -1088,9 +1120,23 @@ in {
     };
 
     config = {
-      environment.systemPackages = [pkgs.rclone cli check login core];
+      environment.systemPackages = [pkgs.rclone cli check login core index];
 
       home-manager.users.${user} = {
+        # The launcher extension (commands SharePoint, Connect SharePoint
+        # Library, SharePoint Backups), where vicinae is enabled; built like
+        # the wallpaper one (vicinae-wallpapers.nix) from its package-lock.
+        imports = [
+          ({config, ...}: {
+            programs.vicinae.extensions = lib.mkIf config.programs.vicinae.enable [
+              (config.lib.vicinae.mkExtension {
+                name = "sharepoint";
+                src = ./vicinae/extensions/sharepoint;
+              })
+            ];
+          })
+        ];
+
         systemd.user.services =
           lib.listToAttrs (map (r: lib.nameValuePair "sharepoint-mount-${r}" (mountUnit r)) mountRemotes)
           // lib.mapAttrs' (n: s: lib.nameValuePair "sharepoint-sync-${n}" (syncUnit n s)) cfg.syncs
@@ -1141,6 +1187,17 @@ in {
                 KillMode = "process";
               };
             };
+            sharepoint-index = {
+              Unit.Description = "SharePoint: file-name index for the launcher";
+              Service = {
+                Type = "oneshot";
+                Environment = coreEnvUnit;
+                ExecStart = lib.getExe index;
+                Nice = 15;
+                IOSchedulingClass = "idle";
+                TimeoutStartSec = "2h";
+              };
+            };
             sharepoint-check = {
               Unit.Description = "SharePoint: test every remote's login";
               Service = {
@@ -1164,6 +1221,15 @@ in {
           // lib.mapAttrs' (n: b: lib.nameValuePair "sharepoint-backup-${n}" (timer "SharePoint backup ${n}" b.interval)) cfg.backups
           // {
             "sharepoint-copy@" = timer "SharePoint copy %i (ad hoc)" "hourly";
+            sharepoint-index = {
+              Unit.Description = "SharePoint file-name index, daily";
+              Timer = {
+                OnCalendar = "daily";
+                Persistent = true;
+                RandomizedDelaySec = "30min";
+              };
+              Install.WantedBy = ["timers.target"];
+            };
             sharepoint-check = {
               Unit.Description = "SharePoint login check";
               Timer = {
@@ -1184,6 +1250,12 @@ in {
       export SHAREPOINT_SYNC_RUN=${pkgs.lib.getExe (mkSyncRun pkgs (mkCore pkgs {} []) "data/sharepoint")}
       export SHAREPOINT_BACKUP_RUN=${pkgs.lib.getExe (mkBackupRun pkgs (mkCore pkgs {} []))}
       python3 -m unittest discover -s sharepoint/tests -v
+      touch $out
+    '';
+    # The launcher extension's helpers (ago, slug, webLink); Node strips the types.
+    checks.sharepoint-launcher = pkgs.runCommand "sharepoint-launcher-check" {nativeBuildInputs = [pkgs.nodejs];} ''
+      cd ${./vicinae/extensions/sharepoint}
+      node --test src/lib.test.ts
       touch $out
     '';
   };

@@ -271,6 +271,12 @@ sys.exit(1)
         s = json.loads(self.run_core("status", "--json").stdout)
         self.assertEqual(s["mounts"], {"alex": "inactive"})
 
+    def test_status_json_mount_dir_and_libraries(self):
+        self.write_remotes()
+        s = json.loads(self.run_core("status", "--json").stdout)
+        self.assertTrue(s["mount_dir"])
+        self.assertEqual(sorted(s["libraries"]), ["alex"])
+
 
 class NotifyTests(CoreCase):
     """notify-scan / act / paused, against fake notify-send, busctl, systemctl."""

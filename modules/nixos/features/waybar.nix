@@ -35,6 +35,8 @@
     terminal = lib.getExe selfpkgs.terminal;
     # sharepoint feature (butternut), when imported.
     sharepoint = lib.hasAttrByPath ["preferences" "sharepoint"] config;
+    # The launcher extension's package id (its author) is part of the deeplink.
+    sharepointExt = lib.importJSON ./vicinae/extensions/sharepoint/package.json;
 
     # Keyboard layout (preferences.keyboard). Not waybar's sway/language: it
     # shows whichever keyboard sent the last input event, and virtual
@@ -505,7 +507,7 @@
       # SIGRTMIN+14 after each status.json write (SHAREPOINT_BAR_SIGNAL); 300 s
       # fallback. Not hide-empty-text: busy/paused have empty text but must
       # still show the glyph. Left: the SharePoint launcher command (vicinae
-      # entrypoint @hfahmi/sharepoint:sharepoint, verified with `vicinae cmd ls`
+      # entrypoint @<author>/sharepoint:sharepoint, verified with `vicinae cmd ls`
       # and `vicinae deeplink`). Right: the local copies folder.
       "custom/sharepoint" = lib.mkIf sharepoint {
         exec = "sharepoint-core bar";
@@ -515,8 +517,8 @@
         escape = true;
         signal = 14;
         interval = 300;
-        on-click = "vicinae deeplink 'vicinae://launch/@hfahmi/sharepoint/sharepoint'";
-        on-click-right = "xdg-open ~/data/sharepoint";
+        on-click = "vicinae deeplink 'vicinae://launch/@${sharepointExt.author}/sharepoint/sharepoint'";
+        on-click-right = "xdg-open ~/${config.preferences.sharepoint.syncDir}";
       };
 
       # Tray: collapsed into a drawer behind one handle glyph (click to

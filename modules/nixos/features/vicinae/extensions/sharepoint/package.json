@@ -1,0 +1,39 @@
+{
+	"name": "sharepoint",
+	"title": "SharePoint",
+	"description": "Offline copies, mounts, backups and libraries of SharePoint (read-only), with every action of the sharepoint CLI",
+	"icon": "icon.svg",
+	"author": "hfahmi",
+	"license": "MIT",
+	"platforms": ["Linux"],
+	"commands": [
+		{
+			"name": "sharepoint",
+			"title": "SharePoint",
+			"description": "What needs you, offline copies, mounts, backups and libraries; search file names in the libraries",
+			"mode": "view"
+		},
+		{
+			"name": "connect",
+			"title": "Connect SharePoint Library",
+			"description": "Sign in, pick a site, pick a library (read-only)",
+			"mode": "view"
+		},
+		{
+			"name": "backups",
+			"title": "SharePoint Backups",
+			"description": "Backups against their budget, this week's changes, restore a deleted or older file by name",
+			"mode": "view"
+		}
+	],
+	"scripts": {
+		"build": "vici build",
+		"dev": "vici develop"
+	},
+	"dependencies": {
+		"@vicinae/api": "0.23.2"
+	},
+	"devDependencies": {
+		"@types/node": "^22.10.0"
+	}
+}

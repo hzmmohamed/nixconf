@@ -293,9 +293,17 @@ def mounts_live(s):
     return out
 
 
+def mount_root():
+    return os.environ.get("SHAREPOINT_MOUNT_DIR") or os.path.join(os.environ.get("HOME", "."), "sharepoint")
+
+
 def cmd_status(a):
+    """status.json plus what readers (the launcher) need live: mounts and
+    their root, and remotes.json as `libraries`."""
     s = load_status()
     s["mounts"] = mounts_live(s)
+    s["mount_dir"] = mount_root()
+    s["libraries"] = load_remotes()
     print(json.dumps(s, indent=1 if a.json else None))
 
 
@@ -330,7 +338,7 @@ def cmd_where(a):
                "web_url": web_link(wu, full) if wu else None,
                "last_ok": best.get("last_ok"), "age_s": age_s(best.get("last_ok"))}
     else:
-        mroot = os.environ.get("SHAREPOINT_MOUNT_DIR") or os.path.join(os.environ.get("HOME", "."), "sharepoint")
+        mroot = mount_root()
         if not under(path, mroot) or path == os.path.normpath(mroot):
             print("not under a SharePoint mount or copy", file=sys.stderr)
             return 1
