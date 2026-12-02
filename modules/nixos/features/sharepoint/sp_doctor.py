@@ -94,22 +94,29 @@ def remove(g, did, iid, say):
 
 
 def verdict(st):
-    return "honoured" if st == 412 else "ignored" if sp_drafts.ok(st) else "untested"
+    """honoured, ignored, or None (no verdict: any other status)."""
+    return "honoured" if st == 412 else "ignored" if sp_drafts.ok(st) else None
 
 
-def probe_if_match(g, did, iid):
-    """(if_match_put, if_match_session): a bogus If-Match on a PUT to the
-    item and on a new upload session."""
+def probe_if_match(g, did, iid, res, say=print):
+    """A bogus If-Match on a PUT to the item, then on a new upload session;
+    each verdict goes into `res` as soon as it is seen, none for a status
+    that says nothing (the earlier value stays)."""
     st, _, _ = g.request("PUT", f"{sp_drafts.by_id(did, iid)}/content", data=b"doctor probe, second write",
                          headers={"If-Match": BOGUS, "Content-Type": "application/octet-stream"},
                          timeout=sp_drafts.TIMEOUT * 5)
-    put = verdict(st)
+    if verdict(st):
+        res["if_match_put"] = verdict(st)
+    else:
+        say(f"if-match put: HTTP {st}, no verdict")
     st, _, sess = g.request("POST", f"{sp_drafts.by_id(did, iid)}/createUploadSession", body={},
                             headers={"If-Match": BOGUS}, timeout=sp_drafts.TIMEOUT)
-    session = verdict(st)
+    if verdict(st):
+        res["if_match_session"] = verdict(st)
+    else:
+        say(f"if-match up: HTTP {st}, no verdict")
     if sp_drafts.ok(st) and isinstance(sess, dict) and sess.get("uploadUrl"):
         sp_drafts.cancel(g, sess["uploadUrl"])
-    return put, session
 
 
 def etag_of(g, did, iid):
@@ -134,8 +141,11 @@ def probe_word(g, did, folder, stamp_, say, wait_s, ask):
         say(f"waiting {wait_s:g} s for Word to save...")
         time.sleep(wait_s)
         after = etag_of(g, did, iid)
+        if after is None:
+            say("word: could not read the eTag again; no save was tried")
+            return {"status": None, "etag_changed": None}
         st, _, _ = g.request("PUT", f"{sp_drafts.by_id(did, iid)}/content", data=minimal_docx(),
-                             headers={"If-Match": after or BOGUS, "Content-Type": "application/octet-stream"},
+                             headers={"If-Match": after, "Content-Type": "application/octet-stream"},
                              timeout=sp_drafts.TIMEOUT * 5)
         return {"status": st, "etag_changed": None if before is None or after is None else before != after}
     finally:
@@ -192,14 +202,18 @@ def probe_folder(a, res):
         print(f"probe upload refused: {sp_drafts.error_text(st, item)}", file=sys.stderr)
         return 1 if st != 401 else 6
     try:
-        res["if_match_put"], res["if_match_session"] = probe_if_match(g, did, item["id"])
+        probe_if_match(g, did, item["id"], res)
     finally:
         remove(g, did, item["id"], print)
     if a.word:
         def ask():
             input()
-        res["word_web"] = probe_word(g, did, folder, name, print, sp_drafts.env_seconds("SHAREPOINT_DOCTOR_WAIT_S", 60),
-                                     ask)
+        try:
+            res["word_web"] = probe_word(g, did, folder, name, print,
+                                         sp_drafts.env_seconds("SHAREPOINT_DOCTOR_WAIT_S", 60), ask)
+        except (EOFError, KeyboardInterrupt):
+            print("\ndoctor: stopped before the Word step finished; the probe file was deleted", file=sys.stderr)
+            return 1
     return 0
 
 
@@ -237,8 +251,16 @@ def report(res):
     w = res["word_web"]
     if isinstance(w, dict):
         st = w.get("status")
-        text = ("a save in Word for the web locks the file: `send` queues it (exit 5) and retries"
-                if st == 423 else "no lock seen: `send` may overwrite a file open in Word, check with the user")
+        if st == 423:
+            text = "a lock was seen: `send` queues the file (exit 5) and retries"
+        elif st is None:
+            text = "the probe could not run"
+        elif st == 412:
+            text = "Word saved meanwhile (eTag changed): `send`'s check catches this"
+        elif sp_drafts.ok(st):
+            text = "no lock seen: `send` may overwrite a file open in Word"
+        else:
+            text = f"HTTP {st}, no verdict"
         out("word", str(st), f"{text} (eTag changed: {w.get('etag_changed')})")
     else:
         out("word", "untested", f"not tested yet: {COMMANDS['word_web']}")

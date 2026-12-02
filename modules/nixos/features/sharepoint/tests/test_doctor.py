@@ -17,6 +17,7 @@ import sp_graph  # noqa: E402
 NAME = ".sharepoint-doctor-T1.txt"
 PUT_NEW = f"/drives/b!D/root:/Proposals/{NAME}:/content?@microsoft.graph.conflictBehavior=fail"
 PROBE = "/drives/b!D/items/P1"
+WORD_PUT = "/drives/b!D/root:/Proposals/.sharepoint-doctor-T1.docx:/content?@microsoft.graph.conflictBehavior=fail"
 
 
 class DoctorCase(DraftCase):
@@ -104,6 +105,61 @@ class DoctorTests(DoctorCase):
         d = self.saved()
         self.assertEqual((d["if_match_put"], d["if_match_session"]), ("ignored", "ignored"))
         self.assertEqual(self.g.paths("DELETE"), ["/up/1", PROBE])
+
+    def test_doctor_other_status_is_no_verdict_and_keeps_earlier(self):
+        self.probe_routes(put=412, session=412)
+        self.doctor("--probe-folder", "alex:Proposals")
+        self.probe_routes(put=403, session=412)
+        r = self.doctor("--probe-folder", "alex:Proposals")
+        self.assertIn("HTTP 403, no verdict", r.stdout)
+        d = self.saved()
+        self.assertEqual((d["if_match_put"], d["if_match_session"]), ("honoured", "honoured"))
+
+    def test_doctor_keeps_put_verdict_when_session_request_fails(self):
+        self.probe_routes(put=412, session=412)
+        self.g.routes.pop(("POST", PROBE + "/createUploadSession"))
+        res = {}
+        with mock.patch.dict("os.environ", self.env):
+            g = sp_graph.Graph("write")
+            with mock.patch.object(g, "request", side_effect=[(412, {}, None), sp_graph.GraphError("down")]):
+                with self.assertRaises(sp_graph.GraphError):
+                    sp_doctor.probe_if_match(g, "b!D", "P1", res)
+        self.assertEqual(res, {"if_match_put": "honoured"})
+
+    def test_report_word_lines(self):
+        import contextlib
+        import io
+        for st, want in ((423, "a lock was seen"), (200, "no lock seen"), (412, "Word saved meanwhile"),
+                         (None, "the probe could not run")):
+            res = dict(sp_doctor.UNTESTED, read_signin="ok", write_signin="ok",
+                       word_web={"status": st, "etag_changed": True})
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                sp_doctor.report(res)
+            self.assertIn(want, buf.getvalue())
+
+    def test_word_probe_skips_put_when_second_etag_unreadable(self):
+        self.g.route("PUT", WORD_PUT, {"id": "W1", "webUrl": "u"}, status=201)
+        self.g.route_seq("GET", "/drives/b!D/items/W1?$select=eTag", [(200, {"eTag": '"{A},1"'}), (500, {})])
+        self.g.route("DELETE", "/drives/b!D/items/W1", b"", status=204)
+        with mock.patch.dict("os.environ", self.env):
+            g = sp_graph.Graph("write")
+            res = sp_doctor.probe_word(g, "b!D", "Proposals", "T1", lambda x: None, 0, lambda: None)
+        self.assertEqual(res["status"], None)
+        self.assertEqual([c for c in self.g.calls if c[0] == "PUT" and c[1].endswith("W1/content")], [])
+        self.assertEqual(self.g.paths("DELETE"), ["/drives/b!D/items/W1"])
+
+    def test_word_probe_interrupted_leaves_untested_and_saves(self):
+        self.probe_routes()
+        self.g.route("PUT", WORD_PUT, {"id": "W1", "webUrl": "u"}, status=201)
+        self.g.route("DELETE", "/drives/b!D/items/W1", b"", status=204)
+        res = dict(sp_doctor.UNTESTED)
+        a = mock.Mock(probe_folder="alex:Proposals", word=True)
+        with mock.patch.dict("os.environ", self.env), mock.patch("builtins.input", side_effect=EOFError):
+            rc = sp_doctor.probe_folder(a, res)
+        self.assertEqual(rc, 1)
+        self.assertEqual(res["word_web"], "untested")
+        self.assertIn("/drives/b!D/items/W1", self.g.paths("DELETE"))
 
     def test_doctor_keeps_earlier_results(self):
         self.probe_routes()
