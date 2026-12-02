@@ -37,19 +37,23 @@
 #
 # Logins die quietly (refresh token lifetime, the tenant's Conditional
 # Access): `sharepoint-check` lists every remote hourly, writes
-# ~/.local/state/sharepoint/status and status.json, and a failed check, mount
-# or sync raises a notification naming the fix (`sharepoint login`, which
-# renews them all).
+# ~/.local/state/sharepoint/status and status.json. Notifications come from
+# status.json (`sharepoint-core notify-scan`, run by sharepoint-notify after
+# every run and on each change): one per problem with a button for the fix
+# (sign in again, copy past the delete guard, show set-aside edits, copy on
+# a metered link, open a backup near its budget), replaced rather than
+# repeated, closed once the problem clears. Copies pause on metered links
+# (`pauseOnMetered`).
 #
 # SharePoint rewrites Office files after upload (metadata), so their size and
 # hash never match what was uploaded: syncs pass --ignore-size and
 # --ignore-checksum and compare modification times. Mounts are read-only:
 # write through the web UI, Teams, or the M365 connector.
-{...}: let
+{self, ...}: let
   # Python core: state (status.json), run classification, where/fresh/bar.
   # Paths and nix-declared mounts come in through the environment (`env`
   # sets defaults; the CLI and units export the same values).
-  mkCore = pkgs: env:
+  mkCore = pkgs: env: extraPath:
     pkgs.runCommand "sharepoint-core" {
       nativeBuildInputs = [pkgs.makeWrapper];
       meta.mainProgram = "sharepoint-core";
@@ -57,7 +61,7 @@
       makeWrapper ${pkgs.python3}/bin/python3 $out/bin/sharepoint-core \
         --add-flags ${./sharepoint/sharepoint_core.py} \
         ${pkgs.lib.concatStringsSep " " (pkgs.lib.mapAttrsToList (k: v: "--set-default ${k} ${pkgs.lib.escapeShellArg v}") env)} \
-        --suffix PATH : ${pkgs.lib.makeBinPath [pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd]}
+        --suffix PATH : ${pkgs.lib.makeBinPath ([pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd pkgs.xdg-utils] ++ extraPath)}
     '';
 
   # One copy run (declared syncs and ad hoc copies): mirror the source into
@@ -68,12 +72,17 @@
   # guard after it already deleted up to the limit) are set aside in
   # $state/set-aside/<name>/<stamp>, outside the copy, kept 30 days.
   # SHAREPOINT_COPY_KIND=adhoc marks an ad hoc copy (the template unit).
+  # A fresh $state/once/<name> (written by a notification's "Copy anyway",
+  # under an hour old) is used up by this run; `max-delete=none` in it drops
+  # the delete guard for this one run.
+  # Local edits: files in the copy newer than synced-<name> (the last good
+  # run) that this run sets aside are counted into record-end --edits.
   # `--stats 24h`, not 0: rclone 1.76 logs the final stats line (what
   # record-end counts) only with a stats interval set or on error.
   mkSyncRun = pkgs: core: syncDir:
     pkgs.writeShellApplication {
       name = "sharepoint-sync-run";
-      runtimeInputs = [pkgs.rclone pkgs.coreutils pkgs.jq core];
+      runtimeInputs = [pkgs.rclone pkgs.coreutils pkgs.findutils pkgs.jq core];
       text = ''
         name=$1 src=$2 maxdel=$3
         shift 3
@@ -84,6 +93,16 @@
         stamp=$(date +%Y-%m-%dT%H%M%S)
         mkdir -p "$dest" "$state/logs"
         started=$(date +%s)
+        once="$state/once/$name"
+        if [ -n "$(find "$once" -maxdepth 0 -mmin -60 2>/dev/null)" ] && [[ $(<"$once") == *max-delete=none* ]]; then
+          maxdel=none
+        fi
+        rm -f -- "$once"
+        edited=()
+        if [ -f "$state/synced-$name" ]; then
+          mapfile -d "" -t edited < <(find "$dest" -type f -newer "$state/synced-$name" \
+            ! -path "$dest/.sharepoint.json" -printf '%P\0' 2>/dev/null)
+        fi
         # status.json trouble never blocks the copy itself.
         sharepoint-core record-start copy "$name" --source "$src" --dir "$dest" --kind "''${SHAREPOINT_COPY_KIND:-nix}" || true
         # record-end exactly once, however the run ends (an error, a stop or
@@ -92,7 +111,11 @@
         finish() {
           [ "$ended" = 0 ] || return 0
           ended=1
-          sharepoint-core record-end copy "$name" --log "$log" --exit "$1" --started "$started" || true
+          local edits=0 f
+          for f in "''${edited[@]}"; do
+            if [ -e "$aside/$stamp/$f" ]; then edits=$((edits + 1)); fi
+          done
+          sharepoint-core record-end copy "$name" --log "$log" --exit "$1" --started "$started" --edits "$edits" || true
         }
         # shellcheck disable=SC2329 # called from the traps below
         stop() {
@@ -154,8 +177,13 @@ in {
       SHAREPOINT_MOUNT_DIR = "${home}/${cfg.mountDir}";
       SHAREPOINT_SYNC_DIR = "${home}/${cfg.syncDir}";
       SHAREPOINT_NIX_MOUNTS = lib.concatStringsSep " " mountRemotes;
+      SHAREPOINT_NIX_SYNCS = lib.concatStringsSep " " (lib.attrNames cfg.syncs);
+      SHAREPOINT_PAUSE_ON_METERED =
+        if cfg.pauseOnMetered
+        then "1"
+        else "0";
     };
-    core = mkCore pkgs coreEnv;
+    core = mkCore pkgs coreEnv [self.packages.${pkgs.stdenv.hostPlatform.system}.agent-net];
     syncRun = mkSyncRun pkgs core cfg.syncDir;
 
     # Exit 0 when the remote exists in rclone.conf: an ExecCondition, so a
@@ -164,19 +192,20 @@ in {
       ${rclone} listremotes 2>/dev/null | ${lib.getExe' pkgs.gnugrep "grep"} -qxF "$1:"
     '';
 
-    alert = pkgs.writeShellApplication {
-      name = "sharepoint-alert";
-      runtimeInputs = [pkgs.libnotify pkgs.coreutils pkgs.gnugrep];
-      text = ''
-        unit="''${1:-sharepoint}"
-        msg="$unit failed. Details: sharepoint status; journalctl --user -u 'sharepoint-*' -n 30. If the sign-in expired: sharepoint login."
-        if [ -f "''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint/status" ]; then
-          msg="$msg $(grep -v '^ok ' "''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint/status" | head -3 | tr '\n' ' ')"
-        fi
-        echo "$msg" >&2
-        notify-send -a SharePoint -u critical "SharePoint" "$msg" 2>/dev/null || true
-      '';
-    };
+    # ExecCondition of copies: skip (exit 1) while `sharepoint-core paused`
+    # says to pause; anything else from it (a crash) lets the copy run.
+    proceed = pkgs.writeShellScript "sharepoint-proceed" ''
+      if ${lib.getExe core} paused --copy "$1"; then
+        echo "SharePoint copies paused (metered link, or ~/.local/state/sharepoint/paused)."
+        exit 1
+      fi
+      exit 0
+    '';
+
+    # Every run, check and mount ends by refreshing the notifications (the
+    # path unit on status.json covers the rest). --no-block: the waiters
+    # notify-scan leaves behind must live in sharepoint-notify's cgroup.
+    notifyAfter = "-${lib.getExe' pkgs.systemd "systemctl"} --user start --no-block sharepoint-notify.service";
 
     check = pkgs.writeShellApplication {
       name = "sharepoint-check";
@@ -695,8 +724,6 @@ in {
       '';
     };
 
-    onFailure = unit: {OnFailure = ["sharepoint-alert@${unit}.service"];};
-
     # coreEnv as systemd Environment= entries (quoted: values may hold spaces).
     coreEnvUnit = lib.mapAttrsToList (k: v: ''"${k}=${v}"'') coreEnv;
 
@@ -721,20 +748,18 @@ in {
       dir = "%h/${cfg.mountDir}/${remote}";
       lib' = cfg.libraries.${remote};
     in {
-      Unit =
-        {
-          Description = "SharePoint library ${remote} (rclone mount, read-only)";
-          StartLimitIntervalSec = 600;
-          StartLimitBurst = 5;
-        }
-        // onFailure "sharepoint-mount-${remote}";
+      Unit = {
+        Description = "SharePoint library ${remote} (rclone mount, read-only)";
+        StartLimitIntervalSec = 600;
+        StartLimitBurst = 5;
+      };
       Service = {
         Type = "notify";
         Environment = [fusePath];
         ExecCondition = "${hasRemote} ${remote}";
         ExecStartPre = "${lib.getExe' pkgs.coreutils "mkdir"} -p ${dir}";
         ExecStart = mountArgs remote dir lib'.cacheMaxSize lib'.cacheMaxAge lib'.extraArgs;
-        ExecStopPost = "-/run/wrappers/bin/fusermount3 -uz ${dir}";
+        ExecStopPost = ["-/run/wrappers/bin/fusermount3 -uz ${dir}" notifyAfter];
         Restart = "on-failure";
         RestartSec = 30;
       };
@@ -742,15 +767,12 @@ in {
     };
 
     syncUnit = name: s: {
-      Unit =
-        {
-          Description = "SharePoint copy ${name} (${s.remote}:${s.path})";
-        }
-        // onFailure "sharepoint-sync-${name}";
+      Unit.Description = "SharePoint copy ${name} (${s.remote}:${s.path})";
       Service = {
         Type = "oneshot";
         Environment = coreEnvUnit;
-        ExecCondition = "${hasRemote} ${s.remote}";
+        ExecCondition = ["${hasRemote} ${s.remote}" "${proceed} ${name}"];
+        ExecStopPost = notifyAfter;
         ExecStart = lib.escapeShellArgs ([
             (lib.getExe syncRun)
             name
@@ -769,14 +791,11 @@ in {
     };
 
     backupUnit = name: b: {
-      Unit =
-        {
-          Description = "SharePoint backup ${name} (${b.remote}:${b.path})";
-        }
-        // onFailure "sharepoint-backup-${name}";
+      Unit.Description = "SharePoint backup ${name} (${b.remote}:${b.path})";
       Service = {
         Type = "oneshot";
         ExecCondition = "${hasRemote} ${b.remote}";
+        ExecStopPost = notifyAfter;
         ExecStart = lib.escapeShellArgs ([
             (lib.getExe backupRun)
             name
@@ -978,6 +997,15 @@ in {
         });
       };
 
+      pauseOnMetered = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Skip scheduled copies while `agent-net` reports a metered link
+          (a notification offers to copy anyway). `touch
+          ~/.local/state/sharepoint/paused` pauses them regardless.
+        '';
+      };
       backupDir = lib.mkOption {
         type = lib.types.str;
         default = "${home}/backup/sharepoint";
@@ -1008,61 +1036,66 @@ in {
           // {
             # Ad hoc: `sharepoint mount <remote>` / `sharepoint copy`.
             "sharepoint-mount@" = {
-              Unit =
-                {
-                  Description = "SharePoint library %i (ad hoc rclone mount, read-only)";
-                  StartLimitIntervalSec = 600;
-                  StartLimitBurst = 5;
-                }
-                // onFailure "sharepoint-mount-%i";
+              Unit = {
+                Description = "SharePoint library %i (ad hoc rclone mount, read-only)";
+                StartLimitIntervalSec = 600;
+                StartLimitBurst = 5;
+              };
               Service = {
                 Type = "notify";
                 Environment = [fusePath];
                 ExecCondition = "${hasRemote} %i";
                 ExecStartPre = "${lib.getExe' pkgs.coreutils "mkdir"} -p %h/${cfg.mountDir}/%i";
                 ExecStart = mountArgs "%i" "%h/${cfg.mountDir}/%i" cfg.cacheMaxSize "720h" [];
-                ExecStopPost = "-/run/wrappers/bin/fusermount3 -uz %h/${cfg.mountDir}/%i";
+                ExecStopPost = ["-/run/wrappers/bin/fusermount3 -uz %h/${cfg.mountDir}/%i" notifyAfter];
                 Restart = "on-failure";
                 RestartSec = 30;
               };
               Install.WantedBy = ["default.target"];
             };
             "sharepoint-copy@" = {
-              Unit =
-                {
-                  Description = "SharePoint copy %i (ad hoc)";
-                }
-                // onFailure "sharepoint-copy-%i";
+              Unit.Description = "SharePoint copy %i (ad hoc)";
               Service = {
                 Type = "oneshot";
                 Environment = coreEnvUnit ++ ["SHAREPOINT_COPY_KIND=adhoc"];
                 EnvironmentFile = "%S/sharepoint/adhoc/copy-%i.env";
+                ExecCondition = "${proceed} %i";
+                ExecStopPost = notifyAfter;
                 ExecStart = "${lib.getExe syncRun} %i \${SRC} \${MAXDELETE}";
                 Nice = 10;
                 IOSchedulingClass = "idle";
                 TimeoutStartSec = "6h";
               };
             };
-            "sharepoint-alert@" = {
-              Unit.Description = "SharePoint failure notification for %i";
+            # One notification per problem in status.json (notify-scan).
+            # KillMode=process: the per-notification waiters (notify-send
+            # --wait, then the clicked action) outlive the scan.
+            sharepoint-notify = {
+              Unit.Description = "SharePoint notifications (one per problem)";
               Service = {
                 Type = "oneshot";
-                ExecStart = "${lib.getExe alert} %i";
+                Environment = coreEnvUnit ++ ["SHAREPOINT_CLI=${lib.getExe cli}"];
+                ExecStart = "${lib.getExe core} notify-scan";
+                KillMode = "process";
               };
             };
             sharepoint-check = {
-              Unit =
-                {
-                  Description = "SharePoint: test every remote's login";
-                }
-                // onFailure "sharepoint-check";
+              Unit.Description = "SharePoint: test every remote's login";
               Service = {
                 Type = "oneshot";
                 Environment = coreEnvUnit;
                 ExecStart = lib.getExe check;
+                ExecStopPost = notifyAfter;
               };
             };
           };
+
+        # status.json replaced (a run, a check, a pause) → notify-scan.
+        systemd.user.paths.sharepoint-notify = {
+          Unit.Description = "SharePoint status changes → notifications";
+          Path.PathChanged = "%S/sharepoint/status.json";
+          Install.WantedBy = ["default.target"];
+        };
 
         systemd.user.timers =
           lib.mapAttrs' (n: s: lib.nameValuePair "sharepoint-sync-${n}" (timer "SharePoint copy ${n}" s.interval)) cfg.syncs
@@ -1086,7 +1119,7 @@ in {
     checks.sharepoint = pkgs.runCommand "sharepoint-check" {nativeBuildInputs = [pkgs.python3 pkgs.rclone pkgs.jq];} ''
       cp -r ${./sharepoint} sharepoint
       export HOME=$TMPDIR
-      export SHAREPOINT_SYNC_RUN=${pkgs.lib.getExe (mkSyncRun pkgs (mkCore pkgs {}) "data/sharepoint")}
+      export SHAREPOINT_SYNC_RUN=${pkgs.lib.getExe (mkSyncRun pkgs (mkCore pkgs {} []) "data/sharepoint")}
       python3 -m unittest discover -s sharepoint/tests -v
       touch $out
     '';

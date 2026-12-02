@@ -93,7 +93,7 @@ Each file exports one `flake.nixosModules.<name>`. Hosts pick which ones to impo
 | `sops` | Enables sops-nix with age key path | `inputs.sops-nix` |
 | `syncthing` | Syncthing service with device IDs, reads certs from sops secrets | |
 | `shared-zotero` | Zotero + Syncthing folders + sops secrets (see below) | |
-| `sharepoint` | rclone: read-only SharePoint library mounts (`~/sharepoint`), timed mirrors for agents (`~/data/sharepoint`), whole-library backups with kept versions, daily sign-in check + alerts; declared in Nix or ad hoc (`sharepoint mount/copy`), sites/libraries picked from a list (`sharepoint add`) | |
+| `sharepoint` | rclone: read-only SharePoint library mounts (`~/sharepoint`), timed mirrors for agents (`~/data/sharepoint`), whole-library backups with kept versions, hourly sign-in check, one actionable notification per problem (replaced, closed when cleared), copies paused on metered links; declared in Nix or ad hoc (`sharepoint mount/copy`), sites/libraries picked from a list (`sharepoint add`) | |
 | `rbw` | Bitwarden CLI (rbw) with pinentry (kept during the move to `vault`) | |
 | `vault` | KeePassXC vault in a Syncthing folder (`~/Vault`) shared with phone/hosts; KeePassXC GUI + config on desktops, folder only on headless hosts (`preferences.vault.*`) | |
 | `github` | `gh` (HM `programs.gh`, `git_protocol: ssh`) + `/etc/gitconfig` credential helper for HTTPS github.com; per-host device-flow login, token kept by gh (keyring, or `hosts.yml` with `preferences.github.tokenInFile`: headless + butternut), nothing in sops; non-blocking browser launcher. Prompts: fish `gh` auto-login (TTY only), desktop notification at session start, shell reminder on `tokenInFile` hosts | |

@@ -70,7 +70,7 @@ class ClassifyTests(unittest.TestCase):
         )
 
 
-class CliTests(unittest.TestCase):
+class CoreCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -108,6 +108,7 @@ class CliTests(unittest.TestCase):
         (self.sp / "remotes.json").write_text(json.dumps(
             {"alex": {"site": "X", "library": "Docs", "web_url": "https://t.sharepoint.com/sites/x/Shared Documents"}}))
 
+class CliTests(CoreCase):
     def test_record_roundtrip(self):
         self.write_remotes()
         d = self.home / "data/sharepoint/field"
@@ -255,6 +256,189 @@ sys.exit(1)
     def test_status_json_without_systemctl(self):
         s = json.loads(self.run_core("status", "--json").stdout)
         self.assertEqual(s["mounts"], {"alex": "inactive"})
+
+
+class NotifyTests(CoreCase):
+    """notify-scan / act / paused, against fake notify-send, busctl, systemctl."""
+
+    def setUp(self):
+        super().setUp()
+        self.fb.add("notify-send", stdout="42\n")
+        self.fb.add("busctl")
+        self.fb.add("systemd-run")
+        self.fb.add("xdg-open")
+
+    def scan(self):
+        return self.run_core("notify-scan")
+
+    def notified(self):
+        return json.loads((self.sp / "notified.json").read_text())
+
+    def calls(self, tool):
+        return self.fb.calls(tool)
+
+    def fail_copy(self, name, msg, kind="nix"):
+        self.run_core("record-start", "copy", name, "--source", "alex:Field Data", "--dir", str(self.root / name),
+                      "--kind", kind)
+        log = self.write_log(f"{name}.json", [err(msg)])
+        self.run_core("record-end", "copy", name, "--log", str(log), "--exit", "1")
+
+    def wait_for(self, pred, what):
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if pred():
+                return
+            time.sleep(0.05)
+        self.fail(f"timed out waiting for {what}")
+
+    def test_signin_dedup_one_notification(self):
+        for r in ("alex", "bea", "cy"):
+            self.run_core("record-remote", r, "signin")
+        self.scan()
+        calls = self.calls("notify-send")
+        self.assertEqual(len(calls), 1, calls)
+        argv = calls[0]
+        for flag in ("-p", "--wait", "-u", "critical", "-a", "SharePoint", "--action=login=Sign in",
+                     "Sign in to SharePoint again"):
+            self.assertIn(flag, argv)
+        self.assertNotIn("-r", argv)
+        self.assertEqual(self.notified()["signin"]["id"], 42)
+        self.scan()
+        self.assertEqual(len(self.calls("notify-send")), 1)
+
+    def test_cleared_problem_closes(self):
+        self.run_core("record-remote", "alex", "signin")
+        self.scan()
+        self.run_core("record-remote", "alex", "ok")
+        self.scan()
+        self.assertEqual(self.calls("busctl"), [[
+            str(self.fb.bin_dir / "busctl"), "--user", "call", "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "CloseNotification", "u", "42"]])
+        self.assertEqual(self.notified(), {})
+        self.scan()
+        self.assertEqual(len(self.calls("busctl")), 1)
+
+    def test_delete_guard_actions(self):
+        self.fail_copy("field", "Got fatal error on delete: --max-delete threshold reached")
+        self.scan()
+        argv = self.calls("notify-send")[0]
+        self.assertIn("--action=force=Copy anyway", argv)
+        self.assertIn("--action=open-web=Open on SharePoint", argv)
+        self.assertTrue(any(x.startswith("field stopped itself: ") and x.endswith(" files would be deleted")
+                            for x in argv), argv)
+        # A rerun hitting the guard again keeps the one notification.
+        self.run_core("record-start", "copy", "field", "--source", "alex:Field Data", "--dir", str(self.root / "f"))
+        self.scan()
+        self.assertEqual(self.calls("busctl"), [])
+        self.assertEqual(len(self.calls("notify-send")), 1)
+
+    def test_edits_title_change_replaces(self):
+        self.run_core("record-start", "copy", "field", "--source", "alex:P", "--dir", str(self.root / "f"))
+        log = self.write_log("ok.json", [])
+        self.run_core("record-end", "copy", "field", "--log", str(log), "--exit", "0", "--edits", "2")
+        self.assertEqual(self.status()["copies"]["field"]["edits_set_aside"], 2)
+        self.scan()
+        argv = self.calls("notify-send")[0]
+        self.assertIn("field: 2 local edits set aside", argv)
+        self.assertIn("--action=show=Show files", argv)
+        self.run_core("record-end", "copy", "field", "--log", str(log), "--exit", "0", "--edits", "3")
+        self.scan()
+        calls = self.calls("notify-send")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("field: 3 local edits set aside", calls[1])
+        i = calls[1].index("-r")
+        self.assertEqual(calls[1][i + 1], "42")
+        self.run_core("record-end", "copy", "field", "--log", str(log), "--exit", "0", "--edits", "0")
+        self.scan()
+        self.assertEqual(len(self.calls("busctl")), 1)
+
+    def test_paused_and_budget_problems(self):
+        self.sp.mkdir(parents=True, exist_ok=True)
+        s = core.empty_status()
+        s["paused"] = True
+        s["paused_by"] = "metered"
+        b = core.new_backup()
+        b.update(budget_bytes=100, bytes_current=70, bytes_versions=26, dir=str(self.root / "b"))
+        s["backups"]["lib"] = b
+        (self.sp / "status.json").write_text(json.dumps(s))
+        self.scan()
+        argvs = self.calls("notify-send")
+        titles = {a[-2] for a in argvs}
+        self.assertEqual(titles, {"Copying paused on a metered link", "lib backup at 95% of its budget"})
+        self.assertTrue(any("--action=force-all=Copy now anyway" in a for a in argvs))
+        self.assertTrue(any("--action=open=Open backup" in a for a in argvs))
+
+    def test_reboot_renotifies(self):
+        self.run_core("record-remote", "alex", "signin")
+        self.scan()
+        n = self.notified()
+        n["signin"]["boot"] = "another-boot"
+        (self.sp / "notified.json").write_text(json.dumps(n))
+        self.scan()
+        calls = self.calls("notify-send")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("-r", calls[1], "ids from another boot are stale")
+
+    def test_click_runs_action(self):
+        self.fb.add("notify-send", stdout="42\nforce\n")
+        self.fail_copy("field", "max-delete threshold reached", kind="adhoc")
+        self.scan()
+        self.wait_for(lambda: self.calls("systemctl"), "the copy to start")
+        self.assertEqual(self.calls("systemctl")[-1][1:], ["--user", "start", "--no-block", "sharepoint-copy@field.service"])
+        self.assertEqual((self.sp / "once/field").read_text().strip(), "max-delete=none")
+        # Handled: not shown again while the problem stays.
+        self.wait_for(lambda: self.notified()["delete-guard:field"].get("done"), "done mark")
+        self.scan()
+        self.assertEqual(len(self.calls("notify-send")), 1)
+
+    def test_act_login_and_force_all(self):
+        self.env["SHAREPOINT_CLI"] = "/x/bin/sharepoint"
+        self.run_core("act", "login", "signin")
+        self.assertEqual(self.calls("systemd-run")[0][1:], ["--user", "--collect", "--quiet", "--", "/x/bin/sharepoint", "login"])
+        self.env["SHAREPOINT_NIX_SYNCS"] = "nixy"
+        self.fail_copy("adh", "boom", kind="adhoc")
+        self.run_core("act", "force-all", "paused")
+        started = sorted(c[-1] for c in self.calls("systemctl") if "start" in c)
+        self.assertEqual(started, ["sharepoint-copy@adh.service", "sharepoint-sync-nixy.service"])
+        self.assertEqual((self.sp / "once/adh").read_text().strip(), "")
+
+    def test_act_open_web(self):
+        self.write_remotes()
+        self.fail_copy("field", "max-delete threshold reached")
+        self.run_core("act", "open-web", "delete-guard:field")
+        self.assertEqual(self.calls("xdg-open")[0][1], "https://t.sharepoint.com/sites/x/Shared%20Documents/Field%20Data")
+
+    def paused(self, **env):
+        r = subprocess.run([sys.executable, str(SCRIPT), "paused", *env.pop("args", [])], capture_output=True,
+                           text=True, env=dict(self.env, **env), timeout=30)
+        return r.returncode
+
+    def test_paused_metered(self):
+        self.fb.add("agent-net", stdout=json.dumps({"metered": True}))
+        self.assertEqual(self.paused(), 0)
+        self.assertTrue(self.status()["paused"])
+        self.assertEqual(self.paused(SHAREPOINT_PAUSE_ON_METERED="0"), 1)
+        self.assertFalse(self.status()["paused"])
+        # agent-net's real shape.
+        self.fb.add("agent-net", stdout=json.dumps({"state": "metered", "connection": "hotspot"}))
+        self.assertEqual(self.paused(), 0)
+        self.fb.add("agent-net", stdout=json.dumps({"state": "unmetered"}))
+        self.assertEqual(self.paused(), 1)
+
+    def test_paused_flag_once_and_missing_agent_net(self):
+        self.assertEqual(self.paused(), 1, "no agent-net: not metered")
+        self.sp.mkdir(parents=True, exist_ok=True)
+        (self.sp / "paused").write_text("")
+        self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
+        self.assertEqual(self.paused(args=["--copy", "c"]), 0)
+        s = self.status()
+        self.assertEqual((s["paused"], s["paused_by"], s["copies"]["c"]["state"]), (True, "user", "paused"))
+        (self.sp / "once").mkdir()
+        (self.sp / "once/c").write_text("")
+        self.assertEqual(self.paused(args=["--copy", "c"]), 1, "a one-off run goes ahead")
+        old = time.time() - 7200
+        os.utime(self.sp / "once/c", (old, old))
+        self.assertEqual(self.paused(args=["--copy", "c"]), 0, "a stale one-off flag is ignored")
 
 
 if __name__ == "__main__":

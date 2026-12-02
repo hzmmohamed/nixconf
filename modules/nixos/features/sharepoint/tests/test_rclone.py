@@ -115,6 +115,36 @@ class SyncRunTests(unittest.TestCase):
         self.assertEqual(self.status()["copies"]["adh"]["kind"], "adhoc")
         self.assertFalse(old.exists(), "set-aside older than 30 days is pruned")
 
+    def test_local_edits_counted(self):
+        for n in ("a.txt", "b.txt", "c.txt"):
+            (self.src / n).write_text(n)
+        self.assertEqual(self.run_sync("ed").returncode, 0)
+        dest = self.dest / "ed"
+        later = time.time() + 60
+        for n in ("a.txt", "b.txt"):
+            (dest / n).write_text("my local edit\n")
+            os.utime(dest / n, (later, later))
+        r = self.run_sync("ed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.status()["copies"]["ed"]["edits_set_aside"], 2)
+        self.assertEqual((dest / "a.txt").read_text(), "a.txt", "the copy mirrors SharePoint again")
+        self.assertEqual(len(list((self.sp / "set-aside/ed").glob("*/a.txt"))), 1)
+        r = self.run_sync("ed")
+        self.assertEqual(self.status()["copies"]["ed"]["edits_set_aside"], 0)
+
+    def test_once_flag_drops_delete_guard(self):
+        (self.src / "keep.txt").write_text("keep\n")
+        dest = self.dest / "once"
+        dest.mkdir(parents=True)
+        for i in range(5):
+            (dest / f"old{i}.txt").write_text("x")
+        (self.sp / "once").mkdir(parents=True)
+        (self.sp / "once/once").write_text("max-delete=none\n")
+        r = self.run_sync("once", maxdel="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), [".sharepoint.json", "keep.txt"])
+        self.assertFalse((self.sp / "once/once").exists(), "the flag is used once")
+
 
 JQ = shutil.which("jq")
 
