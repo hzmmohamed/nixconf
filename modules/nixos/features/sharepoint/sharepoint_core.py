@@ -24,6 +24,10 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
+if __name__ == "__main__":
+    # One module instance: the sibling modules (sp_*.py) `import sharepoint_core`.
+    sys.modules.setdefault("sharepoint_core", sys.modules[__name__])
+
 NOTE = "Read-only mirror of SharePoint; local edits are replaced on the next copy."
 
 # Across a run's error lines the first class here wins (a dead sign-in
@@ -193,7 +197,14 @@ def cmd_remember(a):
     with open(os.path.join(state_dir(), "remotes.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         r = load_remotes()
-        r[a.remote] = {"site": a.site, "library": a.library, "web_url": a.web_url or None}
+        e = r.get(a.remote) if isinstance(r.get(a.remote), dict) else {}
+        e.update(site=a.site, library=a.library, web_url=a.web_url or None)
+        # Round-2 fields only when known: a refresh without them (or an
+        # older caller) keeps what is there, and so does `project`.
+        for k in ("drive_id", "site_id", "site_url"):
+            if getattr(a, k, None):
+                e[k] = getattr(a, k)
+        r[a.remote] = e
         write_atomic(os.path.join(state_dir(), "remotes.json"), json.dumps(r, indent=1, ensure_ascii=False) + "\n")
 
 
@@ -387,6 +398,11 @@ def mounts_live(s):
 
 def mount_root():
     return os.environ.get("SHAREPOINT_MOUNT_DIR") or os.path.join(os.environ.get("HOME", "."), "sharepoint")
+
+
+def remote_mount_dir(remote):
+    """Where a library is mounted."""
+    return os.path.join(mount_root(), remote)
 
 
 def cmd_status(a):
@@ -1163,6 +1179,9 @@ def parser():
     q.add_argument("--site", required=True)
     q.add_argument("--library", required=True)
     q.add_argument("--web-url", default="")
+    q.add_argument("--drive-id", default="")
+    q.add_argument("--site-id", default="")
+    q.add_argument("--site-url", default="")
     q.set_defaults(fn=cmd_remember)
     q = sub.add_parser("status")
     q.add_argument("--json", action="store_true")
@@ -1206,6 +1225,9 @@ def parser():
     q.add_argument("path")
     q.add_argument("--version", help="a versions/<stamp> (default: current/)")
     q.set_defaults(fn=cmd_restore)
+    import sp_links  # siblings import this module; loaded late to avoid a cycle
+
+    sp_links.register(sub)
     return p
 
 

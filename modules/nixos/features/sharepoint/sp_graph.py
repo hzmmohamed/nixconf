@@ -1,0 +1,136 @@
+"""Microsoft Graph client for the SharePoint core. Stdlib only.
+
+The token comes from rclone: listing the remote refreshes it if needed,
+then `rclone config dump` holds it. Nothing here ever signs in; a missing
+or expired sign-in raises SignInError and the caller exits 6.
+"""
+import base64
+import json
+import os
+import subprocess
+import urllib.error
+import urllib.request
+from urllib.parse import quote
+
+import sharepoint_core as core
+
+DEFAULT_BASE = "https://graph.microsoft.com/v1.0"
+
+
+class SignInError(Exception):
+    def __init__(self, kind="read"):
+        self.kind = kind
+        cmd = "sharepoint login --write" if kind == "write" else "sharepoint login"
+        super().__init__(f"The {kind} sign-in is missing or expired: the user runs `{cmd}`.")
+
+
+class GraphError(Exception):
+    """A network failure (no HTTP answer at all)."""
+
+
+def base_url():
+    return (os.environ.get("SHAREPOINT_GRAPH_URL") or DEFAULT_BASE).rstrip("/")
+
+
+def remote_of(kind):
+    if kind == "write":
+        return os.environ.get("SHAREPOINT_WRITE_REMOTE") or "sharepoint-write"
+    return core.account_remote()
+
+
+def rclone_dump():
+    r = subprocess.run(["rclone", "config", "dump"], capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise OSError(r.stderr.strip() or "rclone config dump failed")
+    d = json.loads(r.stdout)
+    if not isinstance(d, dict):
+        raise ValueError("rclone config dump: not an object")
+    return d
+
+
+def token(kind="read"):
+    """A current access token of the read (account) or write remote."""
+    remote = remote_of(kind)
+    if not remote:
+        raise SignInError(kind)
+    try:
+        r = subprocess.run(["rclone", "lsf", "--max-depth", "1", f"{remote}:"],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise SignInError(kind)
+        tok = json.loads(rclone_dump()[remote]["token"])["access_token"]
+    except SignInError:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+        raise SignInError(kind) from e
+    if not isinstance(tok, str) or not tok:
+        raise SignInError(kind)
+    return tok
+
+
+def share_id(url):
+    """The /shares/{id} key of a sharing (or any) URL."""
+    return "u!" + base64.urlsafe_b64encode(url.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def drive_id(remote):
+    """A remote's drive id: remotes.json first, then rclone.conf."""
+    v = (core.load_remotes().get(remote) or {}).get("drive_id")
+    if v:
+        return v
+    try:
+        return (rclone_dump().get(remote) or {}).get("drive_id") or None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+class Graph:
+    def __init__(self, kind="read"):
+        self.kind = kind
+        self.base = base_url()
+        self._token = None
+
+    def url(self, path_or_url):
+        u = path_or_url if "://" in path_or_url else self.base + path_or_url
+        # Callers quote path segments; this only makes the rest (spaces,
+        # non-ASCII) safe on the wire without re-quoting existing escapes.
+        return quote(u, safe="%/:?&=$!,;@+'()*~[]")
+
+    def request(self, method, path_or_url, body=None, headers=None, data=None, timeout=60):
+        """(status, headers, parsed JSON or bytes). HTTP errors come back as
+        a status; only network failures raise (GraphError)."""
+        url = self.url(path_or_url)
+        h = dict(headers or {})
+        if url == self.base or url.startswith(self.base + "/"):
+            if self._token is None:
+                self._token = token(self.kind)
+            h.setdefault("Authorization", f"Bearer {self._token}")
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            h.setdefault("Content-Type", "application/json")
+        req = urllib.request.Request(url, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return self._result(resp.status, resp.headers, resp.read())
+        except urllib.error.HTTPError as e:
+            try:
+                raw = e.read()
+            except OSError:
+                raw = b""
+            return self._result(e.code, e.headers, raw)
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise GraphError(f"{method} {url}: {getattr(e, 'reason', e)}") from e
+
+    @staticmethod
+    def _result(status, headers, raw):
+        hd = {k.lower(): v for k, v in (headers or {}).items()}
+        out = raw
+        if raw and "json" in hd.get("content-type", ""):
+            try:
+                out = json.loads(raw)
+            except ValueError:
+                pass
+        return status, hd, out
+
+    def get(self, path_or_url):
+        return self.request("GET", path_or_url)

@@ -86,7 +86,7 @@
       meta.mainProgram = "sharepoint-core";
     } ''
       makeWrapper ${pkgs.python3}/bin/python3 $out/bin/sharepoint-core \
-        --add-flags ${./sharepoint/sharepoint_core.py} \
+        --add-flags ${./sharepoint}/sharepoint_core.py \
         ${pkgs.lib.concatStringsSep " " (pkgs.lib.mapAttrsToList (k: v: "--set-default ${k} ${pkgs.lib.escapeShellArg v}") env)} \
         --suffix PATH : ${pkgs.lib.makeBinPath ([pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd pkgs.xdg-utils pkgs.procps] ++ extraPath)}
     '';
@@ -482,12 +482,13 @@ in {
           fi
         }
 
-        remember() { # remote site library web_url -> remotes.json (atomic, locked)
-          sharepoint-core remember "$1" --site "$2" --library "$3" --web-url "$4"
+        remember() { # remote site library web_url drive_id site_id site_url -> remotes.json (atomic, locked)
+          sharepoint-core remember "$1" --site "$2" --library "$3" --web-url "$4" \
+            --drive-id "$5" --site-id "$6" --site-url "$7"
         }
 
         add() {
-          remote=''${1:-} site=''${2:-} library=''${3:-}
+          remote=''${1:-} site=''${2:-} library=''${3:-} siteid="" siteurl=""
           TOKEN=$(token)
           if [ -z "$site" ]; then
             site=$( { printf 'Your OneDrive\tonedrive\n'; sites | awk -F'\t' '{printf "%s  (%s)\t%s\n", $1, $2, $3}'; } |
@@ -501,8 +502,10 @@ in {
             weburl=$(jq -r '.webUrl // empty' <<<"$drive")
           else
             site=$(resolve_site "$site")
+            siteid=$site
             sinfo=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/sites/$site?\$select=displayName,webUrl")
             sname=$(jq -r .displayName <<<"$sinfo")
+            siteurl=$(jq -r '.webUrl // empty' <<<"$sinfo")
             sdisplay=$sname
             drives=$(drives_of "$site")
             if [ -z "$library" ]; then
@@ -526,7 +529,7 @@ in {
             # The same library again (e.g. connected before remotes.json
             # existed): refresh what remotes.json knows of it.
             if [ "$(conf "$remote" drive_id)" = "$id" ]; then
-              remember "$remote" "$sdisplay" "$library" "$weburl"
+              remember "$remote" "$sdisplay" "$library" "$weburl" "$id" "$siteid" "$siteurl"
               echo "$remote → $sname / $library (connected already; details refreshed)"
               return 0
             fi
@@ -541,7 +544,7 @@ in {
           rclone config create "$remote" onedrive token="$(conf "$account" token)" \
             drive_id="$id" drive_type="$type" access_scopes="$scopes" description="$marker" \
             "''${extra[@]}" config_refresh_token=false --non-interactive --no-obscure >/dev/null
-          remember "$remote" "$sdisplay" "$library" "$weburl"
+          remember "$remote" "$sdisplay" "$library" "$weburl" "$id" "$siteid" "$siteurl"
           echo "$remote → $sname / $library"
           rclone lsf --max-depth 1 "$remote:" | head -10 | sed 's/^/  /'
           echo
@@ -621,6 +624,9 @@ in {
       runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk check login core];
       text = ''
         ${lib.concatStrings (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") coreEnv)}
+        # This CLI, for the core's `open --connect` (add, then mount).
+        SHAREPOINT_CLI=$(realpath -e -- "$0" 2>/dev/null || echo sharepoint)
+        export SHAREPOINT_CLI
         state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
         adhoc="$state/adhoc"
         units="''${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -641,6 +647,14 @@ in {
           login                           sign in (or again, when it expired): every
                                           library picks up the new sign-in
           add [remote] [site] [library]   pick a site, then a library, and connect it
+          open <link|path|name> [--print|--json] [--connect]
+                                          the local file of a pasted SharePoint link
+                                          (mount, or an offline copy first); exit 3
+                                          when its library isn't connected (--connect
+                                          connects and mounts it), 4 no access
+          search <text> [--json] [--limit <n>]
+                                          find files by name across SharePoint,
+                                          connected libraries first
           sites [--json]                  the SharePoint sites you can reach
           libraries <site> [--json]       a site's libraries (site id, URL or onedrive)
           mount <remote>                  mount a library now (ad hoc, kept until unmount)
@@ -783,6 +797,11 @@ in {
           where)
             [ $# -eq 2 ] || { usage; exit 2; }
             exec sharepoint-core where "$2"
+            ;;
+          open | search)
+            verb=$1
+            shift
+            exec sharepoint-core "$verb" "$@"
             ;;
           fresh)
             if [ $# -ne 4 ] || [ "$3" != --within ]; then usage; exit 2; fi
