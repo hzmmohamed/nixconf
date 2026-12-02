@@ -15,6 +15,12 @@
 #                                      upstream, kept `keepDays`; a size budget
 #                                      refuses runs that won't fit
 #
+# Declarative and ad hoc side by side: libraries/syncs/backups in Nix get
+# their own units; `sharepoint mount <remote>` and `sharepoint copy <name>
+# <remote>:<path>` start template units (sharepoint-mount@, sharepoint-copy@)
+# at runtime, no deploy, kept across reboots until `unmount`/`uncopy`.
+# `sharepoint ls` shows both, marked nix or ad hoc.
+#
 # Each remote is an rclone remote in ~/.config/rclone/rclone.conf, one per
 # document library (TfC: a SharePoint site per project). `sharepoint login`
 # signs in once; `sharepoint add` picks a site, then a library, and makes
@@ -70,7 +76,7 @@
       runtimeInputs = [pkgs.libnotify pkgs.coreutils pkgs.gnugrep];
       text = ''
         unit="''${1:-sharepoint}"
-        msg="$unit failed. Details: journalctl --user -u $unit -n 30. If the sign-in expired: sharepoint login."
+        msg="$unit failed. Details: sharepoint status; journalctl --user -u 'sharepoint-*' -n 30. If the sign-in expired: sharepoint login."
         if [ -f "''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint/status" ]; then
           msg="$msg $(grep -v '^ok ' "''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint/status" | head -3 | tr '\n' ' ')"
         fi
@@ -81,7 +87,7 @@
 
     check = pkgs.writeShellApplication {
       name = "sharepoint-check";
-      runtimeInputs = [pkgs.rclone pkgs.coreutils pkgs.gnugrep];
+      runtimeInputs = [pkgs.rclone pkgs.coreutils pkgs.gnugrep pkgs.jq];
       text = ''
         state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
         mkdir -p "$state"
@@ -89,7 +95,12 @@
         : >"$out"
         failed=0
         configured=$(rclone listremotes 2>/dev/null || true)
-        for r in ${lib.escapeShellArgs allRemotes}; do
+        declared=(${lib.escapeShellArgs allRemotes})
+        mapfile -t remotes < <({
+          printf '%s\n' "''${declared[@]}"
+          rclone config dump 2>/dev/null | jq -r 'to_entries[] | select((.value.description // "") | startswith("sharepoint-nix")) | .key'
+        } | grep . | sort -u)
+        for r in "''${remotes[@]}"; do
           if ! grep -qxF "$r:" <<<"$configured"; then
             echo "unset $r: not connected; run: sharepoint add $r" >>"$out"
             continue
@@ -297,52 +308,137 @@
       '';
     };
 
+    # One copy run (declared syncs and ad hoc copies): mirror, then stamp
+    # ~/.local/state/sharepoint/synced-<name> for status and agents.
+    syncRun = pkgs.writeShellApplication {
+      name = "sharepoint-sync-run";
+      runtimeInputs = [pkgs.rclone pkgs.coreutils];
+      text = ''
+        name=$1 src=$2 maxdel=$3
+        shift 3
+        dest="$HOME/${cfg.syncDir}/$name"
+        state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
+        mkdir -p "$dest" "$state"
+        args=(--ignore-size --ignore-checksum --transfers 4 --log-level NOTICE --stats-one-line --stats 0)
+        [ "$maxdel" = none ] || args+=(--max-delete "$maxdel")
+        rclone sync "$src" "$dest" "''${args[@]}" "$@"
+        date -Is >"$state/synced-$name"
+      '';
+    };
+
     cli = pkgs.writeShellApplication {
       name = "sharepoint";
-      runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils check login];
+      runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk check login];
       text = ''
         state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
-        mounts=(${lib.escapeShellArgs mountRemotes})
-        syncs=(${lib.escapeShellArgs (lib.attrNames cfg.syncs)})
-        backups=(${lib.escapeShellArgs (lib.attrNames cfg.backups)})
+        adhoc="$state/adhoc"
+        units="''${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+        nix_mounts=(${lib.escapeShellArgs mountRemotes})
+        nix_syncs=(${lib.escapeShellArgs (lib.attrNames cfg.syncs)})
+        nix_backups=(${lib.escapeShellArgs (lib.attrNames cfg.backups)})
         usage() {
           cat <<'EOF'
-        sharepoint: rclone mounts and synced copies of SharePoint libraries
+        sharepoint: SharePoint libraries as mounts, synced copies and backups
 
-          status                          units, last check, sync and backup state
-          check                           test every remote's login now
+          status                          everything at a glance (default)
+          ls                              mounts and copies, nix or ad hoc
           login                           sign in (or again, when it expired): every
-                                          library picks up the new login
-          add [remote] [site] [library]   pick a site, then a library, and connect
-                                          it (no arguments: interactive pickers)
+                                          library picks up the new sign-in
+          add [remote] [site] [library]   pick a site, then a library, and connect it
           sites                           the SharePoint sites you can reach
-          sync [name]                     run a synced copy now (all without a name)
+          mount <remote>                  mount a library now (ad hoc, kept until unmount)
+          unmount <remote>                stop an ad hoc mount
+          copy <name> <remote>:<path> [--every <OnCalendar>] [--max-delete <n|none>]
+                                          keep a synced copy in ~/${cfg.syncDir}/<name>
+                                          (ad hoc, hourly by default, kept until uncopy)
+          uncopy <name>                   stop an ad hoc copy (its files stay)
+          sync [name]                     run a copy now (all without a name)
           backup [name]                   run a backup now (all without a name)
+          check                           test every library's sign-in now
           restart                         restart mounts after a config change
+
+        Nix-declared mounts, syncs and backups (preferences.sharepoint) change
+        through the host config and a deploy.
         EOF
+        }
+        valid() { [[ $1 =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "Use lowercase letters, digits, - and _ in '$1'." >&2; exit 2; }; }
+        in_list() {
+          local x=$1 y
+          shift
+          for y in "$@"; do [ "$x" = "$y" ] && return 0; done
+          return 1
+        }
+        adhoc_mounts() {
+          systemctl --user list-unit-files --no-legend 'sharepoint-mount@*.service' 2>/dev/null |
+            awk '$2 == "enabled" {print $1}' | sed -E 's/^sharepoint-mount@(.*)\.service$/\1/'
+        }
+        adhoc_copies() {
+          local f
+          for f in "$adhoc"/copy-*.env; do
+            [ -e "$f" ] || continue
+            f=''${f##*/copy-}
+            echo "''${f%.env}"
+          done
+        }
+        has_remote() { rclone listremotes | grep -qxF "$1:"; }
+        drop_timer_override() {
+          rm -f "$units/sharepoint-copy@$1.timer.d/every.conf"
+          rmdir "$units/sharepoint-copy@$1.timer.d" 2>/dev/null || true
         }
         start_units() {
           systemctl --user daemon-reload
-          for m in "''${mounts[@]}"; do systemctl --user restart "sharepoint-mount-$m.service" || true; done
-          systemctl --user start sharepoint-check.service || true
+          for m in "''${nix_mounts[@]}"; do systemctl --user restart "sharepoint-mount-$m.service" || true; done
+          while read -r m; do
+            [ -z "$m" ] || systemctl --user restart "sharepoint-mount@$m.service" || true
+          done < <(adhoc_mounts)
+          systemctl --user start --no-block sharepoint-check.service || true
+        }
+        last() { cat "$state/synced-$1" 2>/dev/null || echo never; }
+        list() {
+          echo "Mounts (~/${cfg.mountDir}):"
+          for m in "''${nix_mounts[@]}"; do
+            printf '  %-28s nix     %s\n' "$m" "$(systemctl --user is-active "sharepoint-mount-$m.service" || true)"
+          done
+          while read -r m; do
+            [ -z "$m" ] || printf '  %-28s ad hoc  %s\n' "$m" "$(systemctl --user is-active "sharepoint-mount@$m.service" || true)"
+          done < <(adhoc_mounts)
+          echo "Copies (~/${cfg.syncDir}):"
+          for s in "''${nix_syncs[@]}"; do
+            printf '  %-28s nix     last %s\n' "$s" "$(last "$s")"
+          done
+          while read -r s; do
+            [ -n "$s" ] || continue
+            src=$(sed -nE 's/^SRC="(.*)"$/\1/p' "$adhoc/copy-$s.env" | sed -E 's/\\(["\\])/\1/g')
+            printf '  %-28s ad hoc  last %s  (%s)\n' "$s" "$(last "$s")" "$src"
+          done < <(adhoc_copies)
+          if [ "''${#nix_backups[@]}" -gt 0 ]; then
+            echo "Backups (${cfg.backupDir}):"
+            for b in "''${nix_backups[@]}"; do
+              echo "  $b"
+              sed 's/^/    /' "$state/backup-$b.error" 2>/dev/null || true
+              sed 's/^/    /' "$state/backup-$b" 2>/dev/null || echo "    never"
+            done
+          fi
+        }
+        run_copy() {
+          if in_list "$1" "''${nix_syncs[@]}"; then
+            systemctl --user start --no-block "sharepoint-sync-$1.service"
+          elif [ -f "$adhoc/copy-$1.env" ]; then
+            systemctl --user start --no-block "sharepoint-copy@$1.service"
+          else
+            echo "No copy '$1'." >&2
+            return 1
+          fi
+          echo "Copying $1 in the background (sharepoint ls shows when it finished)."
         }
         case "''${1:-status}" in
           status)
-            systemctl --user list-units --all --no-pager 'sharepoint-*' || true
+            list
             echo
-            systemctl --user list-timers --all --no-pager 'sharepoint-*' || true
-            echo
-            echo "Last check:"
-            cat "$state/status" 2>/dev/null || echo "  (none yet: sharepoint check)"
-            for s in "''${syncs[@]}"; do
-              echo "sync $s: $(cat "$state/synced-$s" 2>/dev/null || echo never)"
-            done
-            for b in "''${backups[@]}"; do
-              echo "backup $b:"
-              cat "$state/backup-$b.error" 2>/dev/null || true
-              sed 's/^/  /' "$state/backup-$b" 2>/dev/null || echo "  never"
-            done
+            echo "Sign-in check:"
+            sed 's/^/  /' "$state/status" 2>/dev/null || echo "  (none yet: sharepoint check)"
             ;;
+          ls) list ;;
           check) sharepoint-check ;;
           login | reconnect)
             sharepoint-login login
@@ -350,22 +446,84 @@
             ;;
           add | setup)
             shift
-            sharepoint-login add "$@"
-            start_units
+            out=$(sharepoint-login add "$@" | tee /dev/stderr)
+            remote=$(sed -nE '1s/^([^ ]+) → .*/\1/p' <<<"$out")
+            if [ -n "$remote" ] && [ -t 0 ]; then
+              read -rp "Mount $remote now (ad hoc)? [Y/n] " yn
+              case "$yn" in n* | N*) ;; *) exec "$0" mount "$remote" ;; esac
+            fi
             ;;
           sites) sharepoint-login sites ;;
+          mount)
+            [ $# -eq 2 ] || { usage; exit 2; }
+            valid "$2"
+            if in_list "$2" "''${nix_mounts[@]}"; then echo "$2 is mounted by the host config already." >&2; exit 1; fi
+            has_remote "$2" || { echo "No library '$2'. Connect it first: sharepoint add $2" >&2; exit 1; }
+            systemctl --user enable --now "sharepoint-mount@$2.service"
+            echo "Mounted at ~/${cfg.mountDir}/$2"
+            ;;
+          unmount)
+            [ $# -eq 2 ] || { usage; exit 2; }
+            if in_list "$2" "''${nix_mounts[@]}"; then echo "$2 comes from the host config: remove it there." >&2; exit 1; fi
+            systemctl --user disable --now "sharepoint-mount@$2.service"
+            ;;
+          copy)
+            [ $# -ge 3 ] || { usage; exit 2; }
+            name=$2 src=$3 every="" maxdel=${toString cfgDefaultMaxDelete}
+            shift 3
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --every) every=$2; shift 2 ;;
+                --max-delete) maxdel=$2; shift 2 ;;
+                *) usage; exit 2 ;;
+              esac
+            done
+            valid "$name"
+            if in_list "$name" "''${nix_syncs[@]}"; then echo "$name is a copy in the host config already." >&2; exit 1; fi
+            [[ $src == *:* ]] || { echo "Source is <remote>:<path>, e.g. alex-survey:Field Data/2026" >&2; exit 2; }
+            has_remote "''${src%%:*}" || { echo "No library ''${src%%:*}. Connect it first: sharepoint add" >&2; exit 1; }
+            [[ $maxdel =~ ^([0-9]+|none)$ ]] || { echo "--max-delete takes a number or none." >&2; exit 2; }
+            if [ -n "$every" ]; then systemd-analyze calendar "$every" >/dev/null || exit 2; fi
+            mkdir -p "$adhoc"
+            esc=''${src//\\/\\\\}
+            esc=''${esc//\"/\\\"}
+            printf 'SRC="%s"\nMAXDELETE=%s\n' "$esc" "$maxdel" >"$adhoc/copy-$name.env"
+            if [ -n "$every" ]; then
+              mkdir -p "$units/sharepoint-copy@$name.timer.d"
+              printf '[Timer]\nOnCalendar=\nOnCalendar=%s\n' "$every" >"$units/sharepoint-copy@$name.timer.d/every.conf"
+            else
+              drop_timer_override "$name"
+            fi
+            systemctl --user daemon-reload
+            systemctl --user enable --now "sharepoint-copy@$name.timer"
+            run_copy "$name"
+            ;;
+          uncopy)
+            [ $# -eq 2 ] || { usage; exit 2; }
+            name=$2
+            if in_list "$name" "''${nix_syncs[@]}"; then echo "$name comes from the host config: remove it there." >&2; exit 1; fi
+            [ -f "$adhoc/copy-$name.env" ] || { echo "No ad hoc copy '$name'." >&2; exit 1; }
+            systemctl --user disable --now "sharepoint-copy@$name.timer" || true
+            rm -f "$adhoc/copy-$name.env" "$state/synced-$name"
+            drop_timer_override "$name"
+            systemctl --user daemon-reload
+            echo "Stopped $name; its files stay in ~/${cfg.syncDir}/$name (delete them yourself if unneeded)."
+            ;;
           sync)
             if [ $# -ge 2 ]; then
-              systemctl --user start "sharepoint-sync-$2.service"
+              run_copy "$2"
             else
-              for s in "''${syncs[@]}"; do systemctl --user start "sharepoint-sync-$s.service"; done
+              for s in "''${nix_syncs[@]}"; do run_copy "$s"; done
+              while read -r s; do
+                [ -z "$s" ] || run_copy "$s"
+              done < <(adhoc_copies)
             fi
             ;;
           backup)
             if [ $# -ge 2 ]; then
-              systemctl --user start "sharepoint-backup-$2.service"
+              systemctl --user start --no-block "sharepoint-backup-$2.service"
             else
-              for b in "''${backups[@]}"; do systemctl --user start "sharepoint-backup-$b.service"; done
+              for b in "''${nix_backups[@]}"; do systemctl --user start --no-block "sharepoint-backup-$b.service"; done
             fi
             ;;
           restart) start_units ;;
@@ -376,6 +534,23 @@
     };
 
     onFailure = unit: {OnFailure = ["sharepoint-alert@${unit}.service"];};
+
+    mountArgs = remote: dir: size: age: extra:
+      lib.concatStringsSep " " ([
+          rclone
+          "mount"
+          "${remote}:"
+          dir
+          "--read-only"
+          "--vfs-cache-mode full"
+          "--vfs-cache-max-size ${size}"
+          "--vfs-cache-max-age ${age}"
+          "--dir-cache-time 15m"
+          "--poll-interval 1m"
+          "--cache-dir %C/rclone-sharepoint"
+          "--log-level NOTICE"
+        ]
+        ++ extra);
 
     mountUnit = remote: let
       dir = "%h/${cfg.mountDir}/${remote}";
@@ -393,21 +568,7 @@
         Environment = [fusePath];
         ExecCondition = "${hasRemote} ${remote}";
         ExecStartPre = "${lib.getExe' pkgs.coreutils "mkdir"} -p ${dir}";
-        ExecStart = lib.concatStringsSep " " ([
-            rclone
-            "mount"
-            "${remote}:"
-            dir
-            "--read-only"
-            "--vfs-cache-mode full"
-            "--vfs-cache-max-size ${lib'.cacheMaxSize}"
-            "--vfs-cache-max-age ${lib'.cacheMaxAge}"
-            "--dir-cache-time 15m"
-            "--poll-interval 1m"
-            "--cache-dir %C/rclone-sharepoint"
-            "--log-level NOTICE"
-          ]
-          ++ lib'.extraArgs);
+        ExecStart = mountArgs remote dir lib'.cacheMaxSize lib'.cacheMaxAge lib'.extraArgs;
         ExecStopPost = "-/run/wrappers/bin/fusermount3 -uz ${dir}";
         Restart = "on-failure";
         RestartSec = 30;
@@ -424,27 +585,17 @@
       Service = {
         Type = "oneshot";
         ExecCondition = "${hasRemote} ${s.remote}";
-        ExecStartPre = "${lib.getExe' pkgs.coreutils "mkdir"} -p %h/${cfg.syncDir}/${name}";
-        ExecStart = lib.concatStringsSep " " ([
-            rclone
-            "sync"
-            (lib.escapeShellArg "${s.remote}:${s.path}")
-            "%h/${cfg.syncDir}/${name}"
-            "--ignore-size"
-            "--ignore-checksum"
-            "--transfers 4"
-            "--log-level NOTICE"
-            "--stats-one-line"
-            "--stats 0"
+        ExecStart = lib.escapeShellArgs ([
+            (lib.getExe syncRun)
+            name
+            "${s.remote}:${s.path}"
+            (
+              if s.maxDelete == null
+              then "none"
+              else toString s.maxDelete
+            )
           ]
-          ++ lib.optionals (s.maxDelete != null) ["--max-delete ${toString s.maxDelete}"]
           ++ s.extraArgs);
-        # A stamp agents can read: when this copy was last current.
-        ExecStartPost = "${pkgs.writeShellScript "sharepoint-stamp" ''
-          d="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
-          ${lib.getExe' pkgs.coreutils "mkdir"} -p "$d"
-          ${lib.getExe' pkgs.coreutils "date"} -Is >"$d/synced-$1"
-        ''} ${name}";
         Nice = 10;
         IOSchedulingClass = "idle";
         TimeoutStartSec = "6h";
@@ -478,6 +629,8 @@
         TimeoutStartSec = "infinity";
       };
     };
+
+    cfgDefaultMaxDelete = 200;
 
     timer = desc: interval: {
       Unit.Description = desc;
@@ -594,7 +747,7 @@
             };
             maxDelete = lib.mkOption {
               type = lib.types.nullOr lib.types.ints.unsigned;
-              default = 200;
+              default = cfgDefaultMaxDelete;
               description = ''
                 Abort a run that would delete more local files than this (a
                 renamed or moved folder upstream); null for no limit.
@@ -687,6 +840,42 @@
           // lib.mapAttrs' (n: s: lib.nameValuePair "sharepoint-sync-${n}" (syncUnit n s)) cfg.syncs
           // lib.mapAttrs' (n: b: lib.nameValuePair "sharepoint-backup-${n}" (backupUnit n b)) cfg.backups
           // {
+            # Ad hoc: `sharepoint mount <remote>` / `sharepoint copy`.
+            "sharepoint-mount@" = {
+              Unit =
+                {
+                  Description = "SharePoint library %i (ad hoc rclone mount, read-only)";
+                  StartLimitIntervalSec = 600;
+                  StartLimitBurst = 5;
+                }
+                // onFailure "sharepoint-mount-%i";
+              Service = {
+                Type = "notify";
+                Environment = [fusePath];
+                ExecCondition = "${hasRemote} %i";
+                ExecStartPre = "${lib.getExe' pkgs.coreutils "mkdir"} -p %h/${cfg.mountDir}/%i";
+                ExecStart = mountArgs "%i" "%h/${cfg.mountDir}/%i" cfg.cacheMaxSize "720h" [];
+                ExecStopPost = "-/run/wrappers/bin/fusermount3 -uz %h/${cfg.mountDir}/%i";
+                Restart = "on-failure";
+                RestartSec = 30;
+              };
+              Install.WantedBy = ["default.target"];
+            };
+            "sharepoint-copy@" = {
+              Unit =
+                {
+                  Description = "SharePoint copy %i (ad hoc)";
+                }
+                // onFailure "sharepoint-copy-%i";
+              Service = {
+                Type = "oneshot";
+                EnvironmentFile = "%S/sharepoint/adhoc/copy-%i.env";
+                ExecStart = "${lib.getExe syncRun} %i \${SRC} \${MAXDELETE}";
+                Nice = 10;
+                IOSchedulingClass = "idle";
+                TimeoutStartSec = "6h";
+              };
+            };
             "sharepoint-alert@" = {
               Unit.Description = "SharePoint failure notification for %i";
               Service = {
@@ -710,7 +899,8 @@
         systemd.user.timers =
           lib.mapAttrs' (n: s: lib.nameValuePair "sharepoint-sync-${n}" (timer "SharePoint copy ${n}" s.interval)) cfg.syncs
           // lib.mapAttrs' (n: b: lib.nameValuePair "sharepoint-backup-${n}" (timer "SharePoint backup ${n}" b.interval)) cfg.backups
-          // lib.optionalAttrs (allRemotes != []) {
+          // {
+            "sharepoint-copy@" = timer "SharePoint copy %i (ad hoc)" "hourly";
             sharepoint-check = {
               Unit.Description = "SharePoint login check";
               Timer = {
