@@ -61,7 +61,7 @@
       makeWrapper ${pkgs.python3}/bin/python3 $out/bin/sharepoint-core \
         --add-flags ${./sharepoint/sharepoint_core.py} \
         ${pkgs.lib.concatStringsSep " " (pkgs.lib.mapAttrsToList (k: v: "--set-default ${k} ${pkgs.lib.escapeShellArg v}") env)} \
-        --suffix PATH : ${pkgs.lib.makeBinPath ([pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd pkgs.xdg-utils] ++ extraPath)}
+        --suffix PATH : ${pkgs.lib.makeBinPath ([pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd pkgs.xdg-utils pkgs.procps] ++ extraPath)}
     '';
 
   # One copy run (declared syncs and ad hoc copies): mirror the source into
@@ -263,6 +263,8 @@ in {
       SHAREPOINT_BACKUP_DIR = cfg.backupDir;
       SHAREPOINT_NIX_MOUNTS = lib.concatStringsSep " " mountRemotes;
       SHAREPOINT_NIX_SYNCS = lib.concatStringsSep " " (lib.attrNames cfg.syncs);
+      # waybar custom/sharepoint refresh: pkill -RTMIN+14 waybar after each status.json write.
+      SHAREPOINT_BAR_SIGNAL = "14";
       SHAREPOINT_PAUSE_ON_METERED =
         if cfg.pauseOnMetered
         then "1"

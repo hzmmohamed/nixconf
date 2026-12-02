@@ -94,6 +94,19 @@ def read_log(path):
     return out
 
 
+def signal_bar():
+    """Tell waybar to re-run `bar` (SIGRTMIN+N, N from SHAREPOINT_BAR_SIGNAL).
+    Best effort: never fails the write; unset means no signal (tests)."""
+    n = os.environ.get("SHAREPOINT_BAR_SIGNAL")
+    if not n:
+        return
+    try:
+        subprocess.run(["pkill", f"-RTMIN+{n}", "waybar"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def write_atomic(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
@@ -106,6 +119,8 @@ def write_atomic(path, text):
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+    if os.path.basename(path) == "status.json":
+        signal_bar()
 
 
 def empty_status():

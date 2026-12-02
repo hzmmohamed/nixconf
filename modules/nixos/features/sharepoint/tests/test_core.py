@@ -155,6 +155,20 @@ class CliTests(CoreCase):
             self.assertEqual(p.wait(), 0)
         self.assertEqual(sorted(self.status()["copies"]), sorted(f"a{i}" for i in range(20)))
 
+    def test_bar_signal_after_status_write(self):
+        self.fb.add("pkill")
+        self.env["SHAREPOINT_BAR_SIGNAL"] = "14"
+        self.run_core("record-remote", "alex", "ok")
+        self.assertIn(["pkill", "-RTMIN+14", "waybar"], [[Path(c[0]).name, *c[1:]] for c in self.fb.calls("pkill")])
+
+    def test_bar_signal_unset_and_pkill_failure(self):
+        self.fb.add("pkill", exit=1)
+        self.run_core("record-remote", "alex", "ok")  # unset: no signal
+        self.assertEqual(self.fb.calls("pkill"), [])
+        self.env["SHAREPOINT_BAR_SIGNAL"] = "14"
+        self.run_core("record-remote", "alex", "ok")  # pkill fails: write still succeeds
+        self.assertEqual(self.status()["remotes"]["alex"]["state"], "ok")
+
     def test_where_encodes_path(self):
         self.write_remotes()
         d = self.home / "data/sharepoint/field"
