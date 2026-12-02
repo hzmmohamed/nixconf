@@ -673,7 +673,7 @@ in {
           for y in "$@"; do [ "$x" = "$y" ] && return 0; done
           return 1
         }
-        # Template instances are wired in by hand (add-wants): home-manager
+        # Template instances are wired in by hand (want, below): home-manager
         # owns the templates, and an [Install] there makes it start the
         # bare template on every switch.
         adhoc_mounts() {
@@ -693,6 +693,15 @@ in {
           done
         }
         has_remote() { rclone listremotes | grep -qxF "$1:"; }
+        # The relative link `systemctl enable` would make, to the template
+        # home-manager keeps current. Not `systemctl add-wants`: it copies
+        # the target and pins the instance to today's store path.
+        want() {
+          local template=''${2%%@*}@.''${2##*.}
+          mkdir -p "$units/$1.wants"
+          ln -sfn "../$template" "$units/$1.wants/$2"
+          systemctl --user daemon-reload
+        }
         drop_timer_override() {
           rm -f "$units/sharepoint-copy@$1.timer.d/every.conf"
           rmdir "$units/sharepoint-copy@$1.timer.d" 2>/dev/null || true
@@ -759,7 +768,10 @@ in {
             ;;
           add | setup)
             shift
-            out=$(sharepoint-login add "$@" | tee /dev/stderr)
+            # Not `| tee /dev/stderr`: under the launcher stderr can't be
+            # reopened, and pipefail turned that into a failed connect.
+            out=$(sharepoint-login add "$@")
+            printf '%s\n' "$out"
             remote=$(sed -nE '1s/^([^ ]+) → .*/\1/p' <<<"$out")
             if [ -n "$remote" ] && [ -t 0 ]; then
               read -rp "Mount $remote now (ad hoc)? [Y/n] " yn
@@ -781,7 +793,7 @@ in {
             valid "$2"
             if in_list "$2" "''${nix_mounts[@]}"; then echo "$2 is mounted by the host config already." >&2; exit 1; fi
             has_remote "$2" || { echo "No library '$2'. Connect it first: sharepoint add $2" >&2; exit 1; }
-            systemctl --user add-wants default.target "sharepoint-mount@$2.service"
+            want default.target "sharepoint-mount@$2.service"
             systemctl --user start "sharepoint-mount@$2.service"
             echo "Mounted at ~/${cfg.mountDir}/$2"
             ;;
@@ -820,7 +832,7 @@ in {
               drop_timer_override "$name"
             fi
             systemctl --user daemon-reload
-            systemctl --user add-wants timers.target "sharepoint-copy@$name.timer"
+            want timers.target "sharepoint-copy@$name.timer"
             systemctl --user start "sharepoint-copy@$name.timer"
             run_copy "$name"
             ;;
