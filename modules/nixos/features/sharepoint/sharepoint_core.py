@@ -8,7 +8,6 @@ readers never see a partial file and parallel runs don't lose entries.
 """
 import argparse
 import fcntl
-import glob
 import json
 import os
 import re

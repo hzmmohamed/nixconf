@@ -25,8 +25,13 @@ REQUIRED_HEADINGS = [
     "Network",
     "Git",
     "Delegation (T3)",
+    "Ending a turn",
+    "Asking the user",
+    "Reporting",
+    "Attended or away",
     "Working with the user",
     "Editing",
+    "SharePoint data",
 ]
 
 
@@ -34,7 +39,7 @@ class GuidelinesContentTests(unittest.TestCase):
     def test_sections_and_import_line(self):
         text = GUIDELINES.read_text()
         lines = text.splitlines()
-        self.assertLessEqual(len(lines), 100, "guidelines.md should stay short")
+        self.assertLessEqual(len(lines), 170, "guidelines.md should stay short")
 
         headings = re.findall(r"^##\s+(.+?)\s*$", text, re.MULTILINE)
         self.assertEqual(headings, REQUIRED_HEADINGS)

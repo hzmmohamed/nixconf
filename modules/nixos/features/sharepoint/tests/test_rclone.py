@@ -1,0 +1,127 @@
+"""Integration tests: the real `sharepoint-sync-run` script (built by Nix,
+path in $SHAREPOINT_SYNC_RUN) and real rclone, on local folders.
+
+`checks.sharepoint` sets SHAREPOINT_SYNC_RUN; run by hand with e.g.
+SHAREPOINT_SYNC_RUN=<built sharepoint-sync-run>/bin/sharepoint-sync-run (any host with the feature).
+Skipped when it is unset. The Graph JSON shaping (jq filters) is tested
+when jq is on PATH.
+"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SYNC_RUN = os.environ.get("SHAREPOINT_SYNC_RUN")
+
+
+@unittest.skipUnless(SYNC_RUN, "SHAREPOINT_SYNC_RUN not set")
+class SyncRunTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.state = self.root / "state"
+        self.src = self.root / "src"
+        for d in (self.home, self.state, self.src):
+            d.mkdir()
+        self.env = dict(os.environ, HOME=str(self.home), XDG_STATE_HOME=str(self.state))
+        for k in ("SHAREPOINT_SYNC_DIR", "SHAREPOINT_MOUNT_DIR", "SHAREPOINT_NIX_MOUNTS", "SHAREPOINT_COPY_KIND"):
+            self.env.pop(k, None)
+        self.dest = self.home / "data/sharepoint"
+        self.sp = self.state / "sharepoint"
+
+    def run_sync(self, name, maxdel="none"):
+        return subprocess.run([SYNC_RUN, name, str(self.src), maxdel], capture_output=True, text=True,
+                              env=self.env, timeout=120)
+
+    def status(self):
+        return json.loads((self.sp / "status.json").read_text())
+
+    def test_copy_records_ok(self):
+        for i in range(3):
+            (self.src / f"f{i}.txt").write_text(f"file {i}\n")
+        r = self.run_sync("field")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = self.status()["copies"]["field"]
+        self.assertEqual((c["state"], c["transferred"]), ("ok", 3))
+        self.assertEqual(c["dir"], str(self.dest / "field"))
+        self.assertEqual(c["kind"], "nix")
+        meta = self.dest / "field/.sharepoint.json"
+        self.assertTrue(meta.exists())
+        self.assertTrue((self.sp / "logs/copy-field.jsonl").exists())
+        self.assertTrue((self.sp / "synced-field").exists())
+
+        r = self.run_sync("field")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(meta.exists(), "excluded: the second run must leave .sharepoint.json alone")
+        self.assertFalse((self.sp / "set-aside/field").exists() and any((self.sp / "set-aside/field").rglob(".sharepoint.json")))
+        c = self.status()["copies"]["field"]
+        self.assertEqual((c["state"], c["transferred"]), ("ok", 0))
+
+    def test_delete_guard_sets_aside_and_classifies(self):
+        (self.src / "keep.txt").write_text("keep\n")
+        dest = self.dest / "renamed"
+        dest.mkdir(parents=True)
+        extra = [f"old{i}.txt" for i in range(5)]
+        for n in extra:
+            (dest / n).write_text(n)
+        r = self.run_sync("renamed", maxdel="1")
+        self.assertNotEqual(r.returncode, 0)
+        c = self.status()["copies"]["renamed"]
+        self.assertEqual((c["state"], c["error_class"]), ("failed", "delete-guard"))
+        removed = [n for n in extra if not (dest / n).exists()]
+        self.assertTrue(removed, "rclone deletes up to the limit before aborting")
+        aside = self.sp / "set-aside/renamed"
+        for n in removed:
+            self.assertTrue(list(aside.glob(f"*/{n}")), f"{n} removed from the copy but not set aside")
+
+    def test_adhoc_kind_and_old_set_aside_pruned(self):
+        (self.src / "a.txt").write_text("a\n")
+        old = self.sp / "set-aside/adh/2000-01-01T000000"
+        old.mkdir(parents=True)
+        (old / "x").write_text("x")
+        self.env["SHAREPOINT_COPY_KIND"] = "adhoc"
+        r = self.run_sync("adh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.status()["copies"]["adh"]["kind"], "adhoc")
+        self.assertFalse(old.exists(), "set-aside older than 30 days is pruned")
+
+
+JQ = shutil.which("jq")
+
+
+@unittest.skipUnless(JQ, "jq not on PATH")
+class GraphShapingTests(unittest.TestCase):
+    def jq(self, filt, values):
+        stdin = "".join(json.dumps(v) + "\n" for v in values)
+        r = subprocess.run([JQ, "-s", "-f", str(HERE.parent / filt)], input=stdin, capture_output=True, text=True,
+                           timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_sites_shape(self):
+        out = self.jq("graph-sites.jq", [
+            {"id": "t,2,3", "displayName": "zeta", "webUrl": "https://t/sites/z"},
+            {"id": "t,1,2", "displayName": "Alpha Survey", "webUrl": "https://t/sites/a"},
+        ])
+        self.assertEqual(out, [
+            {"id": "onedrive", "name": "Your OneDrive", "web_url": None},
+            {"id": "t,1,2", "name": "Alpha Survey", "web_url": "https://t/sites/a"},
+            {"id": "t,2,3", "name": "zeta", "web_url": "https://t/sites/z"},
+        ])
+
+    def test_libraries_shape(self):
+        out = self.jq("graph-drives.jq", [
+            {"id": "b!x", "name": "Documents", "webUrl": "https://t/sites/a/Shared Documents", "driveType": "x"},
+        ])
+        self.assertEqual(out, [{"id": "b!x", "name": "Documents", "web_url": "https://t/sites/a/Shared Documents"}])
+        self.assertEqual(self.jq("graph-drives.jq", []), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -36,15 +36,75 @@
 # apps). Anything running as the owner (agents too) can read the token.
 #
 # Logins die quietly (refresh token lifetime, the tenant's Conditional
-# Access): `sharepoint-check` lists every remote daily, writes
-# ~/.local/state/sharepoint/status, and a failed check, mount or sync raises
-# a notification naming the fix (`sharepoint login`, which renews them all).
+# Access): `sharepoint-check` lists every remote hourly, writes
+# ~/.local/state/sharepoint/status and status.json, and a failed check, mount
+# or sync raises a notification naming the fix (`sharepoint login`, which
+# renews them all).
 #
 # SharePoint rewrites Office files after upload (metadata), so their size and
 # hash never match what was uploaded: syncs pass --ignore-size and
 # --ignore-checksum and compare modification times. Mounts are read-only:
 # write through the web UI, Teams, or the M365 connector.
-{...}: {
+{...}: let
+  # Python core: state (status.json), run classification, where/fresh/bar.
+  # Paths and nix-declared mounts come in through the environment (`env`
+  # sets defaults; the CLI and units export the same values).
+  mkCore = pkgs: env:
+    pkgs.runCommand "sharepoint-core" {
+      nativeBuildInputs = [pkgs.makeWrapper];
+      meta.mainProgram = "sharepoint-core";
+    } ''
+      makeWrapper ${pkgs.python3}/bin/python3 $out/bin/sharepoint-core \
+        --add-flags ${./sharepoint/sharepoint_core.py} \
+        ${pkgs.lib.concatStringsSep " " (pkgs.lib.mapAttrsToList (k: v: "--set-default ${k} ${pkgs.lib.escapeShellArg v}") env)} \
+        --suffix PATH : ${pkgs.lib.makeBinPath [pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd]}
+    '';
+
+  # One copy run (declared syncs and ad hoc copies): mirror the source into
+  # <syncDir>/<name>, recording the run in status.json through the core
+  # (record-start first, record-end last; rclone's exit code passes through).
+  # The last run's rclone log is $state/logs/copy-<name>.jsonl. Files the run
+  # deletes or replaces (local edits, an upstream rename tripping the delete
+  # guard after it already deleted up to the limit) are set aside in
+  # $state/set-aside/<name>/<stamp>, outside the copy, kept 30 days.
+  # SHAREPOINT_COPY_KIND=adhoc marks an ad hoc copy (the template unit).
+  # `--stats 24h`, not 0: rclone 1.76 logs the final stats line (what
+  # record-end counts) only with a stats interval set or on error.
+  mkSyncRun = pkgs: core: syncDir:
+    pkgs.writeShellApplication {
+      name = "sharepoint-sync-run";
+      runtimeInputs = [pkgs.rclone pkgs.coreutils pkgs.jq core];
+      text = ''
+        name=$1 src=$2 maxdel=$3
+        shift 3
+        dest="''${SHAREPOINT_SYNC_DIR:-$HOME/${syncDir}}/$name"
+        state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
+        log="$state/logs/copy-$name.jsonl"
+        aside="$state/set-aside/$name"
+        stamp=$(date +%Y-%m-%dT%H%M%S)
+        mkdir -p "$dest" "$state/logs"
+        sharepoint-core record-start copy "$name" --source "$src" --dir "$dest" --kind "''${SHAREPOINT_COPY_KIND:-nix}"
+        started=$(date +%s)
+        : >"$log"
+        args=(--ignore-size --ignore-checksum --transfers 4
+          --log-level NOTICE --use-json-log --log-file "$log" --stats-log-level NOTICE --stats 24h
+          --exclude /.sharepoint.json --backup-dir "$aside/$stamp")
+        [ "$maxdel" = none ] || args+=(--max-delete "$maxdel")
+        rc=0
+        rclone sync "$src" "$dest" "''${args[@]}" "$@" || rc=$?
+        # The journal gets the errors; the full log stays in $log.
+        jq -r 'select(.level == "error") | .msg' "$log" 2>/dev/null | tail -20 >&2 || true
+        sharepoint-core record-end copy "$name" --log "$log" --exit "$rc" --started "$started" || true
+        cutoff=$(date -d "-30 days" +%Y-%m-%dT%H%M%S)
+        shopt -s nullglob
+        for d in "$aside"/*/; do
+          b=$(basename "$d")
+          if [[ $b < $cutoff ]]; then rm -rf -- "$d"; fi
+        done
+        exit "$rc"
+      '';
+    };
+in {
   flake.nixosModules.sharepoint = {
     config,
     lib,
@@ -64,6 +124,14 @@
     rclone = lib.getExe pkgs.rclone;
     # rclone finds fusermount3 on PATH; the setuid one is a wrapper.
     fusePath = "PATH=/run/wrappers/bin:${lib.makeBinPath [pkgs.coreutils]}";
+
+    coreEnv = {
+      SHAREPOINT_MOUNT_DIR = "${home}/${cfg.mountDir}";
+      SHAREPOINT_SYNC_DIR = "${home}/${cfg.syncDir}";
+      SHAREPOINT_NIX_MOUNTS = lib.concatStringsSep " " mountRemotes;
+    };
+    core = mkCore pkgs coreEnv;
+    syncRun = mkSyncRun pkgs core cfg.syncDir;
 
     # Exit 0 when the remote exists in rclone.conf: an ExecCondition, so a
     # remote not set up yet leaves its units skipped instead of failed.
@@ -87,10 +155,12 @@
 
     check = pkgs.writeShellApplication {
       name = "sharepoint-check";
-      runtimeInputs = [pkgs.rclone pkgs.coreutils pkgs.gnugrep pkgs.jq];
+      runtimeInputs = [pkgs.rclone pkgs.coreutils pkgs.gnugrep pkgs.jq core];
       text = ''
         state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
         mkdir -p "$state"
+        # The legacy `status` lines, and each remote in status.json.
+        record() { sharepoint-core record-remote "$@" || true; }
         out="$state/status.tmp"
         : >"$out"
         failed=0
@@ -103,16 +173,20 @@
         for r in "''${remotes[@]}"; do
           if ! grep -qxF "$r:" <<<"$configured"; then
             echo "unset $r: not connected; run: sharepoint add $r" >>"$out"
+            record "$r" unset --error "not connected; run: sharepoint add $r"
             continue
           fi
           if err=$(timeout 90 rclone lsf --max-depth 1 "$r:" 2>&1 >/dev/null); then
             echo "ok $r $(date -Is)" >>"$out"
+            record "$r" ok
           else
             failed=1
             if grep -qiE 'invalid_grant|AADSTS|token|unauthori[sz]ed|401' <<<"$err"; then
               echo "login $r: sign-in expired; run: sharepoint login" >>"$out"
+              record "$r" signin --error "sign-in expired; run: sharepoint login"
             else
               echo "error $r: $(tail -1 <<<"$err")" >>"$out"
+              record "$r" error --error "$(tail -1 <<<"$err")"
             fi
           fi
         done
@@ -129,6 +203,11 @@
     # reach (Graph /sites?search=*), then the site's libraries, and creates
     # the library remote from the account's token: no second browser login.
     # Microsoft refresh tokens survive being redeemed, so copies stay valid.
+    # For the launcher: `sites --json` and `libraries <site> --json` list
+    # [{id, name, web_url}], and `add <remote> <site> <library>` runs without
+    # a prompt; these never start a sign-in (exit 3 when it is needed).
+    # `add` records the site, library and the library's web address in
+    # ~/.local/state/sharepoint/remotes.json (for `sharepoint where`).
     login = pkgs.writeShellApplication {
       name = "sharepoint-login";
       runtimeInputs = [pkgs.rclone pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.util-linux pkgs.fzf];
@@ -136,6 +215,7 @@
         account=${lib.escapeShellArg cfg.auth.accountRemote}
         scopes=${lib.escapeShellArg cfg.auth.scopes}
         marker=sharepoint-nix
+        state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
         auth=()
         ${lib.optionalString (cfg.auth.clientId != null) ''
           auth+=(client_id=${lib.escapeShellArg cfg.auth.clientId})
@@ -181,6 +261,15 @@
           conf "$account" token | jq -r .access_token
         }
 
+        # The same without ever signing in: for the launcher and scripts.
+        token_quiet() {
+          if ! has "$account" || ! rclone lsf --max-depth 1 "$account:" >/dev/null 2>&1; then
+            echo "Not signed in, or the sign-in expired: run sharepoint login." >&2
+            return 3
+          fi
+          conf "$account" token | jq -r .access_token
+        }
+
         graph() {
           local url="https://graph.microsoft.com/v1.0$1"
           while [ -n "$url" ]; do
@@ -204,28 +293,65 @@
           graph "/sites?search=*&\$select=id,displayName,webUrl" |
             jq -r '[.displayName, .webUrl, .id] | @tsv' | sort -f
         }
+        sites_json() {
+          graph "/sites?search=*&\$select=id,displayName,webUrl" | jq -s -f ${./sharepoint/graph-sites.jq}
+        }
+
+        resolve_site() { # a site id, or its https://<tenant>.sharepoint.com/sites/<site> URL -> id
+          local host spath
+          if [[ $1 == http* ]]; then
+            host=$(sed -E 's#^https?://([^/]+).*#\1#' <<<"$1")
+            spath=$(sed -nE 's#^https?://[^/]+(/(sites|teams)/[^/?]+).*#\1#p' <<<"$1")
+            [ -n "$spath" ] || { echo "Expected https://<tenant>.sharepoint.com/sites/<site>; got $1" >&2; return 2; }
+            curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/sites/$host:$spath?\$select=id" | jq -r .id
+          else
+            echo "$1"
+          fi
+        }
+
+        drives_of() { # site (id, URL or onedrive) -> its drives, one JSON object per line
+          local sid
+          if [ "$1" = onedrive ]; then
+            curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/me/drive?\$select=id,name,webUrl" | jq -c .
+          else
+            sid=$(resolve_site "$1")
+            graph "/sites/$sid/drives?\$select=id,name,webUrl"
+          fi
+        }
+
+        remember() { # remote site library web_url -> remotes.json
+          local rj="$state/remotes.json" tmp
+          mkdir -p "$state"
+          tmp=$(mktemp "$state/.remotes.XXXXXX")
+          { jq -c 'if type == "object" then . else {} end' "$rj" 2>/dev/null || echo '{}'; } |
+            jq --arg r "$1" --arg site "$2" --arg lib "$3" --arg url "$4" \
+              '. + {($r): {site: $site, library: $lib, web_url: (if $url == "" then null else $url end)}}' >"$tmp"
+          mv "$tmp" "$rj"
+        }
 
         add() {
           remote=''${1:-} site=''${2:-} library=''${3:-}
-          TOKEN=$(token)
+          if [ -n "$remote" ] && [ -n "$site" ] && [ -n "$library" ]; then
+            TOKEN=$(token_quiet) # everything given: no prompt, no sign-in
+          else
+            TOKEN=$(token)
+          fi
           if [ -z "$site" ]; then
             site=$( { printf 'Your OneDrive\tonedrive\n'; sites | awk -F'\t' '{printf "%s  (%s)\t%s\n", $1, $2, $3}'; } |
               pick "Site") || true
             [ -n "$site" ] || { echo "No site picked." >&2; exit 1; }
           fi
           if [ "$site" = onedrive ]; then
-            drive=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/me/drive?\$select=id,name")
+            drive=$(drives_of onedrive)
             id=$(jq -r .id <<<"$drive"); type=business; sname=onedrive; library=OneDrive
+            sdisplay="Your OneDrive"
+            weburl=$(jq -r '.webUrl // empty' <<<"$drive")
           else
-            if [[ $site == http* ]]; then
-              host=$(sed -E 's#^https?://([^/]+).*#\1#' <<<"$site")
-              spath=$(sed -nE 's#^https?://[^/]+(/(sites|teams)/[^/?]+).*#\1#p' <<<"$site")
-              [ -n "$spath" ] || { echo "Expected https://<tenant>.sharepoint.com/sites/<site>; got $site" >&2; exit 2; }
-              site=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/sites/$host:$spath?\$select=id" | jq -r .id)
-            fi
+            site=$(resolve_site "$site")
             sinfo=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/sites/$site?\$select=displayName,webUrl")
             sname=$(jq -r .displayName <<<"$sinfo")
-            drives=$(graph "/sites/$site/drives?\$select=id,name,webUrl")
+            sdisplay=$sname
+            drives=$(drives_of "$site")
             if [ -z "$library" ]; then
               if [ "$(grep -c . <<<"$drives")" -eq 1 ]; then
                 library=$(jq -r .name <<<"$drives")
@@ -235,6 +361,7 @@
             fi
             id=$(jq -r --arg n "$library" 'select(.name == $n) | .id' <<<"$drives")
             [ -n "$id" ] || { echo "No library '$library' in $sname." >&2; exit 1; }
+            weburl=$(jq -r --arg n "$library" 'select(.name == $n) | .webUrl // empty' <<<"$drives" | head -1)
             type=documentLibrary
           fi
           if [ -z "$remote" ]; then
@@ -242,7 +369,17 @@
             case "$library" in Documents | "Shared Documents" | OneDrive) ;; *) remote="$remote-$(slug "$library")" ;; esac
             if [ -t 0 ]; then read -rei "$remote" -p "Name for it: " remote; fi
           fi
-          has "$remote" && { echo "'$remote' exists already." >&2; exit 1; }
+          if has "$remote"; then
+            # The same library again (e.g. connected before remotes.json
+            # existed): refresh what remotes.json knows of it.
+            if [ "$(conf "$remote" drive_id)" = "$id" ]; then
+              remember "$remote" "$sdisplay" "$library" "$weburl"
+              echo "$remote → $sname / $library (connected already; details refreshed)"
+              return 0
+            fi
+            echo "'$remote' exists already." >&2
+            exit 1
+          fi
           extra=()
           for k in client_id client_secret; do
             v=$(conf "$account" "$k")
@@ -251,6 +388,7 @@
           rclone config create "$remote" onedrive token="$(conf "$account" token)" \
             drive_id="$id" drive_type="$type" access_scopes="$scopes" description="$marker" \
             "''${extra[@]}" config_refresh_token=false --non-interactive --no-obscure >/dev/null
+          remember "$remote" "$sdisplay" "$library" "$weburl"
           echo "$remote → $sname / $library"
           rclone lsf --max-depth 1 "$remote:" | head -10 | sed 's/^/  /'
           echo
@@ -259,11 +397,30 @@
           echo "  preferences.sharepoint.syncs.<name> = {remote = \"$remote\"; path = \"<folder>\";};"
         }
 
-        case "$1" in
+        usage() { echo "usage: sharepoint-login login | add [remote] [site] [library] | sites [--json] | libraries <site> [--json]" >&2; exit 2; }
+        case "''${1:-}" in
           login) signin ;;
           add) shift; add "$@" ;;
-          sites) TOKEN=$(token); sites | cut -f1,2 | column -t -s "$(printf '\t')" ;;
-          *) echo "usage: sharepoint-login login|add [remote] [site] [library]|sites" >&2; exit 2 ;;
+          sites)
+            if [ "''${2:-}" = --json ]; then
+              TOKEN=$(token_quiet)
+              sites_json
+            else
+              TOKEN=$(token)
+              sites | cut -f1,2 | column -t -s "$(printf '\t')"
+            fi
+            ;;
+          libraries)
+            [ $# -ge 2 ] || usage
+            if [ "''${3:-}" = --json ]; then
+              TOKEN=$(token_quiet)
+              drives_of "$2" | jq -s -f ${./sharepoint/graph-drives.jq}
+            else
+              TOKEN=$(token)
+              drives_of "$2" | jq -r '[.name, .webUrl] | @tsv' | column -t -s "$(printf '\t')"
+            fi
+            ;;
+          *) usage ;;
         esac
       '';
     };
@@ -308,43 +465,11 @@
       '';
     };
 
-    # One copy run (declared syncs and ad hoc copies): mirror, then stamp
-    # ~/.local/state/sharepoint/synced-<name> for status and agents.
-    syncRun = pkgs.writeShellApplication {
-      name = "sharepoint-sync-run";
-      runtimeInputs = [pkgs.rclone pkgs.coreutils];
-      text = ''
-        name=$1 src=$2 maxdel=$3
-        shift 3
-        dest="$HOME/${cfg.syncDir}/$name"
-        state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
-        mkdir -p "$dest" "$state"
-        args=(--ignore-size --ignore-checksum --transfers 4 --log-level NOTICE --stats-one-line --stats 0)
-        [ "$maxdel" = none ] || args+=(--max-delete "$maxdel")
-        rclone sync "$src" "$dest" "''${args[@]}" "$@"
-        date -Is >"$state/synced-$name"
-      '';
-    };
-
-    # Python core: state (status.json), run classification, where/fresh/bar.
-    # Paths and nix-declared mounts come in through the environment.
-    core =
-      pkgs.runCommand "sharepoint-core" {
-        nativeBuildInputs = [pkgs.makeWrapper];
-        meta.mainProgram = "sharepoint-core";
-      } ''
-        makeWrapper ${pkgs.python3}/bin/python3 $out/bin/sharepoint-core \
-          --add-flags ${./sharepoint/sharepoint_core.py} \
-          --set SHAREPOINT_MOUNT_DIR ${home}/${cfg.mountDir} \
-          --set SHAREPOINT_SYNC_DIR ${home}/${cfg.syncDir} \
-          --set SHAREPOINT_NIX_MOUNTS ${lib.escapeShellArg (lib.concatStringsSep " " mountRemotes)} \
-          --suffix PATH : ${lib.makeBinPath [pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd]}
-      '';
-
     cli = pkgs.writeShellApplication {
       name = "sharepoint";
-      runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk check login];
+      runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk check login core];
       text = ''
+        ${lib.concatStrings (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") coreEnv)}
         state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
         adhoc="$state/adhoc"
         units="''${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -355,12 +480,18 @@
           cat <<'EOF'
         sharepoint: SharePoint libraries as mounts, synced copies and backups
 
-          status                          everything at a glance (default)
+          status [--json]                 everything at a glance (default); --json:
+                                          status.json plus live mounts
+          where <path>                    the SharePoint source and web link of a file
+                                          in a copy or mount (JSON)
+          fresh <copy> --within <age>     exit 0 when the copy's last good run is
+                                          within <age> (90s, 15m, 2h, 3d), 1 if not
           ls                              mounts and copies, nix or ad hoc
           login                           sign in (or again, when it expired): every
                                           library picks up the new sign-in
           add [remote] [site] [library]   pick a site, then a library, and connect it
-          sites                           the SharePoint sites you can reach
+          sites [--json]                  the SharePoint sites you can reach
+          libraries <site> [--json]       a site's libraries (site id, URL or onedrive)
           mount <remote>                  mount a library now (ad hoc, kept until unmount)
           unmount <remote>                stop an ad hoc mount
           copy <name> <remote>:<path> [--every <OnCalendar>] [--max-delete <n|none>]
@@ -448,6 +579,7 @@
         }
         case "''${1:-status}" in
           status)
+            if [ "''${2:-}" = --json ]; then exec sharepoint-core status --json; fi
             list
             echo
             echo "Sign-in check:"
@@ -468,7 +600,16 @@
               case "$yn" in n* | N*) ;; *) exec "$0" mount "$remote" ;; esac
             fi
             ;;
-          sites) sharepoint-login sites ;;
+          sites) shift; sharepoint-login sites "$@" ;;
+          libraries) shift; sharepoint-login libraries "$@" ;;
+          where)
+            [ $# -eq 2 ] || { usage; exit 2; }
+            exec sharepoint-core where "$2"
+            ;;
+          fresh)
+            if [ $# -ne 4 ] || [ "$3" != --within ]; then usage; exit 2; fi
+            exec sharepoint-core fresh "$2" --within "$4"
+            ;;
           mount)
             [ $# -eq 2 ] || { usage; exit 2; }
             valid "$2"
@@ -550,6 +691,9 @@
 
     onFailure = unit: {OnFailure = ["sharepoint-alert@${unit}.service"];};
 
+    # coreEnv as systemd Environment= entries (quoted: values may hold spaces).
+    coreEnvUnit = lib.mapAttrsToList (k: v: ''"${k}=${v}"'') coreEnv;
+
     mountArgs = remote: dir: size: age: extra:
       lib.concatStringsSep " " ([
           rclone
@@ -599,6 +743,7 @@
         // onFailure "sharepoint-sync-${name}";
       Service = {
         Type = "oneshot";
+        Environment = coreEnvUnit;
         ExecCondition = "${hasRemote} ${s.remote}";
         ExecStart = lib.escapeShellArgs ([
             (lib.getExe syncRun)
@@ -884,6 +1029,7 @@
                 // onFailure "sharepoint-copy-%i";
               Service = {
                 Type = "oneshot";
+                Environment = coreEnvUnit ++ ["SHAREPOINT_COPY_KIND=adhoc"];
                 EnvironmentFile = "%S/sharepoint/adhoc/copy-%i.env";
                 ExecStart = "${lib.getExe syncRun} %i \${SRC} \${MAXDELETE}";
                 Nice = 10;
@@ -906,6 +1052,7 @@
                 // onFailure "sharepoint-check";
               Service = {
                 Type = "oneshot";
+                Environment = coreEnvUnit;
                 ExecStart = lib.getExe check;
               };
             };
@@ -919,7 +1066,7 @@
             sharepoint-check = {
               Unit.Description = "SharePoint login check";
               Timer = {
-                OnCalendar = "daily";
+                OnCalendar = "hourly";
                 OnStartupSec = "10min";
                 Persistent = true;
               };
@@ -930,9 +1077,10 @@
     };
   };
   perSystem = {pkgs, ...}: {
-    checks.sharepoint = pkgs.runCommand "sharepoint-check" {nativeBuildInputs = [pkgs.python3 pkgs.rclone];} ''
+    checks.sharepoint = pkgs.runCommand "sharepoint-check" {nativeBuildInputs = [pkgs.python3 pkgs.rclone pkgs.jq];} ''
       cp -r ${./sharepoint} sharepoint
       export HOME=$TMPDIR
+      export SHAREPOINT_SYNC_RUN=${pkgs.lib.getExe (mkSyncRun pkgs (mkCore pkgs {}) "data/sharepoint")}
       python3 -m unittest discover -s sharepoint/tests -v
       touch $out
     '';
