@@ -26,7 +26,7 @@ NOTE = "Read-only mirror of SharePoint; local edits are replaced on the next cop
 CLASSES = [
     ("signin", ("invalid_grant", "AADSTS700082", "401 Unauthorized")),
     ("delete-guard", ("max-delete threshold reached",)),
-    ("throttled", ("429", "activityLimitReached")),
+    ("throttled", (r"\b429\b", "activityLimitReached")),
     ("network", ("no such host", "i/o timeout", "connection refused")),
 ]
 
@@ -47,7 +47,7 @@ def classify(log_lines):
         return None, None
     for cls, needles in CLASSES:
         for m in msgs:
-            if any(n in m for n in needles):
+            if any(re.search(n, m) for n in needles):
                 return cls, m
     return "other", msgs[-1]
 
@@ -211,21 +211,36 @@ def cmd_record_remote(a):
         s["remotes"][a.remote] = {"state": a.state, "checked": now_iso(), "error": a.error}
 
 
+def unit_active(unit):
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True, timeout=10)
+        return "active" if r.stdout.strip() == "active" else "inactive"
+    except (OSError, subprocess.SubprocessError):
+        return "inactive"
+
+
+def adhoc_mounts():
+    """Enabled sharepoint-mount@<name> instances, like the CLI's adhoc_mounts."""
+    try:
+        r = subprocess.run(["systemctl", "--user", "list-unit-files", "--no-legend", "sharepoint-mount@*.service"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out = []
+    for line in r.stdout.splitlines():
+        cols = line.split()
+        m = re.fullmatch(r"sharepoint-mount@(.+)\.service", cols[0]) if len(cols) > 1 and cols[1] == "enabled" else None
+        if m:
+            out.append(m.group(1))
+    return out
+
+
 def mounts_live(s):
-    names = [n for n in os.environ.get("SHAREPOINT_NIX_MOUNTS", "").split() if n]
-    wants = os.path.join(os.environ.get("HOME", "."), ".config/systemd/user/default.target.wants")
-    for p in sorted(glob.glob(os.path.join(wants, "sharepoint-mount@*.service"))):
-        n = os.path.basename(p)[len("sharepoint-mount@"):-len(".service")]
-        if n and n not in names:
-            names.append(n)
     out = {}
-    for n in names:
-        try:
-            r = subprocess.run(["systemctl", "--user", "is-active", f"sharepoint-mount@{n}.service"],
-                               capture_output=True, text=True, timeout=10)
-            out[n] = "active" if r.stdout.strip() == "active" else "inactive"
-        except (OSError, subprocess.SubprocessError):
-            out[n] = "inactive"
+    for n in os.environ.get("SHAREPOINT_NIX_MOUNTS", "").split():
+        out[n] = unit_active(f"sharepoint-mount-{n}.service")
+    for n in adhoc_mounts():
+        out.setdefault(n, unit_active(f"sharepoint-mount@{n}.service"))
     return out
 
 
@@ -301,9 +316,7 @@ def cmd_bar(a):
             if c.get("state") == "running":
                 busy.append(n)
             elif c.get("state") == "failed":
-                if c.get("error_class") == "signin":
-                    signin.add(split_source(c.get("source", ""))[0] or n)
-                else:
+                if c.get("error_class") != "signin":  # signin lives on the remote
                     problems.append(f"{n}: {c.get('error_class')}: {c.get('error') or 'failed'}")
     tip = [f"{r}: sign-in expired, run `sharepoint login`" for r in sorted(signin)] + problems
     n = len(signin) + len(problems)

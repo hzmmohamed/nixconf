@@ -35,6 +35,9 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(core.classify([err("HTTP 429 too many")])[0], "throttled")
         self.assertEqual(core.classify([err("activityLimitReached")])[0], "throttled")
 
+    def test_classify_429_word_boundary(self):
+        self.assertEqual(core.classify([err("cannot read report_2429.xlsx")])[0], "other")
+
     def test_classify_network(self):
         for m in ("dial: no such host", "i/o timeout", "connection refused"):
             self.assertEqual(core.classify([err(m)])[0], "network", m)
@@ -204,10 +207,32 @@ class CliTests(unittest.TestCase):
         self.assertIn("sharepoint login", b["tooltip"])
 
     def test_status_json_mounts(self):
-        self.fb.add("systemctl", stdout="active\n")
-        self.env = self.fb.env(**{k: self.env[k] for k in self.env if k.startswith(("SHAREPOINT", "XDG", "HOME"))})
+        # Fake systemctl: only the exact expected unit names are active/enabled.
+        script = self.fb.bin_dir / "systemctl"
+        script.write_text(f"""#!{sys.executable}
+import sys
+a = sys.argv[1:]
+if "list-unit-files" in a:
+    print("sharepoint-mount@adh.service enabled enabled")
+    print("sharepoint-mount@off.service disabled enabled")
+    sys.exit(0)
+if "is-active" in a:
+    ok = a[-1] in ("sharepoint-mount-alex.service", "sharepoint-mount@adh.service")
+    print("active" if ok else "inactive")
+    sys.exit(0 if ok else 3)
+sys.exit(1)
+""")
+        script.chmod(0o755)
         s = json.loads(self.run_core("status", "--json").stdout)
-        self.assertEqual(s["mounts"], {"alex": "active"})
+        self.assertEqual(s["mounts"], {"alex": "active", "adh": "active"})
+
+    def test_signin_cleared_by_remote_ok(self):
+        self.run_core("record-start", "copy", "c", "--source", "alex:P", "--dir", str(self.root / "c"))
+        log = self.write_log("l.json", [err("invalid_grant")])
+        self.run_core("record-end", "copy", "c", "--log", str(log), "--exit", "1")
+        self.assertEqual(self.bar()["class"], "attention")
+        self.run_core("record-remote", "alex", "ok")
+        self.assertEqual(self.bar()["class"], "ok")
 
     def test_status_json_without_systemctl(self):
         s = json.loads(self.run_core("status", "--json").stdout)
