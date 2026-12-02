@@ -776,6 +776,13 @@ in {
                                           ones as {"waiting": true, ...})
           undo <id>                       put back the version an agent's send
                                           replaced (exit 3 when it changed since)
+          doctor [--share-link <url>] [--probe-folder <path|remote:path>] [--word] [--json]
+                                          probe the tenant once, after a deploy: sign-ins,
+                                          whether sharing links resolve, whether If-Match
+                                          is honoured (a probe file is created in an
+                                          allowed folder and deleted), and --word, a save
+                                          while the file is open in Word for the web
+                                          (needs a terminal); results in doctor.json
           add [remote] [site] [library]   pick a site, then a library, and connect it
           open <link|path|name> [--print|--json] [--connect]
                                           the local file of a pasted SharePoint link
@@ -949,7 +956,7 @@ in {
             # Working copies (sp_drafts.py): allow-list checked in the core.
             exec sharepoint-core "$@"
             ;;
-          open | search)
+          open | search | doctor)
             verb=$1
             shift
             exec sharepoint-core "$verb" "$@"
