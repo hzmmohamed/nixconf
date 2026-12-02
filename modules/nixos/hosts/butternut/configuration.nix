@@ -123,9 +123,10 @@
 
     # SharePoint (TfC): read-only rclone mounts under ~/sharepoint and synced
     # copies under ~/data/sharepoint for agents (features/sharepoint.nix).
-    # Remotes are made once by hand: `sharepoint setup <remote>`.
+    # Remotes are made once by hand: `sharepoint setup <remote> <site-url>`.
     # preferences.sharepoint.libraries.<remote> = {};
     # preferences.sharepoint.syncs.<name> = {remote = "<remote>"; path = "<folder>";};
+    # preferences.sharepoint.backups.<name> = {remote = "<remote>"; budget = "400G";};
 
     # Swap behind zram, for big builds on top of agents.
     preferences.memoryGuard.swapfileSize = 16 * 1024;
