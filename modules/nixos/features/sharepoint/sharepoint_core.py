@@ -663,6 +663,14 @@ def problems(s):
             continue
         out[f"budget:{n}"] = (f"{n} backup at {p}% of its budget",
                               f"{human(used)} of {human(budget)} (current and kept versions).", [("open", "Open backup")])
+    # Working copies queued behind Word (sp_drafts): drafts.json, not status.json.
+    for path, d in sorted(load_json("drafts.json").items()):
+        if isinstance(d, dict) and d.get("state") == "queued":
+            name = os.path.basename(d.get("path") or path)
+            out[f"queued:{path}"] = (
+                "1 file is waiting: open in Word",
+                f"{name} is open on someone's PC. It will be sent when it's closed, or send it as a copy.",
+                [("send-copy", "Send as a copy"), ("keep", "Keep waiting")])
     return out
 
 
@@ -885,6 +893,23 @@ def act(action, problem):
     if action == "open":
         d = s["backups"].get(name, {}).get("dir")
         return launch(["xdg-open", d]) if d else 1
+    if action == "keep":  # a queued draft: keep waiting (the notification is done)
+        return 0
+    if action == "send-copy":  # queued:<draft path>
+        import sp_drafts
+        e = load_json("drafts.json").get(name)
+        if not isinstance(e, dict):
+            print(f"no working copy {name!r}", file=sys.stderr)
+            return 1
+        rc = sp_drafts.send_one(name, e.get("note") or "sent as a copy", as_copy=True, wait=False)
+        run(["systemctl", "--user", "start", "--no-block", "sharepoint-notify.service"])
+        return rc
+    if action == "review":  # the launcher's "Sent by agents"
+        import sp_drafts
+        return run(["vicinae", "deeplink", sp_drafts.SENT_DEEPLINK])
+    if action == "undo-sent":  # sent:<id>,<id>...
+        import sp_drafts
+        return max([sp_drafts.undo(i) for i in name.split(",") if i] or [2])
     print(f"unknown action {action!r}", file=sys.stderr)
     return 2
 
@@ -1246,7 +1271,8 @@ def parser():
     q = sub.add_parser("notify-scan", help="show, replace and close notifications to match status.json")
     q.set_defaults(fn=cmd_notify_scan)
     q = sub.add_parser("act", help="run a notification's action")
-    q.add_argument("action", choices=("login", "force", "force-all", "once", "open-web", "show", "open"))
+    q.add_argument("action", choices=("login", "force", "force-all", "once", "open-web", "show", "open", "keep",
+                                      "send-copy", "review", "undo-sent"))
     q.add_argument("problem")
     q.set_defaults(fn=cmd_act)
     q = sub.add_parser("budget-plan", help="prune versions so upstream + versions fit; exit 3 if upstream alone doesn't")

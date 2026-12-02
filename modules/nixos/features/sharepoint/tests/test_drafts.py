@@ -3,7 +3,9 @@ import os
 import re
 import sys
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -11,6 +13,8 @@ sys.path.insert(0, str(HERE))
 
 from fakegraph import FakeGraph, fake_rclone  # noqa: E402
 from test_core import CoreCase  # noqa: E402
+import sharepoint_core as core  # noqa: E402
+import sp_drafts  # noqa: E402
 
 WEB = "https://t.sharepoint.com/sites/x/Shared Documents"
 SEL = "?$select=id,name,eTag,cTag,size,lastModifiedDateTime,lastModifiedBy,file,folder,webUrl"
@@ -46,7 +50,11 @@ class DraftCase(CoreCase):
         cfg.write_text(json.dumps([{"remote": "alex", "path": "Proposals", "added": "2026-12-02T10:00:00+01:00"}]))
         self.rclone(TOKENS)
         self.env.update(SHAREPOINT_GRAPH_URL=self.g.url, SHAREPOINT_ACCOUNT_REMOTE="acct",
-                        SHAREPOINT_DRAFTS_DIR=str(self.home / "drafts"))
+                        SHAREPOINT_DRAFTS_DIR=str(self.home / "drafts"), SHAREPOINT_CORE="/fake/sharepoint-core",
+                        SHAREPOINT_LOCK_RETRY_S="0", SHAREPOINT_LOCK_WAIT_S="0")
+        # Never the real ones: a transient unit, a notification, the launcher.
+        for tool in ("systemd-run", "notify-send", "vicinae"):
+            self.fb.add(tool)
         self.draft = self.home / "drafts/alex/Proposals/Tech v3.docx"
 
     def rclone(self, dump):
@@ -70,6 +78,46 @@ class DraftCase(CoreCase):
 
     def calls(self, method, path_part):
         return [c for c in self.g.calls if c[0] == method and path_part in c[1]]
+
+    def route_copies(self, rel="Proposals/Tech v3.docx"):
+        """Answer the PUT of the dated copy names for this minute and the
+        next two, so a send that crosses a minute still finds its route."""
+        now = datetime.now().astimezone()
+        names = [sp_drafts.copy_name(rel, now + timedelta(minutes=k)) for k in range(3)]
+        for n in names:
+            self.g.route("PUT", f"/drives/b!D/root:/{n}:/content?@microsoft.graph.conflictBehavior=fail",
+                         meta(iid="K1", name=os.path.basename(n), etag="K"), status=201)
+        return names
+
+    def locked(self, holder="i:0#.f|membership|karim@t.com"):
+        msg = f"The file Proposals/Tech v3.docx is locked for shared use by {holder}"
+        self.g.route("PUT", ITEM + "/content", {"error": {"code": "resourceLocked", "message": msg}}, status=423)
+
+    def queue(self, note="figures updated"):
+        """A working copy queued behind Word (wait 0)."""
+        self.edit()
+        self.draft.write_bytes(b"agent v2")
+        self.serve_item(meta())
+        self.locked()
+        r = self.run_core("send", str(self.draft), "-m", note, check=False)
+        self.assertEqual(r.returncode, 5, r.stderr)
+        return r
+
+    def journal(self):
+        p = self.sp / "sent.jsonl"
+        return [json.loads(x) for x in p.read_text().splitlines() if x] if p.exists() else []
+
+    def write_journal(self, *entries):
+        self.sp.mkdir(parents=True, exist_ok=True)
+        (self.sp / "sent.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries))
+
+    def entry(self, i="1-aaaaaaaa", path="Proposals/Tech v3.docx", ago=timedelta(0), **kw):
+        e = {"id": i, "time": (datetime.now().astimezone() - ago).isoformat(timespec="seconds"),
+             "draft": str(self.draft), "remote": "alex", "path": path, "drive_id": "b!D", "item_id": "I1",
+             "version_before": "1.0", "version_after": "2.0", "note": "n", "by": "t1", "size_before": 9,
+             "size_after": 8, "new_file": False, "as_copy": False, "undone": False}
+        e.update(kw)
+        return e
 
 
 class EditTests(DraftCase):
@@ -200,14 +248,6 @@ class SendTests(DraftCase):
         self.assertIn("Nothing was sent", r.stdout)
         self.assertEqual(self.drafts()[str(self.draft)]["state"], "behind")
 
-    def test_send_423_open_in_word_exit_5(self):
-        self.edit()
-        self.serve_item(meta())
-        self.g.route("PUT", ITEM + "/content", {"error": {"code": "resourceLocked"}}, status=423)
-        r = self.send(str(self.draft), "-m", "x")
-        self.assertEqual(r.returncode, 5, r.stderr)
-        self.assertIn("open in Word: not sent", r.stdout + r.stderr)
-
     def test_send_gone_exit_3(self):
         self.edit()
         self.g.routes.pop(("GET", ITEM + SEL))
@@ -253,19 +293,16 @@ class SendTests(DraftCase):
         self.draft.write_bytes(b"agent v2")
         self.serve_item(meta(etag="E9", when="2026-12-02T10:12:00Z"))
         self.assertEqual(self.send(str(self.draft), "-m", "x").returncode, 3)
+        names = self.route_copies()
         self.g.calls.clear()
         r = self.send(str(self.draft), "-m", "beside", "--as-copy")
+        self.assertEqual(r.returncode, 0, r.stderr)
         puts = [c for c in self.g.calls if c[0] == "PUT"]
         self.assertEqual(len(puts), 1)
         copy = re.match(r"^/drives/b!D/root:/(Proposals/Tech v3 \(agent [^)]+\)\.docx):/content"
                         r"\?@microsoft\.graph\.conflictBehavior=fail$", puts[0][1])
         self.assertTrue(copy, puts[0][1])
-        self.assertEqual(r.returncode, 1)  # no route yet: learn the name, then answer it
-        self.g.route("PUT", puts[0][1], meta(iid="C1", name=os.path.basename(copy.group(1)), etag="K"), status=201)
-        self.g.calls.clear()
-        r = self.send(str(self.draft), "-m", "beside", "--as-copy")
-        if r.returncode != 0:  # the minute turned: the name moved on
-            self.skipTest("clock crossed a minute between sends")
+        self.assertIn(copy.group(1), names)
         self.assertIn("beside       the original, unchanged", r.stdout)
         self.assertEqual(self.calls("GET", "/content"), [])
         self.assertEqual(self.draft.read_bytes(), b"agent v2")
@@ -357,6 +394,205 @@ class SendTests(DraftCase):
         self.assertEqual(r.returncode, 6, r.stderr)
         self.assertIn("Writing needs the second sign-in; ask the user to run: sharepoint login --write", r.stderr)
         self.assertEqual(self.calls("PUT", ""), [])
+
+
+class QueueTests(DraftCase):
+    def test_lock_wait_text(self):
+        self.assertEqual(sp_drafts.lock_text(60, 600), "Trying again every minute for 10 minutes.")
+        self.assertEqual(sp_drafts.lock_text(30, 90), "Trying again every 30 s for 2 minutes.")
+
+    def test_send_423_waits_then_queues_exit_5(self):
+        r = self.queue()
+        out = r.stdout.splitlines()
+        self.assertTrue(out[0].startswith("waiting      karim@t.com has this file open in Word. Trying again "),
+                        out)
+        self.assertRegex(out[1], r"^queued       still open at \d\d:\d\d\. It stays in the queue; the owner has "
+                                 r"been told\. Your working copy is safe\.$")
+        self.assertEqual(len(self.calls("PUT", "")), 1)
+        e = self.drafts()[str(self.draft)]
+        self.assertEqual((e["state"], e["note"]), ("queued", "figures updated"))
+        self.assertTrue(e["queued_at"])
+        self.assertIn(["systemctl", "--user", "start", "--no-block", "sharepoint-notify.service"],
+                      [[Path(c[0]).name, *c[1:]] for c in self.fb.calls("systemctl")])
+        self.assertEqual(self.draft.read_bytes(), b"agent v2")
+        self.assertEqual(self.journal(), [])
+        self.assertTrue(self.run_core("drafts").stdout.splitlines()[1].startswith("queued: open in Word"))
+
+    def test_send_423_retry_rechecks_etag(self):
+        self.edit()
+        self.draft.write_bytes(b"agent v2")
+        self.serve_item(meta())
+        self.env.update(SHAREPOINT_LOCK_WAIT_S="5")
+        self.g.route_seq("PUT", ITEM + "/content", [(423, {"error": {"code": "resourceLocked"}}),
+                                                   (200, meta(etag="E2"))])
+        r = self.run_core("send", str(self.draft), "-m", "x", check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("waiting      Someone has this file open in Word."), r.stdout)
+        self.assertEqual(len(self.calls("PUT", ITEM + "/content")), 2)
+        checks = [c for c in self.g.calls if c[:2] == ("GET", ITEM + SEL)]
+        self.assertGreaterEqual(len(checks), 2)
+        self.assertEqual(self.drafts()[str(self.draft)]["state"], "sent")
+
+    def test_send_queued_retries_and_sends(self):
+        self.queue()
+        queued_at = self.drafts()[str(self.draft)]["queued_at"]
+        self.g.calls.clear()
+        r = self.run_core("send-queued", check=False)  # still open: stays queued, same clock
+        self.assertEqual(r.returncode, 0, r.stderr)
+        e = self.drafts()[str(self.draft)]
+        self.assertEqual((e["state"], e["queued_at"]), ("queued", queued_at))
+        self.assertEqual(len(self.calls("PUT", "")), 1)
+        self.g.route("PUT", ITEM + "/content", meta(etag="E2"))
+        self.g.route_seq("GET", ITEM + "/versions?$top=1", [(200, {"value": [{"id": "1.0"}]}),
+                                                           (200, {"value": [{"id": "2.0"}]})])
+        r = self.run_core("send-queued", check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        e = self.drafts()[str(self.draft)]
+        self.assertEqual((e["state"], e["note"]), ("sent", "figures updated"))
+        self.assertNotIn("queued_at", e)
+        j = self.journal()
+        self.assertEqual(len(j), 1)
+        self.assertEqual((j[0]["note"], j[0]["version_before"], j[0]["version_after"]),
+                         ("figures updated", "1.0", "2.0"))
+
+    def test_send_queued_leaves_old_entries(self):
+        self.queue()
+        old = (datetime.now().astimezone() - timedelta(days=8)).isoformat(timespec="seconds")
+        d = self.drafts()
+        d[str(self.draft)]["queued_at"] = old
+        (self.sp / "drafts.json").write_text(json.dumps(d))
+        self.g.calls.clear()
+        self.assertEqual(self.run_core("send-queued").returncode, 0)
+        self.assertEqual(self.g.calls, [])
+        self.assertEqual(self.drafts()[str(self.draft)]["state"], "queued")
+        self.assertTrue(self.run_core("drafts").stdout.splitlines()[1].startswith("queued 7+ days: not retried"))
+
+    def test_queued_problem_and_send_copy_action(self):
+        self.queue()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            p = core.problems(core.load_status())
+        key = f"queued:{self.draft}"
+        self.assertEqual(p[key], ("1 file is waiting: open in Word",
+                                  "Tech v3.docx is open on someone's PC. It will be sent when it's closed, "
+                                  "or send it as a copy.",
+                                  [("send-copy", "Send as a copy"), ("keep", "Keep waiting")]))
+        self.assertEqual(self.run_core("act", "keep", key).returncode, 0)
+        names = self.route_copies()
+        self.g.calls.clear()
+        r = self.run_core("act", "send-copy", key, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        puts = [c[1] for c in self.g.calls if c[0] == "PUT"]
+        self.assertEqual(len(puts), 1)
+        self.assertTrue(any(f"root:/{n}:/content" in puts[0] for n in names), puts)
+        e = self.drafts()[str(self.draft)]
+        self.assertEqual(e["state"], "editing")
+        self.assertNotIn("queued_at", e)
+        self.assertTrue(e["copy_sent_at"])
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertNotIn(key, core.problems(core.load_status()))
+        j = self.journal()
+        self.assertEqual((len(j), j[0]["as_copy"], j[0]["note"]), (1, True, "figures updated"))
+
+
+class JournalTests(DraftCase):
+    def test_journal_line_and_sent_list(self):
+        self.env["T3_THREAD_ID"] = "thread-7"
+        self.edit()
+        self.draft.write_bytes(b"agent v2")
+        self.serve_item(meta(), meta(etag="E2", size=18), content=b"server v2")
+        self.g.route("PUT", ITEM + "/content", meta(etag="E2", size=18))
+        self.g.route_seq("GET", ITEM + "/versions?$top=1", [(200, {"value": [{"id": "1.0"}]}),
+                                                           (200, {"value": [{"id": "2.0"}]})])
+        self.assertEqual(self.run_core("send", str(self.draft), "-m", "4.2 rewritten").returncode, 0)
+        j = self.journal()
+        self.assertEqual(len(j), 1)
+        e = j[0]
+        self.assertEqual(sorted(e), sorted(["id", "time", "draft", "remote", "path", "drive_id", "item_id",
+                                            "version_before", "version_after", "note", "by", "size_before",
+                                            "size_after", "new_file", "as_copy", "undone"]))
+        self.assertRegex(e["id"], r"^\d{13}-[0-9a-f]{8}$")
+        self.assertEqual((e["by"], e["path"], e["item_id"], e["version_before"], e["version_after"], e["note"],
+                          e["size_before"], e["size_after"], e["new_file"], e["as_copy"], e["undone"]),
+                         ("thread-7", "Proposals/Tech v3.docx", "I1", "1.0", "2.0", "4.2 rewritten", 9, 18,
+                          False, False, False))
+        self.assertEqual(self.fb.calls("systemd-run")[-1][1:],
+                         ["--user", "--collect", "--quiet", "--on-active=10s", "--unit=sharepoint-sent-notify",
+                          "--", "/fake/sharepoint-core", "notify-sent"])
+        # An older one, outside the default week; and one waiting.
+        old = self.entry("0-bbbbbbbb", path="Proposals/Old.md", ago=timedelta(days=10))
+        (self.sp / "sent.jsonl").write_text(json.dumps(old) + "\n" + (self.sp / "sent.jsonl").read_text())
+        d = self.drafts()
+        w = str(self.home / "drafts/alex/Proposals/ملخص.docx")
+        d[w] = {"remote": "alex", "path": "Proposals/ملخص.docx", "state": "queued", "note": "figures",
+                "queued_at": core.now_iso()}
+        (self.sp / "drafts.json").write_text(json.dumps(d))
+        s = json.loads(self.run_core("sent", "--json").stdout)
+        self.assertEqual([x.get("id") for x in s], [None, e["id"]])
+        self.assertEqual((s[0]["waiting"], s[0]["draft"], s[0]["note"]), (True, w, "figures"))
+        s = json.loads(self.run_core("sent", "--json", "--since", "30d").stdout)
+        self.assertEqual([x.get("id") for x in s], [None, e["id"], "0-bbbbbbbb"])
+        txt = self.run_core("sent").stdout
+        self.assertIn("Tech v3.docx", txt)
+        self.assertIn("ملخص.docx", txt)
+        self.assertNotIn("Old.md", txt)
+
+    def test_undo_restores_version(self):
+        self.write_journal(self.entry())
+        self.g.route("GET", ITEM + "/versions?$top=1", {"value": [{"id": "2.0"}]})
+        self.g.route("GET", ITEM + "/versions/1.0", {"id": "1.0", "lastModifiedDateTime": "2026-12-02T09:00:00Z"})
+        self.g.route("POST", ITEM + "/versions/1.0/restoreVersion", b"", status=204)
+        r = self.run_core("undo", "1-aaaaaaaa", check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout.strip(), r"^undone: Tech v3\.docx is back to the version of .*\d\d:\d\d$")
+        post = self.calls("POST", "/restoreVersion")
+        self.assertEqual(len(post), 1)
+        self.assertEqual(post[0][2].get("Authorization"), "Bearer W")
+        self.assertTrue(self.journal()[0]["undone"])
+        s = json.loads(self.run_core("sent", "--json").stdout)
+        self.assertTrue(s[0]["undone"])
+
+    def test_undo_refuses_new_file_and_changed_since(self):
+        self.write_journal(self.entry("1-new", new_file=True), self.entry("2-copy", as_copy=True),
+                           self.entry("3-nobefore", version_before=None), self.entry("4-changed"))
+        r = self.run_core("undo", "1-new", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("undo of a new file would be a delete: remove it on SharePoint", r.stderr)
+        self.assertEqual(self.run_core("undo", "2-copy", check=False).returncode, 1)
+        self.assertEqual(self.run_core("undo", "3-nobefore", check=False).returncode, 1)
+        self.g.route("GET", ITEM + "/versions?$top=1", {"value": [{"id": "3.0"}]})
+        r = self.run_core("undo", "4-changed", check=False)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("changed since the agent's send; open the version history instead", r.stdout + r.stderr)
+        self.assertEqual(self.calls("POST", ""), [])
+        self.assertFalse(any(e["undone"] for e in self.journal()))
+        self.assertEqual(self.run_core("undo", "9-unknown", check=False).returncode, 2)
+
+    def test_notify_sent_batches(self):
+        self.write_journal(self.entry("0-old", path="Proposals/Old.md", ago=timedelta(days=3)),
+                           self.entry("1-a"), self.entry("2-b", path="Proposals/Sub/kickoff-deck.html"))
+        r = self.run_core("notify-sent", check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.fb.calls("notify-send")
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]
+        self.assertIn("--action=review=Review", argv)
+        self.assertIn("--action=undo=Undo both", argv)
+        self.assertIn("--wait", argv)
+        self.assertEqual(argv[-2:], ["An agent sent 2 files to X",
+                                     "Tech v3.docx and kickoff-deck.html, in Proposals. "
+                                     "The earlier versions are kept on SharePoint."])
+        self.assertTrue((self.sp / "sent-notified").read_text().strip())
+        # Nothing new: no second message.
+        self.run_core("notify-sent")
+        self.assertEqual(len(self.fb.calls("notify-send")), 1)
+        # One more, and "Review" clicked: the launcher's list.
+        self.write_journal(*self.journal(), self.entry("3-c", path="Proposals/c.md", ago=timedelta(seconds=-5)))
+        self.fb.add("notify-send", stdout="review\n")
+        self.run_core("notify-sent")
+        argv = self.fb.calls("notify-send")[-1]
+        self.assertIn("--action=undo=Undo", argv)
+        self.assertEqual(argv[-2], "An agent sent 1 file to X")
+        self.assertEqual(self.fb.calls("vicinae")[-1][1:], ["deeplink", "vicinae://launch/@hfahmi/sharepoint/sent"])
 
 
 class DraftsTests(DraftCase):

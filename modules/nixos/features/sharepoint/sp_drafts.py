@@ -10,6 +10,16 @@ and before any chunk goes up (in case a tenant ignores If-Match there).
 New files and --as-copy never replace anything (conflictBehavior=fail).
 No delete, no rename.
 
+A file open in desktop Word answers 423: send tries again every
+SHAREPOINT_LOCK_RETRY_S (60) for SHAREPOINT_LOCK_WAIT_S (600), each time
+from the eTag check, then queues the draft (state `queued`), tells the
+owner (sharepoint-notify: problems() shows `queued:<draft>`) and exits 5.
+`send-queued` (sharepoint-send-queue.timer, hourly) tries the queue again.
+
+Every send that went through is a line in $state/sent.jsonl (the "Sent by
+agents" journal: `sent`, `undo`); a transient unit runs `notify-sent` 10 s
+later, one message for the batch, with Review and Undo.
+
 send uses the separate write sign-in (`sharepoint login --write`); edit
 reads with the read-only one. Both only in folders the allow-list
 (sp_write) allows.
@@ -22,13 +32,15 @@ not sent; 6 the read or write sign-in is missing.
 import fcntl
 import json
 import os
+import re
 import shlex
+import subprocess
 import shutil
 import sys
 import tempfile
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import sharepoint_core as core
@@ -43,6 +55,8 @@ WRITE_SIGNIN = "Writing needs the second sign-in; ask the user to run: sharepoin
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 TIMEOUT = 60
+QUEUE_MAX_DAYS = 7  # queued longer: left alone (and flagged in `drafts`)
+SENT_DEEPLINK = "vicinae://launch/@hfahmi/sharepoint/sent"
 
 
 def small_upload_max():
@@ -79,12 +93,57 @@ def locked_drafts():
         core.write_atomic(drafts_file(), json.dumps(d, indent=1, ensure_ascii=False) + "\n")
 
 
+def journal_file():
+    return os.path.join(core.state_dir(), "sent.jsonl")
+
+
+@contextmanager
+def sent_lock():
+    os.makedirs(core.state_dir(), exist_ok=True)
+    with open(os.path.join(core.state_dir(), "sent.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def load_journal():
+    """The journal's entries, oldest first; unreadable lines are skipped."""
+    out = []
+    try:
+        with open(journal_file(), encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("id"):
+                    out.append(e)
+    except OSError:
+        pass
+    return out
+
+
+def core_argv():
+    """This core as a command: the installed wrapper (its environment baked
+    in), else this interpreter and script."""
+    c = os.environ.get("SHAREPOINT_CORE")
+    return [c] if c else [sys.executable, os.path.abspath(core.__file__)]
+
+
 def journal_append(entry):
-    """One line in $state/sent.jsonl: Task 5 (undo, notifications). Until
-    then a no-op. entry: {id, time, draft, remote, path, drive_id, item_id,
-    version_before, version_after, note, by, size_before, size_after,
-    new_file, as_copy, undone}."""
-    return None
+    """One line in $state/sent.jsonl, then a transient unit that runs
+    `notify-sent` in 10 s. A unit that already exists means a batch is
+    pending (it picks this line up): its failure is fine. entry: {id, time,
+    draft, remote, path, drive_id, item_id, version_before, version_after,
+    note, by, size_before, size_after, new_file, as_copy, undone}."""
+    with sent_lock():
+        with open(journal_file(), "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    try:
+        subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--on-active=10s",
+                        "--unit=sharepoint-sent-notify", "--", *core_argv(), "notify-sent"],
+                       capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 # --- times ------------------------------------------------------------------------
@@ -227,6 +286,23 @@ class DraftError(Exception):
     def __init__(self, code, msg, out=False):
         super().__init__(msg)
         self.code, self.out = code, out
+
+
+class Locked(Exception):
+    """423: the file is open in desktop Word. holder: who, when SharePoint says."""
+    def __init__(self, holder=None):
+        super().__init__(holder or "")
+        self.holder = holder
+
+
+def lock_holder(body):
+    """Who has it open, from SharePoint's 423 message ("... locked for
+    shared use by i:0#.f|membership|karim@t.com"), else None."""
+    msg = error_text(423, body)
+    m = re.search(r"locked for (?:shared|exclusive) use by\s+(\S.*?)\.?\s*$", msg)
+    if not m:
+        return None
+    return m.group(1).split("|")[-1].strip() or None
 
 
 # --- drafts -----------------------------------------------------------------------
@@ -399,7 +475,7 @@ def upload_status(st, body, new):
     if st == 409 and new:
         return 3, "a file of that name exists on SharePoint. Nothing was sent."
     if st == 423:
-        return 5, "open in Word: not sent"
+        raise Locked(lock_holder(body))
     return 1, f"SharePoint refused the upload: {error_text(st, body)}"
 
 
@@ -460,9 +536,30 @@ def crumbs(remote, rel):
     return " › ".join([e.get("site") or remote, e.get("library") or remote] + sp_write.segs(rel))
 
 
+def lock_retry_s():
+    return max(0, int(os.environ.get("SHAREPOINT_LOCK_RETRY_S") or 60))
+
+
+def lock_wait_s():
+    return max(0, int(os.environ.get("SHAREPOINT_LOCK_WAIT_S") or 600))
+
+
+def span(s):
+    if s < 60:
+        return f"{s} s"
+    m = round(s / 60)
+    return "1 minute" if m == 1 else f"{m} minutes"
+
+
+def lock_text(retry, total):
+    every = "minute" if retry == 60 else span(retry)
+    return f"Trying again every {every} for {span(total)}."
+
+
 def send_one(draft, note, as_copy=False, wait=True):
-    """Send a working copy back; the exit code. `wait` is Task 5's (423:
-    wait, then queue); here a 423 exits 5."""
+    """Send a working copy back; the exit code. Open in Word (423): with
+    `wait`, try again for a while; then (or at once without it) queue it
+    and exit 5. The queue's own runs pass wait=False."""
     path = os.path.realpath(os.path.expanduser(draft))
     loc = sp_projects.locate(path)
     if loc is None or loc["kind"] != "draft" or not os.path.isfile(path):
@@ -473,17 +570,59 @@ def send_one(draft, note, as_copy=False, wait=True):
     if not sp_write.allowed(remote, rel)[0]:
         print(sp_write.refusal(remote, rel), file=sys.stderr)
         return 4
+    rc, holder = attempt(path, remote, rel, note, as_copy)
+    if rc is not None:
+        return rc
+    if wait:
+        retry, total = lock_retry_s(), lock_wait_s()
+        line("waiting", f"{holder or 'Someone'} has this file open in Word. {lock_text(retry, total)}")
+        sys.stdout.flush()
+        deadline = time.monotonic() + total
+        while time.monotonic() < deadline:
+            time.sleep(min(retry, max(0.0, deadline - time.monotonic())))
+            rc, holder = attempt(path, remote, rel, note, as_copy)  # from the eTag check again
+            if rc is not None:
+                return rc
+    return enqueue(path, remote, rel, note, as_copy)
+
+
+def enqueue(path, remote, rel, note, as_copy):
+    """Still open in Word: the draft waits in the queue (send-queued), the
+    owner gets a notification. An entry already queued keeps its clock."""
+    with locked_drafts() as d:
+        e = d.get(path)
+        if e is None:  # a new file: no record from edit
+            e = d[path] = {"remote": remote, "path": rel, "drive_id": sp_graph.drive_id(remote), "item_id": None,
+                           "etag": None, "ctag": None, "modified": None, "modified_by": None,
+                           "size": os.path.getsize(path), "edited_at": core.now_iso(), "state": "editing"}
+        was = e.get("state") == "queued"
+        e.update(state="queued", note=note)
+        if as_copy:
+            e["queued_as_copy"] = True
+        if not was or not e.get("queued_at"):
+            e["queued_at"] = core.now_iso()
+    line("queued", f"still open at {hhmm(core.now_iso())}. It stays in the queue; the owner has been told. "
+                   "Your working copy is safe.")
+    if not was:
+        core.run(["systemctl", "--user", "start", "--no-block", "sharepoint-notify.service"])
+    return 5
+
+
+def attempt(path, remote, rel, note, as_copy):
+    """(exit code, None), or (None, holder) when the file is open in Word."""
     try:
-        return _send(path, remote, rel, note, as_copy)
+        return _send(path, remote, rel, note, as_copy), None
+    except Locked as ex:
+        return None, ex.holder
     except sp_graph.SignInError as ex:
         print(WRITE_SIGNIN if ex.kind == "write" else str(ex), file=sys.stderr)
-        return 6
+        return 6, None
     except sp_graph.GraphError as ex:
         print(f"SharePoint unreachable, nothing was sent: {ex}", file=sys.stderr)
-        return 1
+        return 1, None
     except DraftError as ex:
         print(str(ex), file=sys.stdout if ex.out else sys.stderr)
-        return ex.code
+        return ex.code, None
 
 
 def _send(path, remote, rel, note, as_copy):
@@ -549,11 +688,18 @@ def _send(path, remote, rel, note, as_copy):
                     d[path] = record(body, remote, rel, did, path, "sent", sent_at=sent_at, note=note)
                 elif path in d:
                     d[path].update(state="sent", sent_at=sent_at, note=note)
+                    for k in ("queued_at", "queued_as_copy"):
+                        d[path].pop(k, None)
     if as_copy and e is not None:
-        # The draft still maps to the original: its state and tags stay.
+        # The draft still maps to the original: its state and tags stay,
+        # but a queued one leaves the queue (the copy went instead).
         with locked_drafts() as d:
             if path in d:
                 d[path].update(copy_sent_at=sent_at, copy_name=target_rel)
+                if d[path].get("state") == "queued":
+                    d[path]["state"] = "editing"
+                    for k in ("queued_at", "queued_as_copy"):
+                        d[path].pop(k, None)
     journal_append({
         "id": f"{int(time.time() * 1000)}-{os.urandom(4).hex()}", "time": sent_at, "draft": path,
         "remote": remote, "path": target_rel, "drive_id": did, "item_id": iid,
@@ -582,6 +728,219 @@ def cmd_send(a):
     return send_one(a.draft, a.message, as_copy=a.as_copy, wait=not a.no_wait)
 
 
+# --- the queue ----------------------------------------------------------------------
+
+def queue_expired(e):
+    t = parse_time(e.get("queued_at"))
+    return t is not None and datetime.now().astimezone() - t > timedelta(days=QUEUE_MAX_DAYS)
+
+
+def cmd_send_queued(a):
+    """One try per queued draft (sharepoint-send-queue.timer): still open in
+    Word, it stays queued; anything else is recorded as send records it.
+    Queued over a week: left alone (`drafts` flags it)."""
+    worst = 0
+    for path, e in sorted(load_drafts().items()):
+        if e.get("state") != "queued" or queue_expired(e):
+            continue
+        if not os.path.isfile(path):
+            print(f"{path}: the working copy is gone; still queued", file=sys.stderr)
+            worst = max(worst, 1)
+            continue
+        print(f"{path}:")
+        rc = send_one(path, e.get("note") or "", as_copy=bool(e.get("queued_as_copy")), wait=False)
+        if rc not in (0, 5):
+            worst = max(worst, 1)
+    return worst
+
+
+# --- the journal: sent, undo, notify-sent -------------------------------------------
+
+def site_of(remote):
+    return sp_projects.entry(remote).get("site") or remote
+
+
+def folder_of(e):
+    """The allowed folder the file went to (its last segment), else the library."""
+    remote, rel = e.get("remote") or "", e.get("path") or ""
+    via = sp_write.allowed(remote, rel)[1]
+    s = sp_write.segs(via) if via is not None else sp_write.segs(rel)[:-1]
+    return s[-1] if s else sp_write.library_name(remote)
+
+
+def and_list(xs):
+    xs = list(xs)
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
+
+
+def unique(xs):
+    return list(dict.fromkeys(xs))
+
+
+def waiting_rows():
+    return [{"waiting": True, "draft": path, "remote": e.get("remote"), "path": e.get("path"),
+             "name": os.path.basename(e.get("path") or path), "note": e.get("note"),
+             "queued_at": e.get("queued_at"), "expired": queue_expired(e)}
+            for path, e in sorted(load_drafts().items(), key=lambda kv: kv[1].get("queued_at") or "", reverse=True)
+            if e.get("state") == "queued"]
+
+
+def cmd_sent(a):
+    since = core.parse_duration(a.since)
+    cut = datetime.now().astimezone() - timedelta(seconds=since)
+    rows = [e for e in load_journal() if (parse_time(e.get("time")) or cut) >= cut]
+    rows.sort(key=lambda e: parse_time(e.get("time")) or cut, reverse=True)
+    waiting = waiting_rows()
+    if a.json:
+        print(json.dumps(waiting + [dict(e, name=os.path.basename(e.get("path") or "")) for e in rows],
+                         ensure_ascii=False, indent=1))
+        return 0
+    if not rows and not waiting:
+        print(f"Nothing sent by agents in the last {a.since}.")
+        return 0
+    if waiting:
+        print("Waiting")
+        for w in waiting:
+            what = "queued over a week: not retried" if w["expired"] else "open in Word"
+            print(f"  {w['name']}  {what}, since {short(w['queued_at'])}")
+    if rows:
+        print("Sent by agents")
+        for e in rows:
+            undone = ", undone" if e.get("undone") else ""
+            print(f"  {short(e.get('time')):<7}{os.path.basename(e.get('path') or '')}  "
+                  f"{crumbs(e.get('remote') or '?', os.path.dirname(e.get('path') or ''))}{undone}  [{e['id']}]")
+    return 0
+
+
+def mark_undone(iid):
+    with sent_lock():
+        lines = []
+        try:
+            with open(journal_file(), encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            pass
+        out = []
+        for raw in lines:
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                out.append(raw)
+                continue
+            if isinstance(e, dict) and e.get("id") == iid:
+                e["undone"] = True
+                raw = json.dumps(e, ensure_ascii=False)
+            out.append(raw)
+        core.write_atomic(journal_file(), "".join(x + "\n" for x in out))
+
+
+def undo(iid):
+    """Put back the version a send replaced; the exit code."""
+    e = next((x for x in load_journal() if x.get("id") == iid), None)
+    if e is None:
+        print(f"{iid}: no such send (sharepoint sent --json lists them)", file=sys.stderr)
+        return 2
+    name = os.path.basename(e.get("path") or "")
+    if e.get("undone"):
+        print(f"already undone: {name}")
+        return 0
+    if e.get("new_file") or e.get("as_copy"):
+        print("undo of a new file would be a delete: remove it on SharePoint", file=sys.stderr)
+        return 1
+    if not e.get("version_before") or not e.get("item_id") or not e.get("drive_id"):
+        print(f"{name}: no earlier version was recorded; open the version history instead", file=sys.stderr)
+        return 1
+    item = by_id(e["drive_id"], e["item_id"])
+    vb = quote(str(e["version_before"]), safe="")
+    g = sp_graph.Graph("write")
+    try:
+        g.ensure_token(timeout=30)
+        st, _, body = g.request("GET", item + "/versions?$top=1", timeout=TIMEOUT)
+        if st == 401:
+            raise sp_graph.SignInError("write")
+        if st == 404:
+            print(f"{name}: gone or moved on SharePoint", file=sys.stderr)
+            return 3
+        if not ok(st) or not isinstance(body, dict):
+            print(f"{name}: {error_text(st, body)}", file=sys.stderr)
+            return 1
+        current = ((body.get("value") or [{}])[0] or {}).get("id")
+        if current is None or current != e.get("version_after"):
+            print(f"{name}: changed since the agent's send; open the version history instead")
+            return 3
+        st, _, v = g.request("GET", f"{item}/versions/{vb}", timeout=TIMEOUT)
+        then = v.get("lastModifiedDateTime") if ok(st) and isinstance(v, dict) else None
+        st, _, body = g.request("POST", f"{item}/versions/{vb}/restoreVersion", body={}, timeout=TIMEOUT)
+        if st == 401:
+            raise sp_graph.SignInError("write")
+        if not ok(st):
+            print(f"{name}: SharePoint refused the restore: {error_text(st, body)}", file=sys.stderr)
+            return 1
+    except sp_graph.SignInError:
+        print(WRITE_SIGNIN, file=sys.stderr)
+        return 6
+    except sp_graph.GraphError as ex:
+        print(f"SharePoint unreachable, nothing was undone: {ex}", file=sys.stderr)
+        return 1
+    mark_undone(iid)
+    print(f"undone: {name} is back to the version of {hhmm(then) if then else e.get('version_before')}")
+    return 0
+
+
+def cmd_undo(a):
+    return undo(a.id)
+
+
+def sent_stamp_file():
+    return os.path.join(core.state_dir(), "sent-notified")
+
+
+def notify_batch():
+    """The entries after $state/sent-notified (none yet: the last hour)."""
+    try:
+        with open(sent_stamp_file(), encoding="utf-8") as f:
+            stamp = parse_time(f.read().strip())
+    except OSError:
+        stamp = None
+    if stamp is None:
+        stamp = datetime.now().astimezone() - timedelta(hours=1)
+    return [e for e in load_journal() if (parse_time(e.get("time")) or stamp) > stamp and not e.get("undone")]
+
+
+def cmd_notify_sent(a):
+    """One message per batch of sends (its own transient unit, from
+    journal_append). The stamp moves before the wait, so a send meanwhile
+    starts a batch of its own; one that found this unit still waiting is
+    picked up here once the message closes."""
+    for _ in range(20):
+        batch = notify_batch()
+        if not batch:
+            return 0
+        last = max(batch, key=lambda e: parse_time(e.get("time")))
+        core.write_atomic(sent_stamp_file(), last["time"] + "\n")
+        n = len(batch)
+        sites = and_list(unique(site_of(e.get("remote") or "?") for e in batch))
+        names = and_list([os.path.basename(e.get("path") or "") for e in batch])
+        folders = and_list(unique(folder_of(e) for e in batch))
+        title = f"An agent sent {n} file{'s' if n != 1 else ''} to {sites}"
+        body = f"{names}, in {folders}. The earlier versions are kept on SharePoint."
+        undo_label = "Undo" if n == 1 else "Undo both" if n == 2 else "Undo all"
+        argv = ["notify-send", "-a", "SharePoint", "--action=review=Review", f"--action=undo={undo_label}",
+                "--wait", title, body]
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True)
+            action = (r.stdout or "").strip().splitlines()[-1:] or [""]
+        except (OSError, subprocess.SubprocessError) as ex:
+            print(f"notify-send: {ex}", file=sys.stderr)
+            return 1
+        key = "sent:" + ",".join(e["id"] for e in batch)
+        if action[0] == "review":
+            core.act("review", key)
+        elif action[0] == "undo":
+            core.act("undo-sent", key)
+    return 0
+
+
 # --- drafts, discard --------------------------------------------------------------
 
 def state_text(e, path):
@@ -594,7 +953,7 @@ def _state_text(e, path):
     if s == "behind":
         return f"behind: newer version {short(e.get('newer_modified'))}" if e.get("newer_modified") else "behind"
     if s == "queued":
-        return "queued: open in Word"
+        return "queued 7+ days: not retried" if queue_expired(e) else "queued: open in Word"
     if s == "sent":
         return f"sent {short(e.get('sent_at'))}"
     return "changed here" if changed(e, path) else "editing"
@@ -670,3 +1029,14 @@ def register(sub):
     q = sub.add_parser("discard", help="move a working copy aside and forget it")
     q.add_argument("draft")
     q.set_defaults(fn=cmd_discard)
+    q = sub.add_parser("send-queued", help="try the drafts queued behind Word again (the hourly timer)")
+    q.set_defaults(fn=cmd_send_queued)
+    q = sub.add_parser("sent", help="what agents sent (newest first) and what waits")
+    q.add_argument("--json", action="store_true")
+    q.add_argument("--since", default="7d", help="90s, 15m, 2h, 7d (default 7d)")
+    q.set_defaults(fn=cmd_sent)
+    q = sub.add_parser("undo", help="put back the version an agent's send replaced")
+    q.add_argument("id")
+    q.set_defaults(fn=cmd_undo)
+    q = sub.add_parser("notify-sent", help="one notification for the latest sends (internal)")
+    q.set_defaults(fn=cmd_notify_sent)

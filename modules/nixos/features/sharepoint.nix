@@ -67,6 +67,11 @@
 # budget), replaced rather than repeated, closed once the problem clears.
 # Waybar shows a glyph (custom/sharepoint, refreshed by SIGRTMIN+14), quiet
 # when all is well, with the problem count otherwise.
+# Agents' sends (8B, sp_drafts.py): one that finds the file open in Word
+# waits, then queues (sharepoint-send-queue.timer retries hourly; the
+# owner is told through notify-scan); every send that went through is a
+# line in $state/sent.jsonl, and a transient unit (sharepoint-sent-notify)
+# shows one message per batch, with Review and Undo.
 #
 # Backups keep a journal per run (journal/<stamp>.txt: + added, * changed,
 # - deleted): `sharepoint changes|versions|restore` (restore copies to
@@ -92,6 +97,7 @@
     } ''
       makeWrapper ${pkgs.python3}/bin/python3 $out/bin/sharepoint-core \
         --add-flags ${./sharepoint}/sharepoint_core.py \
+        --set-default SHAREPOINT_CORE $out/bin/sharepoint-core \
         ${pkgs.lib.concatStringsSep " " (pkgs.lib.mapAttrsToList (k: v: "--set-default ${k} ${pkgs.lib.escapeShellArg v}") env)} \
         --suffix PATH : ${pkgs.lib.makeBinPath ([pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd pkgs.xdg-utils pkgs.procps] ++ extraPath)}
     '';
@@ -765,6 +771,11 @@ in {
                                           in Word, 6 no write sign-in
           drafts [--json]                 working copies and their state
           discard <working copy>          move a working copy aside and forget it
+          sent [--json] [--since 7d]      what agents sent, newest first, and what
+                                          waits for Word to close (--json: queued
+                                          ones as {"waiting": true, ...})
+          undo <id>                       put back the version an agent's send
+                                          replaced (exit 3 when it changed since)
           add [remote] [site] [library]   pick a site, then a library, and connect it
           open <link|path|name> [--print|--json] [--connect]
                                           the local file of a pasted SharePoint link
@@ -934,7 +945,7 @@ in {
             # SHAREPOINT_FROM_LAUNCHER=1, and refreshes AGENTS.md after a change.
             exec sharepoint-core "$@"
             ;;
-          edit | send | drafts | discard)
+          edit | send | drafts | discard | sent | undo)
             # Working copies (sp_drafts.py): allow-list checked in the core.
             exec sharepoint-core "$@"
             ;;
@@ -1551,6 +1562,16 @@ in {
                 ExecStopPost = notifyAfter;
               };
             };
+            # Agents' sends that found the file open in Word (exit 5).
+            sharepoint-send-queue = {
+              Unit.Description = "SharePoint: send the working copies queued behind Word";
+              Service = {
+                Type = "oneshot";
+                Environment = coreEnvUnit;
+                ExecStart = "${lib.getExe core} send-queued";
+                ExecStopPost = notifyAfter;
+              };
+            };
           };
 
         # status.json replaced (a run, a check, a pause) → notify-scan.
@@ -1571,6 +1592,14 @@ in {
                 OnCalendar = "daily";
                 Persistent = true;
                 RandomizedDelaySec = "30min";
+              };
+              Install.WantedBy = ["timers.target"];
+            };
+            sharepoint-send-queue = {
+              Unit.Description = "SharePoint: queued sends, hourly";
+              Timer = {
+                OnCalendar = "hourly";
+                Persistent = true;
               };
               Install.WantedBy = ["timers.target"];
             };
