@@ -326,6 +326,21 @@
       '';
     };
 
+    # Python core: state (status.json), run classification, where/fresh/bar.
+    # Paths and nix-declared mounts come in through the environment.
+    core =
+      pkgs.runCommand "sharepoint-core" {
+        nativeBuildInputs = [pkgs.makeWrapper];
+        meta.mainProgram = "sharepoint-core";
+      } ''
+        makeWrapper ${pkgs.python3}/bin/python3 $out/bin/sharepoint-core \
+          --add-flags ${./sharepoint/sharepoint_core.py} \
+          --set SHAREPOINT_MOUNT_DIR ${home}/${cfg.mountDir} \
+          --set SHAREPOINT_SYNC_DIR ${home}/${cfg.syncDir} \
+          --set SHAREPOINT_NIX_MOUNTS ${lib.escapeShellArg (lib.concatStringsSep " " mountRemotes)} \
+          --suffix PATH : ${lib.makeBinPath [pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd]}
+      '';
+
     cli = pkgs.writeShellApplication {
       name = "sharepoint";
       runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk check login];
@@ -832,7 +847,7 @@
     };
 
     config = {
-      environment.systemPackages = [pkgs.rclone cli check login];
+      environment.systemPackages = [pkgs.rclone cli check login core];
 
       home-manager.users.${user} = {
         systemd.user.services =
@@ -913,5 +928,13 @@
           };
       };
     };
+  };
+  perSystem = {pkgs, ...}: {
+    checks.sharepoint = pkgs.runCommand "sharepoint-check" {nativeBuildInputs = [pkgs.python3 pkgs.rclone];} ''
+      cp -r ${./sharepoint} sharepoint
+      export HOME=$TMPDIR
+      python3 -m unittest discover -s sharepoint/tests -v
+      touch $out
+    '';
   };
 }
