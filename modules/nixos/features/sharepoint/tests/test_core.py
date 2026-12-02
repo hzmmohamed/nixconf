@@ -95,6 +95,7 @@ class CoreCase(unittest.TestCase):
         self.env = self.fb.env(
             HOME=str(self.home),
             XDG_STATE_HOME=str(self.state),
+            XDG_CONFIG_HOME=str(self.home / ".config"),
             SHAREPOINT_MOUNT_DIR=str(self.home / "sharepoint"),
             SHAREPOINT_SYNC_DIR=str(self.home / "data/sharepoint"),
             SHAREPOINT_NIX_MOUNTS="alex",
@@ -350,15 +351,16 @@ class CliTests(CoreCase):
         self.assertEqual(self.status()["copies"]["c"]["state"], "failed")
 
     def test_status_json_mounts(self):
-        # Fake systemctl: only the exact expected unit names are active/enabled.
+        # Ad hoc mounts are the instances wired into default.target.wants
+        # (`sharepoint mount` uses add-wants); fake systemctl answers is-active.
+        wants = self.home / ".config/systemd/user/default.target.wants"
+        wants.mkdir(parents=True)
+        (wants / "sharepoint-mount@adh.service").symlink_to("/nowhere/sharepoint-mount@.service")
+        (wants / "other.service").symlink_to("/nowhere/other.service")
         script = self.fb.bin_dir / "systemctl"
         script.write_text(f"""#!{sys.executable}
 import sys
 a = sys.argv[1:]
-if "list-unit-files" in a:
-    print("sharepoint-mount@adh.service enabled enabled")
-    print("sharepoint-mount@off.service disabled enabled")
-    sys.exit(0)
 if "is-active" in a:
     ok = a[-1] in ("sharepoint-mount-alex.service", "sharepoint-mount@adh.service")
     print("active" if ok else "inactive")

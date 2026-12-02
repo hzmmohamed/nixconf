@@ -673,9 +673,16 @@ in {
           for y in "$@"; do [ "$x" = "$y" ] && return 0; done
           return 1
         }
+        # Template instances are wired in by hand (add-wants): home-manager
+        # owns the templates, and an [Install] there makes it start the
+        # bare template on every switch.
         adhoc_mounts() {
-          systemctl --user list-unit-files --no-legend 'sharepoint-mount@*.service' 2>/dev/null |
-            awk '$2 == "enabled" {print $1}' | sed -E 's/^sharepoint-mount@(.*)\.service$/\1/'
+          local f
+          for f in "$units"/default.target.wants/sharepoint-mount@*.service; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            f=''${f##*/sharepoint-mount@}
+            echo "''${f%.service}"
+          done
         }
         adhoc_copies() {
           local f
@@ -774,13 +781,16 @@ in {
             valid "$2"
             if in_list "$2" "''${nix_mounts[@]}"; then echo "$2 is mounted by the host config already." >&2; exit 1; fi
             has_remote "$2" || { echo "No library '$2'. Connect it first: sharepoint add $2" >&2; exit 1; }
-            systemctl --user enable --now "sharepoint-mount@$2.service"
+            systemctl --user add-wants default.target "sharepoint-mount@$2.service"
+            systemctl --user start "sharepoint-mount@$2.service"
             echo "Mounted at ~/${cfg.mountDir}/$2"
             ;;
           unmount)
             [ $# -eq 2 ] || { usage; exit 2; }
             if in_list "$2" "''${nix_mounts[@]}"; then echo "$2 comes from the host config: remove it there." >&2; exit 1; fi
-            systemctl --user disable --now "sharepoint-mount@$2.service"
+            systemctl --user stop "sharepoint-mount@$2.service" || true
+            rm -f "$units/default.target.wants/sharepoint-mount@$2.service"
+            systemctl --user daemon-reload
             ;;
           copy)
             [ $# -ge 3 ] || { usage; exit 2; }
@@ -810,7 +820,8 @@ in {
               drop_timer_override "$name"
             fi
             systemctl --user daemon-reload
-            systemctl --user enable --now "sharepoint-copy@$name.timer"
+            systemctl --user add-wants timers.target "sharepoint-copy@$name.timer"
+            systemctl --user start "sharepoint-copy@$name.timer"
             run_copy "$name"
             ;;
           uncopy)
@@ -818,7 +829,8 @@ in {
             name=$2
             if in_list "$name" "''${nix_syncs[@]}"; then echo "$name comes from the host config: remove it there." >&2; exit 1; fi
             [ -f "$adhoc/copy-$name.env" ] || { echo "No ad hoc copy '$name'." >&2; exit 1; }
-            systemctl --user disable --now "sharepoint-copy@$name.timer" || true
+            systemctl --user stop "sharepoint-copy@$name.timer" || true
+            rm -f "$units/timers.target.wants/sharepoint-copy@$name.timer"
             rm -f "$adhoc/copy-$name.env" "$state/synced-$name"
             sharepoint-core forget copy "$name" || true
             drop_timer_override "$name"
@@ -1195,7 +1207,7 @@ in {
                 Restart = "on-failure";
                 RestartSec = 30;
               };
-              Install.WantedBy = ["default.target"];
+              # No [Install]: see adhoc_mounts in the CLI.
             };
             "sharepoint-copy@" = {
               Unit.Description = "SharePoint copy %i (ad hoc)";
@@ -1256,7 +1268,7 @@ in {
           lib.mapAttrs' (n: s: lib.nameValuePair "sharepoint-sync-${n}" (timer "SharePoint copy ${n}" s.interval)) cfg.syncs
           // lib.mapAttrs' (n: b: lib.nameValuePair "sharepoint-backup-${n}" (timer "SharePoint backup ${n}" b.interval)) cfg.backups
           // {
-            "sharepoint-copy@" = timer "SharePoint copy %i (ad hoc)" "hourly";
+            "sharepoint-copy@" = removeAttrs (timer "SharePoint copy %i (ad hoc)" "hourly") ["Install"];
             sharepoint-index = {
               Unit.Description = "SharePoint file-name index, daily";
               Timer = {

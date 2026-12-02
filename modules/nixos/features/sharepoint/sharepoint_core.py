@@ -360,16 +360,17 @@ def unit_active(unit):
 
 
 def adhoc_mounts():
-    """Enabled sharepoint-mount@<name> instances, like the CLI's adhoc_mounts."""
+    """Ad hoc sharepoint-mount@<name> instances: the CLI wires each into
+    default.target.wants by hand (the template has no [Install])."""
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ.get("HOME", "."), ".config")
+    wants = os.path.join(cfg, "systemd", "user", "default.target.wants")
     try:
-        r = subprocess.run(["systemctl", "--user", "list-unit-files", "--no-legend", "sharepoint-mount@*.service"],
-                           capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+        names = sorted(os.listdir(wants))
+    except OSError:
         return []
     out = []
-    for line in r.stdout.splitlines():
-        cols = line.split()
-        m = re.fullmatch(r"sharepoint-mount@(.+)\.service", cols[0]) if len(cols) > 1 and cols[1] == "enabled" else None
+    for n in names:
+        m = re.fullmatch(r"sharepoint-mount@(.+)\.service", n)
         if m:
             out.append(m.group(1))
     return out
