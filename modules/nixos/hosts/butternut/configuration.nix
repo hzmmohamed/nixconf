@@ -123,10 +123,16 @@
 
     # SharePoint (TfC): read-only rclone mounts and synced
     # copies under ~/data/sharepoint for agents (features/sharepoint.nix).
-    # Sign in once (`sharepoint login`), connect libraries with `sharepoint add`.
-    # Mounts in ~/work/tfc/sharepoint/<library>; agents' copies stay in ~/data.
+    # Sign in once (`sharepoint login`), connect a site with `sharepoint
+    # add-project <link>` (or one library with `sharepoint add`).
+    # One folder per site in ~/work/tfc/<project> (its libraries, offline/
+    # links to the copies in ~/data, drafts/, AGENTS.md); never an existing
+    # entry there (repos/, ...). Libraries connected before: `sharepoint
+    # migrate-projects`; their old ~/work/tfc/sharepoint/<library> paths
+    # become links.
     preferences.sharepoint.mountDir = "work/tfc/sharepoint";
-    preferences.sharepoint.bookmark = "TfC SharePoint";
+    preferences.sharepoint.projectsDir = "work/tfc";
+    preferences.sharepoint.bookmark = "TfC projects";
     # preferences.sharepoint.libraries.<remote> = {};
     # preferences.sharepoint.syncs.<name> = {remote = "<remote>"; path = "<folder>";};
     # preferences.sharepoint.backups.<name> = {remote = "<remote>"; budget = "400G";};

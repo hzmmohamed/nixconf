@@ -99,6 +99,7 @@ class CoreCase(unittest.TestCase):
             SHAREPOINT_MOUNT_DIR=str(self.home / "sharepoint"),
             SHAREPOINT_SYNC_DIR=str(self.home / "data/sharepoint"),
             SHAREPOINT_NIX_MOUNTS="alex",
+            SHAREPOINT_PROJECTS_DIR="",  # legacy layout unless a test sets it
         )
         self.sp = self.state / "sharepoint"
 

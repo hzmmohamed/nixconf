@@ -3,7 +3,12 @@
 #
 #   mounts  ~/sharepoint/<remote>      read-only FUSE mount per library, full
 #                                      VFS cache: browse the tree, a file
-#                                      downloads when opened (cache capped)
+#                                      downloads when opened (cache capped).
+#                                      With `projectsDir`: <projectsDir>/
+#                                      <project>/<Library>, one folder per
+#                                      site (offline/ links to its copies,
+#                                      drafts/, AGENTS.md for agents); the
+#                                      old path becomes a symlink to it
 #   syncs   ~/data/sharepoint/<name>   a mirror of chosen folders on a timer:
 #                                      what agents and scripts read (grep,
 #                                      pandas, duckdb on a mount would pull
@@ -290,6 +295,12 @@ in {
       SHAREPOINT_BACKUP_DIR = cfg.backupDir;
       SHAREPOINT_NIX_MOUNTS = lib.concatStringsSep " " mountRemotes;
       SHAREPOINT_NIX_SYNCS = lib.concatStringsSep " " (lib.attrNames cfg.syncs);
+      # One folder per site (sp_projects.py); "" keeps the <mountDir>/<remote> layout.
+      SHAREPOINT_PROJECTS_DIR =
+        if cfg.projectsDir == null
+        then ""
+        else "${home}/${cfg.projectsDir}";
+      SHAREPOINT_DRAFTS_DIR = "${home}/${cfg.draftsDir}";
       # The sign-in's own remote: checked, but not a library (readers skip it).
       SHAREPOINT_ACCOUNT_REMOTE = cfg.auth.accountRemote;
       # waybar custom/sharepoint refresh: pkill -RTMIN+14 waybar after each status.json write.
@@ -322,6 +333,43 @@ in {
     # path unit on status.json covers the rest). --no-block: the waiters
     # notify-scan leaves behind must live in sharepoint-notify's cgroup.
     notifyAfter = "-${lib.getExe' pkgs.systemd "systemctl"} --user start --no-block sharepoint-notify.service";
+
+    # One mount, for both the Nix-declared units and the sharepoint-mount@
+    # template. `start` asks the core where the library goes (its project
+    # folder, else <mountDir>/<remote>; `--prepare` makes it, links the old
+    # path to it and records it in $XDG_RUNTIME_DIR/sharepoint/mount-<remote>),
+    # then execs rclone: it stays the main PID for Type=notify. `stop`
+    # unmounts what `start` recorded, else both possible places.
+    mountRun = pkgs.writeShellApplication {
+      name = "sharepoint-mount-run";
+      runtimeInputs = [pkgs.rclone pkgs.coreutils core];
+      text = ''
+        mode=''${1:-} remote=''${2:-}
+        [ -n "$remote" ] || { echo "usage: sharepoint-mount-run start <remote> <size> <age> [extra...] | stop <remote>" >&2; exit 2; }
+        rt="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/sharepoint/mount-$remote"
+        case "$mode" in
+          start)
+            size=$3 age=$4
+            shift 4
+            dir=$(sharepoint-core mount-dir --prepare "$remote")
+            exec rclone mount "$remote:" "$dir" --read-only --vfs-cache-mode full \
+              --vfs-cache-max-size "$size" --vfs-cache-max-age "$age" --dir-cache-time 15m \
+              --poll-interval 1m --cache-dir "''${XDG_CACHE_HOME:-$HOME/.cache}/rclone-sharepoint" \
+              --log-level NOTICE "$@"
+            ;;
+          stop)
+            if [ -s "$rt" ]; then
+              /run/wrappers/bin/fusermount3 -uz "$(<"$rt")" 2>/dev/null || true
+              rm -f -- "$rt"
+            else
+              /run/wrappers/bin/fusermount3 -uz "$(sharepoint-core mount-dir "$remote")" 2>/dev/null || true
+              /run/wrappers/bin/fusermount3 -uz "$HOME/${cfg.mountDir}/$remote" 2>/dev/null || true
+            fi
+            ;;
+          *) echo "unknown mode '$mode'" >&2; exit 2 ;;
+        esac
+      '';
+    };
 
     check = pkgs.writeShellApplication {
       name = "sharepoint-check";
@@ -364,6 +412,8 @@ in {
         done
         mv "$out" "$state/status"
         cat "$state/status"
+        # Project folders: offline/ links and AGENTS.md (hourly, with the check).
+        sharepoint-core project-sync || true
         exit "$failed"
       '';
     };
@@ -522,6 +572,9 @@ in {
           fi
           if [ -z "$remote" ]; then
             remote=$(slug "$sname")
+            # A name without Latin letters (an Arabic site): the site's address.
+            [ -n "$remote" ] || remote=$(slug "''${siteurl##*/}")
+            [ -n "$remote" ] || remote=site
             case "$library" in Documents | "Shared Documents" | OneDrive) ;; *) remote="$remote-$(slug "$library")" ;; esac
             if [ -t 0 ]; then read -rei "$remote" -p "Name for it: " remote; fi
           fi
@@ -621,7 +674,7 @@ in {
 
     cli = pkgs.writeShellApplication {
       name = "sharepoint";
-      runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk check login core];
+      runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.jq check login core];
       text = ''
         ${lib.concatStrings (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") coreEnv)}
         # This CLI, for the core's `open --connect` (add, then mount).
@@ -658,6 +711,13 @@ in {
           sites [--json]                  the SharePoint sites you can reach
           libraries <site> [--json]       a site's libraries (site id, URL or onedrive)
           mount <remote>                  mount a library now (ad hoc, kept until unmount)
+          projects [--json]               project folders (one per site) and their libraries
+          add-project <site link> [--library <name>]... [--all]
+                                          connect a site's libraries (all but the
+                                          system ones; --all: those too), mount them
+                                          and print the project folder
+          migrate-projects [--dry-run]    move every library into its project folder
+                                          (the old paths become links), then remount
           unmount <remote>                stop an ad hoc mount
           copy <name> <remote>:<path> [--every <OnCalendar>] [--max-delete <n|none>]
                                           keep a synced copy in ~/${cfg.syncDir}/<name>
@@ -814,7 +874,54 @@ in {
             has_remote "$2" || { echo "No library '$2'. Connect it first: sharepoint add $2" >&2; exit 1; }
             want default.target "sharepoint-mount@$2.service"
             systemctl --user start "sharepoint-mount@$2.service"
-            echo "Mounted at ~/${cfg.mountDir}/$2"
+            echo "Mounted at $(sharepoint-core mount-dir "$2")"
+            ;;
+          projects)
+            shift
+            exec sharepoint-core projects "$@"
+            ;;
+          migrate-projects)
+            shift
+            sharepoint-core migrate-projects "$@"
+            if [ "''${1:-}" != --dry-run ]; then start_units; fi
+            ;;
+          add-project)
+            [ $# -ge 2 ] || { usage; exit 2; }
+            link=$2
+            shift 2
+            libs=() all=0
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --library) [ $# -ge 2 ] || { usage; exit 2; }; libs+=("$2"); shift 2 ;;
+                --all) all=1; shift ;;
+                *) usage; exit 2 ;;
+              esac
+            done
+            # SharePoint's own libraries, not a project's files.
+            system_libs=("Site Assets" "Form Templates" "Style Library" "Site Pages" "Preservation Hold Library")
+            if [ "''${#libs[@]}" -eq 0 ]; then
+              names=$(sharepoint-login libraries "$link" --json | jq -r '.[].name')
+              while IFS= read -r n; do
+                [ -n "$n" ] || continue
+                if [ "$all" = 1 ] || ! in_list "$n" "''${system_libs[@]}"; then libs+=("$n"); fi
+              done <<<"$names"
+            fi
+            [ "''${#libs[@]}" -gt 0 ] || { echo "No libraries to connect in $link." >&2; exit 1; }
+            dir=""
+            for n in "''${libs[@]}"; do
+              # remember assigns the project; no name prompt (stdin closed).
+              out=$(sharepoint-login add "" "$link" "$n" </dev/null)
+              printf '%s\n' "$out"
+              remote=$(sed -nE '1s/^([^ ]+) → .*/\1/p' <<<"$out")
+              [ -n "$remote" ] || continue
+              if ! in_list "$remote" "''${nix_mounts[@]}"; then
+                want default.target "sharepoint-mount@$remote.service"
+                systemctl --user start "sharepoint-mount@$remote.service" || true
+              fi
+              dir=$(dirname -- "$(sharepoint-core mount-dir "$remote")")
+            done
+            sharepoint-core project-sync || true
+            [ -z "$dir" ] || echo "$dir"
             ;;
           unmount)
             [ $# -eq 2 ] || { usage; exit 2; }
@@ -900,25 +1007,13 @@ in {
     # coreEnv as systemd Environment= entries (quoted: values may hold spaces).
     coreEnvUnit = lib.mapAttrsToList (k: v: ''"${k}=${v}"'') coreEnv;
 
-    mountArgs = remote: dir: size: age: extra:
-      lib.concatStringsSep " " ([
-          rclone
-          "mount"
-          "${remote}:"
-          dir
-          "--read-only"
-          "--vfs-cache-mode full"
-          "--vfs-cache-max-size ${size}"
-          "--vfs-cache-max-age ${age}"
-          "--dir-cache-time 15m"
-          "--poll-interval 1m"
-          "--cache-dir %C/rclone-sharepoint"
-          "--log-level NOTICE"
-        ]
-        ++ extra);
+    # rclone mount through sharepoint-mount-run (where it mounts comes from
+    # the core: the project folder or <mountDir>/<remote>).
+    mountStart = remote: size: age: extra:
+      lib.concatStringsSep " " ([(lib.getExe mountRun) "start" remote size age] ++ extra);
+    mountStop = remote: "-${lib.getExe mountRun} stop ${remote}";
 
     mountUnit = remote: let
-      dir = "%h/${cfg.mountDir}/${remote}";
       lib' = cfg.libraries.${remote};
     in {
       Unit = {
@@ -928,11 +1023,10 @@ in {
       };
       Service = {
         Type = "notify";
-        Environment = [fusePath];
+        Environment = [fusePath] ++ coreEnvUnit;
         ExecCondition = "${hasRemote} ${remote}";
-        ExecStartPre = "${lib.getExe' pkgs.coreutils "mkdir"} -p ${dir}";
-        ExecStart = mountArgs remote dir lib'.cacheMaxSize lib'.cacheMaxAge lib'.extraArgs;
-        ExecStopPost = ["-/run/wrappers/bin/fusermount3 -uz ${dir}" notifyAfter];
+        ExecStart = mountStart remote lib'.cacheMaxSize lib'.cacheMaxAge lib'.extraArgs;
+        ExecStopPost = [(mountStop remote) notifyAfter];
         Restart = "on-failure";
         RestartSec = 30;
       };
@@ -1045,7 +1139,8 @@ in {
         description = ''
           rclone remotes (one per SharePoint document library or OneDrive),
           by remote name. Each is mounted read-only at ~/<mountDir>/<name>
-          unless `mount = false` (then it only feeds `syncs`).
+          (or in its project folder, see `projectsDir`) unless `mount =
+          false` (then it only feeds `syncs`).
         '';
         example = lib.literalExpression ''
           { tfc-projects = {}; tfc-data = { mount = false; }; }
@@ -1191,14 +1286,32 @@ in {
         default = "sharepoint";
         description = "Mount root, relative to home.";
       };
+      projectsDir = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "work/tfc";
+        description = ''
+          Projects' root, relative to home: one folder per SharePoint site
+          (named after it; never one that exists already), holding its
+          libraries' mounts, offline/ links to its copies, drafts/ and an
+          AGENTS.md. Libraries connected before it was set move there with
+          `sharepoint migrate-projects`. null: mounts stay in `mountDir`.
+        '';
+      };
+      draftsDir = lib.mkOption {
+        type = lib.types.str;
+        default = "sharepoint-drafts";
+        description = "Working copies of libraries without a project, relative to home.";
+      };
       bookmark = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = "SharePoint";
-        example = "TfC SharePoint";
+        example = "TfC projects";
         description = ''
           File-manager sidebar entry (GTK bookmarks: Thunar, Nautilus) for
-          the mount root, under this name; null for none. Added to the
-          existing bookmarks file, never replacing it.
+          the projects root (`projectsDir`), else the mount root, under this
+          name; null for none. Added to the existing bookmarks file, never
+          replacing it.
         '';
       };
       syncDir = lib.mkOption {
@@ -1222,18 +1335,25 @@ in {
           ({lib, ...}: {
             home.activation.sharepointBookmark = lib.mkIf (cfg.bookmark != null) (
               lib.hm.dag.entryAfter ["writeBoundary"] ''
-                sp_dir="$HOME/${cfg.mountDir}"
+                sp_dir="$HOME/${
+                  if cfg.projectsDir != null
+                  then cfg.projectsDir
+                  else cfg.mountDir
+                }"
+                sp_old="$HOME/${cfg.mountDir}"
                 sp_file="''${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/bookmarks"
                 run mkdir -p "$sp_dir" "$(dirname "$sp_file")"
                 sp_name=${lib.escapeShellArg cfg.bookmark}
                 sp_tmp="$sp_file.sharepoint.tmp"
-                # Drop this entry wherever it pointed before (same name or same
-                # place), keep every other line, then add it back.
+                # Drop this entry wherever it pointed before (same name, this
+                # place, or the mount root it pointed at before projects),
+                # keep every other line, then add it back.
                 {
                   if [ -f "$sp_file" ]; then
                     while IFS= read -r sp_line || [ -n "$sp_line" ]; do
                       case "$sp_line" in
                         "file://$sp_dir" | "file://$sp_dir "*) ;;
+                        "file://$sp_old" | "file://$sp_old "*) ;;
                         *" $sp_name") [ "''${sp_line#* }" = "$sp_name" ] || echo "$sp_line" ;;
                         *) echo "$sp_line" ;;
                       esac
@@ -1269,11 +1389,10 @@ in {
               };
               Service = {
                 Type = "notify";
-                Environment = [fusePath];
+                Environment = [fusePath] ++ coreEnvUnit;
                 ExecCondition = "${hasRemote} %i";
-                ExecStartPre = "${lib.getExe' pkgs.coreutils "mkdir"} -p %h/${cfg.mountDir}/%i";
-                ExecStart = mountArgs "%i" "%h/${cfg.mountDir}/%i" cfg.cacheMaxSize "720h" [];
-                ExecStopPost = ["-/run/wrappers/bin/fusermount3 -uz %h/${cfg.mountDir}/%i" notifyAfter];
+                ExecStart = mountStart "%i" cfg.cacheMaxSize "720h" [];
+                ExecStopPost = [(mountStop "%i") notifyAfter];
                 Restart = "on-failure";
                 RestartSec = 30;
               };

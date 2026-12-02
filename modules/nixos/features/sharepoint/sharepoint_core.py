@@ -197,7 +197,8 @@ def cmd_remember(a):
     with open(os.path.join(state_dir(), "remotes.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         r = load_remotes()
-        e = r.get(a.remote) if isinstance(r.get(a.remote), dict) else {}
+        new = not isinstance(r.get(a.remote), dict)
+        e = {} if new else r[a.remote]
         e.update(site=a.site, library=a.library, web_url=a.web_url or None)
         # Round-2 fields only when known: a refresh without them (or an
         # older caller) keeps what is there, and so does `project`.
@@ -205,6 +206,11 @@ def cmd_remember(a):
             if getattr(a, k, None):
                 e[k] = getattr(a, k)
         r[a.remote] = e
+        if new:
+            # A library connected with projectsDir set goes straight to its
+            # project; older ones keep their path until migrate-projects.
+            import sp_projects
+            sp_projects.assign(a.remote, r)
         write_atomic(os.path.join(state_dir(), "remotes.json"), json.dumps(r, indent=1, ensure_ascii=False) + "\n")
 
 
@@ -355,6 +361,11 @@ def cmd_record_end(a):
             meta = {"source": source, "web_url": web_link(wu, path) if wu else None, "last_ok": stamp,
                     "kind": kind, "note": NOTE}
             write_atomic(os.path.join(dirpath, ".sharepoint.json"), json.dumps(meta, indent=1) + "\n")
+            try:  # the project's offline/ link and AGENTS.md; never fails the run
+                import sp_projects
+                sp_projects.project_sync()
+            except Exception as err:  # noqa: BLE001
+                print(f"sharepoint-core: project-sync: {err}", file=sys.stderr)
 
 
 def cmd_record_remote(a):
@@ -401,8 +412,9 @@ def mount_root():
 
 
 def remote_mount_dir(remote):
-    """Where a library is mounted."""
-    return os.path.join(mount_root(), remote)
+    """Where a library is mounted: its project folder, else <mountDir>/<remote>."""
+    import sp_projects
+    return sp_projects.remote_mount_dir(remote)
 
 
 def cmd_status(a):
@@ -412,6 +424,9 @@ def cmd_status(a):
     s["mounts"] = mounts_live(s)
     s["mount_dir"] = mount_root()
     s["libraries"] = load_remotes()
+    import sp_projects
+    s["mount_paths"] = {r: sp_projects.remote_mount_dir(r) for r in sp_projects.mounted_remotes()}
+    s["projects"] = sp_projects.project_list()
     print(json.dumps(s, indent=1 if a.json else None))
 
 
@@ -430,31 +445,26 @@ def under(path, root):
 
 
 def cmd_where(a):
+    import sp_projects
     path = os.path.normpath(os.path.abspath(os.path.expanduser(a.path)))
     s, remotes = load_status(), load_remotes()
-    best = None
-    for name, c in s["copies"].items():
-        if c.get("dir") and under(path, c["dir"]) and (best is None or len(c["dir"]) > len(best["dir"])):
-            best = c
-    if best:
-        remote, base = split_source(best["source"])
-        rel = os.path.relpath(path, best["dir"])
-        rel = "" if rel == "." else rel
-        full = "/".join(x for x in (base.strip("/"), rel) if x)
-        wu = remotes.get(remote, {}).get("web_url")
-        out = {"source": f"{remote}:{full}", "kind": best.get("kind", "nix"),
-               "web_url": web_link(wu, full) if wu else None,
-               "last_ok": best.get("last_ok"), "age_s": age_s(best.get("last_ok"))}
-    else:
-        mroot = mount_root()
-        if not under(path, mroot) or path == os.path.normpath(mroot):
+    loc = sp_projects.locate(path)
+    if loc is None:
+        # A remote not known yet under the mount root: its first segment.
+        mroot = os.path.realpath(mount_root())
+        rp = os.path.realpath(path)
+        if not under(rp, mroot) or rp == mroot:
             print("not under a SharePoint mount or copy", file=sys.stderr)
             return 1
-        parts = os.path.relpath(path, mroot).split(os.sep)
-        remote, rel = parts[0], "/".join(parts[1:])
-        wu = remotes.get(remote, {}).get("web_url")
-        out = {"source": f"{remote}:{rel}", "kind": "mount", "web_url": web_link(wu, rel) if wu else None,
-               "last_ok": None, "age_s": None}
+        parts = os.path.relpath(rp, mroot).split(os.sep)
+        loc = {"remote": parts[0], "rel": "/".join(parts[1:]), "kind": "mount"}
+    remote, rel = loc["remote"], loc["rel"]
+    wu = (remotes.get(remote) or {}).get("web_url")
+    out = {"source": f"{remote}:{rel}", "kind": loc["kind"], "web_url": web_link(wu, rel) if wu else None,
+           "last_ok": None, "age_s": None}
+    if loc["kind"] == "copy":
+        c = s["copies"].get(loc.get("name"), {})
+        out.update(kind=c.get("kind", "nix"), last_ok=c.get("last_ok"), age_s=age_s(c.get("last_ok")))
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -1226,8 +1236,10 @@ def parser():
     q.add_argument("--version", help="a versions/<stamp> (default: current/)")
     q.set_defaults(fn=cmd_restore)
     import sp_links  # siblings import this module; loaded late to avoid a cycle
+    import sp_projects
 
     sp_links.register(sub)
+    sp_projects.register(sub)
     return p
 
 
