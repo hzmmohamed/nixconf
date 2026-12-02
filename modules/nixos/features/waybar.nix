@@ -33,6 +33,10 @@
     # battery-notify feature (alert tiers), when imported.
     alert = lib.attrByPath ["preferences" "batteryAlert"] {} config;
     terminal = lib.getExe selfpkgs.terminal;
+    # sharepoint feature (butternut), when imported.
+    sharepoint = lib.hasAttrByPath ["preferences" "sharepoint"] config;
+    # The launcher extension's package id (its author) is part of the deeplink.
+    sharepointExt = lib.importJSON ./vicinae/extensions/sharepoint/package.json;
 
     # Keyboard layout (preferences.keyboard). Not waybar's sway/language: it
     # shows whichever keyboard sent the last input event, and virtual
@@ -158,6 +162,7 @@
       modules-center = ["sway/mode" "custom/agents" "custom/agents-input" "custom/nix-build" "privacy" "custom/camera"];
       modules-right =
         lib.optional syncthingEnabled "custom/sync"
+        ++ lib.optional sharepoint "custom/sharepoint"
         ++ ["cpu" "memory" "custom/disk" "temperature"]
         ++ (
           if netModules
@@ -496,6 +501,26 @@
         on-click-right = "thunar /run/media/${user}";
       };
 
+      # SharePoint (sharepoint feature): quiet when all is well. `sharepoint-core
+      # bar` prints class ok (hidden by CSS), busy (copy running), paused, or
+      # attention (count of problems; sign-in expired etc.). The core sends
+      # SIGRTMIN+14 after each status.json write (SHAREPOINT_BAR_SIGNAL); 300 s
+      # fallback. Not hide-empty-text: busy/paused have empty text but must
+      # still show the glyph. Left: the SharePoint launcher command (vicinae
+      # entrypoint @<author>/sharepoint:sharepoint, verified with `vicinae cmd ls`
+      # and `vicinae deeplink`). Right: the local copies folder.
+      "custom/sharepoint" = lib.mkIf sharepoint {
+        exec = "sharepoint-core bar";
+        return-type = "json";
+        format = "󰏊\n${value "{}"}";
+        justify = "center";
+        escape = true;
+        signal = 14;
+        interval = 300;
+        on-click = "vicinae deeplink 'vicinae://launch/@${sharepointExt.author}/sharepoint/sharepoint'";
+        on-click-right = "xdg-open ~/${config.preferences.sharepoint.syncDir}";
+      };
+
       # Tray: collapsed into a drawer behind one handle glyph (click to
       # reveal). Apps the bar already covers keep no tray icon (blueman →
       # bluetooth module, nm-applet → network module, flameshot → keybind).
@@ -615,7 +640,7 @@
       #clock, #custom-language, #custom-notification, #custom-mail, #mpris, #custom-sync,
       #cpu, #memory, #custom-disk, #temperature, #network, #custom-wired, #custom-wifi,
       #custom-tailscale, #wireplumber, #bluetooth,
-      #custom-removable, #custom-tray-handle, #tray, #battery, #custom-agents, #custom-agents-input,
+      #custom-removable, #custom-sharepoint, #custom-tray-handle, #tray, #battery, #custom-agents, #custom-agents-input,
       #custom-nix-build, #privacy, #custom-camera {
         padding: ${px d.bar.itemPaddingY} 0;
         margin: ${px d.bar.itemMarginY} ${px d.bar.itemMarginX};
@@ -657,6 +682,12 @@
       #bluetooth.on { color: @fg-faint; }
       #bluetooth.connected { color: @accent; }
       #custom-removable { color: @accent; }
+      #custom-sharepoint.busy { color: @accent; }
+      #custom-sharepoint.paused { color: @fg-faint; }
+      #custom-sharepoint.attention { color: @warning; }
+      #custom-sharepoint.ok {
+        font-size: 0; padding: 0; margin: 0; min-height: 0; min-width: 0;
+      }
 
       #custom-sync.syncing { color: @accent; }
       #custom-sync.error, #custom-sync.down { color: @error; }

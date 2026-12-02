@@ -72,7 +72,7 @@ Each file exports one `flake.nixosModules.<name>`. Hosts pick which ones to impo
 | `desktop` | WM-agnostic desktop base, sets `preferences.desktop.enable`: fonts, polkit, bluetooth, graphics, pipewire, browsers, VT switching disabled (NAutoVTs=0) | `gtk`, `wallpaper`, `pipewire`, `firefox`, `chromium` |
 | `sway` | Sway WM: keybinds, input (US+Arabic), gaps, brightness, XDG portals (wlr+gtk), env import for systemd/dbus | `wofi-theme` |
 | `hyprland` | Hyprland WM: keybinds, animations, monitors, dwindle layout | (home-manager `wayland.windowManager.hyprland`; unused, slated for removal) |
-| `waybar` | Right-side vertical status bar with Catppuccin Latte theme: rotated clock, persistent workspaces, expandable CPU/mem/temp drawer, battery | |
+| `waybar` | Right-side vertical status bar with Catppuccin Latte theme: rotated clock, persistent workspaces, expandable CPU/mem/temp drawer, battery, `custom/sharepoint` (when the sharepoint feature is imported) | |
 | `swayidle` | Screen lock (swaylock-effects with blur, clock, Catppuccin Mocha theme) + idle timeout (5min lock, 10min DPMS off) | |
 | `clipse` | Clipboard history (clipse); unused, slated for removal | |
 | `gammastep` | Blue light filter (Cairo coordinates) | |
@@ -93,7 +93,7 @@ Each file exports one `flake.nixosModules.<name>`. Hosts pick which ones to impo
 | `sops` | Enables sops-nix with age key path | `inputs.sops-nix` |
 | `syncthing` | Syncthing service with device IDs, reads certs from sops secrets | |
 | `shared-zotero` | Zotero + Syncthing folders + sops secrets (see below) | |
-| `sharepoint` | rclone: read-only SharePoint library mounts (`~/sharepoint`), timed mirrors for agents (`~/data/sharepoint`), daily login check + alerts, `sharepoint` CLI | |
+| `sharepoint` | rclone: read-only SharePoint library mounts (`~/sharepoint`), timed mirrors for agents (`~/data/sharepoint`), whole-library backups with kept versions, hourly sign-in check, one actionable notification per problem (replaced, closed when cleared), copies paused on metered links; declared in Nix or ad hoc (`sharepoint mount/copy`), sites/libraries picked from a list (`sharepoint add`). Launcher commands (SharePoint, Connect SharePoint Library, SharePoint Backups) with a daily file-name index, waybar glyph (`custom/sharepoint`), agent view (`sharepoint where/fresh/status --json`, state in `status.json` via `sharepoint-core`), backups' `changes/versions/restore`, budget pruning oldest versions first | |
 | `rbw` | Bitwarden CLI (rbw) with pinentry (kept during the move to `vault`) | |
 | `vault` | KeePassXC vault in a Syncthing folder (`~/Vault`) shared with phone/hosts; KeePassXC GUI + config on desktops, folder only on headless hosts (`preferences.vault.*`) | |
 | `github` | `gh` (HM `programs.gh`, `git_protocol: ssh`) + `/etc/gitconfig` credential helper for HTTPS github.com; per-host device-flow login, token kept by gh (keyring, or `hosts.yml` with `preferences.github.tokenInFile`: headless + butternut), nothing in sops; non-blocking browser launcher. Prompts: fish `gh` auto-login (TTY only), desktop notification at session start, shell reminder on `tokenInFile` hosts | |

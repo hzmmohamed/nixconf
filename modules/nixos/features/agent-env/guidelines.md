@@ -155,3 +155,9 @@ their next message means they are back unless it says otherwise.
 For large or repetitive edits (many files, many similar changes, generated
 tables), write and run a short Python (stdlib-only) script instead of many
 individual edit-tool calls; show the script or summarise what it changed.
+
+## SharePoint data
+
+- Copies under `~/data/sharepoint` are read-only mirrors; never edit them.
+- Before relying on one, check `sharepoint fresh <copy> --within <age>`; cite `sharepoint where <file>` for provenance.
+- Never run `sharepoint login`: when the sign-in has expired, ask the user.
