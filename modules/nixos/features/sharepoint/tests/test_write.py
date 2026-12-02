@@ -204,12 +204,37 @@ class WhereTests(WriteCase):
         self.assertEqual(w["changed"], {"when": None, "by": None})
         self.assertFalse(w["write"]["signed_in"])
 
+    def test_where_one_deadline_when_config_dump_hangs(self):
+        script = self.fb.bin_dir / "rclone"
+        script.write_text("\n".join([
+            f"#!{sys.executable}",
+            "import sys, time",
+            "a = sys.argv[1:]",
+            # Each step slow but within its own limit; only one deadline
+            # keeps the sum under 12 s (per-step limits alone: 2.5 + 5 + 6).
+            "if a[:1] == ['listremotes']:",
+            "    time.sleep(2.5)",
+            "    print('acct:')",
+            "    sys.exit(0)",
+            "if a[:1] == ['lsf']:",
+            "    time.sleep(5)",
+            "    sys.exit(0)",
+            "time.sleep(30)",  # config dump hangs
+        ]) + "\n")
+        script.chmod(0o755)
+        self.env.update(SHAREPOINT_GRAPH_URL="http://127.0.0.1:9", SHAREPOINT_ACCOUNT_REMOTE="acct")
+        t = time.monotonic()
+        w = self.where("Contracts/a.pdf")
+        self.assertLess(time.monotonic() - t, 12)
+        self.assertEqual(w["changed"], {"when": None, "by": None})
+        self.assertFalse(w["write"]["signed_in"])
+
     def test_where_stays_quick_when_rclone_hangs(self):
         self.fb.add("rclone", sleep=30)
         self.env.update(SHAREPOINT_GRAPH_URL="http://127.0.0.1:9", SHAREPOINT_ACCOUNT_REMOTE="acct")
         t = time.monotonic()
         w = self.where("Contracts/a.pdf")
-        self.assertLess(time.monotonic() - t, 14)
+        self.assertLess(time.monotonic() - t, 12)
         self.assertEqual(w["changed"], {"when": None, "by": None})
         self.assertFalse(w["write"]["signed_in"])
 

@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import quote
@@ -48,15 +49,24 @@ def rclone_dump(timeout=60):
     return d
 
 
-def token(kind="read", timeout=60):
+def time_left(timeout, deadline=None):
+    """Seconds a step may take: `timeout`, cut to what is left before
+    `deadline` (time.monotonic()), at least 0.5."""
+    if deadline is None:
+        return timeout
+    return max(0.5, min(timeout, deadline - time.monotonic()))
+
+
+def token(kind="read", timeout=60, deadline=None):
     """A current access token of the read (account) or write remote. Each
-    rclone call gets `timeout` seconds; running out is a GraphError."""
+    rclone call gets `timeout` seconds, and all of them end by `deadline`
+    (time.monotonic()) when given; running out is a GraphError."""
     remote = remote_of(kind)
     if not remote:
         raise SignInError(kind)
     try:
         r = subprocess.run(["rclone", "lsf", "--max-depth", "1", f"{remote}:"],
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, text=True, timeout=time_left(timeout, deadline))
     except subprocess.TimeoutExpired as e:
         raise GraphError(f"rclone lsf {remote}: timed out") from e
     except OSError as e:
@@ -68,7 +78,7 @@ def token(kind="read", timeout=60):
         if cls == "signin":
             raise SignInError(kind)
         try:
-            known = remote in rclone_dump(timeout)
+            known = remote in rclone_dump(time_left(timeout, deadline))
         except (OSError, ValueError, subprocess.SubprocessError):
             known = True
         if not known:
@@ -76,7 +86,7 @@ def token(kind="read", timeout=60):
         last = ([x for x in r.stderr.splitlines() if x.strip()] or [f"exit {r.returncode}"])[-1]
         raise GraphError(f"rclone lsf {remote}: {last}")
     try:
-        tok = json.loads(rclone_dump(timeout)[remote]["token"])["access_token"]
+        tok = json.loads(rclone_dump(time_left(timeout, deadline))[remote]["token"])["access_token"]
     except subprocess.TimeoutExpired as e:
         raise GraphError("rclone config dump: timed out") from e
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
@@ -103,11 +113,17 @@ def drive_id(remote, timeout=60):
 
 
 class Graph:
-    def __init__(self, kind="read", token_timeout=60):
+    def __init__(self, kind="read"):
         self.kind = kind
-        self.token_timeout = token_timeout
         self.base = base_url()
         self._token = None
+
+    def ensure_token(self, timeout=60, deadline=None):
+        """Fetch the token now (else the first request does, with 60 s per
+        rclone call); see token()."""
+        if self._token is None:
+            self._token = token(self.kind, timeout, deadline)
+        return self._token
 
     def url(self, path_or_url):
         u = path_or_url if "://" in path_or_url else self.base + path_or_url
@@ -121,8 +137,7 @@ class Graph:
         url = self.url(path_or_url)
         h = dict(headers or {})
         if url == self.base or url.startswith(self.base + "/"):
-            if self._token is None:
-                self._token = token(self.kind, self.token_timeout)
+            self.ensure_token()
             h.setdefault("Authorization", f"Bearer {self._token}")
         if body is not None:
             data = json.dumps(body).encode("utf-8")
