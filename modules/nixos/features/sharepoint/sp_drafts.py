@@ -370,7 +370,8 @@ def stopped(path, e, item, rel):
     copy = os.path.basename(copy_name(rel))
     line("choose", f"sharepoint edit --refresh {f}    take the newer version as the working copy, "
                    "yours is kept beside it; redo your change")
-    line("", f'sharepoint send --as-copy {f}   upload yours beside it as "{copy}"')
+    line("", f'sharepoint send --as-copy {f} -m "<what changed>"   upload yours beside it under a dated name, '
+             f'e.g. "{copy}"')
     return 3
 
 
@@ -380,6 +381,8 @@ def same(e, item):
 
 def get_item(g, did, iid):
     st, _, item = g.request("GET", f"{by_id(did, iid)}?{SELECT}", timeout=TIMEOUT)
+    if st == 401:
+        raise sp_graph.SignInError(g.kind)
     if st == 404:
         raise DraftError(3, "gone or moved on SharePoint: nothing was sent", out=True)
     if not ok(st) or not isinstance(item, dict):
@@ -391,6 +394,8 @@ def upload_status(st, body, new):
     """None for a 2xx, else (exit code, message)."""
     if ok(st):
         return None
+    if st == 401:
+        return 6, WRITE_SIGNIN
     if st == 409 and new:
         return 3, "a file of that name exists on SharePoint. Nothing was sent."
     if st == 423:
@@ -520,26 +525,39 @@ def _send(path, remote, rel, note, as_copy):
         else:
             print(msg, file=sys.stderr)
         return code
-    iid = body.get("id") if isinstance(body, dict) else None
-    if not iid:
-        st, _, it = g.request("GET", f"{by_path(did, target_rel)}?{SELECT}", timeout=TIMEOUT)
-        iid = it.get("id") if ok(st) and isinstance(it, dict) else None
+    # It went through: from here on nothing may report "not sent".
     sent_at = core.now_iso()
     after = body if isinstance(body, dict) else {}
-    if iid and not as_copy:
-        # SharePoint adjusts Office files on upload: the draft becomes what it holds.
-        download(g, did, iid, path)
-        after = get_item(g, did, iid)
-        with locked_drafts() as d:
-            d[path] = record(after, remote, rel, did, path, "sent", sent_at=sent_at, note=note)
-    elif e is not None:
+    iid = after.get("id")
+    version_after = warn = None
+    try:
+        if not iid:
+            st, _, it = g.request("GET", f"{by_path(did, target_rel)}?{SELECT}", timeout=TIMEOUT)
+            iid = it.get("id") if ok(st) and isinstance(it, dict) else None
+        if iid and not as_copy:
+            # SharePoint adjusts Office files on upload: the draft becomes what it holds.
+            download(g, did, iid, path)
+            after = get_item(g, did, iid)
+            with locked_drafts() as d:
+                d[path] = record(after, remote, rel, did, path, "sent", sent_at=sent_at, note=note)
+        version_after = latest_version(g, did, iid) if iid else None
+    except (sp_graph.GraphError, sp_graph.SignInError, DraftError, OSError) as ex:
+        warn = str(ex)
+        if not as_copy:
+            with locked_drafts() as d:
+                if isinstance(body, dict) and body.get("eTag"):
+                    d[path] = record(body, remote, rel, did, path, "sent", sent_at=sent_at, note=note)
+                elif path in d:
+                    d[path].update(state="sent", sent_at=sent_at, note=note)
+    if as_copy and e is not None:
+        # The draft still maps to the original: its state and tags stay.
         with locked_drafts() as d:
             if path in d:
-                d[path].update(state="sent", sent_at=sent_at, note=note)
+                d[path].update(copy_sent_at=sent_at, copy_name=target_rel)
     journal_append({
         "id": f"{int(time.time() * 1000)}-{os.urandom(4).hex()}", "time": sent_at, "draft": path,
         "remote": remote, "path": target_rel, "drive_id": did, "item_id": iid,
-        "version_before": version_before, "version_after": latest_version(g, did, iid) if iid else None,
+        "version_before": version_before, "version_after": version_after,
         "note": note, "by": os.environ.get("T3_THREAD_ID") or os.getcwd(),
         "size_before": (before or {}).get("size"), "size_after": after.get("size", size),
         "new_file": new, "as_copy": as_copy, "undone": False})
@@ -555,6 +573,8 @@ def _send(path, remote, rel, note, as_copy):
         line("new", "a new file on SharePoint")
     if after.get("webUrl"):
         line("link", after["webUrl"])
+    if warn:
+        print(f"warning: the working copy wasn't refreshed: {warn}")
     return 0
 
 
@@ -565,6 +585,11 @@ def cmd_send(a):
 # --- drafts, discard --------------------------------------------------------------
 
 def state_text(e, path):
+    base = _state_text(e, path)
+    return f"{base}, copy sent {short(e['copy_sent_at'])}" if e.get("copy_sent_at") else base
+
+
+def _state_text(e, path):
     s = e.get("state")
     if s == "behind":
         return f"behind: newer version {short(e.get('newer_modified'))}" if e.get("newer_modified") else "behind"

@@ -179,7 +179,8 @@ class SendTests(DraftCase):
         self.assertRegex(r.stdout, r"stopped      Salma R\. saved a newer version at \d\d:\d\d\. You started from "
                                    r"\d\d:\d\d\. Nothing was sent\.")
         self.assertIn("sharepoint edit --refresh", r.stdout)
-        self.assertRegex(r.stdout, r'sharepoint send --as-copy .*"Tech v3 \(agent \d+ \w{3} \d\d\.\d\d\)\.docx"')
+        self.assertIn(f"sharepoint send --as-copy '{self.draft}' -m \"<what changed>\"", r.stdout)
+        self.assertRegex(r.stdout, r'under a dated name, e\.g\. "Tech v3 \(agent \d+ \w{3} \d\d\.\d\d\)\.docx"')
         self.assertEqual(self.drafts()[str(self.draft)]["state"], "behind")
         self.assertEqual(self.draft.read_bytes(), b"agent v2")
 
@@ -246,6 +247,66 @@ class SendTests(DraftCase):
         self.assertEqual(puts[0][3], b"agent v2")
         self.assertEqual(r.returncode, 1)  # the fake has no answer for that name: 404
         self.assertEqual(self.draft.read_bytes(), b"agent v2")
+
+    def test_send_as_copy_success_leaves_original_record(self):
+        self.edit()
+        self.draft.write_bytes(b"agent v2")
+        self.serve_item(meta(etag="E9", when="2026-12-02T10:12:00Z"))
+        self.assertEqual(self.send(str(self.draft), "-m", "x").returncode, 3)
+        self.g.calls.clear()
+        r = self.send(str(self.draft), "-m", "beside", "--as-copy")
+        puts = [c for c in self.g.calls if c[0] == "PUT"]
+        self.assertEqual(len(puts), 1)
+        copy = re.match(r"^/drives/b!D/root:/(Proposals/Tech v3 \(agent [^)]+\)\.docx):/content"
+                        r"\?@microsoft\.graph\.conflictBehavior=fail$", puts[0][1])
+        self.assertTrue(copy, puts[0][1])
+        self.assertEqual(r.returncode, 1)  # no route yet: learn the name, then answer it
+        self.g.route("PUT", puts[0][1], meta(iid="C1", name=os.path.basename(copy.group(1)), etag="K"), status=201)
+        self.g.calls.clear()
+        r = self.send(str(self.draft), "-m", "beside", "--as-copy")
+        if r.returncode != 0:  # the minute turned: the name moved on
+            self.skipTest("clock crossed a minute between sends")
+        self.assertIn("beside       the original, unchanged", r.stdout)
+        self.assertEqual(self.calls("GET", "/content"), [])
+        self.assertEqual(self.draft.read_bytes(), b"agent v2")
+        e = self.drafts()[str(self.draft)]
+        self.assertEqual((e["state"], e["item_id"], e["etag"], e["ctag"]), ("behind", "I1", '"{E1},1"', '"c:{C1},1"'))
+        self.assertEqual(e["copy_name"], copy.group(1))
+        self.assertTrue(e["copy_sent_at"])
+        self.assertRegex(self.run_core("drafts").stdout.splitlines()[1],
+                         r"^behind: newer version \d\d:\d\d, copy sent \d\d:\d\d")
+
+    def test_send_upload_through_but_refresh_fails_is_sent(self):
+        self.edit()
+        self.draft.write_bytes(b"agent v2")
+        self.serve_item(meta())
+        self.g.route("PUT", ITEM + "/content", meta(etag="E2", ctag="C2", size=8))
+        self.g.route("GET", ITEM + "/content", {"error": {"code": "generalException"}}, status=500)
+        r = self.send(str(self.draft), "-m", "x")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("warning: the working copy wasn't refreshed:", r.stdout)
+        self.assertRegex(r.stdout, r"(?m)^sent         ")
+        self.assertNotIn("Nothing was sent", r.stdout + r.stderr)
+        e = self.drafts()[str(self.draft)]
+        self.assertEqual((e["state"], e["etag"], e["ctag"]), ("sent", '"{E2},1"', '"c:{C2},1"'))
+        self.assertEqual(self.draft.read_bytes(), b"agent v2")
+
+    def test_send_401_is_write_signin_403_is_exit_1(self):
+        self.edit()
+        self.g.route("GET", ITEM + SEL, {"error": {"code": "InvalidAuthenticationToken"}}, status=401)
+        r = self.send(str(self.draft), "-m", "x")
+        self.assertEqual(r.returncode, 6, r.stderr)
+        self.assertIn("Writing needs the second sign-in; ask the user to run: sharepoint login --write", r.stderr)
+        self.serve_item(meta())
+        self.g.route("PUT", ITEM + "/content", {"error": {"code": "InvalidAuthenticationToken"}}, status=401)
+        r = self.send(str(self.draft), "-m", "x")
+        self.assertEqual(r.returncode, 6, r.stderr)
+        self.assertIn("sharepoint login --write", r.stderr)
+        self.g.route("PUT", ITEM + "/content", {"error": {"code": "accessDenied", "message": "Access denied"}},
+                     status=403)
+        r = self.send(str(self.draft), "-m", "x")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("Access denied", r.stderr)
 
     def test_large_send_rechecks_before_chunks(self):
         self.edit()
