@@ -516,6 +516,41 @@ class QueueTests(DraftCase):
         self.assertEqual((j[0]["note"], j[0]["version_before"], j[0]["version_after"]),
                          ("figures updated", "1.0", "2.0"))
 
+    def test_send_queued_journals_the_queuing_sender(self):
+        self.env["T3_THREAD_ID"] = "thread-q"
+        self.queue()
+        self.assertEqual(self.drafts()[str(self.draft)]["by"], "thread-q")
+        self.env.pop("T3_THREAD_ID")  # the timer's run: no thread, its own cwd
+        self.g.route("PUT", ITEM + "/content", meta(etag="E2"))
+        self.assertEqual(self.run_core("send-queued").returncode, 0)
+        self.assertEqual([e["by"] for e in self.journal()], ["thread-q"])
+
+    def test_draft_made_before_migrate_sends_and_discards(self):
+        self.edit()
+        self.env["SHAREPOINT_PROJECTS_DIR"] = str(self.home / "work/tfc")
+        self.run_core("migrate-projects")
+        self.assertEqual(self.run_core("mount-dir", "alex").stdout.strip(), str(self.home / "work/tfc/x/Docs"))
+        self.draft.write_bytes(b"agent v2")
+        self.serve_item(meta())
+        self.g.route("PUT", ITEM + "/content", meta(etag="E2"))
+        r = self.run_core("send", str(self.draft), "-m", "after migrate", check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([e["path"] for e in self.journal()], ["Proposals/Tech v3.docx"])
+        r = self.run_core("discard", str(self.draft), check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.draft.exists())
+        self.assertEqual(self.drafts(), {})
+
+    def test_queued_problem_escapes_markup(self):
+        d = {str(self.home / "drafts/alex/Proposals/R&D <draft>.docx"): {
+            "remote": "alex", "path": "Proposals/R&D <draft>.docx", "state": "queued",
+            "queued_at": core.now_iso()}}
+        self.sp.mkdir(parents=True, exist_ok=True)
+        (self.sp / "drafts.json").write_text(json.dumps(d))
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            (title, body, _), = core.problems(core.load_status()).values()
+        self.assertTrue(body.startswith("R&amp;D &lt;draft&gt;.docx is open on someone's PC."), body)
+
     def test_send_queued_leaves_old_entries(self):
         self.queue()
         old = (datetime.now().astimezone() - timedelta(days=8)).isoformat(timespec="seconds")
@@ -662,6 +697,39 @@ class JournalTests(DraftCase):
         self.assertIn("--action=undo=Undo", argv)
         self.assertEqual(argv[-2], "An agent sent 1 file to X")
         self.assertEqual(self.fb.calls("vicinae")[-1][1:], ["deeplink", "vicinae://launch/@hfahmi/sharepoint/sent"])
+
+    def test_notify_sent_counts_lines_not_times(self):
+        self.write_journal(self.entry("1-a"))
+        self.run_core("notify-sent")
+        self.assertEqual((self.sp / "sent-notified").read_text().strip(), "1")
+        # Appended later with an earlier time (a send that started first): still told.
+        self.write_journal(*self.journal(), self.entry("2-b", path="Proposals/b.md", ago=timedelta(minutes=1)))
+        self.run_core("notify-sent")
+        calls = self.fb.calls("notify-send")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][-2], "An agent sent 1 file to X")
+        self.assertTrue(calls[1][-1].startswith("b.md, in Proposals."), calls[1])
+        self.assertEqual((self.sp / "sent-notified").read_text().strip(), "2")
+
+    def test_notify_sent_converts_an_old_stamp(self):
+        old = self.entry("1-a", ago=timedelta(minutes=10))
+        self.write_journal(old, self.entry("2-b", path="Proposals/b.md"))
+        (self.sp / "sent-notified").write_text(old["time"] + "\n")
+        self.run_core("notify-sent")
+        (argv,) = self.fb.calls("notify-send")
+        self.assertEqual(argv[-2], "An agent sent 1 file to X")
+        self.assertEqual((self.sp / "sent-notified").read_text().strip(), "2")
+
+    def test_notify_sent_and_undo_escape_markup(self):
+        self.write_journal(self.entry("1-a", path="Proposals/R&D <draft>.docx"))
+        self.route_undo(current="3.0")
+        self.fb.add("notify-send", stdout="undo\n")
+        self.run_core("notify-sent")
+        calls = self.fb.calls("notify-send")
+        self.assertEqual(calls[0][-1], "R&amp;D &lt;draft&gt;.docx, in Proposals. "
+                                       "The earlier versions are kept on SharePoint.")
+        self.assertEqual(calls[1][1:], ["-a", "SharePoint", "Put back 0 files",
+                                        "R&amp;D &lt;draft&gt;.docx: changed since: open the version history"])
 
     def route_undo(self, iid="I1", current="2.0"):
         item = f"/drives/b!D/items/{iid}"

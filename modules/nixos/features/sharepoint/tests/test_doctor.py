@@ -169,6 +169,22 @@ class DoctorTests(DoctorCase):
         self.assertEqual(res["word_web"], "untested")
         self.assertIn("/drives/b!D/items/W1", self.g.paths("DELETE"))
 
+    def test_word_probe_interrupted_and_delete_failed_says_so(self):
+        self.probe_routes()
+        self.g.route("PUT", WORD_PUT, {"id": "W1", "webUrl": "u"}, status=201)
+        self.g.route("DELETE", "/drives/b!D/items/W1", {"error": {"code": "accessDenied"}}, status=403)
+        res = dict(sp_doctor.UNTESTED)
+        a = mock.Mock(probe_folder="alex:Proposals", word=True)
+        with mock.patch.dict("os.environ", self.env), mock.patch("builtins.input", side_effect=KeyboardInterrupt):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = sp_doctor.probe_folder(a, res)
+        self.assertEqual(rc, 1)
+        self.assertIn("could not delete the probe file (HTTP 403)", out.getvalue())
+        self.assertNotIn("the probe file was deleted", err.getvalue())
+        self.assertIn("stopped before the Word step finished; delete .sharepoint-doctor-T1.docx by hand "
+                      "in SharePoint (Proposals)", err.getvalue())
+
     def test_doctor_keeps_earlier_results(self):
         self.probe_routes()
         self.doctor("--probe-folder", "alex:Proposals")

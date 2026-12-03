@@ -616,6 +616,16 @@ in {
             weburl=$(jq -r --arg n "$library" 'select(.name == $n) | .webUrl // empty' <<<"$drives" | head -1)
             type=documentLibrary
           fi
+          # The same library again, under whatever name it was connected
+          # (e.g. before remotes.json existed): refresh what remotes.json
+          # knows of it. Not the sign-ins' own remotes.
+          existing=$(rclone config dump | jq -r --arg id "$id" --arg a "$account" --arg w "$write_remote" \
+            '[to_entries[] | select(.key != $a and .key != $w and (.value.drive_id // "") == $id) | .key][0] // empty')
+          if [ -n "$existing" ]; then
+            remember "$existing" "$sdisplay" "$library" "$weburl" "$id" "$siteid" "$siteurl"
+            echo "$existing → $sname / $library (connected already; details refreshed)"
+            return 0
+          fi
           if [ -z "$remote" ]; then
             remote=$(slug "$sname")
             # A name without Latin letters (an Arabic site): the site's address.
@@ -624,14 +634,7 @@ in {
             case "$library" in Documents | "Shared Documents" | OneDrive) ;; *) remote="$remote-$(slug "$library")" ;; esac
             if [ -t 0 ]; then read -rei "$remote" -p "Name for it: " remote; fi
           fi
-          if has "$remote"; then
-            # The same library again (e.g. connected before remotes.json
-            # existed): refresh what remotes.json knows of it.
-            if [ "$(conf "$remote" drive_id)" = "$id" ]; then
-              remember "$remote" "$sdisplay" "$library" "$weburl" "$id" "$siteid" "$siteurl"
-              echo "$remote → $sname / $library (connected already; details refreshed)"
-              return 0
-            fi
+          if has "$remote" || [ "$remote" = "$account" ] || [ "$remote" = "$write_remote" ]; then
             echo "'$remote' exists already." >&2
             exit 1
           fi
@@ -856,6 +859,18 @@ in {
           done
         }
         has_remote() { rclone listremotes | grep -qxF "$1:"; }
+        # The sign-ins' own remotes are not libraries: the read one is a whole
+        # personal OneDrive, and the write one must never be mounted or copied.
+        not_signin() {
+          if [ "$1" = "$SHAREPOINT_WRITE_REMOTE" ]; then
+            echo "'$1' is the write sign-in (sharepoint login --write), not a library: it is never mounted or copied." >&2
+            exit 2
+          fi
+          if [ "$1" = "$SHAREPOINT_ACCOUNT_REMOTE" ]; then
+            echo "'$1' is the sign-in's own remote, not a library. Connect a library: sharepoint add" >&2
+            exit 2
+          fi
+        }
         # The relative link `systemctl enable` would make, to the template
         # home-manager keeps current. Not `systemctl add-wants`: it copies
         # the target and pins the instance to today's store path.
@@ -973,6 +988,7 @@ in {
           mount)
             [ $# -eq 2 ] || { usage; exit 2; }
             valid "$2"
+            not_signin "$2"
             if in_list "$2" "''${nix_mounts[@]}"; then echo "$2 is mounted by the host config already." >&2; exit 1; fi
             has_remote "$2" || { echo "No library '$2'. Connect it first: sharepoint add $2" >&2; exit 1; }
             want default.target "sharepoint-mount@$2.service"
@@ -1011,22 +1027,35 @@ in {
               done <<<"$names"
             fi
             [ "''${#libs[@]}" -gt 0 ] || { echo "No libraries to connect in $link." >&2; exit 1; }
-            dir=""
+            dir="" failed=0 err=$(mktemp)
             for n in "''${libs[@]}"; do
               # remember assigns the project; no name prompt (stdin closed).
-              out=$(sharepoint-login add "" "$link" "$n" </dev/null)
+              # A library that fails is reported; the others still connect.
+              if ! out=$(sharepoint-login add "" "$link" "$n" </dev/null 2>"$err"); then
+                printf '%s: %s\n' "$n" "$(tr '\n' ' ' <"$err" | sed 's/ *$//')" >&2
+                failed=1
+                continue
+              fi
+              cat -- "$err" >&2
               printf '%s\n' "$out"
               remote=$(sed -nE '1s/^([^ ]+) → .*/\1/p' <<<"$out")
               [ -n "$remote" ] || continue
+              if [ "$remote" = "$SHAREPOINT_WRITE_REMOTE" ] || [ "$remote" = "$SHAREPOINT_ACCOUNT_REMOTE" ]; then
+                echo "$n: '$remote' is a sign-in, not a library; not mounted" >&2
+                failed=1
+                continue
+              fi
               if ! in_list "$remote" "''${nix_mounts[@]}"; then
                 want default.target "sharepoint-mount@$remote.service"
                 systemctl --user start "sharepoint-mount@$remote.service" || true
               fi
               dir=$(dirname -- "$(sharepoint-core mount-dir "$remote")")
             done
+            rm -f -- "$err"
             sharepoint-core project-sync || true
             # Machine-readable for the launcher: only when a library was connected.
             [ -z "$dir" ] || echo "project $dir"
+            exit "$failed"
             ;;
           unmount)
             [ $# -eq 2 ] || { usage; exit 2; }
@@ -1049,6 +1078,7 @@ in {
             valid "$name"
             if in_list "$name" "''${nix_syncs[@]}"; then echo "$name is a copy in the host config already." >&2; exit 1; fi
             [[ $src == *:* ]] || { echo "Source is <remote>:<path>, e.g. alex-survey:Field Data/2026" >&2; exit 2; }
+            not_signin "''${src%%:*}"
             has_remote "''${src%%:*}" || { echo "No library ''${src%%:*}. Connect it first: sharepoint add" >&2; exit 1; }
             [[ $maxdel =~ ^([0-9]+|none)$ ]] || { echo "--max-delete takes a number or none." >&2; exit 2; }
             if [ -n "$every" ]; then systemd-analyze calendar "$every" >/dev/null || exit 2; fi

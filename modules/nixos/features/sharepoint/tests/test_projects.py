@@ -1,3 +1,5 @@
+import hashlib
+import html
 import json
 import os
 import shutil
@@ -48,8 +50,9 @@ class ProjectTests(ProjectCase):
         self.assertIn(f"{REMOTE} → {self.proj() / 'Documents'}", r.stdout)
         self.assertEqual(self.mount_dir(), str(self.proj() / "Documents"))
         marker = json.loads((self.proj() / ".sharepoint-project.json").read_text())
+        md = (self.proj() / "AGENTS.md").read_bytes()
         self.assertEqual(marker, {"slug": "wri-numo", "site_url": "https://t.sharepoint.com/sites/WRINUMO",
-                                  "site_name": "WRI NUMO"})
+                                  "site_name": "WRI NUMO", "agents_md_sha256": hashlib.sha256(md).hexdigest()})
         e = self.remotes()[REMOTE]
         self.assertEqual((e["project"], e["site_url"]), ("wri-numo", "https://t.sharepoint.com/sites/WRINUMO"))
 
@@ -188,7 +191,8 @@ class ProjectTests(ProjectCase):
         self.assertIn("offline     ./offline     full copies for bulk reading: counts (Data/Counts, last copied ", md)
         self.assertIn("drafts      ./drafts      your working copies. The only place to write.\n", md)
         self.assertIn("Agents may write: nowhere yet (only the user can allow a folder)", md)
-        self.assertIn("Never: delete, rename, write under ./Documents or ./offline, run sharepoint login", md)
+        self.assertIn("Never: delete, rename, write under ./Documents or ./offline, run sharepoint login "
+                      "or sharepoint allow-write\n", md)
         self.assertIn("sharepoint fresh counts --within 2h", md)
         claude = self.proj() / "CLAUDE.md"
         self.assertTrue(claude.is_symlink())
@@ -269,6 +273,74 @@ class ProjectTests(ProjectCase):
         env = dict(self.env, SHAREPOINT_PROJECTS_DIR="")
         self.assertEqual(self.drafts_roots(env),
                          [str(self.home / "sharepoint-drafts" / REMOTE), str(self.home / "sharepoint-drafts/solo")])
+
+    def asides(self):
+        return sorted(p.name for p in self.proj().glob("AGENTS.md.local-*"))
+
+    def test_agents_md_hand_edit_is_kept_aside(self):
+        self.fb.add("notify-send")
+        self.run_core("migrate-projects")
+        md = self.proj() / "AGENTS.md"
+        generated = md.read_text()
+        with open(self.proj() / "CLAUDE.md", "a", encoding="utf-8") as f:  # through the link
+            f.write("\nMy notes: R&D <draft> lives in Proposals.\n")
+        r = self.run_core("project-sync")
+        (aside,) = self.asides()
+        self.assertRegex(aside, r"^AGENTS\.md\.local-\d{4}-\d\d-\d\dT\d{6}$")
+        self.assertIn("My notes: R&D <draft>", (self.proj() / aside).read_text())
+        self.assertEqual(md.read_text(), generated)
+        self.assertIn(aside, r.stderr)
+        (note,) = [c[1:] for c in self.fb.calls("notify-send")]
+        self.assertIn(html.escape(str(self.proj() / aside), quote=False), " ".join(note))
+        # Kept aside once: the next sync leaves everything as it is.
+        self.run_core("project-sync")
+        self.assertEqual(self.asides(), [aside])
+        self.assertEqual(len(self.fb.calls("notify-send")), 1)
+
+    def test_agents_md_unchanged_is_rewritten_not_kept_aside(self):
+        self.fb.add("notify-send")
+        self.run_core("migrate-projects")
+        cfg = self.home / ".config/sharepoint"
+        cfg.mkdir(parents=True)
+        (cfg / "writable.json").write_text(json.dumps([{"remote": REMOTE, "path": "Proposals", "added": "x"}]))
+        r = self.run_core("project-sync")
+        self.assertIn("Agents may write: Documents/Proposals\n", (self.proj() / "AGENTS.md").read_text())
+        self.assertEqual(self.asides(), [])
+        self.assertEqual((r.stderr, self.fb.calls("notify-send")), ("", []))
+        marker = json.loads((self.proj() / ".sharepoint-project.json").read_text())
+        self.assertEqual(marker["agents_md_sha256"],
+                         hashlib.sha256((self.proj() / "AGENTS.md").read_bytes()).hexdigest())
+
+    def test_agents_md_older_marker_without_hash(self):
+        self.fb.add("notify-send")
+        self.run_core("migrate-projects")
+        mk = self.proj() / ".sharepoint-project.json"
+        m = json.loads(mk.read_text())
+        del m["agents_md_sha256"]
+        mk.write_text(json.dumps(m))
+        # The file is what would be written: nothing to keep.
+        self.run_core("project-sync")
+        self.assertEqual(self.asides(), [])
+        self.assertIn("agents_md_sha256", json.loads(mk.read_text()))
+        # Unknown, and different from the new text: kept aside (the safe way).
+        mk.write_text(json.dumps(m))
+        (self.proj() / "AGENTS.md").write_text("an older generated text\n")
+        self.run_core("project-sync", check=False)
+        self.assertEqual(len(self.asides()), 1)
+
+    def test_draft_made_before_migrate_still_located(self):
+        old = self.home / "sharepoint-drafts" / REMOTE / "Plans/p.docx"
+        old.parent.mkdir(parents=True)
+        old.write_text("d")
+        self.run_core("migrate-projects")
+        w = json.loads(self.run_core("where", str(old), "--offline").stdout)
+        self.assertEqual((w["source"], w["kind"]), (f"{REMOTE}:Plans/p.docx", "draft"))
+        new = self.proj() / "drafts/Documents/Plans/q.docx"
+        new.parent.mkdir(parents=True)
+        new.write_text("d")
+        w = json.loads(self.run_core("where", str(new), "--offline").stdout)
+        self.assertEqual((w["source"], w["kind"]), (f"{REMOTE}:Plans/q.docx", "draft"))
+
 
 if __name__ == "__main__":
     unittest.main()

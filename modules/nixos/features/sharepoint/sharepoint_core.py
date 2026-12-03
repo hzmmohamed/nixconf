@@ -9,6 +9,7 @@ Writers take an flock on status.lock and replace the file atomically, so
 readers never see a partial file and parallel runs don't lose entries.
 """
 import argparse
+import html
 import select
 import signal
 import fcntl
@@ -524,7 +525,7 @@ def attention(s):
     is one problem, however many libraries it stops."""
     s = view(s)
     out = {}
-    for k, (title, _, _) in problems(s).items():
+    for k, (title, _, _) in _problems(s).items():
         if k == "paused":
             continue
         if k == "signin":
@@ -626,7 +627,13 @@ def signin_remotes(s):
 
 
 def problems(s):
-    """{key: (title, body, [(action, label)])} from status.json."""
+    """{key: (title, body, [(action, label)])} from status.json and
+    drafts.json; title and body are Pango markup (names escaped)."""
+    return {k: (html.escape(t, quote=False), html.escape(b, quote=False), acts)
+            for k, (t, b, acts) in _problems(s).items()}
+
+
+def _problems(s):
     s = view(s)
     out = {}
     signin = signin_remotes(s)

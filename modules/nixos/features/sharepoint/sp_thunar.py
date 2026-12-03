@@ -12,6 +12,7 @@ $XDG_CONFIG_HOME/Thunar/uca.xml, as text: every other action stays
 byte for byte. `thunar <verb> <path>` is what each entry runs.
 """
 import contextlib
+import html
 import io
 import os
 import re
@@ -122,7 +123,9 @@ def cmd_thunar_install(a):
 # --- the entries ------------------------------------------------------------------------
 
 def notify(title, body=None):
-    argv = ["notify-send", "-a", "SharePoint", title] + ([body] if body else [])
+    """Title and body are Pango markup: file names and the CLI's text escaped."""
+    argv = ["notify-send", "-a", "SharePoint", html.escape(title, quote=False)] + (
+        [html.escape(body, quote=False)] if body else [])
     core.run(argv)
 
 
@@ -181,10 +184,13 @@ def cmd_thunar(a):
             rc, text = captured(sp_drafts.cmd_discard, SimpleNamespace(draft=path))
             notify("Discarded" if rc == 0 else "Could not discard", text)
             return 0
-        rc, text = captured(sp_drafts.send_one, path, NOTE)
+        # No wait: a file open in Word queues at once (exit 5), Thunar isn't held up.
+        rc, text = captured(sp_drafts.send_one, path, NOTE, False, False)
         titles = {0: "Sent to SharePoint", 3: "Not sent: SharePoint's file changed or the name is taken",
                   4: "Not sent: not allowed here", 5: "Not sent yet: open in Word",
                   6: "Not sent: sign in to write"}
+        if rc == 5:
+            text = f"{os.path.basename(path)} is open in Word. It will be sent when it's closed."
         notify(titles.get(rc, "Could not send"), text)
     return 0
 

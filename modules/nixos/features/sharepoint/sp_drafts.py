@@ -30,6 +30,7 @@ gone, or the name is taken; 4 agents may not write there; 5 open in Word,
 not sent; 6 the read or write sign-in is missing.
 """
 import fcntl
+import html
 import json
 import os
 import re
@@ -105,8 +106,9 @@ def sent_lock():
         yield
 
 
-def load_journal():
-    """The journal's entries, oldest first; unreadable lines are skipped."""
+def journal_lines():
+    """One item per line of the journal, oldest first: its entry, or None
+    for a line that can't be read (it still counts as a position)."""
     out = []
     try:
         with open(journal_file(), encoding="utf-8") as f:
@@ -114,12 +116,26 @@ def load_journal():
                 try:
                     e = json.loads(raw)
                 except ValueError:
-                    continue
-                if isinstance(e, dict) and e.get("id"):
-                    out.append(e)
+                    e = None
+                out.append(e if isinstance(e, dict) and e.get("id") else None)
     except OSError:
         pass
     return out
+
+
+def load_journal():
+    """The journal's entries, oldest first; unreadable lines are skipped."""
+    return [e for e in journal_lines() if e is not None]
+
+
+def sender():
+    """Who sends: the T3 thread, else the cwd (sent.jsonl's `by`)."""
+    return os.environ.get("T3_THREAD_ID") or os.getcwd()
+
+
+def esc(text):
+    """Notification text: notify-send bodies (and most daemons' titles) are Pango markup."""
+    return html.escape(text or "", quote=False)
 
 
 def core_argv():
@@ -567,10 +583,11 @@ def lock_text(retry, total):
     return f"Trying again every {every} for {span(total)}."
 
 
-def send_one(draft, note, as_copy=False, wait=True):
+def send_one(draft, note, as_copy=False, wait=True, by=None):
     """Send a working copy back; the exit code. Open in Word (423): with
     `wait`, try again for a while; then (or at once without it) queue it
-    and exit 5. The queue's own runs pass wait=False."""
+    and exit 5. The queue's own runs pass wait=False, and `by`, the sender
+    that queued it, for the journal."""
     path = os.path.realpath(os.path.expanduser(draft))
     loc = sp_projects.locate(path)
     if loc is None or loc["kind"] != "draft" or not os.path.isfile(path):
@@ -581,7 +598,7 @@ def send_one(draft, note, as_copy=False, wait=True):
     if not sp_write.allowed(remote, rel)[0]:
         print(sp_write.refusal(remote, rel), file=sys.stderr)
         return 4
-    rc, holder = attempt(path, remote, rel, note, as_copy)
+    rc, holder = attempt(path, remote, rel, note, as_copy, by)
     if rc is not None:
         return rc
     if wait:
@@ -591,10 +608,10 @@ def send_one(draft, note, as_copy=False, wait=True):
         deadline = time.monotonic() + total
         while time.monotonic() < deadline:
             time.sleep(min(retry, max(0.0, deadline - time.monotonic())))
-            rc, holder = attempt(path, remote, rel, note, as_copy)  # from the eTag check again
+            rc, holder = attempt(path, remote, rel, note, as_copy, by)  # from the eTag check again
             if rc is not None:
                 return rc
-    return enqueue(path, remote, rel, note, as_copy)
+    return enqueue(path, remote, rel, note, as_copy, by)
 
 
 def refresh_notifications():
@@ -602,9 +619,10 @@ def refresh_notifications():
     core.run(["systemctl", "--user", "start", "--no-block", "sharepoint-notify.service"])
 
 
-def enqueue(path, remote, rel, note, as_copy):
+def enqueue(path, remote, rel, note, as_copy, by=None):
     """Still open in Word: the draft waits in the queue (send-queued), the
-    owner gets a notification. An entry already queued keeps its clock."""
+    owner gets a notification. An entry already queued keeps its clock.
+    `by` (who queued it) is what the journal says when the queue sends it."""
     with locked_drafts() as d:
         e = d.get(path)
         if e is None:  # a new file: no record from edit
@@ -612,7 +630,7 @@ def enqueue(path, remote, rel, note, as_copy):
                            "etag": None, "ctag": None, "modified": None, "modified_by": None,
                            "size": os.path.getsize(path), "edited_at": core.now_iso(), "state": "editing"}
         was = e.get("state") == "queued"
-        e.update(state="queued", note=note)
+        e.update(state="queued", note=note, by=by or sender())
         if as_copy:
             e["queued_as_copy"] = True
         if not was or not e.get("queued_at"):
@@ -624,10 +642,10 @@ def enqueue(path, remote, rel, note, as_copy):
     return 5
 
 
-def attempt(path, remote, rel, note, as_copy):
+def attempt(path, remote, rel, note, as_copy, by=None):
     """(exit code, None), or (None, holder) when the file is open in Word."""
     try:
-        return _send(path, remote, rel, note, as_copy), None
+        return _send(path, remote, rel, note, as_copy, by), None
     except Locked as ex:
         return None, ex.holder
     except sp_graph.SignInError as ex:
@@ -641,7 +659,7 @@ def attempt(path, remote, rel, note, as_copy):
         return ex.code, None
 
 
-def _send(path, remote, rel, note, as_copy):
+def _send(path, remote, rel, note, as_copy, by=None):
     e = load_drafts().get(path)
     new = e is None or not e.get("item_id")
     did = (e or {}).get("drive_id") or sp_graph.drive_id(remote)
@@ -704,7 +722,7 @@ def _send(path, remote, rel, note, as_copy):
                     d[path] = record(body, remote, rel, did, path, "sent", sent_at=sent_at, note=note)
                 elif path in d:
                     d[path].update(state="sent", sent_at=sent_at, note=note)
-                    for k in ("queued_at", "queued_as_copy"):
+                    for k in ("queued_at", "queued_as_copy", "by"):
                         d[path].pop(k, None)
     if as_copy and e is not None:
         # The draft still maps to the original: its state and tags stay,
@@ -714,13 +732,13 @@ def _send(path, remote, rel, note, as_copy):
                 d[path].update(copy_sent_at=sent_at, copy_name=target_rel)
                 if d[path].get("state") == "queued":
                     d[path]["state"] = "editing"
-                    for k in ("queued_at", "queued_as_copy"):
+                    for k in ("queued_at", "queued_as_copy", "by"):
                         d[path].pop(k, None)
     journal_append({
         "id": f"{int(time.time() * 1000)}-{os.urandom(4).hex()}", "time": sent_at, "draft": path,
         "remote": remote, "path": target_rel, "drive_id": did, "item_id": iid,
         "version_before": version_before, "version_after": version_after,
-        "note": note, "by": os.environ.get("T3_THREAD_ID") or os.getcwd(),
+        "note": note, "by": by or sender(),
         "size_before": (before or {}).get("size"), "size_after": after.get("size", size),
         "new_file": new, "as_copy": as_copy, "undone": False,
         # The version it replaced, as the launcher shows it ("of 14:02 by Salma R.").
@@ -769,7 +787,8 @@ def cmd_send_queued(a):
             worst = max(worst, 1)
             continue
         print(f"{path}:")
-        rc = send_one(path, e.get("note") or "", as_copy=bool(e.get("queued_as_copy")), wait=False)
+        rc = send_one(path, e.get("note") or "", as_copy=bool(e.get("queued_as_copy")), wait=False,
+                      by=e.get("by"))
         if rc not in (0, 5):
             worst = max(worst, 1)
     return worst
@@ -933,7 +952,7 @@ def undo_batch(ids):
         else:
             failed.append(f"{os.path.basename(e.get('path') or '')}: {why}")
     title = f"Put back {put_back} file{'' if put_back == 1 else 's'}"
-    argv = ["notify-send", "-a", "SharePoint", title] + (["\n".join(failed)] if failed else [])
+    argv = ["notify-send", "-a", "SharePoint", title] + ([esc("\n".join(failed))] if failed else [])
     core.run(argv)
     return worst
 
@@ -946,29 +965,39 @@ def sent_stamp_file():
     return os.path.join(core.state_dir(), "sent-notified")
 
 
-def notify_batch():
-    """The entries after $state/sent-notified (none yet: the last hour)."""
+def notified_count(lines):
+    """How many journal lines were notified already: $state/sent-notified
+    holds that number. By position, not time: a send that started first
+    may append its line after a later one's. An older file holding an iso
+    stamp (or none at all: the last hour) counts the lines up to it."""
     try:
         with open(sent_stamp_file(), encoding="utf-8") as f:
-            stamp = parse_time(f.read().strip())
+            raw = f.read().strip()
     except OSError:
-        stamp = None
-    if stamp is None:
-        stamp = datetime.now().astimezone() - timedelta(hours=1)
-    return [e for e in load_journal() if (parse_time(e.get("time")) or stamp) > stamp and not e.get("undone")]
+        raw = ""
+    if raw.isdigit():
+        return min(int(raw), len(lines))  # a shorter journal: nothing new yet
+    stamp = parse_time(raw) or datetime.now().astimezone() - timedelta(hours=1)
+    return sum(1 for e in lines if not (parse_time((e or {}).get("time")) or stamp) > stamp)
+
+
+def notify_batch():
+    """(the entries not notified yet, the journal's line count)."""
+    lines = journal_lines()
+    done = notified_count(lines)
+    return [e for e in lines[done:] if e is not None and not e.get("undone")], len(lines)
 
 
 def cmd_notify_sent(a):
     """One message per batch of sends (its own transient unit, from
-    journal_append). The stamp moves before the wait, so a send meanwhile
+    journal_append). The count of notified lines moves before the wait, so a send meanwhile
     starts a batch of its own; one that found this unit still waiting is
     picked up here once the message closes."""
     for _ in range(20):
-        batch = notify_batch()
+        batch, count = notify_batch()
+        core.write_atomic(sent_stamp_file(), f"{count}\n")
         if not batch:
             return 0
-        last = max(batch, key=lambda e: parse_time(e.get("time")))
-        core.write_atomic(sent_stamp_file(), last["time"] + "\n")
         n = len(batch)
         sites = and_list(unique(site_of(e.get("remote") or "?") for e in batch))
         names = and_list([os.path.basename(e.get("path") or "") for e in batch])
@@ -979,7 +1008,7 @@ def cmd_notify_sent(a):
         argv = ["notify-send", "-a", "SharePoint", "--action=review=Review"]
         if u:
             argv.append("--action=undo=" + ("Undo" if u == 1 else "Undo both" if u == 2 else "Undo all"))
-        argv += ["--wait", title, body]
+        argv += ["--wait", esc(title), esc(body)]
         try:
             r = subprocess.run(argv, capture_output=True, text=True)
             action = (r.stdout or "").strip().splitlines()[-1:] or [""]

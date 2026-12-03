@@ -4,7 +4,10 @@
       <Library>/                           the library's read-only mount
       offline/<copy> -> ~/data/sharepoint/<copy>   offline copies (symlinks)
       drafts/<Library>/<path in drive>     working copies (Task 4)
-      AGENTS.md, CLAUDE.md -> AGENTS.md    for agents; rewritten only on change
+      AGENTS.md, CLAUDE.md -> AGENTS.md    for agents; rewritten only on change. A
+                                           hand-edited one (its sha256 isn't the
+                                           marker's agents_md_sha256) is first moved
+                                           to AGENTS.md.local-<stamp>
 
 A remote gets its project (slug) in remotes.json when `remember` first sees
 it (with projectsDir set) or at `migrate-projects`; it keeps it, no renames.
@@ -17,9 +20,12 @@ when it is missing or an empty directory.
 Every path comparison works on realpath, so old and new paths both resolve.
 """
 import fcntl
+import hashlib
+import html
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime
 
@@ -76,11 +82,14 @@ def read_marker(d):
     return m if isinstance(m, dict) else None
 
 
-def write_marker(slug, site_url, site_name):
+def write_marker(slug, site_url, site_name, **extra):
+    """The marker's site fields (and `extra`); other keys it holds (the
+    AGENTS.md hash) stay."""
     d = os.path.join(projects_dir(), slug)
     os.makedirs(d, exist_ok=True)
-    m = {"slug": slug, "site_url": site_url, "site_name": site_name}
-    if read_marker(d) != m:
+    old = read_marker(d) or {}
+    m = dict(old, slug=slug, site_url=site_url, site_name=site_name, **extra)
+    if old != m:
         core.write_atomic(os.path.join(d, MARKER), json.dumps(m, indent=1, ensure_ascii=False) + "\n")
 
 
@@ -178,7 +187,9 @@ def local_roots():
         e = remotes.get(r) if isinstance(remotes.get(r), dict) else {}
         for d in dict.fromkeys((remote_mount_dir(r, e), legacy_mount_dir(r))):
             out.append({"root": os.path.realpath(d), "remote": r, "kind": "mount", "base": ""})
-        out.append({"root": os.path.realpath(drafts_root(r, e)), "remote": r, "kind": "draft", "base": ""})
+        # Drafts made before migrate (or before projectsDir was set) stay where they were.
+        for d in dict.fromkeys((drafts_root(r, e), os.path.join(drafts_dir(), r))):
+            out.append({"root": os.path.realpath(d), "remote": r, "kind": "draft", "base": ""})
     s = core.load_status()
     syncs, adhoc = core.nix_syncs(), core.adhoc_copies()
     for name, c in s["copies"].items():
@@ -351,21 +362,54 @@ def agents_md(p, remotes, copies, writable):
         "To change a file: sharepoint edit <file>, then sharepoint send <working copy> -m \"what changed\"",
         "send exit 3: SharePoint's file changed meanwhile. Run sharepoint edit --refresh <file> and redo; never force.",
         "Agents may write: " + (", ".join(allowed) if allowed else "nowhere yet (only the user can allow a folder)"),
-        f"Never: delete, rename, write under {never} or ./offline, run sharepoint login",
+        f"Never: delete, rename, write under {never} or ./offline, run sharepoint login or sharepoint allow-write",
         "Given a link: sharepoint open <link> --print prints the local path",
         f"Check age first: sharepoint fresh {first} --within 2h",
     ]
     return "\n".join(lines) + "\n"
 
 
-def write_if_changed(path, text):
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def notify(title, body):
+    """Best effort: no notification daemon (or notify-send) is fine."""
     try:
-        with open(path, encoding="utf-8") as f:
-            if f.read() == text:
-                return
-    except OSError:
+        subprocess.run(["notify-send", "-a", "SharePoint", html.escape(title, quote=False),
+                        html.escape(body, quote=False)], capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
         pass
-    core.write_atomic(path, text)
+
+
+def write_agents_md(pdir, slug, text):
+    """AGENTS.md, written only on change. CLAUDE.md links to it, so agents
+    (or the user) may have written notes in it: a file whose hash isn't the
+    one the marker holds for the last generated text (or with no hash
+    recorded, an older marker) is moved to AGENTS.md.local-<stamp> first."""
+    path = os.path.join(pdir, "AGENTS.md")
+    new = sha256(text.encode("utf-8"))
+    stored = (read_marker(pdir) or {}).get("agents_md_sha256")
+    try:
+        with open(path, "rb") as f:
+            have = sha256(f.read())
+    except OSError:
+        have = None
+    if have != new:
+        if have is not None and have != stored:
+            aside = f"{path}.local-{datetime.now().strftime('%Y-%m-%dT%H%M%S')}"
+            n = 2
+            while os.path.lexists(aside):
+                aside = f"{path}.local-{datetime.now().strftime('%Y-%m-%dT%H%M%S')}-{n}"
+                n += 1
+            os.rename(path, aside)
+            print(f"sharepoint: {path} was edited by hand: kept as {aside}", file=sys.stderr)
+            notify("AGENTS.md edited by hand: kept aside",
+                   f"Your notes are in {aside}; AGENTS.md is regenerated by sharepoint.")
+        core.write_atomic(path, text)
+    if stored != new:
+        p = read_marker(pdir) or {}
+        write_marker(slug, p.get("site_url"), p.get("site_name"), agents_md_sha256=new)
 
 
 def ours(link_target):
@@ -417,7 +461,7 @@ def sync_one(slug, p, remotes, writable):
     write_marker(slug, p["site_url"], p["site_name"])
     copies = project_copies(set(p["remotes"]))
     sync_offline(pdir, copies)
-    write_if_changed(os.path.join(pdir, "AGENTS.md"), agents_md(p, remotes, copies, writable))
+    write_agents_md(pdir, slug, agents_md(p, remotes, copies, writable))
     claude = os.path.join(pdir, "CLAUDE.md")
     if os.path.islink(claude) and os.readlink(claude) != "AGENTS.md":
         os.unlink(claude)

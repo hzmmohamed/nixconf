@@ -211,6 +211,29 @@ class DispatchTests(DraftCase):
         self.assertIn("not allowed", n)
         self.assertIn("Contracts", n)
 
+    def test_thunar_send_open_in_word_queues_at_once(self):
+        self.serve_item(meta())
+        self.run_core("edit", str(self.mount_file))
+        self.draft.write_bytes(b"changed")
+        self.serve_item(meta())
+        self.locked()
+        # send's own wait would sleep a minute here: Thunar's must not wait.
+        self.env.update(SHAREPOINT_LOCK_RETRY_S="60", SHAREPOINT_LOCK_WAIT_S="600")
+        r = self.run_core("thunar", "send", str(self.draft))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.calls("PUT", ITEM + "/content")), 1)
+        self.assertEqual(self.drafts()[str(self.draft)]["state"], "queued")
+        self.assertEqual(self.notes()[-1][-2:], [
+            "Not sent yet: open in Word",
+            "Tech v3.docx is open in Word. It will be sent when it's closed."])
+
+    def test_thunar_notifications_escape_markup(self):
+        other = self.root / "R&D <draft>.txt"
+        other.write_text("x")
+        self.run_core("thunar", "send", str(other))
+        self.assertEqual(self.notes()[-1][-2:], ["Not a SharePoint file",
+                                                 str(self.root / "R&amp;D &lt;draft&gt;.txt")])
+
     def test_thunar_edit_makes_a_copy_and_shows_it(self):
         self.serve_item(meta())
         r = self.run_core("thunar", "edit", str(self.mount_file))

@@ -82,15 +82,17 @@ def create(g, did, folder, name, data):
 
 
 def remove(g, did, iid, say):
+    """Delete the probe file; True when it is gone."""
     try:
         st, _, _ = g.request("DELETE", sp_drafts.by_id(did, iid), timeout=sp_drafts.TIMEOUT)
     except sp_graph.GraphError as ex:
         say(f"could not delete the probe file ({ex}); delete it by hand in SharePoint")
-        return
+        return False
     if sp_drafts.ok(st):
         say("deleted the probe file doctor created")
-    else:
-        say(f"could not delete the probe file (HTTP {st}); delete it by hand in SharePoint")
+        return True
+    say(f"could not delete the probe file (HTTP {st}); delete it by hand in SharePoint")
+    return False
 
 
 def verdict(st):
@@ -124,10 +126,11 @@ def etag_of(g, did, iid):
     return item.get("eTag") if sp_drafts.ok(st) and isinstance(item, dict) else None
 
 
-def probe_word(g, did, folder, stamp_, say, wait_s, ask):
+def probe_word(g, did, folder, stamp_, say, wait_s, ask, done=None):
     """Upload a docx, let the user open and type in it in Word for the web,
     then PUT it under the current eTag. {"status", "etag_changed"}; the
-    probe file is deleted either way."""
+    probe file is deleted either way. `done["deleted"]` says whether that
+    delete went through (absent: it never ran, or was interrupted)."""
     st, item = create(g, did, folder, f".sharepoint-doctor-{stamp_}.docx", minimal_docx())
     if not sp_drafts.ok(st) or not isinstance(item, dict) or not item.get("id"):
         say(f"word: could not upload the probe docx ({sp_drafts.error_text(st, item)})")
@@ -149,7 +152,9 @@ def probe_word(g, did, folder, stamp_, say, wait_s, ask):
                              timeout=sp_drafts.TIMEOUT * 5)
         return {"status": st, "etag_changed": None if before is None or after is None else before != after}
     finally:
-        remove(g, did, iid, say)
+        gone = remove(g, did, iid, say)
+        if done is not None:
+            done["deleted"] = gone
 
 
 # --- the command ------------------------------------------------------------------------
@@ -208,11 +213,17 @@ def probe_folder(a, res):
     if a.word:
         def ask():
             input()
+        done = {}
         try:
             res["word_web"] = probe_word(g, did, folder, name, print,
-                                         sp_drafts.env_seconds("SHAREPOINT_DOCTOR_WAIT_S", 60), ask)
+                                         sp_drafts.env_seconds("SHAREPOINT_DOCTOR_WAIT_S", 60), ask, done)
         except (EOFError, KeyboardInterrupt):
-            print("\ndoctor: stopped before the Word step finished; the probe file was deleted", file=sys.stderr)
+            if done.get("deleted"):
+                print("\ndoctor: stopped before the Word step finished; the probe file was deleted", file=sys.stderr)
+            else:
+                where = sp_write.norm(folder) or "the library's top folder"
+                print(f"\ndoctor: stopped before the Word step finished; delete .sharepoint-doctor-{name}.docx "
+                      f"by hand in SharePoint ({where})", file=sys.stderr)
             return 1
     return 0
 
