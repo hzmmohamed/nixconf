@@ -192,10 +192,20 @@ def warning_body(f: core.Forecast, today_gb: float, top: str, host: str) -> str:
 def refresh(ctx) -> int:
     udb = ctx.udb
     userdb.scan_transcripts(udb, userdb.claude_roots())
-    userdb.sync_threads(udb)
     if not ctx.db_path.exists():
         print("data-usage: no data yet (is data-usage-collector running?)", file=sys.stderr)
         return 0
+    # Titles for the threads the collector saw in the last 30 days; those
+    # with traffic today are re-read (renames) at most hourly.
+    since = int(ctx.now.timestamp()) - 30 * 86400
+    seen = [r[0] for r in ctx.store.db.execute(
+        "SELECT DISTINCT thread_id FROM consumers WHERE kind = 'thread' AND thread_id IS NOT NULL AND first_seen >= ?",
+        (since,))]
+    lo, hi = views.bounds(ctx.today, ctx.today)
+    active = [r[0] for r in ctx.store.db.execute(
+        "SELECT DISTINCT c.thread_id FROM traffic t JOIN consumers c ON c.id = t.consumer "
+        "WHERE c.thread_id IS NOT NULL AND t.ts >= ? AND t.ts < ?", (lo, hi))]
+    userdb.sync_threads(udb, seen, refresh=active)
     s = ctx.settings
     data = build_report_data(ctx.store, udb, ctx.today, ctx.day_fraction, s, ctx.host)
     out = ctx.state / "report.html"
