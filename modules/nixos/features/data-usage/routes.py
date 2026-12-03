@@ -18,6 +18,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from store import GB
 
+# The one definition of "LAN" (same list in network-ui's jq and battery-alert):
+# a carrier's 100.64/10 and other special ranges count as the internet.
+LAN_NETS = [ipaddress.ip_network(n) for n in
+            ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7")]
 LABEL = {"lan": "LAN", "internet": "internet", "relay": "relay", "idle": "idle"}
 
 
@@ -33,8 +37,7 @@ def route_of(peer: dict) -> str:
             ip = ipaddress.ip_address(_host(cur).split("%")[0])
         except ValueError:
             return "internet"
-        cgnat = ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")  # a mobile carrier, not a LAN
-        return "lan" if (ip.is_private and not cgnat) or ip.is_link_local else "internet"
+        return "lan" if any(ip in n for n in LAN_NETS if n.version == ip.version) else "internet"
     return "relay" if peer.get("Active") else "idle"
 
 
@@ -152,10 +155,31 @@ def serve(port: int, db_path, figure_clients=frozenset()):
         def log_message(self, *a):  # no access log: requests reveal nothing worth keeping
             pass
 
-    ThreadingHTTPServer.address_family = __import__("socket").AF_INET6
-    srv = ThreadingHTTPServer(("::", port), Handler)
+    import socket
+
+    class V6(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    try:
+        srv = V6(("::", port), Handler)  # dual-stack
+    except OSError as e:  # no IPv6 here: IPv4 only, and say so
+        print(f"data-usage-routes: IPv6 bind failed ({e}); serving IPv4 only", file=sys.stderr, flush=True)
+        srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     srv.serve_forever()
 
 
+def main():
+    import argparse
+    from pathlib import Path
+    ap = argparse.ArgumentParser(prog="data-usage-routes")
+    ap.add_argument("--db", default="/var/lib/data-usage/usage.sqlite")
+    ap.add_argument("--port", type=int, default=8193)
+    ap.add_argument("--figures-for", action="append", default=[],
+                    help="tailnet IP allowed its own GB today (the phones); repeatable")
+    args = ap.parse_args()
+    serve(args.port, Path(args.db), frozenset(args.figures_for))
+
+
 if __name__ == "__main__":
-    sys.exit(cli(None))
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+    main()

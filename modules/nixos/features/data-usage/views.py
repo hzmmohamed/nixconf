@@ -136,7 +136,17 @@ def threads(store, udb, lo, hi, day_lo: date, day_hi: date):
                                       "branch": meta.get("branch") or _git_branch(cwd_of.get(root)),
                                       "bytes": 0, "up": 0, "tokens": 0, "children": []})
 
-    all_tids = set(own) | set(sessions)
+    # Only threads with traffic, or with tokens in the period: the bar runs this
+    # every minute and `sessions` holds every thread ever seen.
+    lo_d, hi_d = day_lo.isoformat(), day_hi.isoformat()
+    active = {r[0] for r in udb.db.execute("SELECT DISTINCT session_id FROM tokens WHERE day >= ? AND day <= ?",
+                                           (lo_d, hi_d))}
+    try:
+        active |= {r[0] for r in store.db.execute("SELECT DISTINCT session_id FROM tokens_root WHERE day >= ? AND day <= ?",
+                                                  (lo_d, hi_d))}
+    except Exception:  # noqa: BLE001 - older store without the table
+        pass
+    all_tids = set(own) | {tid for tid, sids in sessions.items() if sids & active}
     for tid in all_tids:
         root = udb.root_of(tid)
         t = top(root)

@@ -54,6 +54,21 @@ fun tileLabel(r: Route?): Pair<String, Boolean> {
 
 fun shouldNotify(r: Route?): Boolean = isCostly(r)
 
+enum class NoticeAction { POST, CANCEL, KEEP }
+
+/** A failed fetch (butternut away for a moment) leaves the notice as it is. */
+fun noticeAction(r: Route?): NoticeAction = when {
+    r == null -> NoticeAction.KEEP
+    isCostly(r) -> NoticeAction.POST
+    else -> NoticeAction.CANCEL
+}
+
+/**
+ * Right after a network change Tailscale may still show the old path (or
+ * none): a non-costly or failed answer is checked once more a little later.
+ */
+fun needsRetry(r: Route?): Boolean = r == null || !isCostly(r)
+
 fun noticeText(r: Route): String {
     val tail = " Clears when you're back on Wi-Fi."
     return if (r.route == "relay") {

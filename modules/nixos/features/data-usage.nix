@@ -52,8 +52,15 @@
     # Refresh, then open the report (optionally at a tab anchor). A script, so
     # the launcher's Exec= stays a bare path (desktop entries forbid ; ' $).
     openScript = pkgs.writeShellScript "data-usage-open" ''
-      ${exe} refresh || true
-      exec ${pkgs.xdg-utils}/bin/xdg-open "file://$HOME/.local/state/data-usage/report.html''${1:-}"
+      err=$(${exe} refresh 2>&1 >/dev/null) || true
+      report="$HOME/.local/state/data-usage/report.html"
+      if [ ! -e "$report" ]; then
+        # Never fail silently: say why there is nothing to open.
+        ${pkgs.libnotify}/bin/notify-send -a "Data usage" -i network-transmit-receive "No report yet" \
+          "''${err:-The collector has not written any data yet; try again in a few minutes.}"
+        exit 0
+      fi
+      exec ${pkgs.xdg-utils}/bin/xdg-open "file://$report''${1:-}"
     '';
     openReport = anchor: "${openScript} ${anchor}";
   in {
@@ -75,20 +82,14 @@
         after = ["network.target" "NetworkManager.service"] ++ lib.optional docker.enable "docker.service";
         path = toolPath;
         serviceConfig = {
-          ExecStart =
-            lib.escapeShellArgs [
-              "${py}/bin/python3"
-              "${src}/collector.py"
-              "--probe"
-              "${src}/probe.bt"
-              "--bpftrace"
-              "${pkgs.bpftrace}/bin/bpftrace"
-              "--routes-port"
-              (toString cfg.routesPort)
-            ]
-            # Today's GB in /routes only for the phones (hosts registry); every
-            # other client, agent hosts included, gets routes without figures.
-            + lib.concatMapStrings (ip: " --figures-for ${ip}") phoneIps;
+          ExecStart = lib.escapeShellArgs [
+            "${py}/bin/python3"
+            "${src}/collector.py"
+            "--probe"
+            "${src}/probe.bt"
+            "--bpftrace"
+            "${pkgs.bpftrace}/bin/bpftrace"
+          ];
           Group = "data-usage";
           UMask = "0027";
           StateDirectory = "data-usage";
@@ -101,6 +102,65 @@
           ProtectHome = "read-only";
           PrivateTmp = true;
           NoNewPrivileges = true;
+          # SIGTERM to the collector only: it stops bpftrace itself, so the
+          # probe's END block flushes the last partial minute.
+          KillMode = "mixed";
+          LimitNOFILE = 8192;
+          # Root, but only what the probe and the labelling need: BPF and
+          # perf for bpftrace, ptrace + DAC read for other users' /proc and
+          # the isolated agents' transcripts.
+          CapabilityBoundingSet = [
+            "CAP_SYS_ADMIN"
+            "CAP_BPF"
+            "CAP_PERFMON"
+            "CAP_SYS_PTRACE"
+            "CAP_DAC_READ_SEARCH"
+            "CAP_DAC_OVERRIDE"
+            "CAP_SYS_RESOURCE"
+            "CAP_IPC_LOCK"
+          ];
+          RestrictAddressFamilies = ["AF_UNIX" "AF_NETLINK" "AF_INET" "AF_INET6"];
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+        };
+      };
+
+      # GET /routes for the phone's tile: its own unprivileged unit (a network
+      # listener doesn't share the collector's root). Reads the store through
+      # the data-usage group; today's GB only for the registry's phones, and
+      # only about themselves.
+      systemd.services.data-usage-routes = {
+        description = "Data usage: tailnet route per peer (GET /routes)";
+        wantedBy = ["multi-user.target"];
+        after = ["network.target" "data-usage-collector.service"] ++ lib.optional tailscale.enable "tailscaled.service";
+        path = lib.optional tailscale.enable tailscale.package;
+        serviceConfig = {
+          ExecStart =
+            lib.escapeShellArgs ["${py}/bin/python3" "${src}/routes.py" "--port" (toString cfg.routesPort)]
+            + lib.concatMapStrings (ip: " --figures-for ${ip}") phoneIps;
+          DynamicUser = true;
+          SupplementaryGroups = ["data-usage"];
+          Restart = "always";
+          RestartSec = 10;
+          MemoryMax = "128M";
+          LimitNOFILE = 256;
+          CapabilityBoundingSet = "";
+          RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6"];
+          SystemCallFilter = ["@system-service"];
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateDevices = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          LockPersonality = true;
+          MemoryDenyWriteExecute = true;
         };
       };
 

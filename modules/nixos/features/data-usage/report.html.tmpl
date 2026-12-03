@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Data usage · butternut</title>
+<title>Data usage</title>
 <!-- Written by `data-usage refresh` (layout: design/data-usage, decision 4A). Local only. -->
 <style>
 /*__PALETTE__*/
@@ -40,7 +40,7 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
 </head>
 <body>
 <main>
-  <header><h1>Data usage · butternut</h1><span class="grow"></span><span class="muted cap" id="meta"></span></header>
+  <header><h1 id="h1">Data usage</h1><span class="grow"></span><span class="muted cap" id="meta"></span></header>
   <section class="tiles" id="tiles"></section>
   <section class="charts">
     <div class="card"><div>This cycle</div><div class="cap muted">used so far, and where this pace ends</div><div id="burnup"></div></div>
@@ -87,13 +87,15 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
 
   // meta + tiles
   const T = D.tiles;
+  $("h1").textContent = `Data usage · ${D.host}`;
+  document.title = `Data usage · ${D.host}`;
   $("meta").textContent = `updated ${D.generated}` + (D.counted_pct != null ? ` · counted ${D.counted_pct}% of what the network card saw` : "");
   const tile = (label, big, sub, cls = "") => el("div", {class: "tile"}, el("div", {class: "cap muted"}, label),
     el("div", {class: "big " + cls}, big), sub);
   const meter = T.budget_gb ? el("div", {class: "meter"}, el("b", {style: `width:${Math.min(100, 100 * T.cycle_gb / T.budget_gb)}%`})) : "";
   let fc, fcSub, fcCls = "";
   if (T.verdict === "unset") { fc = "Not set"; fcSub = "data-usage set reset-day N"; }
-  else if (T.verdict === "used_up") { fc = "Used up"; fcSub = "butternut's share is spent"; fcCls = "err"; }
+  else if (T.verdict === "used_up") { fc = "Used up"; fcSub = `${D.host}'s share is spent`; fcCls = "err"; }
   else if (T.verdict === "over_pace") { fc = longDay(T.runout); fcCls = "warn";
     fcSub = `${T.days_early} days before the reset · keep to ${T.per_working_day_gb?.toFixed(1)} GB a working day`; }
   else { fc = "On track"; fcCls = "ok"; fcSub = T.per_working_day_gb != null ? `about ${T.per_working_day_gb.toFixed(0)} GB a working day left` : ""; }
@@ -102,7 +104,7 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
     tile("Today, so far", gb(T.today_gb), el("div", {class: "cap muted"}, `↑${T.up_gb.toFixed(1)} ↓${T.down_gb.toFixed(1)}` + (T.usual_gb != null ? ` · usual ${T.weekday} ${T.usual_gb.toFixed(1)}` : ""))),
     tile("This cycle", T.budget_gb ? `${T.cycle_gb.toFixed(0)} / ${T.budget_gb.toFixed(0)} GB` : gb(T.cycle_gb), meter),
     tile("Forecast", fc, el("div", {class: "cap muted"}, fcSub), fcCls),
-    tile("Claude tokens this cycle", (T.tokens / 1e6).toFixed(0) + " M", el("div", {class: "cap muted"}, "all sessions on butternut")));
+    tile("Claude tokens this cycle", (T.tokens / 1e6).toFixed(0) + " M", el("div", {class: "cap muted"}, `all sessions on ${D.host}`)));
 
   // burn-up
   (() => {
@@ -116,7 +118,7 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
     for (let i = 0; i <= 3; i++) { const v = top / 1.08 * i / 3;
       svg.append(s("line", {x1: L, x2: W, y1: y(v), y2: y(v), stroke: "var(--hairlineSoft)"}), s("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, v.toFixed(0))); }
     if (B.budget_gb) { svg.append(s("line", {x1: L, x2: W - 8, y1: y(B.budget_gb), y2: y(B.budget_gb), stroke: "var(--fgMuted)", "stroke-width": 1.5}),
-      s("text", {x: W - 10, y: y(B.budget_gb) - 6, "text-anchor": "end"}, `butternut's share ${B.budget_gb.toFixed(0)} GB`)); }
+      s("text", {x: W - 10, y: y(B.budget_gb) - 6, "text-anchor": "end"}, `${D.host}'s share ${B.budget_gb.toFixed(0)} GB`)); }
     const line = (pts, attrs) => svg.append(s("polyline", {points: pts.map(p => `${x(p.date)},${y(p.gb)}`).join(" "), fill: "none", "stroke-width": 2, ...attrs}));
     if (B.forecast.length > 1) line(B.forecast, {stroke: T.verdict === "on_track" ? "var(--fgFaint)" : "var(--warning)", "stroke-dasharray": "5 4"});
     line(B.actual, {stroke: "var(--series1)"});

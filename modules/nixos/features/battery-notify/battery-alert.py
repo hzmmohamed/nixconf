@@ -398,8 +398,10 @@ def tailnet_route(name):
             ip = ipaddress.ip_address(host)
         except ValueError:
             return ("internet", host)
-        cgnat = ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")
-        return ("lan" if (ip.is_private and not cgnat) or ip.is_link_local else "internet", host)
+        # The one definition of "LAN" (data-usage routes.py, network-ui's jq).
+        lan = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7")
+        nets = [ipaddress.ip_network(n) for n in lan]
+        return ("lan" if any(ip in n for n in nets if n.version == ip.version) else "internet", host)
     return (None, "")
 
 

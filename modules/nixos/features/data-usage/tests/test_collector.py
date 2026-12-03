@@ -120,6 +120,10 @@ class Label(unittest.TestCase):
         c = collector.label_cgroup("/system.slice/docker-" + "a" * 64 + ".scope/t3code-claude-1234abcd.scope", {}, [], None, None)
         self.assertNotEqual(c.kind, "thread")
 
+    def test_backfill_devices(self):
+        self.assertEqual(collector.backfill_devices(["lo", "wlo1", "eno2", "tailscale0", "docker0", "br-1a2b", "veth9",
+                                                     "virbr0", "wg0"]), ["wlo1", "eno2"])
+
     def test_nix_client_pid(self):
         self.assertEqual(collector.nix_client_pid(["nix-daemon", "253850"]), 253850)
         self.assertIsNone(collector.nix_client_pid(["nix-daemon", "--daemon"]))
@@ -213,7 +217,7 @@ class Flush(unittest.TestCase):
                       Sample(10, 1, "nix-serve", "tx", "10.42.0.2", 500),  # cable: another device, not wlo1
                       Sample(10, 1, "x", "rx", "127.0.0.1", 99)], now=120)
         self.assertEqual(self.store.db.execute("SELECT ts, conn, dev, quota, tx, rx FROM lan").fetchall(),
-                         [(120, "home", "wlo1", 1, 3000, 0)])
+                         [(120, "home", "wlo1", 1, round(3000 * collector.LAN_OVERHEAD), 0)])
         self.assertEqual(self.rows(), [])
 
     def test_onlink_global_ipv6_is_lan(self):
@@ -221,7 +225,38 @@ class Flush(unittest.TestCase):
         self.sys.subnets = ["2a02:1:2:3::5/64"]
         self.c.flush([Sample(10, 1, "nix-serve", "tx", "2a02:1:2:3::8", 3000)], now=120)
         self.assertEqual(self.rows(), [])
-        self.assertEqual(self.store.db.execute("SELECT tx FROM lan").fetchall(), [(3000,)])
+        self.assertEqual(self.store.db.execute("SELECT tx FROM lan").fetchall(), [(round(3000 * collector.LAN_OVERHEAD),)])
+
+    def test_programs_capped_per_consumer(self):
+        self.sys.paths[10] = "/system.slice/x.service"
+        samples = [Sample(10, 1, f"p{i}", "tx", "1.1.1.1", 100 + i) for i in range(collector.MAX_PROGRAMS + 10)]
+        self.c.flush(samples, now=120)
+        progs = [r[3] for r in self.rows()]
+        self.assertEqual(len(progs), collector.MAX_PROGRAMS + 1)
+        self.assertIn("other", progs)
+        self.assertEqual(sum(r[8] for r in self.rows()), sum(s.bytes for s in samples))  # nothing lost
+
+    def test_prefixes_capped_per_consumer(self):
+        self.sys.paths[10] = "/system.slice/x.service"
+        samples = [Sample(10, 1, "x", "rx", f"{i + 40}.2.3.4", 10) for i in range(collector.MAX_PREFIXES + 20)]
+        self.c.flush(samples, now=120)
+        rows = self.store.db.execute("SELECT prefix, rx FROM remotes").fetchall()
+        self.assertEqual(len(rows), collector.MAX_PREFIXES + 1)
+        self.assertEqual(sum(r[1] for r in rows), 10 * len(samples))
+
+    def test_lan_overhead_applied(self):
+        self.sys.paths[10] = "/system.slice/nix-serve.service"
+        self.c.flush([Sample(10, 1, "nix-serve", "tx", "192.168.100.8", 10000)], now=120)
+        self.assertEqual(self.store.db.execute("SELECT tx FROM lan").fetchone(), (round(10000 * collector.LAN_OVERHEAD),))
+
+    def test_prune_forgets_idle_cgroups(self):
+        self.sys.paths[10] = "/system.slice/x.service"
+        self.c.flush([Sample(10, 1, "x", "tx", "1.1.1.1", 1)], now=120)
+        self.c.prune(now=120 + 3600)
+        self.assertIn(10, self.c.labels)
+        self.c.prune(now=120 + 2 * 86400)
+        self.assertNotIn(10, self.c.labels)
+        self.assertEqual(self.c.ids, {})
 
     def test_flush_survives_db_error(self):
         self.sys.paths[10] = "/system.slice/x.service"

@@ -99,6 +99,12 @@ class StoreTest(unittest.TestCase):
         self.s.upsert_iface(60, "home", "wlo1", 0, 1, 1)
         self.assertEqual(sorted(self.s.db.execute("SELECT quota, tx, rx FROM iface").fetchall()), [(0, 1, 1), (1, 5, 6)])
 
+    def test_rollup_prunes_old_remotes(self):
+        now = int(time.time())
+        self.s.upsert_remotes([(now - 100 * 86400, 1, "1.2.3.0/24", 1, 1), (now - 3600, 1, "1.2.3.0/24", 1, 1)])
+        self.s.rollup(now=now)
+        self.assertEqual(self.s.db.execute("SELECT count(*) FROM remotes").fetchone(), (1,))
+
     def test_rollup(self):
         cid = self.s.consumer_id(Consumer(cgroup_id=1, kind="unit", name="x"), boot="b")
         old = ts_of(2026, 11, 1, 10, 0)
