@@ -337,7 +337,7 @@ details[open] > summary { color: var(--rv-ink); }
 <body>
 
 <header class="rv-top"><div class="rv-wrap">
-  <div class="rv-title"><h1>Data usage on butternut</h1><span>Round 1 · 5 decisions open · design system: design/_kit/kit.css</span></div>
+  <div class="rv-title"><h1>Data usage on butternut</h1><span>Round 1 · decided 2026-12-03: 1A 2A 3A 4A 5:yes · design system: design/_kit/kit.css</span></div>
   <nav class="rv-nav">
     <a href="#decide">Decide</a><a href="#compare">Compare</a>
     <a href="#1A" class="rec">1A Today</a><a href="#1B">1B Left</a><a href="#1C">1C Quiet</a>
@@ -354,10 +354,10 @@ details[open] > summary { color: var(--rv-ink); }
 <section class="rv-view" id="decide">
   <p class="rv-lede">A new bar cell, its tooltip, and a report looking back over time, for butternut's share of the monthly Wi-Fi quota. Numbers on this page are made up.</p>
 
-  <article class="rv-q" data-q="1" data-status="open">
+  <article class="rv-q" data-q="1" data-status="decided">
     <h3><b>1</b>What number does the bar cell show?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q1" value="A"><span><b>1A</b> GB used today <small>· small</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q1" value="A" checked><span><b>1A</b> GB used today <small>· small</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q1" value="B"><span><b>1B</b> GB left this cycle <small>· small</small></span></label>
       <label><input type="radio" name="q1" value="C"><span><b>1C</b> Glyph only, until over pace <small>· small</small></span></label>
     </div>
@@ -369,10 +369,10 @@ details[open] > summary { color: var(--rv-ink); }
       <li><b>Not 1C:</b> quiet until it's already late; Dec 2 would only have lit up mid-afternoon.</li></ul></details>
   </article>
 
-  <article class="rv-q" data-q="2" data-status="open">
+  <article class="rv-q" data-q="2" data-status="decided">
     <h3><b>2</b>How is the tooltip laid out?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q2" value="A"><span><b>2A</b> Verdict first, then trend and top users <small>· small</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q2" value="A" checked><span><b>2A</b> Verdict first, then trend and top users <small>· small</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q2" value="B"><span><b>2B</b> Ledger: used against what lasts <small>· small</small></span></label>
     </div>
     <p class="rv-why" data-why><b>Why 2A:</b> the first line answers "am I OK?" in words, then says what to do and who used it.
@@ -382,10 +382,10 @@ details[open] > summary { color: var(--rv-ink); }
       <li><b>Not 2B:</b> a grid of numbers to work out yourself; the verdict sits on the sixth line.</li></ul></details>
   </article>
 
-  <article class="rv-q" data-q="3" data-status="open">
+  <article class="rv-q" data-q="3" data-status="decided">
     <h3><b>3</b>Where does the look-back report live?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q3" value="A"><span><b>3A</b> A page in Firefox, from the launcher <small>· medium</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q3" value="A" checked><span><b>3A</b> A page in Firefox, from the launcher <small>· medium</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q3" value="B"><span><b>3B</b> A launcher view <small>· medium</small></span></label>
       <label><input type="radio" name="q3" value="C"><span><b>3C</b> A terminal command <small>· small</small></span></label>
     </div>
@@ -397,10 +397,10 @@ details[open] > summary { color: var(--rv-ink); }
       <li><b>Not 3C:</b> fine for a quick look, but you'd read columns of numbers instead of seeing the shape.</li></ul></details>
   </article>
 
-  <article class="rv-q" data-q="4" data-status="open">
+  <article class="rv-q" data-q="4" data-status="decided">
     <h3><b>4</b>What does the report open on?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q4" value="A"><span><b>4A</b> Verdict, cycle chart, per day, then tabs <small>· medium</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q4" value="A" checked><span><b>4A</b> Verdict, cycle chart, per day, then tabs <small>· medium</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q4" value="B"><span><b>4B</b> One grid: who used what, each day <small>· medium</small></span></label>
     </div>
     <p class="rv-why" data-why><b>Why 4A:</b> it answers in order: am I on track, which days were heavy, then which thread or service did it.
@@ -410,10 +410,10 @@ details[open] > summary { color: var(--rv-ink); }
       <li><b>Not 4B:</b> great for spotting "CI blew up on Dec 2", but there's no forecast chart, and a feature's cost spread across days has to be added up across the row.</li></ul></details>
   </article>
 
-  <article class="rv-q" data-q="5" data-status="open">
+  <article class="rv-q" data-q="5" data-status="decided">
     <h3><b>5</b>Confirm: one notification when the forecast turns over pace?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q5" value="yes"><span>Yes: once when over pace, again at 80% and 95%</span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q5" value="yes" checked><span>Yes: once when over pace, again at 80% and 95%</span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q5" value="no"><span>No, the bar colour is enough</span></label>
     </div>
     <p class="rv-why" data-why><b>Why yes:</b> the bar is easy to miss on a busy afternoon; three messages a month at most, warning only, never throttling.
