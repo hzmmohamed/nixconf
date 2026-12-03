@@ -158,6 +158,8 @@ class AppServices private constructor(context: Context) {
     private var downloadJob: Job? = null
 
     init {
+        // Re-check the tailnet route to butternut on every network change (8C).
+        nixconf.phone.butternut.RouteNotice.watch(context)
         scope.launch {
             session.state.collect {
                 if (it is SessionState.Done || it is SessionState.Kept) reloadPending()

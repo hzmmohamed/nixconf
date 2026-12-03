@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data usage · butternut</title>
+<!-- Written by `data-usage refresh` (layout: design/data-usage, decision 4A). Local only. -->
+<style>
+/*__PALETTE__*/
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--surface); color: var(--fg); font: 13px/1.45 "IBM Plex Sans", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; }
+main { max-width: 1440px; margin: 0 auto; padding: 24px 40px 48px; }
+header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+h1 { font-size: 15px; font-weight: 500; margin: 0; }
+.muted { color: var(--fgMuted); } .cap { font-size: 11px; } .grow { flex: 1; }
+.warn { color: var(--warning); } .err { color: var(--error); } .ok { color: var(--success); }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile, .card { border: 1px solid var(--hairline); border-radius: 8px; padding: 12px 16px; min-width: 0; }
+.big { font-size: 28px; font-weight: 500; line-height: 1.1; }
+.meter { height: 4px; border-radius: 99px; background: var(--hairlineSoft); overflow: hidden; margin-top: 6px; }
+.meter > b { display: block; height: 100%; background: var(--accent); }
+.charts { display: grid; grid-template-columns: minmax(0, 520px) minmax(0, 1fr); gap: 16px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 8px; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+svg text { fill: var(--fgMuted); font-size: 11px; }
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--hairline); margin-top: 20px; }
+.tabs button { font: inherit; background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  padding: 8px 12px; color: var(--fgMuted); cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--fg); border-color: var(--accent); font-weight: 500; }
+.panel { display: none; overflow-x: auto; } .panel.on { display: block; }
+table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+th { text-align: left; font-weight: 500; color: var(--fgMuted); font-size: 11px; padding: 4px 8px; border-bottom: 1px solid var(--hairline); }
+td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space: nowrap; }
+.num { text-align: right; } tr.sub td:first-child { padding-left: 28px; color: var(--fgMuted); }
+.tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--hairline);
+  border-radius: 6px; padding: 6px 8px; font-size: 12px; display: none; }
+@media (max-width: 900px) { main { padding: 16px; } .tiles, .charts { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Data usage · butternut</h1><span class="grow"></span><span class="muted cap" id="meta"></span></header>
+  <section class="tiles" id="tiles"></section>
+  <section class="charts">
+    <div class="card"><div>This cycle</div><div class="cap muted">used so far, and where this pace ends</div><div id="burnup"></div></div>
+    <div class="card"><div>Per day, last 14 days</div><div class="legend cap muted" id="legend"></div><div id="bars"></div></div>
+  </section>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="days">Days</button>
+    <button role="tab" data-tab="programs">Programs and services</button>
+    <button role="tab" data-tab="threads">Threads</button>
+  </nav>
+  <section class="panel" id="days"></section>
+  <section class="panel" id="programs"></section>
+  <section class="panel" id="threads"></section>
+</main>
+<div class="tip" id="tip"></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+(() => {
+  const D = JSON.parse(document.getElementById("data").textContent);
+  const $ = id => document.getElementById(id);
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) k === "class" ? n.className = v : n.setAttribute(k, v);
+    for (const k of kids) n.append(k instanceof Node ? k : document.createTextNode(k ?? ""));
+    return n;
+  };
+  const NS = "http://www.w3.org/2000/svg";
+  const s = (tag, attrs = {}, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const gb = x => x == null ? "–" : (x >= 100 ? x.toFixed(0) : x.toFixed(1)) + " GB";
+  const day = iso => new Date(iso + "T12:00").toLocaleDateString("en-GB", {weekday: "short", day: "numeric"});
+  const longDay = iso => new Date(iso + "T12:00").toLocaleDateString("en-GB", {weekday: "short", day: "numeric", month: "short"});
+  const COL = {agents: "var(--series1)", ci: "var(--series2)", nix: "var(--series3)", desktop: "var(--series4)", untraced: "var(--seriesOther)"};
+  const tip = $("tip");
+  const hover = (node, text) => {
+    node.addEventListener("mousemove", e => { tip.textContent = text; tip.style.display = "block";
+      tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY + 12) + "px"; });
+    node.addEventListener("mouseleave", () => tip.style.display = "none");
+  };
+
+  // meta + tiles
+  const T = D.tiles;
+  $("meta").textContent = `updated ${D.generated}` + (D.counted_pct != null ? ` · counted ${D.counted_pct}% of what the network card saw` : "");
+  const tile = (label, big, sub, cls = "") => el("div", {class: "tile"}, el("div", {class: "cap muted"}, label),
+    el("div", {class: "big " + cls}, big), sub);
+  const meter = T.budget_gb ? el("div", {class: "meter"}, el("b", {style: `width:${Math.min(100, 100 * T.cycle_gb / T.budget_gb)}%`})) : "";
+  let fc, fcSub, fcCls = "";
+  if (T.verdict === "unset") { fc = "Not set"; fcSub = "data-usage set reset-day N"; }
+  else if (T.verdict === "used_up") { fc = "Used up"; fcSub = "butternut's share is spent"; fcCls = "err"; }
+  else if (T.verdict === "over_pace") { fc = longDay(T.runout); fcCls = "warn";
+    fcSub = `${T.days_early} days before the reset · keep to ${T.per_working_day_gb?.toFixed(1)} GB a working day`; }
+  else { fc = "On track"; fcCls = "ok"; fcSub = T.per_working_day_gb != null ? `about ${T.per_working_day_gb.toFixed(0)} GB a working day left` : ""; }
+  if (T.learning && T.verdict !== "unset") fcSub += " · learning your week";
+  $("tiles").append(
+    tile("Today, so far", gb(T.today_gb), el("div", {class: "cap muted"}, `↑${T.up_gb.toFixed(1)} ↓${T.down_gb.toFixed(1)}` + (T.usual_gb != null ? ` · usual ${T.weekday} ${T.usual_gb.toFixed(1)}` : ""))),
+    tile("This cycle", T.budget_gb ? `${T.cycle_gb.toFixed(0)} / ${T.budget_gb.toFixed(0)} GB` : gb(T.cycle_gb), meter),
+    tile("Forecast", fc, el("div", {class: "cap muted"}, fcSub), fcCls),
+    tile("Claude tokens this cycle", (T.tokens / 1e6).toFixed(0) + " M", el("div", {class: "cap muted"}, "all sessions on butternut")));
+
+  // burn-up
+  (() => {
+    const B = D.burnup, W = 480, H = 200, L = 34, BOT = 22;
+    const start = new Date(B.start + "T12:00"), end = new Date(B.end + "T12:00");
+    const span = Math.max(1, (end - start) / 864e5);
+    const top = Math.max(B.budget_gb || 0, ...B.actual.map(p => p.gb), ...B.forecast.map(p => p.gb), 1) * 1.08;
+    const x = iso => L + ((new Date(iso + "T12:00") - start) / 864e5) / span * (W - L - 8);
+    const y = v => H - BOT - v / top * (H - BOT - 8);
+    const svg = s("svg", {width: "100%", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Cycle burn-up"});
+    for (let i = 0; i <= 3; i++) { const v = top / 1.08 * i / 3;
+      svg.append(s("line", {x1: L, x2: W, y1: y(v), y2: y(v), stroke: "var(--hairlineSoft)"}), s("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, v.toFixed(0))); }
+    if (B.budget_gb) { svg.append(s("line", {x1: L, x2: W - 8, y1: y(B.budget_gb), y2: y(B.budget_gb), stroke: "var(--fgMuted)", "stroke-width": 1.5}),
+      s("text", {x: W - 10, y: y(B.budget_gb) - 6, "text-anchor": "end"}, `butternut's share ${B.budget_gb.toFixed(0)} GB`)); }
+    const line = (pts, attrs) => svg.append(s("polyline", {points: pts.map(p => `${x(p.date)},${y(p.gb)}`).join(" "), fill: "none", "stroke-width": 2, ...attrs}));
+    if (B.forecast.length > 1) line(B.forecast, {stroke: T.verdict === "on_track" ? "var(--fgFaint)" : "var(--warning)", "stroke-dasharray": "5 4"});
+    line(B.actual, {stroke: "var(--series1)"});
+    const last = B.actual[B.actual.length - 1];
+    if (last) svg.append(s("text", {x: x(last.date) - 4, y: y(last.gb) - 10, "text-anchor": "end", style: "fill:var(--fg)"}, `today ${last.gb.toFixed(0)}`));
+    if (T.runout) svg.append(s("circle", {cx: x(T.runout), cy: y(B.budget_gb), r: 4, fill: "var(--warning)"}),
+      s("text", {x: x(T.runout) + 8, y: y(B.budget_gb) + 16, style: "fill:var(--fg)"}, `runs out ${longDay(T.runout)}`));
+    svg.append(s("text", {x: L, y: H - 6}, longDay(B.start)), s("text", {x: W - 8, y: H - 6, "text-anchor": "end"}, "reset"));
+    $("burnup").append(svg);
+  })();
+
+  // stacked bars
+  (() => {
+    for (const ser of D.series) $("legend").append(el("span", {}, el("span", {class: "sw", style: `background:${COL[ser.key]}`}), ser.label));
+    const W = 740, H = 176, L = 34, BOT = 22, n = D.days.length;
+    const tot = d => D.series.reduce((a, ser) => a + d.gb[ser.key], 0);
+    const top = Math.max(1, ...D.days.map(tot)) * 1.1, bw = (W - L) / n;
+    const y = v => (H - BOT - 8) * v / top;
+    const svg = s("svg", {width: "100%", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "GB per day by category"});
+    for (let i = 0; i <= 3; i++) { const v = top / 1.1 * i / 3, yy = H - BOT - y(v);
+      svg.append(s("line", {x1: L, x2: W, y1: yy, y2: yy, stroke: "var(--hairlineSoft)"}), s("text", {x: L - 6, y: yy + 4, "text-anchor": "end"}, v.toFixed(0))); }
+    D.days.forEach((d, i) => {
+      const x0 = L + i * bw + 6, w = Math.max(bw - 12, 2); let yy = H - BOT;
+      const g = s("g");
+      for (const ser of D.series) { const h = y(d.gb[ser.key]); if (h < 0.5) continue;
+        g.append(s("rect", {x: x0, y: yy - h + 1, width: w, height: Math.max(h - 2, 0.5), rx: 2, fill: COL[ser.key],
+          "fill-opacity": d.before_tracking ? 0.5 : 1})); yy -= h; }
+      g.append(s("rect", {x: x0 - 4, y: 0, width: w + 8, height: H - BOT, fill: "transparent"}));
+      hover(g, `${longDay(d.date)}: ${gb(tot(d))}` + (d.before_tracking ? " (before tracking)" : "") + "\n" +
+        D.series.map(ser => `${ser.label} ${d.gb[ser.key].toFixed(1)}`).join(" · "));
+      svg.append(g, s("text", {x: x0 + w / 2, y: H - 6, "text-anchor": "middle"}, day(d.date)));
+    });
+    $("bars").append(svg);
+  })();
+
+  // tabs
+  const table = (heads, rows) => el("table", {}, el("thead", {}, el("tr", {}, ...heads.map(([h, num]) => el("th", num ? {class: "num"} : {}, h)))),
+    el("tbody", {}, ...rows));
+  const td = (v, num) => el("td", num ? {class: "num"} : {}, v);
+  $("days").append(table([["Day"], ["Total", 1], ...D.series.map(ser => [ser.label, 1])],
+    [...D.days].reverse().map(d => el("tr", {}, td(longDay(d.date) + (d.before_tracking ? " · before tracking" : "")), td(gb(tot2(d)), 1),
+      ...D.series.map(ser => td(d.gb[ser.key].toFixed(1), 1))))));
+  function tot2(d) { return D.series.reduce((a, ser) => a + d.gb[ser.key], 0); }
+  $("programs").append(table([["Service, container or app"], ["Program"], ["Quota used", 1], ["of it up", 1]],
+    D.programs.map(p => el("tr", {}, td(p.name), td(p.program), td(gb(p.gb), 1), td((p.tx / 1e9).toFixed(1), 1)))));
+  if (D.tailnet.length) $("programs").append(el("p", {class: "cap muted"}, "Tailnet this cycle (not quota itself): " +
+    D.tailnet.map(t => `${t.peer} ${gb(t.gb)}`).join(" · ")));
+  const rows = [];
+  for (const t of D.threads) {
+    rows.push(el("tr", {}, td(t.title), td(t.project || ""), td(gb(t.gb), 1), td(t.up_gb.toFixed(1), 1), td((t.tokens / 1e6).toFixed(1) + " M", 1)));
+    for (const c of t.children) rows.push(el("tr", {class: "sub"}, td(c.title), td(""), td(gb(c.gb), 1), td(""), td(c.tokens ? (c.tokens / 1e6).toFixed(1) + " M" : "—", 1)));
+  }
+  $("threads").append(table([["Thread"], ["Project"], ["Quota used", 1], ["of it up", 1], ["Claude tokens", 1]], rows));
+
+  const tabs = [...document.querySelectorAll(".tabs button")];
+  const show = name => { tabs.forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
+    document.querySelectorAll(".panel").forEach(p => p.classList.toggle("on", p.id === name)); };
+  tabs.forEach(b => b.onclick = () => { show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab); });
+  show(["days", "programs", "threads"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "threads");
+})();
+</script>
+</body>
+</html>

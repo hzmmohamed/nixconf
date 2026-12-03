@@ -373,6 +373,44 @@ def serve(cfg):
     sys.stdout.buffer.flush()
 
 
+def tailscale_status():
+    try:
+        return json.loads(run(["tailscale", "status", "--json"], timeout=4) or "{}")
+    except ValueError:
+        return {}
+
+
+def tailnet_route(name):
+    """How this host reaches `name` over the tailnet: (route, detail).
+    route: lan | internet (spends quota) | relay | idle | None (unknown).
+    Same rule as data-usage's routes.py: private CurAddr = LAN, public (a
+    mobile carrier's 100.64/10 included) = internet, no CurAddr but active =
+    relayed through DERP."""
+    import ipaddress
+    for p in (tailscale_status().get("Peer") or {}).values():
+        if (p.get("HostName") or "").lower() != name.lower():
+            continue
+        cur = p.get("CurAddr") or ""
+        if not cur:
+            return ("relay", p.get("Relay") or "") if p.get("Active") else ("idle", "")
+        host = cur.rsplit(":", 1)[0].strip("[]")
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return ("internet", host)
+        cgnat = ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")
+        return ("lan" if (ip.is_private and not cgnat) or ip.is_link_local else "internet", host)
+    return (None, "")
+
+
+ROUTE_TIP = {
+    "lan": "Reached over LAN ({})",
+    "internet": "Reached over the internet: spends quota",
+    "relay": "Reached via relay (DERP {}): slow, spends quota",
+}
+ROUTE_CLASS = {"internet": ("costly", "net"), "relay": ("relayed", "relay")}
+
+
 def bar(instance, label, caption):
     """waybar JSON for a watched remote: hidden while unknown, a faint laptop
     on AC, laptop + percent on battery (tier class), "?" once lost while on
@@ -399,10 +437,15 @@ def bar(instance, label, caption):
         since = time.strftime("%H:%M", time.localtime(st["since"])) if st.get("since") else "?"
         return out(value("?"), f"{label} unreachable since {since}\nLast seen at {last.get('pct')}% on battery", "lost")
     pct, left = st["pct"], left_text(st.get("minutes"))
+    route, detail = tailnet_route(instance)
+    rtip = f"\n{ROUTE_TIP[route].format(detail)}" if route in ROUTE_TIP else ""
+    rcls, rword = ROUTE_CLASS.get(route, (None, None))
     if not st["on_battery"]:
-        return out(LAPTOP, f"{label} · on AC · {pct}%", "ac")
-    tip = f"{label} on battery · {pct}%" + (f"\n{left.capitalize()}" if left else "")
-    return out(value(pct), tip, "discharging", *([st["tier"]] if st.get("tier") else []))
+        # Quiet on LAN (decision 7A): a caption only when the route spends quota.
+        text = value(rword) if rword else LAPTOP
+        return out(text, f"{label} · on AC · {pct}%{rtip}", *([rcls] if rcls else []), "ac")
+    tip = f"{label} on battery · {pct}%" + (f"\n{left.capitalize()}" if left else "") + rtip
+    return out(value(pct), tip, *([rcls] if rcls else []), "discharging", *([st["tier"]] if st.get("tier") else []))
 
 
 def main():

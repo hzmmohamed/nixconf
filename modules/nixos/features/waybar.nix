@@ -35,6 +35,8 @@
     terminal = lib.getExe selfpkgs.terminal;
     # sharepoint feature (butternut), when imported.
     sharepoint = lib.hasAttrByPath ["preferences" "sharepoint"] config;
+    # data-usage feature (butternut), when imported: its cell sits by the disk.
+    dataUsage = lib.hasAttrByPath ["preferences" "data-usage"] config;
     # The launcher extension's package id (its author) is part of the deeplink.
     sharepointExt = lib.importJSON ./vicinae/extensions/sharepoint/package.json;
 
@@ -163,7 +165,9 @@
       modules-right =
         lib.optional syncthingEnabled "custom/sync"
         ++ lib.optional sharepoint "custom/sharepoint"
-        ++ ["cpu" "memory" "custom/disk" "temperature"]
+        ++ ["cpu" "memory" "custom/disk"]
+        ++ lib.optional dataUsage "custom/data-usage"
+        ++ ["temperature"]
         ++ (
           if netModules
           then ["custom/wired" "custom/wifi" "custom/tailscale"]
@@ -640,7 +644,7 @@
       #clock, #custom-language, #custom-notification, #custom-mail, #mpris, #custom-sync,
       #cpu, #memory, #custom-disk, #temperature, #network, #custom-wired, #custom-wifi,
       #custom-tailscale, #wireplumber, #bluetooth,
-      #custom-removable, #custom-sharepoint, #custom-tray-handle, #tray, #battery, #custom-agents, #custom-agents-input,
+      #custom-removable, #custom-sharepoint, #custom-data-usage, #custom-tray-handle, #tray, #battery, #custom-agents, #custom-agents-input,
       #custom-nix-build, #privacy, #custom-camera {
         padding: ${px d.bar.itemPaddingY} 0;
         margin: ${px d.bar.itemMarginY} ${px d.bar.itemMarginX};
@@ -662,7 +666,7 @@
       #mpris:hover, #custom-sync:hover, #network:hover, #custom-wired:hover,
       #custom-wifi:hover, #custom-tailscale:hover, #wireplumber:hover,
       #bluetooth:hover, #custom-removable:hover, #custom-tray-handle:hover, #battery:hover,
-      #custom-agents:hover, #custom-agents-input:hover {
+      #custom-agents:hover, #custom-agents-input:hover, #custom-data-usage:hover {
         background: @tint;
       }
       #clock:active, #custom-notification:active, #custom-mail:active, #mpris:active,
@@ -694,6 +698,8 @@
 
       #cpu.warning, #memory.warning, #custom-disk.warning, #temperature.warning { color: @warning; }
       #cpu.critical, #memory.critical, #custom-disk.critical, #temperature.critical { color: @error; }
+      #custom-data-usage.over_pace { color: @warning; }
+      #custom-data-usage.used_up, #custom-data-usage.error { color: @error; }
 
       /* Activity column: agents working (accent) / recently done (faint) /
          waiting on me (warning); nix builds (accent) or daemon busy (muted);
@@ -717,6 +723,7 @@
       #custom-wifi.limited, #custom-wifi.offline { color: @warning; }
       #custom-tailscale.up { color: @fg-muted; }
       #custom-tailscale.exit { color: @accent; }
+      #custom-tailscale.costly { color: @warning; }
       #custom-tailscale.stopped { color: @fg-faint; }
       #custom-tailscale.error { color: @warning; }
 

@@ -1,0 +1,201 @@
+"""data-usage store: the collector's SQLite history (/var/lib/data-usage).
+
+Written only by the root collector; read by the user CLI. Mode 0640, the
+user's group. `ts` columns are epoch seconds at a minute boundary; rows
+older than ROLLUP_AFTER are merged into the hour they fall in.
+"""
+import os
+import sqlite3
+from dataclasses import astuple, dataclass, fields
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Optional
+
+ROLLUP_AFTER = 14 * 86400
+GB = 1_000_000_000
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS consumers (
+  id INTEGER PRIMARY KEY, boot TEXT, cgroup_id INTEGER, kind TEXT, name TEXT,
+  thread_id TEXT, session_id TEXT, cwd TEXT, config_dir TEXT,
+  ci_job TEXT, ci_ref TEXT, ci_project TEXT, image TEXT, first_seen INTEGER,
+  UNIQUE (boot, cgroup_id, kind, name, thread_id, session_id)
+);
+CREATE TABLE IF NOT EXISTS traffic (
+  ts INTEGER, quota INTEGER, conn TEXT, consumer INTEGER, program TEXT,
+  rclass TEXT, peer TEXT, tx INTEGER, rx INTEGER,
+  PRIMARY KEY (ts, consumer, program, rclass, peer, conn, quota)
+);
+CREATE INDEX IF NOT EXISTS traffic_ts ON traffic (ts);
+CREATE TABLE IF NOT EXISTS iface (
+  ts INTEGER, conn TEXT, dev TEXT, quota INTEGER, tx INTEGER, rx INTEGER,
+  PRIMARY KEY (ts, dev, conn)
+);
+CREATE TABLE IF NOT EXISTS lan (
+  ts INTEGER, conn TEXT, dev TEXT, quota INTEGER, tx INTEGER, rx INTEGER,
+  PRIMARY KEY (ts, dev, conn)
+);
+CREATE TABLE IF NOT EXISTS iface_last (dev TEXT PRIMARY KEY, boot TEXT, tx INTEGER, rx INTEGER);
+CREATE TABLE IF NOT EXISTS remotes (
+  hour INTEGER, consumer INTEGER, prefix TEXT, tx INTEGER, rx INTEGER,
+  PRIMARY KEY (hour, consumer, prefix)
+);
+CREATE TABLE IF NOT EXISTS backfill (
+  day TEXT, dev TEXT, tx INTEGER, rx INTEGER, PRIMARY KEY (day, dev)
+);
+CREATE TABLE IF NOT EXISTS tokens_root (
+  session_id TEXT, day TEXT, input INTEGER, cache_read INTEGER,
+  cache_write INTEGER, output INTEGER, cwd TEXT, PRIMARY KEY (session_id, day)
+);
+CREATE TABLE IF NOT EXISTS offsets_root (file TEXT PRIMARY KEY, pos INTEGER, last_id TEXT);
+"""
+
+
+@dataclass
+class Consumer:
+    cgroup_id: int
+    kind: str  # thread | container | unit | unknown
+    name: str
+    thread_id: Optional[str] = None
+    session_id: Optional[str] = None
+    cwd: Optional[str] = None
+    config_dir: Optional[str] = None
+    ci_job: Optional[str] = None
+    ci_ref: Optional[str] = None
+    ci_project: Optional[str] = None
+    image: Optional[str] = None
+
+
+def _local_day(ts: int) -> date:
+    return datetime.fromtimestamp(ts).date()
+
+
+class Store:
+    def __init__(self, path: Path, readonly: bool = False):
+        self.path = Path(path)
+        if readonly:
+            self.db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=5)
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        old = os.umask(0o027)
+        try:
+            self.db = sqlite3.connect(self.path, timeout=10)
+        finally:
+            os.umask(old)
+        os.chmod(self.path, 0o640)
+        # Rollback journal, not WAL: the user's group only reads, and WAL
+        # readers need a writable -shm file.
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    def close(self):
+        self.db.close()
+
+    # ------------------------------------------------------------ writes
+    def consumer_id(self, c: Consumer, boot: str, now: int = 0) -> int:
+        key = (boot, c.cgroup_id, c.kind, c.name, c.thread_id, c.session_id)
+        row = self.db.execute(
+            "SELECT id FROM consumers WHERE boot IS ? AND cgroup_id IS ? AND kind IS ? AND name IS ? "
+            "AND thread_id IS ? AND session_id IS ?", key).fetchone()
+        if row:
+            return row[0]
+        cols = [f.name for f in fields(Consumer)]
+        cur = self.db.execute(
+            f"INSERT INTO consumers (boot, {', '.join(cols)}, first_seen) VALUES (?, {', '.join('?' * len(cols))}, ?)",
+            (boot, *astuple(c), now))
+        self.db.commit()
+        return cur.lastrowid
+
+    def upsert_traffic(self, rows):
+        self.db.executemany(
+            "INSERT INTO traffic (ts, quota, conn, consumer, program, rclass, peer, tx, rx) VALUES (?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx", rows)
+        self.db.commit()
+
+    def upsert_iface(self, ts, conn, dev, quota, tx, rx):
+        self.db.execute(
+            "INSERT INTO iface (ts, conn, dev, quota, tx, rx) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx",
+            (ts, conn, dev, quota, tx, rx))
+        self.db.commit()
+
+    def upsert_lan(self, ts, conn, dev, quota, tx, rx):
+        """Socket bytes to the default-route device's own subnets: on the
+        interface counters, but not quota (LAN copies, a LAN tailnet path)."""
+        self.db.execute(
+            "INSERT INTO lan (ts, conn, dev, quota, tx, rx) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx",
+            (ts, conn, dev, quota, tx, rx))
+        self.db.commit()
+
+    def iface_last(self, dev, boot):
+        row = self.db.execute("SELECT tx, rx FROM iface_last WHERE dev = ? AND boot = ?", (dev, boot)).fetchone()
+        return tuple(row) if row else None
+
+    def set_iface_last(self, dev, boot, tx, rx):
+        self.db.execute("INSERT OR REPLACE INTO iface_last (dev, boot, tx, rx) VALUES (?,?,?,?)", (dev, boot, tx, rx))
+        self.db.commit()
+
+    def upsert_remotes(self, rows):
+        self.db.executemany(
+            "INSERT INTO remotes (hour, consumer, prefix, tx, rx) VALUES (?,?,?,?,?) "
+            "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx", rows)
+        self.db.commit()
+
+    def add_backfill(self, day: str, dev: str, tx: int, rx: int):
+        self.db.execute("INSERT OR REPLACE INTO backfill (day, dev, tx, rx) VALUES (?,?,?,?)", (day, dev, tx, rx))
+        self.db.commit()
+
+    def rollup(self, now: int):
+        cut = now - ROLLUP_AFTER
+        with self.db:
+            self.db.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS t_roll AS SELECT * FROM traffic WHERE 0")
+            self.db.execute("DELETE FROM t_roll")
+            self.db.execute(
+                "INSERT INTO t_roll SELECT ts - ts % 3600, quota, conn, consumer, program, rclass, peer, sum(tx), sum(rx) "
+                "FROM traffic WHERE ts < ? AND ts % 3600 != 0 GROUP BY 1, 2, 3, 4, 5, 6, 7", (cut,))
+            self.db.execute("DELETE FROM traffic WHERE ts < ? AND ts % 3600 != 0", (cut,))
+            self.db.execute(
+                "INSERT INTO traffic SELECT * FROM t_roll WHERE 1 "
+                "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx")
+            for table in ("iface", "lan"):
+                self.db.execute(f"CREATE TEMP TABLE IF NOT EXISTS {table}_roll AS SELECT * FROM {table} WHERE 0")
+                self.db.execute(f"DELETE FROM {table}_roll")
+                self.db.execute(
+                    f"INSERT INTO {table}_roll SELECT ts - ts % 3600, conn, dev, quota, sum(tx), sum(rx) "
+                    f"FROM {table} WHERE ts < ? AND ts % 3600 != 0 GROUP BY 1, 2, 3, 4", (cut,))
+                self.db.execute(f"DELETE FROM {table} WHERE ts < ? AND ts % 3600 != 0", (cut,))
+                self.db.execute(
+                    f"INSERT INTO {table} SELECT * FROM {table}_roll WHERE 1 "
+                    "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx")
+
+    # ------------------------------------------------------------ reads
+    def daily_quota_gb(self, today: date, days: int):
+        """GB per local day on quota connections (interface counters); days
+        with no tracked minute fall back to the vnstat backfill."""
+        start = today - timedelta(days=days - 1)
+        lo = int(datetime.combine(start, datetime.min.time()).timestamp())
+        out = {}
+        for ts, tx, rx in self.db.execute("SELECT ts, tx, rx FROM iface WHERE quota = 1 AND ts >= ?", (lo,)):
+            d = _local_day(ts)
+            out[d] = out.get(d, 0.0) + (tx + rx) / GB
+        for ts, tx, rx in self.db.execute("SELECT ts, tx, rx FROM lan WHERE quota = 1 AND ts >= ?", (lo,)):
+            d = _local_day(ts)
+            out[d] = max(out.get(d, 0.0) - (tx + rx) / GB, 0.0)
+        tracked = {_local_day(ts) for (ts,) in self.db.execute("SELECT ts FROM iface WHERE ts >= ?", (lo,))}
+        for day, tx, rx in self.db.execute("SELECT day, sum(tx), sum(rx) FROM backfill GROUP BY day"):
+            d = date.fromisoformat(day)
+            if start <= d <= today and d not in tracked:
+                out[d] = out.get(d, 0.0) + (tx + rx) / GB
+        return out
+
+    def quota_split(self, lo, hi):
+        """(tx, rx) quota bytes in [lo, hi): interface counters minus LAN."""
+        q = "SELECT coalesce(sum(tx),0), coalesce(sum(rx),0) FROM {} WHERE quota = 1 AND ts >= ? AND ts < ?"
+        tx, rx = self.db.execute(q.format("iface"), (lo, hi)).fetchone()
+        ltx, lrx = self.db.execute(q.format("lan"), (lo, hi)).fetchone()
+        return max(tx - ltx, 0), max(rx - lrx, 0)
+
+    def backfill_days(self):
+        return {date.fromisoformat(d) for (d,) in self.db.execute("SELECT DISTINCT day FROM backfill")}

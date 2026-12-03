@@ -1,0 +1,79 @@
+package nixconf.phone.butternut
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.app.Notification
+import kotlinx.coroutines.launch
+import nixconf.phone.AppServices
+import nixconf.phone.R
+
+/**
+ * The silent notice while butternut reaches this phone over a costly route
+ * (decision 8C). Event-driven: a network callback registered with a
+ * PendingIntent (it outlives the app's process) fires [RouteReceiver] on
+ * every network change, which fetches /routes once and posts or clears the
+ * notice. No polling.
+ */
+object RouteNotice {
+    private const val CHANNEL = "butternut-route"
+    private const val ID = 4201
+
+    fun watch(context: Context) {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val request = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+        val pi = PendingIntent.getBroadcast(
+            context, 0, Intent(context, RouteReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+        )
+        try {
+            cm.registerNetworkCallback(request, pi) // same PendingIntent: replaces, never piles up
+        } catch (e: RuntimeException) {
+            // too many requests or no permission: the tile still works
+        }
+    }
+
+    fun update(context: Context, route: Route?) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (!shouldNotify(route) || route == null) {
+            nm.cancel(ID)
+            return
+        }
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, context.getString(R.string.butternut_notice_channel), NotificationManager.IMPORTANCE_LOW),
+        )
+        val n = Notification.Builder(context, CHANNEL)
+            .setSmallIcon(nixconf.core.R.drawable.ic_warning)
+            .setContentTitle(context.getString(R.string.butternut_notice_title))
+            .setContentText(noticeText(route))
+            .setStyle(Notification.BigTextStyle().bigText(noticeText(route)))
+            .setOnlyAlertOnce(true)
+            .setOngoing(false)
+            .build()
+        try {
+            nm.notify(ID, n)
+        } catch (e: SecurityException) {
+            // notifications not allowed: nothing to do
+        }
+    }
+}
+
+class RouteReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val pending = goAsync()
+        val app = AppServices.of(context)
+        app.scope.launch {
+            try {
+                RouteNotice.update(context, RouteClient(app.http).fetch())
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}

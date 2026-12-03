@@ -1,0 +1,82 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import routes  # noqa: E402
+
+STATUS = {
+    "Self": {"HostName": "butternut", "TailscaleIPs": ["100.105.41.75", "fd7a:115c:a1e0::1"]},
+    "Peer": {
+        "k1": {"HostName": "hazel", "TailscaleIPs": ["100.64.0.8"], "CurAddr": "192.168.100.8:41641", "Relay": "fra",
+               "Active": True, "Online": True},
+        "k2": {"HostName": "21081111RG", "TailscaleIPs": ["100.88.1.2"], "CurAddr": "41.234.5.6:3478", "Relay": "fra",
+               "Active": True, "Online": True},
+        "k3": {"HostName": "peacelily", "TailscaleIPs": ["100.64.0.6"], "CurAddr": "", "Relay": "fra",
+               "Active": True, "Online": True},
+        "k4": {"HostName": "maple", "TailscaleIPs": ["100.64.0.9"], "CurAddr": "", "Relay": "fra",
+               "Active": False, "Online": True},
+    },
+}
+
+
+class Route(unittest.TestCase):
+    def peer(self, name):
+        return next(p for p in STATUS["Peer"].values() if p["HostName"] == name)
+
+    def test_route_lan(self):
+        self.assertEqual(routes.route_of(self.peer("hazel")), "lan")
+
+    def test_route_internet(self):
+        self.assertEqual(routes.route_of(self.peer("21081111RG")), "internet")
+
+    def test_route_internet_cgnat_carrier(self):
+        self.assertEqual(routes.route_of({"CurAddr": "100.70.1.2:5000", "Active": True}), "internet")
+
+    def test_route_ipv6(self):
+        self.assertEqual(routes.route_of({"CurAddr": "[2a02:1:2::3]:41641", "Active": True}), "internet")
+        self.assertEqual(routes.route_of({"CurAddr": "[fe80::1]:41641", "Active": True}), "lan")
+
+    def test_route_relay(self):
+        self.assertEqual(routes.route_of(self.peer("peacelily")), "relay")
+
+    def test_route_idle(self):
+        self.assertEqual(routes.route_of(self.peer("maple")), "idle")
+
+    def test_routes_you_matches_requester(self):
+        body = routes.routes_body(STATUS, {"21081111RG": 900_000_000}, requester="100.88.1.2")
+        self.assertEqual(body["host"], "butternut")
+        self.assertEqual(body["you"]["name"], "21081111RG")
+        self.assertEqual(body["you"]["route"], "internet")
+        self.assertAlmostEqual(body["you"]["gb_today"], 0.9)
+
+    def test_local_requester_gets_no_figures(self):
+        for ip in ("127.0.0.1", "100.105.41.75", "::1"):
+            body = routes.routes_body(STATUS, {"21081111RG": 900_000_000}, requester=ip)
+            self.assertIsNone(body["you"])
+            self.assertTrue(all("gb_today" not in p for p in body["peers"]), ip)
+
+    def test_non_tailnet_requester_gets_no_figures(self):
+        for ip in ("192.168.1.10", "172.17.0.1", "8.8.8.8"):
+            body = routes.routes_body(STATUS, {"21081111RG": 900_000_000}, requester=ip)
+            self.assertIsNone(body["you"], ip)
+            self.assertTrue(all("gb_today" not in p for p in body["peers"]), ip)
+
+    def test_no_status_gives_no_figures(self):
+        body = routes.routes_body({}, {"x": 1}, requester="100.88.1.2")
+        self.assertEqual((body["you"], body["peers"]), (None, []))
+
+    def test_mapped_requester(self):
+        body = routes.routes_body(STATUS, {}, requester="::ffff:100.88.1.2")
+        self.assertEqual(body["you"]["name"], "21081111RG")
+        self.assertIsNone(routes.routes_body(STATUS, {}, requester="::ffff:127.0.0.1")["you"])
+
+    def test_cli_has_no_figures(self):
+        lines = routes.text_lines(routes.routes_body(STATUS, {}, requester=None))
+        self.assertTrue(any(line.startswith("hazel") and "LAN" in line for line in lines))
+        self.assertFalse(any("GB" in line for line in lines))
+
+
+if __name__ == "__main__":
+    unittest.main()

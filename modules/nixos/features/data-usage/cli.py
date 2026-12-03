@@ -1,0 +1,294 @@
+"""data-usage: butternut's quota use, for the bar, the terminal and the report.
+
+    data-usage bar                      Waybar JSON (GB today, verdict tooltip)
+    data-usage today [--json]           today by category
+    data-usage report [--days N|--cycle] [--json]
+    data-usage threads [--today|--cycle] [--json]
+    data-usage set reset-day N | quota GB | share PCT
+    data-usage topup GB [--date YYYY-MM-DD]
+    data-usage refresh                  tokens, T3 threads, report page, warnings
+    data-usage routes [--json]          tailnet route per peer (no usage figures)
+
+Usage data never reaches an agent: inside an agent session every command
+that prints figures exits 3. Everything is computed here, on butternut.
+"""
+import argparse
+import html
+import json
+import os
+import sys
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import core  # noqa: E402
+import views  # noqa: E402
+from store import GB, Store  # noqa: E402
+from userdb import UserDB, state_dir  # noqa: E402
+
+REFUSAL = "data-usage: usage data is not shown to agents"
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+SPARK = "▁▂▃▄▅▆▇█"
+FIGURES = {"bar", "today", "report", "threads", "refresh"}
+
+
+class Ctx:
+    def __init__(self, env):
+        self.env = env
+        now = int(env.get("DATA_USAGE_NOW") or time.time())
+        self.now = datetime.fromtimestamp(now)
+        self.today = self.now.date()
+        self.day_fraction = (self.now - datetime.combine(self.today, datetime.min.time())).seconds / 86400
+        cfg = env.get("XDG_CONFIG_HOME") or str(Path(env.get("HOME", str(Path.home()))) / ".config")
+        self.settings_path = Path(cfg) / "data-usage" / "settings.json"
+        st = env.get("XDG_STATE_HOME") or str(Path(env.get("HOME", str(Path.home()))) / ".local" / "state")
+        self.state = Path(st) / "data-usage"
+        self.db_path = Path(env.get("DATA_USAGE_DB") or "/var/lib/data-usage/usage.sqlite")
+        self._store = self._udb = None
+
+    @property
+    def settings(self):
+        return core.load_settings(self.settings_path)
+
+    @property
+    def store(self):
+        if self._store is None:
+            self._store = Store(self.db_path, readonly=True)
+        return self._store
+
+    @property
+    def udb(self):
+        if self._udb is None:
+            self._udb = UserDB(self.state / "user.sqlite")
+        return self._udb
+
+    def close(self):
+        for db in (self._store, self._udb):
+            if db is not None:
+                db.close()
+
+    def daily(self, days=70):
+        return self.store.daily_quota_gb(self.today, days)
+
+    def forecast(self):
+        return core.forecast(self.daily(), self.today, self.day_fraction, self.settings)
+
+
+# ---------------------------------------------------------------- bar
+
+def _gb(x):
+    return f"{x:.1f} GB" if x < 100 else f"{x:.0f} GB"
+
+
+def tooltip(ctx: Ctx) -> tuple:
+    f = ctx.forecast()
+    lo, hi = views.bounds(ctx.today, ctx.today)
+    tx, rx = views.iface_split(ctx.store, lo, hi)
+    lines = [f"<b>Data today   {_gb((tx + rx) / GB)}</b>   ↑{tx / GB:.1f}  ↓{rx / GB:.1f}"]
+    learning = " (learning your week)" if f.learning and f.verdict != "unset" else ""
+    if f.verdict == "unset":
+        lines += ["No quota cycle yet. Set the reset day:", "  data-usage set reset-day N"]
+    elif f.verdict == "used_up":
+        lines += [f"<b>Used up.</b> Butternut's share of {f.budget_gb:.0f} GB is spent.{learning}"]
+    elif f.verdict == "over_pace":
+        early = (f.cycle_end - f.runout).days
+        lines += [f"<b>Over pace.</b> At this rate butternut's share",
+                  f"runs out <b>{f.runout:%a %-d %b}</b>, {early} days before the reset.{learning}"]
+        if f.per_working_day_gb is not None:
+            lines.append(f"To last: up to {f.per_working_day_gb:.1f} GB a working day.")
+    else:
+        left = f.budget_gb - f.used_gb
+        lines += [f"<b>On track.</b> {left:.0f} GB left of butternut's {f.budget_gb:.0f},{learning}"]
+        if f.per_working_day_gb is not None:
+            lines.append(f"about {f.per_working_day_gb:.0f} GB a working day until the reset.")
+    if f.verdict != "unset":
+        pct = min(f.used_gb / f.budget_gb, 1.0) if f.budget_gb else 0
+        filled = round(pct * 22)
+        lines += ["", f"Cycle  {f.used_gb:.0f} / {f.budget_gb:.0f} GB  {'━' * filled}{'─' * (22 - filled)} {pct * 100:.0f}%"]
+    daily = ctx.daily(14)
+    vals = [daily.get(ctx.today - timedelta(days=13 - i), 0.0) for i in range(14)]
+    top = max(vals) or 1
+    spark = "".join(SPARK[min(7, int(v / top * 7.999))] for v in vals)
+    quiet = sorted(set(range(7)) - core.working_weekdays(core.weekday_profile(ctx.daily(), ctx.today)))
+    quiet_s = f"  {'–'.join(DAY_NAMES[d] for d in quiet)} quiet" if 0 < len(quiet) <= 3 else ""
+    if quiet == [4, 5]:
+        quiet_s = "  Fri–Sat quiet"
+    lines.append(f"14 days {spark}{quiet_s}")
+
+    cats = views.by_category(ctx.store, lo, hi)
+    ths = views.threads(ctx.store, ctx.udb, lo, hi, ctx.today, ctx.today)
+    notes = {
+        "agents": f"{html.escape(ths[0]['title'][:28])} {ths[0]['gb']:.1f}" if ths else "",
+        "ci": f"{views.ci_jobs(ctx.store, lo, hi)} jobs",
+        "nix": "",
+        "desktop": f"{cats['untraced'] / GB:.1f} not traced" if cats["untraced"] else "",
+    }
+    lines += ["", "Today"]
+    for c in views.CATEGORIES:
+        n = cats[c] + (cats["untraced"] if c == "desktop" else 0)
+        lines.append(f"  {views.CATEGORY_LABEL[c]:<12}{_gb(n / GB):>8}   {notes[c]}".rstrip())
+    lines += ["", "Click: report · right-click: today by thread"]
+    return f.verdict, "\n".join(lines), (tx + rx) / GB
+
+
+def cmd_bar(ctx, args):
+    try:
+        verdict, tip, today = tooltip(ctx)
+    except Exception as e:  # noqa: BLE001 - the bar must always get JSON
+        print(json.dumps({"text": "?", "tooltip": f"data-usage: {html.escape(str(e))}", "class": ["error"], "alt": "error"}))
+        return 0
+    print(json.dumps({"text": core.fmt_gb(today), "tooltip": tip, "class": [verdict], "alt": verdict}, ensure_ascii=False))
+    return 0
+
+
+# ---------------------------------------------------------------- text views
+
+def cmd_today(ctx, args):
+    lo, hi = views.bounds(ctx.today, ctx.today)
+    tx, rx = views.iface_split(ctx.store, lo, hi)
+    cats = views.by_category(ctx.store, lo, hi)
+    f = ctx.forecast()
+    data = {"date": ctx.today.isoformat(), "today_gb": (tx + rx) / GB, "up_gb": tx / GB, "down_gb": rx / GB,
+            "categories": {k: v / GB for k, v in cats.items()}, "tailnet_gb": views.tailnet_bytes(ctx.store, lo, hi) / GB,
+            "verdict": f.verdict, "cycle_used_gb": f.used_gb, "budget_gb": f.budget_gb,
+            "runout": f.runout.isoformat() if f.runout else None, "per_working_day_gb": f.per_working_day_gb}
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    print(f"{ctx.today}  {data['today_gb']:.2f} GB (↑{data['up_gb']:.2f} ↓{data['down_gb']:.2f})  {f.verdict.replace('_', ' ')}")
+    for k, v in data["categories"].items():
+        print(f"  {views.CATEGORY_LABEL[k]:<12}{v:8.2f} GB")
+    print(f"  tailnet     {data['tailnet_gb']:8.2f} GB (not quota)")
+    return 0
+
+
+def _period(ctx, args):
+    if getattr(args, "today", False):
+        return ctx.today, ctx.today
+    s = ctx.settings
+    if getattr(args, "cycle", False) and s.reset_day:
+        return core.cycle_bounds(ctx.today, s.reset_day)[0], ctx.today
+    return ctx.today - timedelta(days=(getattr(args, "days", None) or 14) - 1), ctx.today
+
+
+def cmd_threads(ctx, args):
+    start, end = _period(ctx, args)
+    lo, hi = views.bounds(start, end)
+    rows = views.threads(ctx.store, ctx.udb, lo, hi, start, end)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    print(f"threads {start} … {end}")
+    print(f"{'thread':<44}{'quota':>10}{'tokens':>10}")
+    for t in rows:
+        print(f"{t['title'][:43]:<44}{t['gb']:>7.2f} GB{t['tokens'] / 1e6:>8.1f} M")
+        for c in t["children"]:
+            print(f"  {c['title'][:41]:<42}{c['gb']:>7.2f} GB{c['tokens'] / 1e6:>8.1f} M")
+    return 0
+
+
+def cmd_report(ctx, args):
+    start, end = _period(ctx, args)
+    days = views.per_day_categories(ctx.store, start, end)
+    if args.json:
+        print(json.dumps([{"date": d.isoformat(), **{k: v / GB for k, v in c.items()}} for d, c in days], indent=2))
+        return 0
+    f = ctx.forecast()
+    print(f"butternut · {f.verdict.replace('_', ' ')} · {f.used_gb:.1f} / {f.budget_gb or 0:.0f} GB"
+          + (f" · runs out {f.runout:%a %-d %b}" if f.runout else ""))
+    print(f"{'day':<12}{'total':>7}" + "".join(f"{views.CATEGORY_LABEL[c]:>12}" for c in (*views.CATEGORIES, "untraced")))
+    for d, c in days:
+        print(f"{d:%a %d %b}  {sum(c.values()) / GB:>6.1f}" + "".join(f"{c[k] / GB:>12.1f}" for k in (*views.CATEGORIES, "untraced")))
+    return 0
+
+
+# ---------------------------------------------------------------- settings
+
+def cmd_set(ctx, args):
+    s = ctx.settings
+    try:
+        if args.key == "reset-day":
+            v = int(args.value)
+            if not 1 <= v <= 31:
+                raise ValueError
+            s.reset_day = v
+        elif args.key == "quota":
+            s.quota_gb = float(args.value)
+        elif args.key == "share":
+            v = float(args.value)
+            if not 0 < v <= 100:
+                raise ValueError
+            s.share_pct = v
+    except ValueError:
+        print(f"data-usage: bad value for {args.key}: {args.value}", file=sys.stderr)
+        return 2
+    core.save_settings(ctx.settings_path, s)
+    return 0
+
+
+def cmd_topup(ctx, args):
+    s = ctx.settings
+    try:
+        d = date.fromisoformat(args.date) if args.date else ctx.today
+        s.topups.append((d, float(args.gb)))
+    except ValueError:
+        print("data-usage: topup GB [--date YYYY-MM-DD]", file=sys.stderr)
+        return 2
+    core.save_settings(ctx.settings_path, s)
+    return 0
+
+
+# ---------------------------------------------------------------- main
+
+def parser():
+    ap = argparse.ArgumentParser(prog="data-usage", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("bar")
+    p = sub.add_parser("today")
+    p.add_argument("--json", action="store_true")
+    for name in ("report", "threads"):
+        p = sub.add_parser(name)
+        g = p.add_mutually_exclusive_group()
+        g.add_argument("--today", action="store_true")
+        g.add_argument("--cycle", action="store_true")
+        g.add_argument("--days", type=int)
+        p.add_argument("--json", action="store_true")
+    p = sub.add_parser("set")
+    p.add_argument("key", choices=["reset-day", "quota", "share"])
+    p.add_argument("value")
+    p = sub.add_parser("topup")
+    p.add_argument("gb")
+    p.add_argument("--date")
+    sub.add_parser("refresh")
+    p = sub.add_parser("routes")
+    p.add_argument("--json", action="store_true")
+    return ap
+
+
+COMMANDS = {"bar": cmd_bar, "today": cmd_today, "report": cmd_report, "threads": cmd_threads,
+            "set": cmd_set, "topup": cmd_topup}
+
+
+def main(argv=None, env=None) -> int:
+    env = dict(os.environ if env is None else env)
+    args = parser().parse_args(argv)
+    if args.cmd in FIGURES and core.in_agent_session(env):
+        print(REFUSAL, file=sys.stderr)
+        return 3
+    if args.cmd == "routes":
+        import routes
+        return routes.cli(args)
+    ctx = Ctx(env)
+    try:
+        if args.cmd == "refresh":
+            import report
+            return report.refresh(ctx)
+        return COMMANDS[args.cmd](ctx, args)
+    finally:
+        ctx.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

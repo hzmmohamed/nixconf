@@ -213,6 +213,27 @@
         onSuccess = pole;
         onInfo = pole;
 
+        # Chart series (the data-usage report): a categorical set validated
+        # for colour-blind separation of adjacent stacked bars in both modes
+        # (dataviz validator); the Catppuccin ANSI pastels fail it.
+        series1 =
+          if isDark
+          then "#338ced"
+          else "#257de0"; # blue
+        series2 =
+          if isDark
+          then "#e76624"
+          else "#f47230"; # orange
+        series3 =
+          if isDark
+          then "#00a888"
+          else "#00b894"; # aqua
+        series4 =
+          if isDark
+          then "#d28e05"
+          else "#f2a600"; # yellow
+        seriesOther = slots.overlay0;
+
         # A sway binding mode (resize, …) is active: the hue no other role
         # claims (not the lavender accent, not a status), so pink only ever
         # means "the keys do something else now".
