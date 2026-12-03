@@ -3,7 +3,7 @@ import os
 import re
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -25,8 +25,16 @@ TOKENS = {"acct": {"type": "onedrive", "token": json.dumps({"access_token": "R"}
           "alex": {"type": "onedrive", "drive_id": "b!D"}}
 
 
-def meta(etag="E1", ctag="C1", size=9, when="2026-12-02T09:00:00Z", by="Salma R.", iid="I1",
+def ago_iso(minutes):
+    """A UTC timestamp `minutes` ago, kept inside today so sp_drafts shows it as a bare HH:MM."""
+    now = datetime.now().astimezone()
+    t = max(now - timedelta(minutes=minutes), now.replace(hour=0, minute=0, second=0, microsecond=0))
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def meta(etag="E1", ctag="C1", size=9, when=None, by="Salma R.", iid="I1",
          name="Tech v3.docx", **extra):
+    when = when or ago_iso(60)
     d = {"id": iid, "name": name, "eTag": f'"{{{etag}}},1"', "cTag": f'"c:{{{ctag}}},1"', "size": size,
          "lastModifiedDateTime": when, "lastModifiedBy": {"user": {"displayName": by}}, "file": {},
          "webUrl": f"https://t.sharepoint.com/sites/x/Shared%20Documents/Proposals/{name}"}
@@ -128,7 +136,8 @@ class EditTests(DraftCase):
         e = self.drafts()[str(self.draft)]
         self.assertEqual((e["remote"], e["path"], e["drive_id"], e["item_id"], e["etag"], e["ctag"], e["state"]),
                          ("alex", "Proposals/Tech v3.docx", "b!D", "I1", '"{E1},1"', '"c:{C1},1"', "editing"))
-        self.assertEqual((e["modified"], e["modified_by"], e["size"]), ("2026-12-02T09:00:00Z", "Salma R.", 9))
+        self.assertEqual((e["modified_by"], e["size"]), ("Salma R.", 9))
+        self.assertEqual(sp_drafts.hhmm(e["modified"]), sp_drafts.parse_time(e["modified"]).strftime("%H:%M"))
         lines = r.stdout.splitlines()
         self.assertEqual(lines[0], f"working copy {self.draft}")
         self.assertRegex(lines[1], r"^from         .*\d\d:\d\d, by Salma R\. \(.*ago\)$")
@@ -193,7 +202,7 @@ class SendTests(DraftCase):
     def test_send_happy_path_if_match_and_redownload(self):
         self.edit()
         self.draft.write_bytes(b"agent v2")
-        self.serve_item(meta(), meta(etag="E2", ctag="C2", size=18, when="2026-12-02T10:31:00Z", by="Hazem"),
+        self.serve_item(meta(), meta(etag="E2", ctag="C2", size=18, when=ago_iso(30), by="Hazem"),
                         content=b"server v2 adjusted")
         self.g.route("PUT", ITEM + "/content", meta(etag="E2"))
         self.g.route_seq("GET", ITEM + "/versions?$top=1", [(200, {"value": [{"id": "1.0"}]}),
@@ -219,7 +228,7 @@ class SendTests(DraftCase):
     def test_send_refuses_when_etag_changed(self):
         self.edit()
         self.draft.write_bytes(b"agent v2")
-        self.serve_item(meta(etag="E9", when="2026-12-02T10:12:00Z"))
+        self.serve_item(meta(etag="E9", when=ago_iso(20)))
         r = self.send(str(self.draft), "-m", "x")
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertEqual(self.calls("PUT", ""), [])
@@ -291,7 +300,7 @@ class SendTests(DraftCase):
     def test_send_as_copy_success_leaves_original_record(self):
         self.edit()
         self.draft.write_bytes(b"agent v2")
-        self.serve_item(meta(etag="E9", when="2026-12-02T10:12:00Z"))
+        self.serve_item(meta(etag="E9", when=ago_iso(20)))
         self.assertEqual(self.send(str(self.draft), "-m", "x").returncode, 3)
         names = self.route_copies()
         self.g.calls.clear()
@@ -701,7 +710,7 @@ class DraftsTests(DraftCase):
         d = json.loads(self.run_core("drafts", "--json").stdout)
         self.assertEqual((d[0]["draft"], d[0]["state"], d[0]["changed"]), (str(self.draft), "editing", True))
         # behind shows the newer version's time
-        self.serve_item(meta(etag="E9", when="2026-12-02T10:12:00Z"))
+        self.serve_item(meta(etag="E9", when=ago_iso(20)))
         self.run_core("send", str(self.draft), "-m", "x", check=False)
         line = self.run_core("drafts").stdout.splitlines()[1]
         self.assertRegex(line, r"^behind: newer version \d\d:\d\d\s+\d\d:\d\d Salma")

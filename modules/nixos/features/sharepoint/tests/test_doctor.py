@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -127,8 +129,6 @@ class DoctorTests(DoctorCase):
         self.assertEqual(res, {"if_match_put": "honoured"})
 
     def test_report_word_lines(self):
-        import contextlib
-        import io
         for st, want in ((423, "a lock was seen"), (200, "no lock seen"), (412, "Word saved meanwhile"),
                          (None, "the probe could not run")):
             res = dict(sp_doctor.UNTESTED, read_signin="ok", write_signin="ok",
@@ -144,7 +144,10 @@ class DoctorTests(DoctorCase):
         self.g.route("DELETE", "/drives/b!D/items/W1", b"", status=204)
         with mock.patch.dict("os.environ", self.env):
             g = sp_graph.Graph("write")
-            res = sp_doctor.probe_word(g, "b!D", "Proposals", "T1", lambda x: None, 0, lambda: None)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                res = sp_doctor.probe_word(g, "b!D", "Proposals", "T1", lambda x: None, 0, lambda: None)
+        self.assertEqual(out.getvalue(), "")
         self.assertEqual(res["status"], None)
         self.assertEqual([c for c in self.g.calls if c[0] == "PUT" and c[1].endswith("W1/content")], [])
         self.assertEqual(self.g.paths("DELETE"), ["/drives/b!D/items/W1"])
@@ -156,7 +159,12 @@ class DoctorTests(DoctorCase):
         res = dict(sp_doctor.UNTESTED)
         a = mock.Mock(probe_folder="alex:Proposals", word=True)
         with mock.patch.dict("os.environ", self.env), mock.patch("builtins.input", side_effect=EOFError):
-            rc = sp_doctor.probe_folder(a, res)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = sp_doctor.probe_folder(a, res)
+        self.assertIn("Open this in Word for the web", out.getvalue())
+        self.assertIn("deleted the probe file doctor created", out.getvalue())
+        self.assertIn("stopped before the Word step finished", err.getvalue())
         self.assertEqual(rc, 1)
         self.assertEqual(res["word_web"], "untested")
         self.assertIn("/drives/b!D/items/W1", self.g.paths("DELETE"))
