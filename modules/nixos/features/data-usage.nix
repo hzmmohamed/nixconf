@@ -46,7 +46,13 @@
           --suffix PATH : ${lib.makeBinPath ([pkgs.git pkgs.libnotify pkgs.xdg-utils pkgs.bash pkgs.systemd] ++ lib.optional tailscale.enable tailscale.package)}
       '';
     exe = lib.getExe cli;
-    openReport = anchor: ''${pkgs.xdg-utils}/bin/xdg-open "file://$HOME/.local/state/data-usage/report.html${anchor}"'';
+    # Refresh, then open the report (optionally at a tab anchor). A script, so
+    # the launcher's Exec= stays a bare path (desktop entries forbid ; ' $).
+    openScript = pkgs.writeShellScript "data-usage-open" ''
+      ${exe} refresh || true
+      exec ${pkgs.xdg-utils}/bin/xdg-open "file://$HOME/.local/state/data-usage/report.html''${1:-}"
+    '';
+    openReport = anchor: "${openScript} ${anchor}";
   in {
     options.preferences.data-usage = {
       routesPort = lib.mkOption {
@@ -134,7 +140,7 @@
         xdg.desktopEntries.data-usage = lib.mkIf config.preferences.desktop.enable {
           name = "Data usage";
           comment = "Quota use by day, program and thread";
-          exec = "${pkgs.bash}/bin/bash -c '${exe} refresh; xdg-open \"$HOME/.local/state/data-usage/report.html\"'";
+          exec = "${openScript}";
           icon = "network-transmit-receive";
           categories = ["Network" "Monitor"];
           terminal = false;
@@ -150,7 +156,7 @@
             interval = 60;
             signal = 16;
             on-click = openReport "";
-            on-click-right = openReport "#threads";
+            on-click-right = openReport "'#threads'";
           };
         };
       };
