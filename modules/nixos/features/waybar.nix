@@ -699,6 +699,7 @@
       #cpu.warning, #memory.warning, #custom-disk.warning, #temperature.warning { color: @warning; }
       #cpu.critical, #memory.critical, #custom-disk.critical, #temperature.critical { color: @error; }
       #custom-data-usage.over_pace { color: @warning; }
+      #custom-data-usage.offquota { color: @fg-faint; }
       #custom-data-usage.used_up, #custom-data-usage.error { color: @error; }
 
       /* Activity column: agents working (accent) / recently done (faint) /
