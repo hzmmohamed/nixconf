@@ -113,6 +113,13 @@ class Label(unittest.TestCase):
             "/user.slice/user-1000.slice/user@1000.service/app.slice/app-sway-firefox-1234.scope", {}, [], None, None)
         self.assertEqual((c.kind, c.name), ("unit", "firefox"))
 
+    def test_label_regexes_anchored(self):
+        c = collector.label_cgroup("/user.slice/user-1000.slice/user@1000.service/app.slice/agents-evil.slice/x.scope",
+                                   {"T3CODE_THREAD_ID": "t9"}, [], None, None)
+        self.assertNotEqual(c.kind, "thread")
+        c = collector.label_cgroup("/system.slice/docker-" + "a" * 64 + ".scope/t3code-claude-1234abcd.scope", {}, [], None, None)
+        self.assertNotEqual(c.kind, "thread")
+
     def test_nix_client_pid(self):
         self.assertEqual(collector.nix_client_pid(["nix-daemon", "253850"]), 253850)
         self.assertIsNone(collector.nix_client_pid(["nix-daemon", "--daemon"]))
@@ -209,6 +216,13 @@ class Flush(unittest.TestCase):
                          [(120, "home", "wlo1", 1, 3000, 0)])
         self.assertEqual(self.rows(), [])
 
+    def test_onlink_global_ipv6_is_lan(self):
+        self.sys.paths[10] = "/system.slice/nix-serve.service"
+        self.sys.subnets = ["2a02:1:2:3::5/64"]
+        self.c.flush([Sample(10, 1, "nix-serve", "tx", "2a02:1:2:3::8", 3000)], now=120)
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.store.db.execute("SELECT tx FROM lan").fetchall(), [(3000,)])
+
     def test_flush_survives_db_error(self):
         self.sys.paths[10] = "/system.slice/x.service"
         self.store.db.execute("DROP TABLE traffic")
@@ -266,6 +280,24 @@ class Sampler(unittest.TestCase):
         self.sys.iface = (10, 10)
         s.sample(now=120)
         self.assertEqual(self.iface(), [])
+
+
+class SamplerThread(unittest.TestCase):
+    def test_run_sampler_in_its_own_thread(self):
+        import threading
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / "u.sqlite"
+            Store(path).close()
+            fake = FakeSystem()
+            ticks = iter([(100, 100), (300, 700)])
+            fake.iface_counters = lambda dev: next(ticks)
+            th = threading.Thread(target=collector.run_sampler, args=(path, fake, "b"),
+                                  kwargs={"trusted_dir": Path(t), "every": 0, "iterations": 2})
+            th.start()
+            th.join(10)
+            st = Store(path)
+            self.addCleanup(st.close)
+            self.assertEqual(st.db.execute("SELECT conn, dev, tx, rx FROM iface").fetchall(), [("home", "wlo1", 200, 600)])
 
 
 class RealSystemPaths(unittest.TestCase):

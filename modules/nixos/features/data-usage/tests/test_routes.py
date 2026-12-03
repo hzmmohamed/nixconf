@@ -45,7 +45,7 @@ class Route(unittest.TestCase):
         self.assertEqual(routes.route_of(self.peer("maple")), "idle")
 
     def test_routes_you_matches_requester(self):
-        body = routes.routes_body(STATUS, {"21081111RG": 900_000_000}, requester="100.88.1.2")
+        body = routes.routes_body(STATUS, {"21081111RG": 900_000_000}, requester="100.88.1.2", figure_clients={"100.88.1.2"})
         self.assertEqual(body["host"], "butternut")
         self.assertEqual(body["you"]["name"], "21081111RG")
         self.assertEqual(body["you"]["route"], "internet")
@@ -67,8 +67,28 @@ class Route(unittest.TestCase):
         body = routes.routes_body({}, {"x": 1}, requester="100.88.1.2")
         self.assertEqual((body["you"], body["peers"]), (None, []))
 
+    def test_other_tailnet_peer_gets_no_figures(self):
+        # peacelily is a tailnet peer, but an agent host: not on the allowlist
+        body = routes.routes_body(STATUS, {"21081111RG": 900_000_000, "peacelily": 5}, requester="100.64.0.6",
+                                  figure_clients={"100.88.1.2"})
+        self.assertNotIn("gb_today", body["you"] or {})
+        self.assertTrue(all("gb_today" not in p for p in body["peers"]))
+
+    def test_phone_figures_only_in_you(self):
+        body = routes.routes_body(STATUS, {"21081111RG": 900_000_000, "hazel": 5}, requester="100.88.1.2",
+                                  figure_clients={"100.88.1.2"})
+        self.assertTrue(all("gb_today" not in p for p in body["peers"]))
+        self.assertAlmostEqual(body["you"]["gb_today"], 0.9)
+
+    def test_status_cached(self):
+        calls = []
+        cache = routes.StatusCache(lambda: calls.append(1) or {"Peer": {}}, ttl=60)
+        cache.get()
+        cache.get()
+        self.assertEqual(len(calls), 1)
+
     def test_mapped_requester(self):
-        body = routes.routes_body(STATUS, {}, requester="::ffff:100.88.1.2")
+        body = routes.routes_body(STATUS, {}, requester="::ffff:100.88.1.2", figure_clients={"100.88.1.2"})
         self.assertEqual(body["you"]["name"], "21081111RG")
         self.assertIsNone(routes.routes_body(STATUS, {}, requester="::ffff:127.0.0.1")["you"])
 

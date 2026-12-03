@@ -56,6 +56,11 @@ class ReportData(unittest.TestCase):
         page = report.render_report(self.data, PALETTE, PALETTE)
         self.assertNotIn("</script><b>x", page)
 
+    def test_report_escapes_comment_open(self):
+        self.data["threads"][0]["title"] = "<!--<script"
+        page = report.render_report(self.data, PALETTE, PALETTE)
+        self.assertNotIn("<!--<script", page)
+
     def test_missing_palette_falls_back(self):
         page = report.render_report(self.data, None, None)
         self.assertIn("Canvas", page)

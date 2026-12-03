@@ -7,6 +7,8 @@ Shared by the user DB (~/.claude*, userdb.py) and the root collector
 (isolation-mode agents under /var/lib/agents/*/claude).
 """
 import json
+import os
+import stat
 import time
 from datetime import datetime
 from pathlib import Path
@@ -28,57 +30,105 @@ def _day(ts: str) -> str:
         return datetime.now().date().isoformat()
 
 
-def iter_usage(path: Path, pos: int, last_id):
-    """([(session, day, input, cache_read, cache_write, output, cwd)], new pos, last id)."""
-    out = []
-    with open(path, "rb") as f:
-        f.seek(pos)
-        data = f.read()
+CAP = 16 * 1024 * 1024  # bytes read per file per pass: a huge or sparse file can't exhaust memory
+
+
+def _int(v) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def _str(v):
+    return v if isinstance(v, str) else None
+
+
+def _read(path: Path, pos: int, cap: int):
+    """Bytes from `pos`, at most `cap`; regular files only, never following a
+    symlink and never blocking on a FIFO (agent users write these dirs)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        os.lseek(fd, pos, os.SEEK_SET)
+        return os.read(fd, cap)
+    finally:
+        os.close(fd)
+
+
+def iter_usage(path: Path, pos: int, last_id, cap: int = CAP):
+    """([(session, day, input, cache_read, cache_write, output, cwd)], new pos, last id).
+    Malformed lines are skipped; types are checked (the files are untrusted)."""
+    data = _read(path, pos, cap)
+    if not data:
+        return [], pos, last_id
     end = data.rfind(b"\n") + 1  # complete lines only
+    out = []
     for raw in data[:end].splitlines():
         try:
             ev = json.loads(raw)
         except ValueError:
             continue
-        msg = ev.get("message") if isinstance(ev, dict) else None
-        usage = msg.get("usage") if isinstance(msg, dict) else None
-        if ev.get("type") != "assistant" or not isinstance(usage, dict):
+        if not isinstance(ev, dict) or ev.get("type") != "assistant":
             continue
-        mid = msg.get("id")
+        msg = ev.get("message")
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        mid = _str(msg.get("id"))
         if mid and mid == last_id:
             continue
         last_id = mid
-        out.append((ev.get("sessionId") or path.stem, _day(ev.get("timestamp")),
-                    *(int(usage.get(k) or 0) for k in FIELDS), ev.get("cwd")))
+        out.append((_str(ev.get("sessionId")) or path.stem, _day(_str(ev.get("timestamp"))),
+                    *(_int(usage.get(k)) for k in FIELDS), _str(ev.get("cwd"))))
     return out, pos + end, last_id
 
 
+def _files(base: Path):
+    """*.jsonl under base: regular files only, no symlinked dirs or files."""
+    for root, dirs, files in os.walk(base, followlinks=False):
+        for name in files:
+            if name.endswith(".jsonl"):
+                p = Path(root) / name
+                try:
+                    if stat.S_ISREG(os.lstat(p).st_mode):
+                        yield p
+                except OSError:
+                    continue
+
+
 def scan(db, roots, tokens="tokens", offsets="offsets"):
-    """Scan every transcript under `roots` into `db` (sqlite3 connection)."""
+    """Scan every transcript under `roots` into `db` (sqlite3 connection).
+    Reads and parses outside the write transaction; one short commit per
+    changed file, so the collector's own writes never wait long."""
     db.executescript(SCHEMA.format(tokens=tokens, offsets=offsets))
     for root in roots:
         base = Path(root) / "projects"
         if not base.is_dir():
             continue
-        for path in base.rglob("*.jsonl"):
+        for path in _files(base):
             key = str(path)
             row = db.execute(f"SELECT pos, last_id FROM {offsets} WHERE file = ?", (key,)).fetchone()
             pos, last_id = row if row else (0, None)
             try:
-                if path.stat().st_size < pos:  # rewritten: start over
+                size = os.lstat(path).st_size
+                if size == pos and row:
+                    continue  # unchanged
+                if size < pos:  # rewritten: start over
                     pos, last_id = 0, None
                 recs, pos, last_id = iter_usage(path, pos, last_id)
-            except OSError:
+            except (OSError, ValueError):
                 continue
-            for sid, day, i, cr, cw, o, cwd in recs:
-                db.execute(
-                    f"INSERT INTO {tokens} (session_id, day, input, cache_read, cache_write, output, cwd) "
-                    "VALUES (?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET input = input + excluded.input, "
-                    "cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, "
-                    "output = output + excluded.output, cwd = coalesce(excluded.cwd, cwd)",
-                    (sid, day, i, cr, cw, o, cwd))
-            db.execute(f"INSERT OR REPLACE INTO {offsets} (file, pos, last_id) VALUES (?,?,?)", (key, pos, last_id))
-        db.commit()
+            try:
+                with db:
+                    for rec in recs:
+                        db.execute(
+                            f"INSERT INTO {tokens} (session_id, day, input, cache_read, cache_write, output, cwd) "
+                            "VALUES (?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET input = input + excluded.input, "
+                            "cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, "
+                            "output = output + excluded.output, cwd = coalesce(excluded.cwd, cwd)", rec)
+                    db.execute(f"INSERT OR REPLACE INTO {offsets} (file, pos, last_id) VALUES (?,?,?)",
+                               (key, pos, last_id))
+            except Exception:  # noqa: BLE001 - `with db` rolled back; next file
+                continue
 
 
 def root_loop(db_path: Path, agents=Path("/var/lib/agents"), every=300):
@@ -89,6 +139,8 @@ def root_loop(db_path: Path, agents=Path("/var/lib/agents"), every=300):
     while True:
         try:
             scan(db, sorted(agents.glob("*/claude")), tokens="tokens_root", offsets="offsets_root")
-        except (OSError, sqlite3.Error):
-            pass
+        except Exception as e:  # noqa: BLE001 - never hold the lock, never die
+            if db.in_transaction:
+                db.rollback()
+            print(f"data-usage-collector: token scan failed: {e}", flush=True)
         time.sleep(every)

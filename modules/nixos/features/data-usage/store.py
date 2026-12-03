@@ -26,14 +26,14 @@ CREATE TABLE IF NOT EXISTS traffic (
   rclass TEXT, peer TEXT, tx INTEGER, rx INTEGER,
   PRIMARY KEY (ts, consumer, program, rclass, peer, conn, quota)
 );
-CREATE INDEX IF NOT EXISTS traffic_ts ON traffic (ts);
+DROP INDEX IF EXISTS traffic_ts;
 CREATE TABLE IF NOT EXISTS iface (
   ts INTEGER, conn TEXT, dev TEXT, quota INTEGER, tx INTEGER, rx INTEGER,
-  PRIMARY KEY (ts, dev, conn)
+  PRIMARY KEY (ts, dev, conn, quota)
 );
 CREATE TABLE IF NOT EXISTS lan (
   ts INTEGER, conn TEXT, dev TEXT, quota INTEGER, tx INTEGER, rx INTEGER,
-  PRIMARY KEY (ts, dev, conn)
+  PRIMARY KEY (ts, dev, conn, quota)
 );
 CREATE TABLE IF NOT EXISTS iface_last (dev TEXT PRIMARY KEY, boot TEXT, tx INTEGER, rx INTEGER);
 CREATE TABLE IF NOT EXISTS remotes (
@@ -85,8 +85,22 @@ class Store:
         os.chmod(self.path, 0o640)
         # Rollback journal, not WAL: the user's group only reads, and WAL
         # readers need a writable -shm file.
+        self._migrate()
         self.db.executescript(SCHEMA)
         self.db.commit()
+
+    def _migrate(self):
+        """iface/lan keys gained `quota` (a rollup must not merge quota and
+        non-quota rows): rebuild tables created with the old key."""
+        for table in ("iface", "lan"):
+            cols = self.db.execute(f"PRAGMA table_info({table})").fetchall()
+            if cols and not any(c[1] == "quota" and c[5] for c in cols):
+                with self.db:
+                    self.db.execute(f"ALTER TABLE {table} RENAME TO {table}_old")
+                    self.db.execute(f"CREATE TABLE {table} (ts INTEGER, conn TEXT, dev TEXT, quota INTEGER, "
+                                    "tx INTEGER, rx INTEGER, PRIMARY KEY (ts, dev, conn, quota))")
+                    self.db.execute(f"INSERT INTO {table} SELECT ts, conn, dev, quota, tx, rx FROM {table}_old")
+                    self.db.execute(f"DROP TABLE {table}_old")
 
     def close(self):
         self.db.close()

@@ -47,6 +47,32 @@ class Tokens(unittest.TestCase):
         userdb.scan_transcripts(self.db, [self.root])
         self.assertEqual(self.totals()[-1], ("2026-12-03", 8, 70, 0, 4))
 
+    def test_poisoned_lines_skipped(self):
+        with self.file.open("a") as f:
+            for bad in ([], {"type": "assistant", "sessionId": {}, "message": {"id": "x", "usage": {"output_tokens": 1}}},
+                        {"type": "assistant", "sessionId": "s1", "cwd": [1], "timestamp": "2026-12-03T12:00:00Z",
+                         "message": {"id": "y", "usage": {"output_tokens": "lots"}}}):
+                f.write(json.dumps(bad) + "\n")
+            f.write(json.dumps({"type": "assistant", "sessionId": "s1", "timestamp": "2026-12-03T12:30:00Z",
+                                "message": {"id": "z", "usage": {"output_tokens": 2}}}) + "\n")
+        userdb.scan_transcripts(self.db, [self.root])
+        # 3 + 1 (bad sessionId: filed under the transcript name) + 0 ("lots") + 2; the [] line ignored
+        self.assertEqual(self.totals()[-1][4], 6)
+        self.assertFalse(self.db.db.in_transaction)
+
+    def test_symlink_and_fifo_ignored(self):
+        import os
+        proj = self.root / "projects" / "-home-u-x"
+        (proj / "link.jsonl").symlink_to(self.file)
+        os.mkfifo(proj / "pipe.jsonl")
+        userdb.scan_transcripts(self.db, [self.root])  # must not hang on the FIFO
+        self.assertEqual(self.db.db.execute("SELECT count(*) FROM offsets").fetchone(), (1,))
+
+    def test_read_capped_per_pass(self):
+        import tokens
+        recs, pos, _ = tokens.iter_usage(self.file, 0, None, cap=200)
+        self.assertLessEqual(pos, 200)
+
     def test_partial_line_waits(self):
         with self.file.open("a") as f:
             f.write('{"type": "assistant", "sessionId": "s1"')  # no newline yet

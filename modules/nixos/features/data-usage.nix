@@ -29,6 +29,9 @@
     src = ./data-usage;
     py = pkgs.python3;
     docker = config.virtualisation.docker;
+    phoneIps =
+      lib.filter (ip: ip != null) (lib.mapAttrsToList (_: h: h.ts4 or null)
+        (lib.filterAttrs (_: h: lib.elem "phone" (h.roles or [])) self.hosts));
     tailscale = config.services.tailscale;
 
     toolPath =
@@ -72,16 +75,20 @@
         after = ["network.target" "NetworkManager.service"] ++ lib.optional docker.enable "docker.service";
         path = toolPath;
         serviceConfig = {
-          ExecStart = lib.escapeShellArgs [
-            "${py}/bin/python3"
-            "${src}/collector.py"
-            "--probe"
-            "${src}/probe.bt"
-            "--bpftrace"
-            "${pkgs.bpftrace}/bin/bpftrace"
-            "--routes-port"
-            (toString cfg.routesPort)
-          ];
+          ExecStart =
+            lib.escapeShellArgs [
+              "${py}/bin/python3"
+              "${src}/collector.py"
+              "--probe"
+              "${src}/probe.bt"
+              "--bpftrace"
+              "${pkgs.bpftrace}/bin/bpftrace"
+              "--routes-port"
+              (toString cfg.routesPort)
+            ]
+            # Today's GB in /routes only for the phones (hosts registry); every
+            # other client, agent hosts included, gets routes without figures.
+            + lib.concatMapStrings (ip: " --figures-for ${ip}") phoneIps;
           Group = "data-usage";
           UMask = "0027";
           StateDirectory = "data-usage";

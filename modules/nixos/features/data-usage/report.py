@@ -110,7 +110,7 @@ def _palette_css(light, dark) -> str:
 
 def render_report(data: dict, light, dark) -> str:
     page = TEMPLATE.read_text()
-    blob = json.dumps(data).replace("</", "<\\/")
+    blob = json.dumps(data).replace("<", "\\u003c")  # no </script>, no <!-- inside the script
     css = "/*palette:start*/" + _palette_css(light, dark) + "/*palette:end*/"
     if "prefers-color-scheme: dark" not in css:
         css += "@media (prefers-color-scheme: dark){}"
@@ -200,8 +200,9 @@ def refresh(ctx) -> int:
     out = ctx.state / "report.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".tmp")
-    tmp.write_text(render_report(data, load_palette("light"), load_palette("dark")))
-    os.chmod(tmp, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # never world-readable, even briefly
+    with os.fdopen(fd, "w") as f:
+        f.write(render_report(data, load_palette("light"), load_palette("dark")))
     tmp.replace(out)
 
     f = ctx.forecast()
