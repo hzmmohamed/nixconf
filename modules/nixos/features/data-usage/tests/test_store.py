@@ -80,6 +80,25 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.s.iface_last("wlo1", "b1"), (10, 20))
         self.assertIsNone(self.s.iface_last("wlo1", "b2"))
 
+    def test_rollup_keeps_quota_split(self):
+        old = ts_of(2026, 11, 1, 10, 0)
+        self.s.upsert_iface(old + 60, "lan", "eno2", 1, 100, 0)
+        self.s.upsert_iface(old + 120, "lan", "eno2", 0, 900, 0)
+        self.s.rollup(now=int(time.time()))
+        self.assertEqual(sorted(self.s.db.execute("SELECT quota, tx FROM iface").fetchall()), [(0, 900), (1, 100)])
+
+    def test_migrates_old_iface_key(self):
+        self.s.close()
+        import sqlite3
+        db = sqlite3.connect(self.path)
+        db.executescript("DROP TABLE iface; CREATE TABLE iface (ts INTEGER, conn TEXT, dev TEXT, quota INTEGER, "
+                         "tx INTEGER, rx INTEGER, PRIMARY KEY (ts, dev, conn)); INSERT INTO iface VALUES (60,'home','wlo1',1,5,6);")
+        db.commit()
+        db.close()
+        self.s = Store(self.path)
+        self.s.upsert_iface(60, "home", "wlo1", 0, 1, 1)
+        self.assertEqual(sorted(self.s.db.execute("SELECT quota, tx, rx FROM iface").fetchall()), [(0, 1, 1), (1, 5, 6)])
+
     def test_rollup(self):
         cid = self.s.consumer_id(Consumer(cgroup_id=1, kind="unit", name="x"), boot="b")
         old = ts_of(2026, 11, 1, 10, 0)

@@ -11,6 +11,8 @@ import ipaddress
 import json
 import subprocess
 import sys
+import threading
+import time
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -47,25 +49,40 @@ def _own(status: dict, requester) -> bool:
     return requester in ((status.get("Self") or {}).get("TailscaleIPs") or [])
 
 
-def routes_body(status: dict, today_bytes: dict, requester) -> dict:
+def routes_body(status: dict, today_bytes: dict, requester, figure_clients=frozenset()) -> dict:
+    """Routes for everyone; a GB figure only for an allowlisted client (the
+    phones in the hosts registry), only about itself (`you`). Never for
+    butternut itself, the LAN, containers or other tailnet hosts (agent hosts)."""
     if requester and requester.lower().startswith("::ffff:"):  # dual-stack socket, IPv4 client
         requester = requester[7:]
-    # Figures only for the tailnet's own devices (allowlist): never for
-    # butternut itself, the LAN, containers, or when tailscale is unknown.
-    tailnet_ips = {ip for p in (status.get("Peer") or {}).values() for ip in (p.get("TailscaleIPs") or [])}
-    local = _own(status, requester) or requester not in tailnet_ips
+    figures = bool(requester) and requester in figure_clients and not _own(status, requester)
     peers, you = [], None
     for p in sorted((status.get("Peer") or {}).values(), key=lambda p: (p.get("HostName") or "").lower()):
         if not p.get("Online", True):
             continue
         e = {"name": p.get("HostName") or "?", "route": route_of(p), "addr": _host(p.get("CurAddr") or ""),
              "relay": p.get("Relay") or ""}
-        if not local:
-            e["gb_today"] = round(today_bytes.get(e["name"], 0) / GB, 2)
         peers.append(e)
-        if not local and requester in (p.get("TailscaleIPs") or []):
-            you = e
+        if requester and requester in (p.get("TailscaleIPs") or []) and not _own(status, requester):
+            you = dict(e)
+            if figures:
+                you["gb_today"] = round(today_bytes.get(e["name"], 0) / GB, 2)
     return {"host": (status.get("Self") or {}).get("HostName") or "", "peers": peers, "you": you}
+
+
+class StatusCache:
+    """`tailscale status` at most once per `ttl` seconds, however many requests."""
+
+    def __init__(self, fetch, ttl=5.0):
+        self.fetch, self.ttl = fetch, ttl
+        self.value, self.at = None, 0.0
+        self.lock = threading.Lock()
+
+    def get(self):
+        with self.lock:
+            if self.value is None or time.monotonic() - self.at > self.ttl:
+                self.value, self.at = self.fetch(), time.monotonic()
+            return self.value
 
 
 def text_lines(body: dict):
@@ -93,11 +110,24 @@ def cli(args) -> int:
     return 0
 
 
-def serve(port: int, db_path):
+def serve(port: int, db_path, figure_clients=frozenset()):
     import views
     from store import Store
 
+    status = StatusCache(tailscale_status)
+    slots = threading.BoundedSemaphore(8)  # a flood can't starve the collector
+
     class Handler(BaseHTTPRequestHandler):
+        timeout = 5  # idle or slow clients are dropped
+
+        def handle(self):
+            if not slots.acquire(blocking=False):
+                return  # busy: close without an answer
+            try:
+                super().handle()
+            finally:
+                slots.release()
+
         def do_GET(self):
             if self.path.split("?")[0] != "/routes":
                 self.send_error(404)
@@ -112,7 +142,7 @@ def serve(port: int, db_path):
                     st.close()
             except Exception:  # noqa: BLE001 - routes still work without the store
                 pass
-            body = json.dumps(routes_body(tailscale_status(), today, self.client_address[0])).encode()
+            body = json.dumps(routes_body(status.get(), today, self.client_address[0], figure_clients)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))

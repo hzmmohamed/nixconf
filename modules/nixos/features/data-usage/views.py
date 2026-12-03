@@ -109,7 +109,7 @@ def threads(store, udb, lo, hi, day_lo: date, day_hi: date):
             cwd_of.setdefault(tid, cwd)
     for tid, sid in store.db.execute("SELECT DISTINCT thread_id, session_id FROM consumers WHERE kind = 'thread' "
                                      "AND session_id IS NOT NULL"):
-        sessions.setdefault(tid, set()).add(sid)
+        sessions.setdefault(tid or f"session {sid}", set()).add(sid)  # same key as `own`
 
     def tokens_of(tid):
         sids = sessions.get(tid, set())

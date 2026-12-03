@@ -65,8 +65,9 @@ def save_settings(path: Path, s: Settings) -> None:
         "topups": [{"date": d.isoformat(), "gb": gb} for d, gb in s.topups],
     }
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    os.chmod(tmp, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(data, indent=2) + "\n")
     tmp.replace(path)
 
 

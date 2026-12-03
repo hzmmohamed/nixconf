@@ -113,6 +113,13 @@ class Label(unittest.TestCase):
             "/user.slice/user-1000.slice/user@1000.service/app.slice/app-sway-firefox-1234.scope", {}, [], None, None)
         self.assertEqual((c.kind, c.name), ("unit", "firefox"))
 
+    def test_label_regexes_anchored(self):
+        c = collector.label_cgroup("/user.slice/user-1000.slice/user@1000.service/app.slice/agents-evil.slice/x.scope",
+                                   {"T3CODE_THREAD_ID": "t9"}, [], None, None)
+        self.assertNotEqual(c.kind, "thread")
+        c = collector.label_cgroup("/system.slice/docker-" + "a" * 64 + ".scope/t3code-claude-1234abcd.scope", {}, [], None, None)
+        self.assertNotEqual(c.kind, "thread")
+
     def test_nix_client_pid(self):
         self.assertEqual(collector.nix_client_pid(["nix-daemon", "253850"]), 253850)
         self.assertIsNone(collector.nix_client_pid(["nix-daemon", "--daemon"]))
@@ -208,6 +215,13 @@ class Flush(unittest.TestCase):
         self.assertEqual(self.store.db.execute("SELECT ts, conn, dev, quota, tx, rx FROM lan").fetchall(),
                          [(120, "home", "wlo1", 1, 3000, 0)])
         self.assertEqual(self.rows(), [])
+
+    def test_onlink_global_ipv6_is_lan(self):
+        self.sys.paths[10] = "/system.slice/nix-serve.service"
+        self.sys.subnets = ["2a02:1:2:3::5/64"]
+        self.c.flush([Sample(10, 1, "nix-serve", "tx", "2a02:1:2:3::8", 3000)], now=120)
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.store.db.execute("SELECT tx FROM lan").fetchall(), [(3000,)])
 
     def test_flush_survives_db_error(self):
         self.sys.paths[10] = "/system.slice/x.service"

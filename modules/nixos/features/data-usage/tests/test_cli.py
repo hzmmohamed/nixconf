@@ -129,6 +129,20 @@ class CliTest(unittest.TestCase):
         self.assertEqual([c["title"] for c in top["children"]], ["CI jobs it started", "mockups"])
         self.assertEqual(top["tokens"], 1000 + 30000000 + 5000 + 10 + 6000000 + 50)
 
+    def test_thread_without_t3_id(self):
+        ts = int(datetime(2026, 12, 3, 10).timestamp())
+        cid = self.f.store.consumer_id(Consumer(9, "thread", "claude", thread_id=None, session_id="s9"), "b")
+        self.f.store.upsert_traffic([(ts, 1, "home", cid, "claude", "public", "", int(0.2 * GB), 0)])
+        self.f.udb.db.execute("INSERT INTO tokens (session_id, day, input, cache_read, cache_write, output) "
+                              "VALUES ('s9', '2026-12-03', 0, 0, 0, 77)")
+        self.f.udb.db.commit()
+        code, out, _ = self.f.run("threads", "--today")
+        self.assertEqual(code, 0)
+        rows = json.loads(self.f.run("threads", "--today", "--json")[1])
+        row = next(r for r in rows if r["thread_id"] == "session s9")
+        self.assertEqual((row["tokens"], round(row["gb"], 1)), (77, 0.2))
+        self.assertTrue(all(r["title"] for r in rows))
+
     def test_today_json(self):
         data = json.loads(self.f.run("today", "--json")[1])
         self.assertAlmostEqual(data["today_gb"], 6.2, places=2)

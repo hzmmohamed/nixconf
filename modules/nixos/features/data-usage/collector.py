@@ -26,9 +26,12 @@ from core import classify  # noqa: E402
 from store import Consumer, Store  # noqa: E402
 
 LINE = re.compile(r"^@b\[(tx|rx), (\d+), (\d+), ([0-9A-Fa-f:.]+), (.*)\]: (\d+)$")
-T3_SCOPE = re.compile(r"/t3code-([a-z]+)-[0-9a-f]+\.scope$")
-AGENTS_SLICE = re.compile(r"/agents-([^/]+)\.slice(?:/|$)")
-DOCKER_SCOPE = re.compile(r"/docker-([0-9a-f]{12,})\.scope$")
+# Anchored on the full path: a process with a delegated cgroup subtree can
+# mkdir any name below it, but not above.
+T3_SCOPE = re.compile(r"^/user\.slice/user-\d+\.slice/user@\d+\.service/app\.slice/app-t3code\.slice/"
+                      r"(?:[^/]+/)*t3code-([a-z]+)-[0-9a-f]+\.scope$")
+AGENTS_SLICE = re.compile(r"^/agents\.slice/agents-([^/]+)\.slice(?:/|$)")
+DOCKER_SCOPE = re.compile(r"^/system\.slice/docker-([0-9a-f]{12,})\.scope$")
 APP_SCOPE = re.compile(r"/app-(?:sway-|gnome-|niri-)?(.+?)(?:@[^/]*)?-[0-9a-f]+\.scope$")
 GITLAB = "com.gitlab.gitlab-runner."
 NIX_VIA = "nix (via nix-daemon)"
@@ -164,8 +167,9 @@ class Collector:
                 out.append(c)
         return out
 
-    def attribute(self, s: Sample):
-        """[(Consumer, program, share 0..1)] for one sample."""
+    def attribute(self, s: Sample, builders=None):
+        """[(Consumer, program, share 0..1)] for one sample. `builders`: a
+        per-flush cache of docker_build_threads()."""
         c = self.consumer(s.cg, s.pid)
         if c.kind == "unit" and c.name == "nix-daemon":
             client = self.find_nix_client(s.pid)
@@ -173,7 +177,8 @@ class Collector:
             if ccg:
                 return [(self.consumer(ccg, client), NIX_VIA, 1.0)]
         if c.kind == "unit" and c.name in DOCKER_UNITS:
-            builders = self.docker_build_threads()
+            if builders is None:
+                builders = self.docker_build_threads()
             if builders:
                 return [(b, DOCKER_EST, 1.0 / len(builders)) for b in builders]
         return [(c, s.comm, 1.0)]
@@ -195,26 +200,32 @@ class Collector:
 
         peers = None
         rows, remotes = {}, {}
+        builders = None
         for s in samples:
+            # Bytes to the uplink's own subnets (global IPv6 on-link peers
+            # too) cross the interface counters but not the quota: recorded
+            # so they can be subtracted.
+            if subnets is None:
+                subnets = [ipaddress.ip_network(n, strict=False) for n in (self.sys.device_subnets(dev) if dev else [])]
+            try:
+                ip = ipaddress.ip_address(s.addr)
+            except ValueError:
+                continue
+            if any(ip.version == n.version and ip in n for n in subnets):
+                lan[0 if s.dir == "tx" else 1] += s.bytes
+                continue
             rclass = classify(s.addr)
             if rclass == "local":
-                # Bytes to the uplink's own subnets cross the interface counters
-                # but not the quota: recorded so they can be subtracted.
-                if subnets is None:
-                    subnets = [ipaddress.ip_network(n, strict=False) for n in (self.sys.device_subnets(dev) if dev else [])]
-                try:
-                    ip = ipaddress.ip_address(s.addr)
-                except ValueError:
-                    continue
-                if any(ip.version == n.version and ip in n for n in subnets):
-                    lan[0 if s.dir == "tx" else 1] += s.bytes
                 continue
             peer = ""
             if rclass == "tailnet":
                 if peers is None:
                     peers = self.sys.tailnet_peers() or {}
                 peer = peers.get(s.addr, s.addr)
-            parts = self.attribute(s)
+            c0 = self.consumer(s.cg, s.pid)
+            if builders is None and c0.kind == "unit" and c0.name in DOCKER_UNITS:
+                builders = self.docker_build_threads()
+            parts = self.attribute(s, builders)
             for i, (c, program, share) in enumerate(parts):
                 n = int(s.bytes * share) + (s.bytes - sum(int(s.bytes * p[2]) for p in parts) if i == 0 else 0)
                 cid = self.consumer_row(c, ts)
@@ -468,6 +479,8 @@ def main():
     ap.add_argument("--probe", required=True)
     ap.add_argument("--bpftrace", default="bpftrace")
     ap.add_argument("--routes-port", type=int, default=0)
+    ap.add_argument("--figures-for", action="append", default=[],
+                    help="tailnet IP allowed today's GB in /routes (the phones); repeatable")
     args = ap.parse_args()
 
     store = Store(Path(args.db))
@@ -479,7 +492,8 @@ def main():
     threading.Thread(target=system.watch_docker, daemon=True).start()
     if args.routes_port:
         import routes
-        threading.Thread(target=routes.serve, args=(args.routes_port, Path(args.db)), daemon=True).start()
+        threading.Thread(target=routes.serve, args=(args.routes_port, Path(args.db), frozenset(args.figures_for)),
+                         daemon=True).start()
     try:
         import tokens
         tokens_thread = threading.Thread(target=tokens.root_loop, args=(Path(args.db),), daemon=True)
@@ -487,7 +501,8 @@ def main():
     except ImportError:
         pass
 
-    probe = subprocess.Popen([args.bpftrace, "-q", args.probe], stdout=subprocess.PIPE, text=True)
+    # errors="replace": a process name that isn't UTF-8 must not kill the loop.
+    probe = subprocess.Popen([args.bpftrace, "-q", args.probe], stdout=subprocess.PIPE, text=True, errors="replace")
     batch, last_rollup = [], 0
     parsed = unparsed = 0  # health counts only: never log usage itself
     for line in probe.stdout:
