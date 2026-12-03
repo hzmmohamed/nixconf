@@ -99,7 +99,7 @@
         --add-flags ${./sharepoint}/sharepoint_core.py \
         --set-default SHAREPOINT_CORE $out/bin/sharepoint-core \
         ${pkgs.lib.concatStringsSep " " (pkgs.lib.mapAttrsToList (k: v: "--set-default ${k} ${pkgs.lib.escapeShellArg v}") env)} \
-        --suffix PATH : ${pkgs.lib.makeBinPath ([pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd pkgs.xdg-utils pkgs.procps] ++ extraPath)}
+        --suffix PATH : ${pkgs.lib.makeBinPath ([pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd pkgs.xdg-utils pkgs.procps pkgs.wl-clipboard] ++ extraPath)}
     '';
 
   # One copy run (declared syncs and ad hoc copies): mirror the source into
@@ -1487,6 +1487,13 @@ in {
                   echo "file://$sp_dir $sp_name"
                 } >"$sp_tmp"
                 run mv "$sp_tmp" "$sp_file"
+              ''
+            );
+            # Right-click entries in Thunar: our SharePoint submenu merged into
+            # uca.xml, every other action kept. Never fails the activation.
+            home.activation.sharepointThunar = lib.mkIf config.preferences.desktop.enable (
+              lib.hm.dag.entryAfter ["writeBoundary"] ''
+                run ${lib.getExe core} thunar-install || echo "sharepoint: could not update Thunar's uca.xml" >&2
               ''
             );
           })

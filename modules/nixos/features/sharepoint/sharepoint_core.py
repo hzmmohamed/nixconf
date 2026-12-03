@@ -102,6 +102,13 @@ def web_link(web_url, rel):
     return "/".join([base] + segs)
 
 
+def web_url_for(remote, rel, remotes=None):
+    """The SharePoint address of remote:rel, or None when the library's web
+    address isn't known (a round-1 entry)."""
+    wu = ((load_remotes() if remotes is None else remotes).get(remote) or {}).get("web_url")
+    return web_link(wu, rel) if wu else None
+
+
 def parse_duration(s):
     m = re.fullmatch(r"(\d+)([smhd])", s.strip())
     if not m:
@@ -483,8 +490,7 @@ def cmd_where(a):
         print("not under a SharePoint mount or copy", file=sys.stderr)
         return 1
     remote, rel = loc["remote"], loc["rel"]
-    wu = (remotes.get(remote) or {}).get("web_url")
-    out = {"source": f"{remote}:{rel}", "kind": loc["kind"], "web_url": web_link(wu, rel) if wu else None,
+    out = {"source": f"{remote}:{rel}", "kind": loc["kind"], "web_url": web_url_for(remote, rel, remotes),
            "last_ok": None, "age_s": None}
     if loc["kind"] == "copy":
         c = s["copies"].get(loc.get("name"), {})
@@ -1306,12 +1312,14 @@ def parser():
     import sp_drafts
     import sp_links  # siblings import this module; loaded late to avoid a cycle
     import sp_projects
+    import sp_thunar
     import sp_write
 
     sp_doctor.register(sub)
     sp_drafts.register(sub)
     sp_links.register(sub)
     sp_projects.register(sub)
+    sp_thunar.register(sub)
     sp_write.register(sub)
     return p
 
