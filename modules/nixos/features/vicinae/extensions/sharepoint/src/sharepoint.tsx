@@ -533,7 +533,7 @@ function hitInfo(h: SearchHit, s: Status): OpenInfo {
 function HitItem(props: { h: SearchHit; s: Status; common: ReactNode }): ReactNode {
 	const { h, s } = props;
 	const info = hitInfo(h, s);
-	const lookUp = h.web_url && (
+	const lookUp = !!h.web_url && (
 		<Action.Push title="Show" icon={Icon.MagnifyingGlass} target={<LinkView text={h.web_url} s={s} />} />
 	);
 	return (
@@ -547,7 +547,7 @@ function HitItem(props: { h: SearchHit; s: Status; common: ReactNode }): ReactNo
 				<ActionPanel>
 					<ActionPanel.Section>
 						{info.local ? <FoundActions info={info} s={s} /> : lookUp}
-						{!info.local && h.web_url && (
+						{!info.local && !!h.web_url && (
 							<Action.OpenInBrowser title="Open in Browser" url={h.web_url} shortcut={shortcut("o")} />
 						)}
 					</ActionPanel.Section>
@@ -795,7 +795,7 @@ export default function Command(): ReactNode {
 				icon={Icon.Cloud}
 				actions={<ActionPanel>{common}</ActionPanel>}
 			/>
-			{clipLink && (
+			{!!clipLink && (
 				<LinkSections
 					key={clipLink}
 					text={clipLink}

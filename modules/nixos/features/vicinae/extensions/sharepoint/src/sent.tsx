@@ -82,7 +82,7 @@ function SentItem(props: { e: Sent; s: Status | null; reload: () => void }): Rea
 			}
 			actions={
 				<ActionPanel>
-					{url && <Action.OpenInBrowser title="Open on SharePoint" url={url} />}
+					{!!url && <Action.OpenInBrowser title="Open on SharePoint" url={url} />}
 					{undoable(e) && !e.undone && (
 						<Action
 							title="Undo"
@@ -136,7 +136,7 @@ function WaitingItem(props: { w: Waiting; s: Status | null; reload: () => void }
 			}
 			actions={
 				<ActionPanel>
-					{url && <Action.OpenInBrowser title="Open on SharePoint" url={url} />}
+					{!!url && <Action.OpenInBrowser title="Open on SharePoint" url={url} />}
 					<Action
 						title="Send as a Copy"
 						icon={Icon.Upload}

@@ -81,7 +81,7 @@ export function AddProject(): ReactNode {
 		});
 	const signedIn = ok?.s ? Object.values(ok.s.remotes).some((r) => r.state === "ok") : true;
 
-	const detail = ok && siteUrl && (
+	const detail = !!ok && !!siteUrl && (
 		<List.Item.Detail
 			markdown={`**${ok.site}** · New project\n\nOne step. The folder is there in about 5 seconds; files download when opened.`}
 			metadata={
@@ -123,7 +123,7 @@ export function AddProject(): ReactNode {
 			<Done
 				title={`Added ${ok.site}`}
 				subtitle={doneDir ?? undefined}
-				actions={<ActionPanel>{doneDir && <Action title="Open the Project Folder" icon={Icon.Folder} onAction={() => open(doneDir)} />}</ActionPanel>}
+				actions={<ActionPanel>{!!doneDir && <Action title="Open the Project Folder" icon={Icon.Folder} onAction={() => open(doneDir)} />}</ActionPanel>}
 			/>
 		);
 

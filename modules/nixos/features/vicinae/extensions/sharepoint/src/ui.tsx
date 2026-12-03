@@ -2,7 +2,7 @@
 // agents write", 9A), the cache list, what a link or a search found (7A), a
 // "done" screen (vicinae 0.23's toasts carry no actions), and toasts.
 import { Action, ActionPanel, Color, Icon, List, open, showToast, Toast, useNavigation } from "@vicinae/api";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
 	agentText,
 	allowWrite,
@@ -225,24 +225,38 @@ export function FolderBrowser(props: { remote: string; path?: string }): ReactNo
 	const [checks, setChecks] = useState<Record<string, WriteCheck>>({});
 	const [tick, setTick] = useState(0);
 	const reload = () => setTick((t) => t + 1);
+	// The selected row survives a reload (onSelectionChange won't fire
+	// again); an answer from before a reload, or after unmount, is dropped.
+	const selected = useRef<string | null>(null);
+	const generation = useRef(0);
 	const ask = (id: string) => {
-		const isDir = id.startsWith("d:");
-		const p = id.slice(2);
-		writeCheck(props.remote, p, isDir).then(
-			(c) => setChecks((m) => ({ ...m, [id]: c })),
+		const gen = generation.current;
+		writeCheck(props.remote, id.slice(2), id.startsWith("d:")).then(
+			(c) => gen === generation.current && setChecks((m) => ({ ...m, [id]: c })),
 			() => undefined,
 		);
 	};
+	useEffect(
+		() => () => {
+			generation.current++;
+		},
+		[],
+	);
 	useEffect(() => {
-		setChecks({});
+		const gen = ++generation.current;
+		const here = `d:${path}`;
+		const keep = [here, selected.current].filter((x): x is string => !!x);
+		// Old answers stay shown until their replacements come; others are asked again on selection.
+		setChecks((m) => Object.fromEntries(keep.filter((k) => k in m).map((k) => [k, m[k]])));
+		for (const k of new Set(keep)) ask(k);
 		Promise.all([status(), listFolder(props.remote, path), writable().catch(() => [] as Writable[])])
 			.then(([st, es, w]) => {
+				if (gen !== generation.current) return;
 				setS(st);
 				setEntries(es);
 				setWs(w);
 			})
-			.catch((e) => setError(errorText(e)));
-		ask(`d:${path}`);
+			.catch((e) => gen === generation.current && setError(errorText(e)));
 	}, [props.remote, path, tick]);
 	const at = (p: string) => [path, p].filter(Boolean).join("/");
 	const library = s?.libraries[props.remote];
@@ -250,8 +264,8 @@ export function FolderBrowser(props: { remote: string; path?: string }): ReactNo
 		" › ",
 	);
 	const offline = (p: string) =>
-		s &&
-		p && (
+		!!s &&
+		!!p && (
 			<Action
 				title="Keep This Folder Offline"
 				icon={Icon.Download}
@@ -276,7 +290,10 @@ export function FolderBrowser(props: { remote: string; path?: string }): ReactNo
 			isShowingDetail={!!entries?.length}
 			navigationTitle={title}
 			searchBarPlaceholder={`Filter ${title}`}
-			onSelectionChange={(id) => id && !(id in checks) && ask(id)}
+			onSelectionChange={(id) => {
+				selected.current = id || null;
+				if (id && !(id in checks)) ask(id);
+			}}
 		>
 			{error && <List.EmptyView title="Couldn't list this folder" description={error} icon={Icon.Warning} />}
 			{s && entries && (
@@ -347,10 +364,10 @@ export function FoundActions(props: { info: OpenInfo; s: Status; reload?: () => 
 	const folderRel = isFile ? (info.rel ?? "").split("/").slice(0, -1).join("/") : (info.rel ?? "");
 	return (
 		<>
-			{where && (
+			{!!where && (
 				<Action title="Show in Folder" icon={Icon.Folder} onAction={() => showInFolder(where).catch(() => open(where))} />
 			)}
-			{where && (
+			{!!where && (
 				<Action
 					title={isFile ? "Open the File" : "Open the Folder"}
 					icon={Icon.ArrowNe}
@@ -358,14 +375,14 @@ export function FoundActions(props: { info: OpenInfo; s: Status; reload?: () => 
 					onAction={() => open(where)}
 				/>
 			)}
-			{where && <Action.CopyToClipboard title="Copy Local Path" content={where} shortcut={shortcut("c")} />}
+			{!!where && <Action.CopyToClipboard title="Copy Local Path" content={where} shortcut={shortcut("c")} />}
 			<Action.CopyToClipboard title="Copy for an Agent" icon={Icon.Terminal} content={agentText(info)} shortcut={shortcut("g")} />
-			{info.web_url && <Action.OpenInBrowser title="Open on SharePoint" url={info.web_url} shortcut={shortcut("o")} />}
-			{info.versions_url && <Action.OpenInBrowser title="Version History on SharePoint" icon={Icon.Clock} url={info.versions_url} />}
-			{info.remote && folderRel && (
+			{!!info.web_url && <Action.OpenInBrowser title="Open on SharePoint" url={info.web_url} shortcut={shortcut("o")} />}
+			{!!info.versions_url && <Action.OpenInBrowser title="Version History on SharePoint" icon={Icon.Clock} url={info.versions_url} />}
+			{!!info.remote && !!folderRel && (
 				<Action title="Keep This Folder Offline" icon={Icon.Download} onAction={() => keepOffline(s, info.remote ?? "", folderRel)} />
 			)}
-			{isFile && info.local && (
+			{isFile && !!info.local && (
 				<Action
 					title="Edit a Copy"
 					icon={Icon.Pencil}
@@ -398,7 +415,7 @@ export function FoundDetail(props: { info: OpenInfo; agents?: string; note?: str
 			metadata={
 				<List.Item.Detail.Metadata>
 					{info.connected && <List.Item.Detail.Metadata.Label title="On this PC" text={localOf(info) ?? "?"} />}
-					{copy && info.local && <List.Item.Detail.Metadata.Label title="Also mounted" text={info.local} />}
+					{!!copy && !!info.local && <List.Item.Detail.Metadata.Label title="Also mounted" text={info.local} />}
 					<List.Item.Detail.Metadata.Label title="On SharePoint" text={crumbsOf(info) || "?"} />
 					{info.connected ? (
 						<List.Item.Detail.Metadata.Label title="Offline copy" text={copy ? `Yes: ${copy}` : "No: opens on demand"} />
@@ -406,7 +423,7 @@ export function FoundDetail(props: { info: OpenInfo; agents?: string; note?: str
 						<List.Item.Detail.Metadata.Label title="Library" text={`${info.library ?? "?"}, not connected yet`} />
 					)}
 					{info.connected
-						? props.agents && <List.Item.Detail.Metadata.Label title="Agents" text={props.agents} />
+						? !!props.agents && <List.Item.Detail.Metadata.Label title="Agents" text={props.agents} />
 						: <List.Item.Detail.Metadata.Label title="Sign-in" text="Already signed in: no new sign-in" />}
 				</List.Item.Detail.Metadata>
 			}
