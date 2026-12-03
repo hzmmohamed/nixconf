@@ -74,6 +74,14 @@
 
     config = {
       users.groups.data-usage.members = [user];
+      # Read access for the user by ACL as well as the group: a new group only
+      # reaches processes started after the next login, and with lingering the
+      # user manager (waybar, the refresh timer) outlives logins. `A+` is
+      # recursive; the default entry covers files the collector creates later.
+      systemd.tmpfiles.rules = [
+        "d /var/lib/data-usage 0750 root data-usage -"
+        "A+ /var/lib/data-usage - - - - u:${user}:r-x,d:u:${user}:r--"
+      ];
       environment.systemPackages = [cli];
 
       systemd.services.data-usage-collector = {

@@ -114,9 +114,9 @@ class CliTest(unittest.TestCase):
         finally:
             os.chmod(locked, 0o700)
         self.assertEqual(bar["class"], ["noaccess"])
-        self.assertIn("log out and back in", bar["tooltip"])
+        self.assertIn("systemd-tmpfiles --create", bar["tooltip"])
         self.assertEqual(code, 4)
-        self.assertIn("log out and back in", err)
+        self.assertIn("systemd-tmpfiles --create", err)
 
     def test_bar_unset_hint(self):
         tmp2 = tempfile.TemporaryDirectory()

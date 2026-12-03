@@ -29,8 +29,8 @@ from store import GB, Store  # noqa: E402
 from userdb import UserDB, state_dir  # noqa: E402
 
 REFUSAL = "data-usage: usage data is not shown to agents"
-NO_ACCESS = ("No access to the usage history yet: log out and back in once "
-             "(you were added to the data-usage group; running sessions keep their old groups).")
+NO_ACCESS = ("No access to the usage history (/var/lib/data-usage). A deploy grants it; "
+             "if it persists: doas systemd-tmpfiles --create")
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 SPARK = "▁▂▃▄▅▆▇█"
 FIGURES = {"bar", "today", "report", "threads", "refresh"}
