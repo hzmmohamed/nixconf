@@ -25,7 +25,8 @@ class Fixture:
 
     def __init__(self, tmp: Path, reset_day=29):
         self.env = {"DATA_USAGE_DB": str(tmp / "usage.sqlite"), "XDG_STATE_HOME": str(tmp / "state"),
-                    "XDG_CONFIG_HOME": str(tmp / "config"), "DATA_USAGE_NOW": str(at(TODAY, 15)), "HOME": str(tmp)}
+                    "XDG_CONFIG_HOME": str(tmp / "config"), "DATA_USAGE_NOW": str(at(TODAY, 15)), "HOME": str(tmp),
+                    "DATA_USAGE_CONN": "home:wlo1:1"}
         self.store = Store(Path(self.env["DATA_USAGE_DB"]))
         self.udb = UserDB(tmp / "state" / "data-usage" / "user.sqlite")
         if reset_day:
@@ -117,6 +118,20 @@ class CliTest(unittest.TestCase):
         self.assertIn("systemd-tmpfiles --create", bar["tooltip"])
         self.assertEqual(code, 4)
         self.assertIn("systemd-tmpfiles --create", err)
+
+    def test_bar_off_quota(self):
+        self.f.store.upsert_iface(at(TODAY, 11), "Office Wi-Fi", "wlo1", 0, int(0.5 * GB), int(1.0 * GB))
+        bar = json.loads(self.f.run("bar", env={"DATA_USAGE_CONN": "Office Wi-Fi:wlo1:0"})[1])
+        self.assertEqual(bar["class"], ["over_pace", "offquota"])
+        self.assertEqual(bar["text"], "6.2G")  # still today's quota use
+        self.assertIn("Off quota", bar["tooltip"])
+        self.assertIn("Office Wi-Fi", bar["tooltip"])
+        self.assertIn("1.5 GB here today", bar["tooltip"])
+
+    def test_bar_on_quota_has_no_off_note(self):
+        bar = json.loads(self.f.run("bar")[1])
+        self.assertNotIn("offquota", bar["class"])
+        self.assertNotIn("Off quota", bar["tooltip"])
 
     def test_bar_unset_hint(self):
         tmp2 = tempfile.TemporaryDirectory()
