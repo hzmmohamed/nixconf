@@ -50,6 +50,7 @@ import {
 	when,
 	type Writable,
 	writable,
+	writeCheck,
 } from "./lib";
 import { AddProject } from "./add-project";
 import { SentView } from "./sent";
@@ -307,7 +308,7 @@ const folderOf = (info: OpenInfo) =>
 	info.kind === "folder" ? (info.rel ?? "") : (info.rel ?? "").split("/").slice(0, -1).join("/");
 
 // The other items of the file's folder (a folder link: its contents).
-function SameFolder(props: { info: OpenInfo; s: Status; ws: Writable[]; common: ReactNode }): ReactNode {
+function SameFolder(props: { info: OpenInfo; s: Status; common: ReactNode }): ReactNode {
 	const { info, s } = props;
 	const remote = info.remote ?? "";
 	const folder = folderOf(info);
@@ -341,7 +342,7 @@ function SameFolder(props: { info: OpenInfo; s: Status; ws: Writable[]; common: 
 						title={e.Name}
 						icon={e.IsDir ? Icon.Folder : Icon.BlankDocument}
 						accessories={[{ text: when(e.ModTime) }]}
-						detail={<FoundDetail info={sib} ws={props.ws} />}
+						detail={<FoundDetail info={sib} />}
 						actions={
 							<ActionPanel>
 								<ActionPanel.Section>
@@ -364,7 +365,6 @@ function LinkSections(props: {
 	title: string;
 	note: string;
 	s: Status;
-	ws: Writable[];
 	cache: Lookups;
 	reload: () => void;
 	common: ReactNode;
@@ -372,6 +372,17 @@ function LinkSections(props: {
 }): ReactNode {
 	const { text, s } = props;
 	const [r, set] = useLookup(text, props.cache);
+	// The core says whether agents may write there (the one item shown).
+	const [agents, setAgents] = useState<string | undefined>();
+	const found = r?.code === 0 ? r.info : undefined;
+	useEffect(() => {
+		setAgents(undefined);
+		if (!found?.remote) return;
+		writeCheck(found.remote, found.rel ?? "", found.kind === "folder").then(
+			(c) => setAgents(c.allowed ? "may write" : "read only"),
+			() => setAgents(undefined),
+		);
+	}, [found?.remote, found?.rel]);
 	const browser = (url: string) => <Action.OpenInBrowser title="Open in Browser" url={url} shortcut={shortcut("o")} />;
 	const wrap = (item: ReactNode, extra?: ReactNode) => (
 		<>
@@ -389,7 +400,7 @@ function LinkSections(props: {
 				subtitle={info.site ?? undefined}
 				icon={info.kind === "folder" ? Icon.Folder : Icon.BlankDocument}
 				accessories={[{ text: info.copies.length ? "offline copy" : "on this PC" }]}
-				detail={<FoundDetail info={info} ws={props.ws} note={props.note} />}
+				detail={<FoundDetail info={info} agents={agents} note={props.note} />}
 				actions={
 					<ActionPanel>
 						<ActionPanel.Section>
@@ -399,7 +410,7 @@ function LinkSections(props: {
 					</ActionPanel>
 				}
 			/>,
-			props.sameFolder && info.remote ? <SameFolder info={info} s={s} ws={props.ws} common={props.common} /> : null,
+			props.sameFolder && info.remote ? <SameFolder info={info} s={s} common={props.common} /> : null,
 		);
 	if (r.code === 3 && info)
 		return wrap(
@@ -411,7 +422,6 @@ function LinkSections(props: {
 				detail={
 					<FoundDetail
 						info={info}
-						ws={props.ws}
 						note="Enter connects this library for browsing (read-only) and shows the file. About 5 seconds. Remove it again from Actions."
 					/>
 				}
@@ -473,7 +483,7 @@ function LinkSections(props: {
 }
 
 // A search hit's link, looked up on its own screen.
-function LinkView(props: { text: string; s: Status; ws: Writable[] }): ReactNode {
+function LinkView(props: { text: string; s: Status }): ReactNode {
 	const cache = useRef<Lookups>(new Map()).current;
 	return (
 		<List isShowingDetail navigationTitle="SharePoint">
@@ -482,7 +492,6 @@ function LinkView(props: { text: string; s: Status; ws: Writable[] }): ReactNode
 				title="Found on SharePoint"
 				note="Nothing is downloaded until you open the file."
 				s={props.s}
-				ws={props.ws}
 				cache={cache}
 				reload={() => undefined}
 				common={null}
@@ -521,11 +530,11 @@ function hitInfo(h: SearchHit, s: Status): OpenInfo {
 	};
 }
 
-function HitItem(props: { h: SearchHit; s: Status; ws: Writable[]; common: ReactNode }): ReactNode {
+function HitItem(props: { h: SearchHit; s: Status; common: ReactNode }): ReactNode {
 	const { h, s } = props;
 	const info = hitInfo(h, s);
 	const lookUp = h.web_url && (
-		<Action.Push title="Show" icon={Icon.MagnifyingGlass} target={<LinkView text={h.web_url} s={s} ws={props.ws} />} />
+		<Action.Push title="Show" icon={Icon.MagnifyingGlass} target={<LinkView text={h.web_url} s={s} />} />
 	);
 	return (
 		<List.Item
@@ -533,7 +542,7 @@ function HitItem(props: { h: SearchHit; s: Status; ws: Writable[]; common: React
 			subtitle={info.site ?? undefined}
 			icon={info.kind === "folder" ? Icon.Folder : Icon.BlankDocument}
 			accessories={[{ text: when(h.modified) }]}
-			detail={<FoundDetail info={info} ws={props.ws} />}
+			detail={<FoundDetail info={info} />}
 			actions={
 				<ActionPanel>
 					<ActionPanel.Section>
@@ -739,7 +748,6 @@ export default function Command(): ReactNode {
 					title="From the pasted link"
 					note="Found from the link. Nothing is downloaded until you open the file."
 					s={s}
-					ws={ws}
 					cache={lookups}
 					reload={reload}
 					common={common}
@@ -794,7 +802,6 @@ export default function Command(): ReactNode {
 					title="Copied link"
 					note="You copied this link. It is only looked up when you open this command."
 					s={s}
-					ws={ws}
 					cache={lookups}
 					reload={reload}
 					common={common}
@@ -896,14 +903,14 @@ export default function Command(): ReactNode {
 			{connectedHits.length > 0 && (
 				<List.Section title="On SharePoint · connected libraries">
 					{connectedHits.map((h, i) => (
-						<HitItem key={`c${i}:${h.web_url}`} h={h} s={s} ws={ws} common={common} />
+						<HitItem key={`c${i}:${h.web_url}`} h={h} s={s} common={common} />
 					))}
 				</List.Section>
 			)}
 			{otherHits.length > 0 && (
 				<List.Section title="In sites not connected yet">
 					{otherHits.map((h, i) => (
-						<HitItem key={`o${i}:${h.web_url}`} h={h} s={s} ws={ws} common={common} />
+						<HitItem key={`o${i}:${h.web_url}`} h={h} s={s} common={common} />
 					))}
 				</List.Section>
 			)}
@@ -932,7 +939,7 @@ export default function Command(): ReactNode {
 								title={info.name ?? h.path}
 								subtitle={[h.remote, ...h.path.split("/").slice(0, -1)].join(" › ")}
 								icon={Icon.BlankDocument}
-								detail={<FoundDetail info={info} ws={ws} />}
+								detail={<FoundDetail info={info} />}
 								actions={
 									<ActionPanel>
 										<ActionPanel.Section>

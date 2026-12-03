@@ -7,14 +7,13 @@ import {
 	ago,
 	isSharePointLink,
 	type OpenInfo,
+	projectLine,
 	sameDay,
 	siteUrlOf,
 	type Status,
 	slug,
 	webLink,
 	when,
-	type Writable,
-	writeRule,
 } from "./lib.ts";
 
 const now = Date.parse("2026-12-02T10:00:00+02:00");
@@ -73,14 +72,10 @@ test("agentText: path, link, age", () => {
 	);
 });
 
-test("writeRule: segment-wise, case-insensitive, files by their folder", () => {
-	const es: Writable[] = [{ remote: "brt", path: "Proposals", added: null, nix: false }];
-	assert.equal(writeRule(es, "brt", "proposals/2026", true)?.path, "Proposals");
-	assert.equal(writeRule(es, "brt", "Proposals/a.docx", false)?.path, "Proposals");
-	assert.equal(writeRule(es, "brt", "Proposals-old", true), null);
-	assert.equal(writeRule(es, "brt", "Proposals", false), null); // a file named Proposals at the root
-	assert.equal(writeRule(es, "gis", "Proposals", true), null);
-	assert.equal(writeRule([{ remote: "brt", path: "", added: null, nix: true }], "brt", "x/y.md", false)?.nix, true);
+test("projectLine: add-project's folder, only when printed", () => {
+	assert.equal(projectLine("alex → Alex / Documents\nproject /home/u/work/tfc/alex para\n"), "/home/u/work/tfc/alex para");
+	assert.equal(projectLine("alex → Alex / Documents\n/home/u/work/tfc/alex\n"), null);
+	assert.equal(projectLine(""), null);
 });
 
 test("siteUrlOf: a site's address from any link into it", () => {

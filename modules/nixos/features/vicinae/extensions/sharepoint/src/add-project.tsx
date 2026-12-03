@@ -2,6 +2,7 @@
 // link, tick its libraries (Space), Enter runs `sharepoint add-project`,
 // which connects and mounts them in one project folder.
 import { Action, ActionPanel, Color, Icon, List, open } from "@vicinae/api";
+import { existsSync } from "node:fs";
 import { type ReactNode, useEffect, useState } from "react";
 import {
 	addProject,
@@ -9,12 +10,13 @@ import {
 	errorText,
 	libraries,
 	notSignedIn,
+	type ProjectPlan,
+	projectPlan,
 	type Site,
 	type Status,
 	signIn,
 	siteUrlOf,
 	sites,
-	slug,
 	status,
 } from "./lib";
 import { Done, withToast } from "./ui";
@@ -24,13 +26,15 @@ const SYSTEM = ["Site Assets", "Form Templates", "Style Library", "Site Pages", 
 const same = (a: string | null | undefined, b: string | null | undefined) =>
 	!!a && !!b && a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
 
-type Loaded = { site: string; libs: Site[]; s: Status | null } | { error: string; signin: boolean };
+type Loaded =
+	| { site: string; libs: Site[]; s: Status | null; plan: ProjectPlan | null }
+	| { error: string; signin: boolean };
 
-function where(s: Status | null, siteUrl: string, name: string): string {
-	const existing = s?.projects?.find((p) => same(p.site_url, siteUrl));
-	if (existing) return `${existing.dir}/ (adds to it)`;
-	const root = s?.projects?.[0]?.dir.replace(/\/[^/]+$/, "");
-	return root ? `${root}/${slug(name, "project")}/` : `${slug(name, "project")}/ in your projects folder`;
+// The core's plan (`project-plan`): the folder add-project will use.
+function where(plan: ProjectPlan | null): string {
+	if (!plan) return "?";
+	if (!plan.dir) return "No projects folder: each library is mounted on its own";
+	return plan.exists ? `${plan.dir}/ (adds to it)` : `${plan.dir}/`;
 }
 
 export function AddProject(): ReactNode {
@@ -52,7 +56,10 @@ export function AddProject(): ReactNode {
 					all.find((x) => same(x.web_url, siteUrl))?.name ?? decodeURIComponent(siteUrl.split("/").pop() ?? siteUrl);
 				const connected = new Set(Object.values(s?.libraries ?? {}).map((l) => l.web_url?.toLowerCase()));
 				setPicked(new Set(libs.filter((l) => !SYSTEM.includes(l.name) && !connected.has(l.web_url?.toLowerCase())).map((l) => l.name)));
-				setLoaded({ site: name, libs, s });
+				projectPlan(siteUrl, name).then(
+					(plan) => live && setLoaded({ site: name, libs, s, plan }),
+					() => live && setLoaded({ site: name, libs, s, plan: null }),
+				);
 			},
 			(e) => live && setLoaded({ error: errorText(e), signin: notSignedIn(e) || (e instanceof CommandError && e.code === 6) }),
 		);
@@ -79,7 +86,7 @@ export function AddProject(): ReactNode {
 			markdown={`**${ok.site}** · New project\n\nOne step. The folder is there in about 5 seconds; files download when opened.`}
 			metadata={
 				<List.Item.Detail.Metadata>
-					<List.Item.Detail.Metadata.Label title="Creates" text={where(ok.s, siteUrl, ok.site)} />
+					<List.Item.Detail.Metadata.Label title="Creates" text={where(ok.plan)} />
 					<List.Item.Detail.Metadata.Label
 						title="Inside"
 						text={chosen.length ? `${chosen.map((l) => l.name).join(", ")} (read-only), drafts, AGENTS.md` : "Nothing chosen yet"}
@@ -103,12 +110,13 @@ export function AddProject(): ReactNode {
 			});
 			return;
 		}
-		let dir = "";
+		let dir: string | null = null;
 		const done = await withToast(`Adding ${ok.site}…`, async () => {
 			dir = await addProject(siteUrl, chosen.map((l) => l.name));
 			return `Added ${ok.site}`;
 		});
-		if (done) setDoneDir(dir || null);
+		// Offered only when the CLI named the folder and it is there.
+		if (done) setDoneDir(dir && existsSync(dir) ? dir : null);
 	};
 	if (doneDir !== undefined && ok)
 		return (

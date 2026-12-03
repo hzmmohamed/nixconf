@@ -25,8 +25,10 @@ import {
 	status,
 	when,
 	type Writable,
+	type WriteCheck,
 	writable,
-	writeRule,
+	writeCheck,
+	writeSignedIn,
 } from "./lib";
 
 export const shortcut = (key: string) => ({ modifiers: ["ctrl" as const], key: key as never });
@@ -80,11 +82,6 @@ export async function keepOffline(s: Status, remote: string, path: string): Prom
 
 // ------------------------------------------------------------ agents may write (9A)
 
-const norm = (p: string) => p.split("/").filter(Boolean).join("/");
-// The hand-made (or host config) entry for exactly this folder.
-const exactRule = (ws: Writable[], remote: string, path: string) =>
-	ws.find((x) => x.remote === remote && norm(x.path).toLowerCase() === norm(path).toLowerCase()) ?? null;
-
 // "First time only: one more sign-in": the folder is allowed, then the
 // write sign-in opens in the browser (the user's step, never an agent's).
 function FirstWriteSignIn(props: { remote: string; path: string; name: string; onDone: () => void }): ReactNode {
@@ -137,35 +134,36 @@ function FirstWriteSignIn(props: { remote: string; path: string; name: string; o
 	);
 }
 
-// Ctrl W / "Stop Agents Writing Here", for one folder of a library.
+// Ctrl W / "Stop Agents Writing Here", for one folder of a library, from
+// the core's answer for it (`writable --check`); nothing until it came.
 function WriteActions(props: {
 	s: Status;
-	ws: Writable[];
+	check: WriteCheck | undefined;
 	remote: string;
 	path: string;
 	reload: () => void;
 }): ReactNode {
 	const { push } = useNavigation();
-	const { s, ws, remote, path } = props;
+	const { s, check, remote, path } = props;
+	if (!check) return null;
 	const name = path.split("/").pop() || s.libraries[remote]?.library || remote;
-	const exact = exactRule(ws, remote, path);
-	const covered = writeRule(ws, remote, path, true);
 	return (
 		<>
-			{!covered && (
+			{!check.allowed && (
 				<Action
 					title="Let Agents Write in This Folder"
 					icon={Icon.Pencil}
 					shortcut={shortcut("w")}
 					onAction={async () => {
-						if (s.write_signed_in === false)
+						const signedIn = await writeSignedIn().catch(() => true);
+						if (!signedIn)
 							return push(<FirstWriteSignIn remote={remote} path={path} name={name} onDone={props.reload} />);
 						await withToast(`Letting agents write in ${name}…`, () => allowWrite(remote, path));
 						props.reload();
 					}}
 				/>
 			)}
-			{exact && !exact.nix && (
+			{check.exact && !check.nix && (
 				<Action
 					title="Stop Agents Writing Here"
 					icon={Icon.Stop}
@@ -180,29 +178,28 @@ function WriteActions(props: {
 	);
 }
 
-function agentsText(ws: Writable[], remote: string, path: string, isDir: boolean): string {
-	const r = writeRule(ws, remote, path, isDir);
-	if (!r) return "May read. May not write.";
-	const via = norm(r.path) === norm(isDir ? path : path.split("/").slice(0, -1).join("/")) ? "" : ` (allowed in ${r.path || "the whole library"})`;
-	return `May write${via}: replace and add files, through sharepoint edit, then send.${r.nix ? " Set in the host config." : ""}`;
+// The Agents line, worded from the core's answer.
+function agentsText(check: WriteCheck | undefined): string {
+	if (!check) return "Checking…";
+	if (!check.allowed || !check.entry) return "May read. May not write.";
+	const via = check.exact ? "" : ` (allowed in ${check.entry.path || "the whole library"})`;
+	return `May write${via}: replace and add files, through sharepoint edit, then send.${check.nix ? " Set in the host config." : ""}`;
 }
 
-function FolderDetail(props: { ws: Writable[]; remote: string; path: string; e?: Entry; summary: string }): ReactNode {
+function FolderDetail(props: { check: WriteCheck | undefined; e?: Entry; summary: string }): ReactNode {
 	const isDir = !props.e || props.e.IsDir;
-	const allowed = writeRule(props.ws, props.remote, props.path, isDir);
+	const notAllowed = props.check && !props.check.allowed;
 	return (
 		<List.Item.Detail
-			markdown={
-				isDir && !allowed ? "You can take it back at any time. Files already sent stay." : undefined
-			}
+			markdown={isDir && notAllowed ? "You can take it back at any time. Files already sent stay." : undefined}
 			metadata={
 				<List.Item.Detail.Metadata>
 					<List.Item.Detail.Metadata.Label title={props.e?.Name ?? props.summary} text={props.summary} />
 					{props.e && !props.e.IsDir && (
 						<List.Item.Detail.Metadata.Label title="Size" text={`${bytes(props.e.Size)}, changed ${when(props.e.ModTime)}`} />
 					)}
-					<List.Item.Detail.Metadata.Label title="Agents" text={agentsText(props.ws, props.remote, props.path, isDir)} />
-					{isDir && !allowed && (
+					<List.Item.Detail.Metadata.Label title="Agents" text={agentsText(props.check)} />
+					{isDir && notAllowed && (
 						<List.Item.Detail.Metadata.Label
 							title="If allowed"
 							text="Agents may replace and add files here and in the folders below. Never delete, never rename."
@@ -218,15 +215,26 @@ function FolderDetail(props: { ws: Writable[]; remote: string; path: string; e?:
 }
 
 // One folder of a library, online (rclone lsjson), one level at a time.
+// Who may write is asked of the core for the selected row only.
 export function FolderBrowser(props: { remote: string; path?: string }): ReactNode {
 	const path = props.path ?? "";
 	const [s, setS] = useState<Status | null>(null);
 	const [ws, setWs] = useState<Writable[]>([]);
 	const [entries, setEntries] = useState<Entry[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [checks, setChecks] = useState<Record<string, WriteCheck>>({});
 	const [tick, setTick] = useState(0);
 	const reload = () => setTick((t) => t + 1);
+	const ask = (id: string) => {
+		const isDir = id.startsWith("d:");
+		const p = id.slice(2);
+		writeCheck(props.remote, p, isDir).then(
+			(c) => setChecks((m) => ({ ...m, [id]: c })),
+			() => undefined,
+		);
+	};
 	useEffect(() => {
+		setChecks({});
 		Promise.all([status(), listFolder(props.remote, path), writable().catch(() => [] as Writable[])])
 			.then(([st, es, w]) => {
 				setS(st);
@@ -234,6 +242,7 @@ export function FolderBrowser(props: { remote: string; path?: string }): ReactNo
 				setWs(w);
 			})
 			.catch((e) => setError(errorText(e)));
+		ask(`d:${path}`);
 	}, [props.remote, path, tick]);
 	const at = (p: string) => [path, p].filter(Boolean).join("/");
 	const library = s?.libraries[props.remote];
@@ -241,7 +250,8 @@ export function FolderBrowser(props: { remote: string; path?: string }): ReactNo
 		" › ",
 	);
 	const offline = (p: string) =>
-		s && (
+		s &&
+		p && (
 			<Action
 				title="Keep This Folder Offline"
 				icon={Icon.Download}
@@ -249,35 +259,40 @@ export function FolderBrowser(props: { remote: string; path?: string }): ReactNo
 				onAction={() => keepOffline(s, props.remote, p)}
 			/>
 		);
-	const writes = (p: string) => s && <WriteActions s={s} ws={ws} remote={props.remote} path={p} reload={reload} />;
-	const mayWrite = (p: string) => {
-		const x = exactRule(ws, props.remote, p);
-		return x ? [{ tag: { value: "agents may write", color: Color.Orange } }] : [];
-	};
+	const writes = (id: string) =>
+		s && <WriteActions s={s} check={checks[id]} remote={props.remote} path={id.slice(2)} reload={reload} />;
+	// Listed entries only, matched as listed: a folder allowed itself.
+	const mayWrite = (p: string) =>
+		ws.some((x) => x.remote === props.remote && x.path === p)
+			? [{ tag: { value: "agents may write", color: Color.Orange } }]
+			: [];
 	const allowing = ws.filter((x) => x.remote === props.remote).length;
 	const folders = entries?.filter((e) => e.IsDir).length ?? 0;
 	const summary = `${folders} folders, ${(entries?.length ?? 0) - folders} files`;
+	const here = `d:${path}`;
 	return (
 		<List
 			isLoading={!entries && !error}
 			isShowingDetail={!!entries?.length}
 			navigationTitle={title}
 			searchBarPlaceholder={`Filter ${title}`}
+			onSelectionChange={(id) => id && !(id in checks) && ask(id)}
 		>
 			{error && <List.EmptyView title="Couldn't list this folder" description={error} icon={Icon.Warning} />}
 			{s && entries && (
 				<List.Section title="This folder">
 					<List.Item
+						id={here}
 						title={path.split("/").pop() || library?.library || props.remote}
 						subtitle={title}
 						icon={Icon.Folder}
 						accessories={mayWrite(path)}
-						detail={<FolderDetail ws={ws} remote={props.remote} path={path} summary={summary} />}
+						detail={<FolderDetail check={checks[here]} summary={summary} />}
 						actions={
 							<ActionPanel>
 								{offline(path)}
 								<LinkActions url={linkOf(s, props.remote, path)} />
-								{writes(path)}
+								{writes(here)}
 							</ActionPanel>
 						}
 					/>
@@ -287,29 +302,33 @@ export function FolderBrowser(props: { remote: string; path?: string }): ReactNo
 				title={title}
 				subtitle={allowing ? `${allowing} folder${allowing === 1 ? "" : "s"} allow${allowing === 1 ? "s" : ""} agents to write` : undefined}
 			>
-				{entries?.map((e) => (
-					<List.Item
-						key={e.Path}
-						title={e.Name}
-						icon={e.IsDir ? Icon.Folder : Icon.BlankDocument}
-						accessories={e.IsDir ? mayWrite(at(e.Name)) : [{ text: bytes(e.Size) }, { text: e.ModTime.slice(0, 10) }]}
-						detail={<FolderDetail ws={ws} remote={props.remote} path={at(e.Name)} e={e} summary={title} />}
-						actions={
-							<ActionPanel>
-								{e.IsDir && (
-									<Action.Push
-										title="Open Folder"
-										icon={Icon.Folder}
-										target={<FolderBrowser remote={props.remote} path={at(e.Name)} />}
-									/>
-								)}
-								{s && <LinkActions url={linkOf(s, props.remote, at(e.Name))} />}
-								{e.IsDir && offline(at(e.Name))}
-								{e.IsDir && writes(at(e.Name))}
-							</ActionPanel>
-						}
-					/>
-				))}
+				{entries?.map((e) => {
+					const id = `${e.IsDir ? "d" : "f"}:${at(e.Name)}`;
+					return (
+						<List.Item
+							key={e.Path}
+							id={id}
+							title={e.Name}
+							icon={e.IsDir ? Icon.Folder : Icon.BlankDocument}
+							accessories={e.IsDir ? mayWrite(at(e.Name)) : [{ text: bytes(e.Size) }, { text: e.ModTime.slice(0, 10) }]}
+							detail={<FolderDetail check={checks[id]} e={e} summary={title} />}
+							actions={
+								<ActionPanel>
+									{e.IsDir && (
+										<Action.Push
+											title="Open Folder"
+											icon={Icon.Folder}
+											target={<FolderBrowser remote={props.remote} path={at(e.Name)} />}
+										/>
+									)}
+									{s && <LinkActions url={linkOf(s, props.remote, at(e.Name))} />}
+									{e.IsDir && offline(at(e.Name))}
+									{e.IsDir && writes(id)}
+								</ActionPanel>
+							}
+						/>
+					);
+				})}
 			</List.Section>
 		</List>
 	);
@@ -343,7 +362,7 @@ export function FoundActions(props: { info: OpenInfo; s: Status; reload?: () => 
 			<Action.CopyToClipboard title="Copy for an Agent" icon={Icon.Terminal} content={agentText(info)} shortcut={shortcut("g")} />
 			{info.web_url && <Action.OpenInBrowser title="Open on SharePoint" url={info.web_url} shortcut={shortcut("o")} />}
 			{info.versions_url && <Action.OpenInBrowser title="Version History on SharePoint" icon={Icon.Clock} url={info.versions_url} />}
-			{info.remote && (
+			{info.remote && folderRel && (
 				<Action title="Keep This Folder Offline" icon={Icon.Download} onAction={() => keepOffline(s, info.remote ?? "", folderRel)} />
 			)}
 			{isFile && info.local && (
@@ -364,13 +383,12 @@ export function FoundActions(props: { info: OpenInfo; s: Status; reload?: () => 
 	);
 }
 
-export function FoundDetail(props: { info: OpenInfo; ws: Writable[]; note?: string }): ReactNode {
+// `agents`: the core's answer for this item ("read only" / "may write"), when asked.
+export function FoundDetail(props: { info: OpenInfo; agents?: string; note?: string }): ReactNode {
 	const { info } = props;
 	const changed = info.modified
 		? `Changed ${when(info.modified)}${info.modified_by ? ` by ${info.modified_by}` : ""}${info.size != null && info.kind !== "folder" ? ` · ${bytes(info.size)}` : ""}`
 		: "";
-	const agents =
-		info.remote && writeRule(props.ws, info.remote, info.rel ?? "", info.kind === "folder") ? "may write" : "read only";
 	const copy = info.copies[0];
 	return (
 		<List.Item.Detail
@@ -387,11 +405,9 @@ export function FoundDetail(props: { info: OpenInfo; ws: Writable[]; note?: stri
 					) : (
 						<List.Item.Detail.Metadata.Label title="Library" text={`${info.library ?? "?"}, not connected yet`} />
 					)}
-					{info.connected ? (
-						<List.Item.Detail.Metadata.Label title="Agents" text={agents} />
-					) : (
-						<List.Item.Detail.Metadata.Label title="Sign-in" text="Already signed in: no new sign-in" />
-					)}
+					{info.connected
+						? props.agents && <List.Item.Detail.Metadata.Label title="Agents" text={props.agents} />
+						: <List.Item.Detail.Metadata.Label title="Sign-in" text="Already signed in: no new sign-in" />}
 				</List.Item.Detail.Metadata>
 			}
 		/>

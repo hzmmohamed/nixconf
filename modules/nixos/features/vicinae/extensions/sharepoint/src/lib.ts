@@ -78,7 +78,6 @@ export type Status = {
 	// Where each library is mounted (its project folder, or mount_dir/<remote>).
 	mount_paths: Record<string, string>;
 	projects: Project[];
-	write_signed_in?: boolean;
 };
 export type Site = { id: string; name: string; web_url: string | null };
 export type Change = { backup: string; stamp: string; op: "+" | "*" | "-"; path: string };
@@ -150,6 +149,10 @@ export type Sent = {
 };
 // `writable --json`: folders agents may write in ('' = the whole library).
 export type Writable = { remote: string; path: string; added: string | null; nix: boolean };
+// `writable --check <remote:path> [--dir] --json`: the core's answer.
+export type WriteCheck = { allowed: boolean; entry: Writable | null; nix: boolean; exact: boolean; why: string | null };
+// `project-plan <site> --json`: where add-project would put a site.
+export type ProjectPlan = { slug: string | null; dir: string | null; exists: boolean };
 // `edit --json`.
 export type Draft = { draft: string; remote: string; path: string; write: { allowed: boolean }; mine: string | null };
 
@@ -290,14 +293,42 @@ export async function writable(): Promise<Writable[]> {
 	return JSON.parse(await run(["writable", "--json"])) as Writable[];
 }
 
+// May agents write remote:path? The core decides (sp_write.allowed).
+export async function writeCheck(remote: string, path: string, isDir: boolean): Promise<WriteCheck> {
+	const args = ["writable", "--check", `${remote}:${path}`, ...(isDir ? ["--dir"] : []), "--json"];
+	return JSON.parse(await run(args)) as WriteCheck;
+}
+
+// Exit 0: the write sign-in exists; 6: it doesn't.
+export async function writeSignedIn(): Promise<boolean> {
+	try {
+		await run(["writable", "--signed-in"]);
+		return true;
+	} catch (e) {
+		if (e instanceof CommandError && e.code === 6) return false;
+		throw e;
+	}
+}
+
+export async function projectPlan(siteUrl: string, siteName: string): Promise<ProjectPlan> {
+	return JSON.parse(await run(["project-plan", siteUrl, "--site-name", siteName, "--json"])) as ProjectPlan;
+}
+
 export async function projects(): Promise<Project[]> {
 	return JSON.parse(await run(["projects", "--json"])) as Project[];
 }
 
-// The project folder (the last line printed).
-export async function addProject(link: string, libs: string[]): Promise<string> {
-	const out = await run(["add-project", link, ...libs.flatMap((l) => ["--library", l])], 900_000);
-	return out.trim().split("\n").pop() ?? "";
+// add-project's "project <folder>" line, printed only when a library was connected.
+export function projectLine(out: string): string | null {
+	const line = out
+		.split("\n")
+		.reverse()
+		.find((l) => l.startsWith("project /"));
+	return line ? line.slice("project ".length) : null;
+}
+
+export async function addProject(link: string, libs: string[]): Promise<string | null> {
+	return projectLine(await run(["add-project", link, ...libs.flatMap((l) => ["--library", l])], 900_000));
 }
 
 export async function editCopy(path: string): Promise<Draft> {
@@ -376,22 +407,6 @@ export const localOf = (info: OpenInfo): string | null => info.copies[0] ?? info
 export function agentText(info: OpenInfo): string {
 	const changed = info.modified ? `${info.modified}${info.modified_by ? ` by ${info.modified_by}` : ""}` : "unknown";
 	return [`local ${localOf(info) ?? "unknown"}`, `link ${info.web_url ?? "unknown"}`, `changed ${changed}`].join("\n");
-}
-
-const segs = (p: string) => p.split("/").filter(Boolean);
-
-// sp_write.allowed: the longest entry covering the folder (a file: its
-// parent), segment-wise and case-insensitive; null when agents may not write.
-export function writeRule(entries: Writable[], remote: string, rel: string, isDir: boolean): Writable | null {
-	const folder = isDir ? segs(rel) : segs(rel).slice(0, -1);
-	let best: Writable | null = null;
-	for (const x of entries) {
-		const f = segs(x.path).map((p) => p.toLowerCase());
-		if (x.remote !== remote || f.length > folder.length) continue;
-		if (f.some((p, i) => p !== folder[i].toLowerCase())) continue;
-		if (!best || f.length > segs(best.path).length) best = x;
-	}
-	return best;
 }
 
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));

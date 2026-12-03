@@ -490,6 +490,28 @@ def project_list():
     return out
 
 
+def project_plan(site_url, site_name):
+    """Where add-project would put a site: assign's own answer for a
+    library of that site, on a copy of remotes.json, creating nothing."""
+    if not projects_dir():
+        return {"slug": None, "dir": None, "exists": False}
+    remotes = json.loads(json.dumps(core.load_remotes()))
+    key = "\0plan"
+    remotes[key] = {"site": site_name, "site_url": (site_url or "").rstrip("/") or None}
+    slug = assign(key, remotes, create=False)
+    d = os.path.join(projects_dir(), slug)
+    return {"slug": slug, "dir": d, "exists": os.path.isdir(d)}
+
+
+def cmd_project_plan(a):
+    p = project_plan(a.site_url, a.site_name)
+    if a.json:
+        print(json.dumps(p, ensure_ascii=False))
+    else:
+        print(p["dir"] or "No projects folder set (preferences.sharepoint.projectsDir).")
+    return 0
+
+
 def cmd_projects(a):
     ps = project_list()
     if a.json:
@@ -517,6 +539,11 @@ def register(sub):
     q = sub.add_parser("migrate-projects", help="give every library a project folder")
     q.add_argument("--dry-run", action="store_true")
     q.set_defaults(fn=cmd_migrate)
+    q = sub.add_parser("project-plan", help="the folder add-project would use for a site (creates nothing)")
+    q.add_argument("site_url")
+    q.add_argument("--site-name")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(fn=cmd_project_plan)
     q = sub.add_parser("projects", help="project folders and their libraries")
     q.add_argument("--json", action="store_true")
     q.set_defaults(fn=cmd_projects)

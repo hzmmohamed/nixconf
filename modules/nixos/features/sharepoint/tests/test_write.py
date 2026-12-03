@@ -122,6 +122,43 @@ class AllowTests(WriteCase):
         self.assertEqual([x["path"] for x in self.file_entries()], ["Proposals"])
 
 
+class CheckTests(WriteCase):
+    """`writable --check`, `writable --signed-in`: the launcher asks, the core answers."""
+
+    def check(self, target, *extra):
+        r = self.core("writable", "--check", target, *extra, "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_writable_check(self):
+        self.assertEqual(self.launcher("allow-write", "alex:Proposals").returncode, 0)
+        got = self.check("alex:proposals", "--dir")
+        self.assertEqual((got["allowed"], got["exact"], got["nix"], got["why"]), (True, True, False, None))
+        self.assertEqual(got["entry"]["path"], "Proposals")
+        got = self.check("alex:Proposals/2026", "--dir")
+        self.assertEqual((got["allowed"], got["exact"], got["entry"]["path"]), (True, False, "Proposals"))
+        # A file is checked by its folder: exact for the folder it sits in.
+        got = self.check("alex:Proposals/a.docx")
+        self.assertEqual((got["allowed"], got["exact"]), (True, True))
+        got = self.check("alex:Proposals-old", "--dir")
+        self.assertEqual((got["allowed"], got["entry"], got["exact"]), (False, None, False))
+        self.assertEqual(got["why"], sp_write.refusal("alex", "Proposals-old", is_dir=True))
+
+    def test_writable_check_nix_entry_and_bad_target(self):
+        env = dict(self.env, SHAREPOINT_NIX_WRITABLE="alex:")
+        r = self.core("writable", "--check", "alex:Contracts/x.pdf", "--json", env=env)
+        got = json.loads(r.stdout)
+        self.assertEqual((got["allowed"], got["nix"], got["exact"], got["entry"]["path"]), (True, True, False, ""))
+        r = self.core("writable", "--check", "nolib:x", "--json")
+        self.assertEqual(r.returncode, 2)
+
+    def test_writable_signed_in_exit_code(self):
+        r = self.core("writable", "--signed-in")
+        self.assertEqual(r.returncode, 6, "the fake rclone fails: no write sign-in")
+        self.fb.add("rclone", stdout="sharepoint-nix:\nsharepoint-write:\nalex:\n")
+        self.assertEqual(self.core("writable", "--signed-in").returncode, 0)
+
+
 class AllowedTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -426,8 +426,7 @@ def remote_mount_dir(remote):
 
 def cmd_status(a):
     """status.json plus what readers (the launcher) need live: mounts and
-    their root, and remotes.json as `libraries`, project folders, and
-    whether the write sign-in exists."""
+    their root, and remotes.json as `libraries`, and project folders."""
     s = view(load_status())
     s["mounts"] = mounts_live(s)
     s["mount_dir"] = mount_root()
@@ -435,8 +434,6 @@ def cmd_status(a):
     import sp_projects
     s["mount_paths"] = {r: sp_projects.remote_mount_dir(r) for r in sp_projects.mounted_remotes()}
     s["projects"] = sp_projects.project_list()
-    import sp_write
-    s["write_signed_in"] = sp_write.write_signed_in(timeout=3)  # the launcher's 9A first-time step
     print(json.dumps(s, indent=1 if a.json else None))
 
 

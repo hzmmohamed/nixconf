@@ -227,7 +227,52 @@ def cmd_deny(a):
     return 0
 
 
+def check(remote, rel, is_dir=False):
+    """The launcher's question, answered here: may agents write remote:rel,
+    through which entry, is that entry this folder itself (a file: its
+    folder), and if not, why."""
+    ok, via = allowed(remote, rel, is_dir=is_dir)
+    entry = None
+    if ok:
+        entry = next((x for x in entries() if x["remote"] == remote and x["path"].casefold() == via.casefold()), None)
+    folder = segs(rel) if is_dir else segs(rel)[:-1]
+    exact = ok and [s.casefold() for s in segs(via)] == [s.casefold() for s in folder]
+    return {"allowed": ok, "entry": entry, "nix": bool(entry and entry["nix"]), "exact": exact,
+            "why": None if ok else refusal(remote, rel, is_dir=is_dir)}
+
+
+def check_target(target):
+    """(remote, path) of `remote:path` or a local path (file or folder), or (None, error)."""
+    m = REMOTE_RE.match(target)
+    local = os.path.expanduser(target)
+    if m and not os.path.lexists(local) and not target.startswith(("/", ".", "~")):
+        if m.group(1) not in known_remotes():
+            return None, f"No library '{m.group(1)}' (sharepoint status --json lists them)."
+        return m.group(1), norm(m.group(2))
+    import sp_projects
+    loc = sp_projects.locate(os.path.realpath(local))
+    if loc is None:
+        return None, f"{target}: not in a SharePoint library, offline copy or drafts folder."
+    return loc["remote"], loc["rel"]
+
+
 def cmd_writable(a):
+    if a.signed_in:
+        ok = write_signed_in()
+        print("the write sign-in is there" if ok else "no write sign-in: sharepoint login --write (you, not agents)")
+        return 0 if ok else 6
+    if a.check is not None:
+        remote, path = check_target(a.check)
+        if remote is None:
+            print(path, file=sys.stderr)
+            return 2
+        is_dir = a.dir or os.path.isdir(os.path.expanduser(a.check))
+        res = check(remote, path, is_dir=is_dir)
+        if a.json:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print("yes" if res["allowed"] else res["why"])
+        return 0
     es = entries()
     if a.json:
         print(json.dumps(es, ensure_ascii=False, indent=1))
@@ -248,4 +293,8 @@ def register(sub):
     q.set_defaults(fn=cmd_deny)
     q = sub.add_parser("writable", help="folders agents may write in")
     q.add_argument("--json", action="store_true")
+    g = q.add_mutually_exclusive_group()
+    g.add_argument("--check", metavar="<remote:path|path>", help="may agents write there (and through what)")
+    g.add_argument("--signed-in", action="store_true", help="exit 0 when the write sign-in exists, else 6")
+    q.add_argument("--dir", action="store_true", help="with --check: the path is a folder")
     q.set_defaults(fn=cmd_writable)

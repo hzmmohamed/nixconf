@@ -59,6 +59,32 @@ class ProjectTests(ProjectCase):
         self.assertNotIn("project", self.remotes()[REMOTE])
         self.assertFalse(self.proj().exists())
 
+    def plan(self, url, *extra):
+        r = self.run_core("project-plan", url, *extra, "--json", check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_project_plan_follows_assign_and_creates_nothing(self):
+        # A new site: its slug; a folder that isn't ours is skipped (-2).
+        (self.tfc / "alex-paratransit").mkdir(parents=True)
+        url = "https://t.sharepoint.com/sites/AlexParatransit"
+        self.assertEqual(self.plan(url, "--site-name", "Alex Paratransit"),
+                         {"slug": "alex-paratransit-2", "dir": str(self.tfc / "alex-paratransit-2"), "exists": False})
+        self.assertFalse((self.tfc / "alex-paratransit-2").exists())
+        # No Latin name: the address's last segment.
+        self.assertEqual(self.plan("https://t.sharepoint.com/sites/Mashrou3", "--site-name", "مشروع")["slug"],
+                         "mashrou3")
+        # A site with a project already: that one, whatever the name.
+        self.run_core("migrate-projects")
+        got = self.plan("https://t.sharepoint.com/sites/WRINUMO/", "--site-name", "Other name")
+        self.assertEqual(got, {"slug": "wri-numo", "dir": str(self.proj()), "exists": True})
+        self.assertEqual(sorted(self.remotes()), [REMOTE], "nothing recorded")
+
+    def test_project_plan_without_projects_dir(self):
+        self.env["SHAREPOINT_PROJECTS_DIR"] = ""
+        self.assertEqual(self.plan("https://t.sharepoint.com/sites/X", "--site-name", "X"),
+                         {"slug": None, "dir": None, "exists": False})
+
     def test_project_slug_collision_and_arabic_site(self):
         self.proj().mkdir(parents=True)
         (self.proj() / "keep.txt").write_text("mine")

@@ -759,6 +759,9 @@ in {
                                           from a terminal or the launcher)
           deny-write <path|remote:path>   stop agents writing there
           writable [--json]               folders agents may write in
+          writable --check <remote:path|path> [--dir] [--json]
+                                          may agents write there, through what entry
+          writable --signed-in            exit 0 when the write sign-in exists, else 6
           edit <file> [--refresh] [--json]
                                           a working copy of a SharePoint file in an
                                           allowed folder, in the drafts folder
@@ -798,8 +801,10 @@ in {
           projects [--json]               project folders (one per site) and their libraries
           add-project <site link> [--library <name>]... [--all]
                                           connect a site's libraries (all but the
-                                          system ones; --all: those too), mount them
-                                          and print the project folder
+                                          system ones; --all: those too), mount them;
+                                          the last line is "project <folder>"
+          project-plan <site link> [--site-name <name>] [--json]
+                                          the folder add-project would use (creates nothing)
           migrate-projects [--dry-run]    move every library into its project folder
                                           (the old paths become links), then remount
           unmount <remote>                stop an ad hoc mount
@@ -974,9 +979,10 @@ in {
             systemctl --user start "sharepoint-mount@$2.service"
             echo "Mounted at $(sharepoint-core mount-dir "$2")"
             ;;
-          projects)
+          projects | project-plan)
+            verb=$1
             shift
-            exec sharepoint-core projects "$@"
+            exec sharepoint-core "$verb" "$@"
             ;;
           migrate-projects)
             shift
@@ -1019,7 +1025,8 @@ in {
               dir=$(dirname -- "$(sharepoint-core mount-dir "$remote")")
             done
             sharepoint-core project-sync || true
-            [ -z "$dir" ] || echo "$dir"
+            # Machine-readable for the launcher: only when a library was connected.
+            [ -z "$dir" ] || echo "project $dir"
             ;;
           unmount)
             [ $# -eq 2 ] || { usage; exit 2; }
