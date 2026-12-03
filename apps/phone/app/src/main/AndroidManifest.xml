@@ -50,6 +50,22 @@
             android:name=".update.InstallReceiver"
             android:exported="false" />
 
+        <!-- How butternut reaches this phone over the tailnet (data usage, 8B + 8C). -->
+        <service
+            android:name=".butternut.ButternutTile"
+            android:exported="true"
+            android:icon="@drawable/ic_wifi"
+            android:label="@string/butternut_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".butternut.RouteReceiver"
+            android:exported="false" />
+
         <!-- Share a draft's audio from the drafts list. -->
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -2,4 +2,7 @@
 <resources>
     <string name="app_name">Pollen</string>
     <string name="subtype_dictation">Dictation</string>
+    <string name="butternut_tile_label">Butternut</string>
+    <string name="butternut_notice_channel">Butternut over mobile data</string>
+    <string name="butternut_notice_title">Butternut over mobile data</string>
 </resources>
