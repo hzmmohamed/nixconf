@@ -43,7 +43,7 @@ module, not literals.
 - How thread titles and parents are read from T3 (`t3ctl thread list --json`
   as the user) is unverified from the agent sandbox; see the design doc.
 
-## Round 2: tailnet route (decided by the user, 2026-12-03: `6A 7A 8B`)
+## Round 2: tailnet route (decided by the user, 2026-12-03: `6A 7A 8B+8C`)
 
 Assurance, not a fix: on Dec 2 every tailnet path was direct. Route per peer
 from `tailscale status --json`: private `CurAddr` = LAN, public = internet
@@ -61,8 +61,12 @@ from `tailscale status --json`: private `CurAddr` = LAN, public = internet
 8. **8B Pollen quick-settings tile** "Butternut", route as subtitle, lit
    while the route spends data; tap opens details. Butternut serves the
    route (how it reaches the phone peer) as JSON on the trusted networks.
-   *Rejected:* 8A widget (refresh loop + home-screen spot), 8C notice only
-   (no silent "all LAN" assurance).
+   **Plus 8C** (the user picked both, later the same day): a silent
+   notification while the route spends data ("Butternut over mobile data ·
+   0.9 GB today"), cleared when back on LAN. Event-driven: a
+   ConnectivityManager network callback (PendingIntent, survives process
+   death) re-checks butternut's `/routes` on network change; no polling
+   loop. *Rejected:* 8A widget (refresh loop + home-screen spot).
 
 Volume: `tailscale0` added to vnstat; tailnet addresses counted as their own
 class per peer and program (never quota themselves; their quota cost is

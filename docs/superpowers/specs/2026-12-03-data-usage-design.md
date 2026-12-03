@@ -316,7 +316,7 @@ The database is readable by the user (group of `preferences.user.name`, mode
 - The user is told in the PR that this changes behaviour at home on every
   host with these profiles.
 
-### 9. Tailnet route indicator (round 2: `6A 7A 8B`)
+### 9. Tailnet route indicator (round 2: `6A 7A 8B+8C`)
 
 Assurance, not a fix. Details in `design/data-usage/decision.md`.
 
@@ -351,8 +351,15 @@ Assurance, not a fix. Details in `design/data-usage/decision.md`.
     costly.
   - It polls `http://butternut.<tailnet>:<port>/routes` when the tile is
     shown (TileService `onStartListening`). No background loop.
-  - The code goes in `apps/phone/app`, with JVM tests for parsing and the
-    route → label mapping.
+  - **Plus 8C:** a silent notification "Butternut over mobile data · N GB
+    today" while the route is internet or relay, cleared once it is LAN
+    again or butternut can't be reached.
+    - Triggered by a `ConnectivityManager.registerNetworkCallback`
+      registered with a PendingIntent, so it survives process death. On each
+      network change a receiver fetches `/routes` once.
+    - Also refreshed whenever the tile is shown. No polling loop.
+  - The code goes in `apps/phone/app`, with JVM tests for parsing, the
+    route → label mapping and the notify/clear decision.
 - **Volume:**
   - vnstat gains `tailscale0`.
   - The collector counts tailnet addresses (100.64/10,
