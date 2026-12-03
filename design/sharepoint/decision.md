@@ -75,3 +75,60 @@ The kit (`kit.css`, here rather than `design/_kit/`) mirrors the desktop
 palette. Its `NEW` classes (`.badge`, `.meter`) are mockup-only: the
 launcher draws with vicinae's own theme, and `.emb` (Thunar emblems) went
 with 1B.
+
+## Round 2 (decided, 2026-12-02)
+
+Picked by the user: `7A 8B 9A 10:yes 11A` (all recommended; about 9.5 days).
+
+- **7A** Paste a link, path or name in the launcher's search; an unconnected
+  library gets "Connect and show". Agents get `sharepoint open <link>`.
+- **8B** Agents edit a working copy (`sharepoint edit`) and send it back
+  (`sharepoint send`) only if SharePoint's file is unchanged since; no
+  delete or rename; a "Sent by agents" list with undo.
+- **9A** Nothing is writable until a folder is allowed (launcher); writing
+  uses a second, separate read-write sign-in; mounts, copies and backups keep
+  the read-only one. The folder limit is enforced locally (a guard against
+  mistakes, not a security boundary).
+- **10 yes** The lock stays; Thunar's right-click on SharePoint files gets
+  "Open on SharePoint", "Copy SharePoint link", "Edit a copy", and on a
+  working copy "Send to SharePoint". (This brings back 1B's right-click
+  entries.)
+- **11A** `~/work/tfc/<project>/` per site: its libraries, offline copies,
+  drafts and a generated `AGENTS.md`; a new project is paste the site link,
+  tick libraries, Enter. Old paths stay as links.
+
+Built on `feat/sharepoint-ux-round2` (plan
+`docs/superpowers/plans/2026-12-02-sharepoint-round2.md`). Deviations:
+offline copies keep their data in `~/data/sharepoint/<name>` and
+`<project>/offline/<name>` links to them (not the other way round);
+Thunar's entries sit in one "SharePoint" submenu shown on every file,
+because uca.xml has no location condition; AGENTS.md shows absolute
+"last copied" times instead of ages; no separate "TfC drafts" bookmark
+(drafts live in each project). Not built (the CLI has no data for them):
+11A "Rename folder", 7A "After connecting" and "Matched". Unverified on
+the tenant until `sharepoint doctor` runs: /shares with read-only scopes,
+If-Match on upload sessions, an upload while open in Word for the web.
+
+Round 2 was drawn before any picks; the context it was drawn from: Real use since round 1: the
+libraries were found in the launcher but not in the file manager (fixed with
+the "TfC SharePoint" sidebar entry), and the lock Thunar draws on every
+mounted file was a surprise.
+
+| # | Question | Options (recommended first) | Cost |
+|---|----------|-----------------------------|------|
+| 7 | A pasted SharePoint link becomes the local file | **7A** paste in the launcher / 7B offer on copy / 7C catch every click (not recommended) | 2 / 3 / 3 days |
+| 8 | How an agent changes a SharePoint file | **8B** edit a copy, send it back / 8A in place (writable mount) / 8C drafts beside the original | 3.5 / 1.5 / 2 days |
+| 9 | Where agents may write | **9A** only folders you mark / 9B whole libraries | 1 / 0.5 day |
+| 10 | Confirm: the lock stays, right-click offers what to do | **yes** / no | 1 day |
+| 11 | A project (site) as the unit | **11A** a folder per project / 11B grouped in the launcher only | 2 / 0.5 days |
+
+Dependencies: 9A needs 8B or 8C (a writable mount is writable as a whole);
+10's "Edit a copy" and "Send to SharePoint" entries need 8B or 8C.
+
+To verify on the tenant before building 7 and 8: `/shares/{id}/driveItem`
+with read-only scopes for organisation-scoped links; `If-Match` on upload
+sessions; what an upload returns while the file is open in Word for the web.
+
+Kit: six glyphs and a stand-in for Thunar's read-only emblem were added;
+nothing `NEW`. Links to `#10A`/`#11A` are percent-encoded in the page
+because the mockup checker reads them as colour literals.

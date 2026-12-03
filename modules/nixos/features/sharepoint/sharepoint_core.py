@@ -9,6 +9,7 @@ Writers take an flock on status.lock and replace the file atomically, so
 readers never see a partial file and parallel runs don't lose entries.
 """
 import argparse
+import html
 import select
 import signal
 import fcntl
@@ -23,6 +24,10 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from urllib.parse import quote
+
+if __name__ == "__main__":
+    # One module instance: the sibling modules (sp_*.py) `import sharepoint_core`.
+    sys.modules.setdefault("sharepoint_core", sys.modules[__name__])
 
 NOTE = "Read-only mirror of SharePoint; local edits are replaced on the next copy."
 
@@ -96,6 +101,13 @@ def web_link(web_url, rel):
     base = quote(web_url.rstrip("/"), safe=":/%")
     segs = [quote(p, safe="") for p in rel.split("/") if p]
     return "/".join([base] + segs)
+
+
+def web_url_for(remote, rel, remotes=None):
+    """The SharePoint address of remote:rel, or None when the library's web
+    address isn't known (a round-1 entry)."""
+    wu = ((load_remotes() if remotes is None else remotes).get(remote) or {}).get("web_url")
+    return web_link(wu, rel) if wu else None
 
 
 def parse_duration(s):
@@ -193,7 +205,20 @@ def cmd_remember(a):
     with open(os.path.join(state_dir(), "remotes.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         r = load_remotes()
-        r[a.remote] = {"site": a.site, "library": a.library, "web_url": a.web_url or None}
+        new = not isinstance(r.get(a.remote), dict)
+        e = {} if new else r[a.remote]
+        e.update(site=a.site, library=a.library, web_url=a.web_url or None)
+        # Round-2 fields only when known: a refresh without them (or an
+        # older caller) keeps what is there, and so does `project`.
+        for k in ("drive_id", "site_id", "site_url"):
+            if getattr(a, k, None):
+                e[k] = getattr(a, k)
+        r[a.remote] = e
+        if new:
+            # A library connected with projectsDir set goes straight to its
+            # project; older ones keep their path until migrate-projects.
+            import sp_projects
+            sp_projects.assign(a.remote, r)
         write_atomic(os.path.join(state_dir(), "remotes.json"), json.dumps(r, indent=1, ensure_ascii=False) + "\n")
 
 
@@ -344,6 +369,11 @@ def cmd_record_end(a):
             meta = {"source": source, "web_url": web_link(wu, path) if wu else None, "last_ok": stamp,
                     "kind": kind, "note": NOTE}
             write_atomic(os.path.join(dirpath, ".sharepoint.json"), json.dumps(meta, indent=1) + "\n")
+            try:  # the project's offline/ link and AGENTS.md; never fails the run
+                import sp_projects
+                sp_projects.project_sync()
+            except Exception as err:  # noqa: BLE001
+                print(f"sharepoint-core: project-sync: {err}", file=sys.stderr)
 
 
 def cmd_record_remote(a):
@@ -360,16 +390,17 @@ def unit_active(unit):
 
 
 def adhoc_mounts():
-    """Enabled sharepoint-mount@<name> instances, like the CLI's adhoc_mounts."""
+    """Ad hoc sharepoint-mount@<name> instances: the CLI wires each into
+    default.target.wants by hand (the template has no [Install])."""
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ.get("HOME", "."), ".config")
+    wants = os.path.join(cfg, "systemd", "user", "default.target.wants")
     try:
-        r = subprocess.run(["systemctl", "--user", "list-unit-files", "--no-legend", "sharepoint-mount@*.service"],
-                           capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+        names = sorted(os.listdir(wants))
+    except OSError:
         return []
     out = []
-    for line in r.stdout.splitlines():
-        cols = line.split()
-        m = re.fullmatch(r"sharepoint-mount@(.+)\.service", cols[0]) if len(cols) > 1 and cols[1] == "enabled" else None
+    for n in names:
+        m = re.fullmatch(r"sharepoint-mount@(.+)\.service", n)
         if m:
             out.append(m.group(1))
     return out
@@ -388,13 +419,22 @@ def mount_root():
     return os.environ.get("SHAREPOINT_MOUNT_DIR") or os.path.join(os.environ.get("HOME", "."), "sharepoint")
 
 
+def remote_mount_dir(remote):
+    """Where a library is mounted: its project folder, else <mountDir>/<remote>."""
+    import sp_projects
+    return sp_projects.remote_mount_dir(remote)
+
+
 def cmd_status(a):
     """status.json plus what readers (the launcher) need live: mounts and
-    their root, and remotes.json as `libraries`."""
+    their root, and remotes.json as `libraries`, and project folders."""
     s = view(load_status())
     s["mounts"] = mounts_live(s)
     s["mount_dir"] = mount_root()
     s["libraries"] = load_remotes()
+    import sp_projects
+    s["mount_paths"] = {r: sp_projects.remote_mount_dir(r) for r in sp_projects.mounted_remotes()}
+    s["projects"] = sp_projects.project_list()
     print(json.dumps(s, indent=1 if a.json else None))
 
 
@@ -412,32 +452,60 @@ def under(path, root):
     return path == root or path.startswith(root + os.sep)
 
 
+WHERE_ONLINE_S = 10  # where's whole online lookup (sign-in check, token, GET)
+
+
+def last_change(remote, rel, deadline):
+    """(when, by) of remote:rel from SharePoint, else (None, None), done by
+    `deadline` (time.monotonic()): drive_id, the token's rclone calls and
+    the GET each get what is left of it. Every failure (no sign-in,
+    offline, timeout, no drive id, not found) is (None, None)."""
+    import sp_graph
+    try:
+        did = sp_graph.drive_id(remote, timeout=sp_graph.time_left(WHERE_ONLINE_S, deadline))
+        if not did:
+            return None, None
+        g = sp_graph.Graph("read")
+        g.ensure_token(WHERE_ONLINE_S, deadline)
+        left = sp_graph.time_left(WHERE_ONLINE_S, deadline)
+        item = "/root" + (":/" + "/".join(quote(x, safe="") for x in rel.split("/") if x) if rel else "")
+        st, _, body = g.request(
+            "GET", f"/drives/{quote(did, safe='!')}{item}?$select=lastModifiedBy,lastModifiedDateTime", timeout=left)
+    except Exception:  # noqa: BLE001 -- a nicety: never changes where's answer
+        return None, None
+    if not 200 <= st < 300 or not isinstance(body, dict):
+        return None, None
+    by = body.get("lastModifiedBy") or {}
+    who = next((by[k].get("displayName") for k in ("user", "application")
+                if isinstance(by.get(k), dict) and by[k].get("displayName")), None)
+    return body.get("lastModifiedDateTime") or None, who
+
+
 def cmd_where(a):
+    import sp_projects
+    import sp_write
     path = os.path.normpath(os.path.abspath(os.path.expanduser(a.path)))
     s, remotes = load_status(), load_remotes()
-    best = None
-    for name, c in s["copies"].items():
-        if c.get("dir") and under(path, c["dir"]) and (best is None or len(c["dir"]) > len(best["dir"])):
-            best = c
-    if best:
-        remote, base = split_source(best["source"])
-        rel = os.path.relpath(path, best["dir"])
-        rel = "" if rel == "." else rel
-        full = "/".join(x for x in (base.strip("/"), rel) if x)
-        wu = remotes.get(remote, {}).get("web_url")
-        out = {"source": f"{remote}:{full}", "kind": best.get("kind", "nix"),
-               "web_url": web_link(wu, full) if wu else None,
-               "last_ok": best.get("last_ok"), "age_s": age_s(best.get("last_ok"))}
-    else:
-        mroot = mount_root()
-        if not under(path, mroot) or path == os.path.normpath(mroot):
-            print("not under a SharePoint mount or copy", file=sys.stderr)
-            return 1
-        parts = os.path.relpath(path, mroot).split(os.sep)
-        remote, rel = parts[0], "/".join(parts[1:])
-        wu = remotes.get(remote, {}).get("web_url")
-        out = {"source": f"{remote}:{rel}", "kind": "mount", "web_url": web_link(wu, rel) if wu else None,
-               "last_ok": None, "age_s": None}
+    loc = sp_projects.locate_or_guess(path)
+    if loc is None:
+        print("not under a SharePoint mount or copy", file=sys.stderr)
+        return 1
+    remote, rel = loc["remote"], loc["rel"]
+    out = {"source": f"{remote}:{rel}", "kind": loc["kind"], "web_url": web_url_for(remote, rel, remotes),
+           "last_ok": None, "age_s": None}
+    if loc["kind"] == "copy":
+        c = s["copies"].get(loc.get("name"), {})
+        out.update(kind=c.get("kind", "nix"), last_ok=c.get("last_ok"), age_s=age_s(c.get("last_ok")))
+    import sp_graph
+    deadline = time.monotonic() + WHERE_ONLINE_S
+    is_dir = os.path.isdir(path)
+    ok, _ = sp_write.allowed(remote, rel, is_dir=is_dir)
+    out["write"] = {"allowed": ok, "how": sp_write.HOW if ok else None,
+                    "why": None if ok else sp_write.refusal(remote, rel, is_dir=is_dir),
+                    "signed_in": sp_write.write_signed_in(timeout=sp_graph.time_left(3, deadline))}
+    # SharePoint's own answer only: a draft's mtime is the agent's edit, not SharePoint's.
+    when, by = (None, None) if a.offline else last_change(remote, rel, deadline)
+    out["changed"] = {"when": when, "by": by}
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -457,7 +525,7 @@ def attention(s):
     is one problem, however many libraries it stops."""
     s = view(s)
     out = {}
-    for k, (title, _, _) in problems(s).items():
+    for k, (title, _, _) in _problems(s).items():
         if k == "paused":
             continue
         if k == "signin":
@@ -559,7 +627,13 @@ def signin_remotes(s):
 
 
 def problems(s):
-    """{key: (title, body, [(action, label)])} from status.json."""
+    """{key: (title, body, [(action, label)])} from status.json and
+    drafts.json; title and body are Pango markup (names escaped)."""
+    return {k: (html.escape(t, quote=False), html.escape(b, quote=False), acts)
+            for k, (t, b, acts) in _problems(s).items()}
+
+
+def _problems(s):
     s = view(s)
     out = {}
     signin = signin_remotes(s)
@@ -602,6 +676,21 @@ def problems(s):
             continue
         out[f"budget:{n}"] = (f"{n} backup at {p}% of its budget",
                               f"{human(used)} of {human(budget)} (current and kept versions).", [("open", "Open backup")])
+    # Working copies queued behind Word (sp_drafts): drafts.json, not status.json.
+    import sp_drafts
+    for path, d in sorted(load_json("drafts.json").items()):
+        if isinstance(d, dict) and d.get("state") == "queued":
+            name = os.path.basename(d.get("path") or path)
+            if sp_drafts.queue_expired(d):  # send-queued no longer tries it
+                out[f"queued:{path}"] = (
+                    "1 file was not sent: open in Word for a week",
+                    f"{name} stays a working copy. Send it again, or as a copy.",
+                    [("send-copy", "Send as a copy")])
+                continue
+            out[f"queued:{path}"] = (
+                "1 file is waiting: open in Word",
+                f"{name} is open on someone's PC. It will be sent when it's closed, or send it as a copy.",
+                [("send-copy", "Send as a copy"), ("keep", "Keep waiting")])
     return out
 
 
@@ -824,6 +913,22 @@ def act(action, problem):
     if action == "open":
         d = s["backups"].get(name, {}).get("dir")
         return launch(["xdg-open", d]) if d else 1
+    if action == "keep":  # a queued draft: keep waiting (the notification is done)
+        return 0
+    if action == "send-copy":  # queued:<draft path>
+        import sp_drafts
+        e = load_json("drafts.json").get(name)
+        if not isinstance(e, dict):
+            print(f"no working copy {name!r}", file=sys.stderr)
+            return 1
+        # Leaving the queue refreshes the notifications (sp_drafts).
+        return sp_drafts.send_one(name, e.get("note") or "sent as a copy", as_copy=True, wait=False)
+    if action == "review":  # the launcher's "Sent by agents"
+        import sp_drafts
+        return run(["vicinae", "deeplink", sp_drafts.SENT_DEEPLINK])
+    if action == "undo-sent":  # sent:<id>,<id>...
+        import sp_drafts
+        return sp_drafts.undo_batch([i for i in name.split(",") if i])
     print(f"unknown action {action!r}", file=sys.stderr)
     return 2
 
@@ -1162,12 +1267,16 @@ def parser():
     q.add_argument("--site", required=True)
     q.add_argument("--library", required=True)
     q.add_argument("--web-url", default="")
+    q.add_argument("--drive-id", default="")
+    q.add_argument("--site-id", default="")
+    q.add_argument("--site-url", default="")
     q.set_defaults(fn=cmd_remember)
     q = sub.add_parser("status")
     q.add_argument("--json", action="store_true")
     q.set_defaults(fn=cmd_status)
     q = sub.add_parser("where")
     q.add_argument("path")
+    q.add_argument("--offline", action="store_true", help="no Graph call: changed.by stays null")
     q.set_defaults(fn=cmd_where)
     q = sub.add_parser("fresh")
     q.add_argument("copy")
@@ -1181,7 +1290,8 @@ def parser():
     q = sub.add_parser("notify-scan", help="show, replace and close notifications to match status.json")
     q.set_defaults(fn=cmd_notify_scan)
     q = sub.add_parser("act", help="run a notification's action")
-    q.add_argument("action", choices=("login", "force", "force-all", "once", "open-web", "show", "open"))
+    q.add_argument("action", choices=("login", "force", "force-all", "once", "open-web", "show", "open", "keep",
+                                      "send-copy", "review", "undo-sent"))
     q.add_argument("problem")
     q.set_defaults(fn=cmd_act)
     q = sub.add_parser("budget-plan", help="prune versions so upstream + versions fit; exit 3 if upstream alone doesn't")
@@ -1205,6 +1315,19 @@ def parser():
     q.add_argument("path")
     q.add_argument("--version", help="a versions/<stamp> (default: current/)")
     q.set_defaults(fn=cmd_restore)
+    import sp_doctor
+    import sp_drafts
+    import sp_links  # siblings import this module; loaded late to avoid a cycle
+    import sp_projects
+    import sp_thunar
+    import sp_write
+
+    sp_doctor.register(sub)
+    sp_drafts.register(sub)
+    sp_links.register(sub)
+    sp_projects.register(sub)
+    sp_thunar.register(sub)
+    sp_write.register(sub)
     return p
 
 

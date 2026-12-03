@@ -3,7 +3,12 @@
 #
 #   mounts  ~/sharepoint/<remote>      read-only FUSE mount per library, full
 #                                      VFS cache: browse the tree, a file
-#                                      downloads when opened (cache capped)
+#                                      downloads when opened (cache capped).
+#                                      With `projectsDir`: <projectsDir>/
+#                                      <project>/<Library>, one folder per
+#                                      site (offline/ links to its copies,
+#                                      drafts/, AGENTS.md for agents); the
+#                                      old path becomes a symlink to it
 #   syncs   ~/data/sharepoint/<name>   a mirror of chosen folders on a timer:
 #                                      what agents and scripts read (grep,
 #                                      pandas, duckdb on a mount would pull
@@ -62,6 +67,11 @@
 # budget), replaced rather than repeated, closed once the problem clears.
 # Waybar shows a glyph (custom/sharepoint, refreshed by SIGRTMIN+14), quiet
 # when all is well, with the problem count otherwise.
+# Agents' sends (8B, sp_drafts.py): one that finds the file open in Word
+# waits, then queues (sharepoint-send-queue.timer retries hourly; the
+# owner is told through notify-scan); every send that went through is a
+# line in $state/sent.jsonl, and a transient unit (sharepoint-sent-notify)
+# shows one message per batch, with Review and Undo.
 #
 # Backups keep a journal per run (journal/<stamp>.txt: + added, * changed,
 # - deleted): `sharepoint changes|versions|restore` (restore copies to
@@ -76,6 +86,23 @@
 # hash never match what was uploaded: syncs pass --ignore-size and
 # --ignore-checksum and compare modification times. Mounts are read-only:
 # write through the web UI, Teams, or the M365 connector.
+#
+# Round 2. Links: `sharepoint open <link|path|name>` maps a pasted link to
+# the local file (offline for plain addresses, Graph /shares for sharing
+# links; exit 3 = library not connected, 4 = no access), `search` asks
+# Graph by name. Writing (agents): `edit` takes a working copy under
+# drafts/, `send` uploads it through Graph with If-Match after re-checking
+# the eTag/cTag (exit 3 = changed on SharePoint, 4 = folder not allowed,
+# 5 = queued while open in Word, 6 = sign-in missing); no delete, no
+# rename; `sent`/`undo` restore through SharePoint's version history.
+# Uploads use a second, separate sign-in (`login --write`, remote
+# `auth.writeRemote`); mounts, copies and backups keep the read-only one.
+# Only folders in ~/.config/sharepoint/writable.json or `writable` accept
+# a send (`allow-write`, from a terminal or the launcher only): a guard
+# against mistakes, not a boundary. `doctor` probes the three tenant
+# behaviours this relies on. Thunar gets a "SharePoint" submenu merged
+# into uca.xml (it has no location condition, so the entries say "Not a
+# SharePoint file" elsewhere).
 {self, ...}: let
   # Python core: state (status.json), run classification, where/fresh/bar.
   # Paths and nix-declared mounts come in through the environment (`env`
@@ -86,9 +113,10 @@
       meta.mainProgram = "sharepoint-core";
     } ''
       makeWrapper ${pkgs.python3}/bin/python3 $out/bin/sharepoint-core \
-        --add-flags ${./sharepoint/sharepoint_core.py} \
+        --add-flags ${./sharepoint}/sharepoint_core.py \
+        --set-default SHAREPOINT_CORE $out/bin/sharepoint-core \
         ${pkgs.lib.concatStringsSep " " (pkgs.lib.mapAttrsToList (k: v: "--set-default ${k} ${pkgs.lib.escapeShellArg v}") env)} \
-        --suffix PATH : ${pkgs.lib.makeBinPath ([pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd pkgs.xdg-utils pkgs.procps] ++ extraPath)}
+        --suffix PATH : ${pkgs.lib.makeBinPath ([pkgs.rclone pkgs.util-linux pkgs.libnotify pkgs.systemd pkgs.xdg-utils pkgs.procps pkgs.wl-clipboard] ++ extraPath)}
     '';
 
   # One copy run (declared syncs and ad hoc copies): mirror the source into
@@ -290,8 +318,18 @@ in {
       SHAREPOINT_BACKUP_DIR = cfg.backupDir;
       SHAREPOINT_NIX_MOUNTS = lib.concatStringsSep " " mountRemotes;
       SHAREPOINT_NIX_SYNCS = lib.concatStringsSep " " (lib.attrNames cfg.syncs);
+      # One folder per site (sp_projects.py); "" keeps the <mountDir>/<remote> layout.
+      SHAREPOINT_PROJECTS_DIR =
+        if cfg.projectsDir == null
+        then ""
+        else "${home}/${cfg.projectsDir}";
+      SHAREPOINT_DRAFTS_DIR = "${home}/${cfg.draftsDir}";
       # The sign-in's own remote: checked, but not a library (readers skip it).
       SHAREPOINT_ACCOUNT_REMOTE = cfg.auth.accountRemote;
+      # The separate read-write sign-in, used only to send (sp_write, send).
+      SHAREPOINT_WRITE_REMOTE = cfg.auth.writeRemote;
+      # Folders agents may write in, from the host config (can't be denied by hand).
+      SHAREPOINT_NIX_WRITABLE = lib.concatStringsSep "\n" cfg.writable;
       # waybar custom/sharepoint refresh: pkill -RTMIN+14 waybar after each status.json write.
       SHAREPOINT_BAR_SIGNAL = "14";
       SHAREPOINT_PAUSE_ON_METERED =
@@ -322,6 +360,43 @@ in {
     # path unit on status.json covers the rest). --no-block: the waiters
     # notify-scan leaves behind must live in sharepoint-notify's cgroup.
     notifyAfter = "-${lib.getExe' pkgs.systemd "systemctl"} --user start --no-block sharepoint-notify.service";
+
+    # One mount, for both the Nix-declared units and the sharepoint-mount@
+    # template. `start` asks the core where the library goes (its project
+    # folder, else <mountDir>/<remote>; `--prepare` makes it, links the old
+    # path to it and records it in $XDG_RUNTIME_DIR/sharepoint/mount-<remote>),
+    # then execs rclone: it stays the main PID for Type=notify. `stop`
+    # unmounts what `start` recorded, else both possible places.
+    mountRun = pkgs.writeShellApplication {
+      name = "sharepoint-mount-run";
+      runtimeInputs = [pkgs.rclone pkgs.coreutils core];
+      text = ''
+        mode=''${1:-} remote=''${2:-}
+        [ -n "$remote" ] || { echo "usage: sharepoint-mount-run start <remote> <size> <age> [extra...] | stop <remote>" >&2; exit 2; }
+        rt="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/sharepoint/mount-$remote"
+        case "$mode" in
+          start)
+            size=$3 age=$4
+            shift 4
+            dir=$(sharepoint-core mount-dir --prepare "$remote")
+            exec rclone mount "$remote:" "$dir" --read-only --vfs-cache-mode full \
+              --vfs-cache-max-size "$size" --vfs-cache-max-age "$age" --dir-cache-time 15m \
+              --poll-interval 1m --cache-dir "''${XDG_CACHE_HOME:-$HOME/.cache}/rclone-sharepoint" \
+              --log-level NOTICE "$@"
+            ;;
+          stop)
+            if [ -s "$rt" ]; then
+              /run/wrappers/bin/fusermount3 -uz "$(<"$rt")" 2>/dev/null || true
+              rm -f -- "$rt"
+            else
+              /run/wrappers/bin/fusermount3 -uz "$(sharepoint-core mount-dir "$remote")" 2>/dev/null || true
+              /run/wrappers/bin/fusermount3 -uz "$HOME/${cfg.mountDir}/$remote" 2>/dev/null || true
+            fi
+            ;;
+          *) echo "unknown mode '$mode'" >&2; exit 2 ;;
+        esac
+      '';
+    };
 
     check = pkgs.writeShellApplication {
       name = "sharepoint-check";
@@ -364,6 +439,8 @@ in {
         done
         mv "$out" "$state/status"
         cat "$state/status"
+        # Project folders: offline/ links and AGENTS.md (hourly, with the check).
+        sharepoint-core project-sync || true
         exit "$failed"
       '';
     };
@@ -387,6 +464,8 @@ in {
       text = ''
         account=${lib.escapeShellArg cfg.auth.accountRemote}
         scopes=${lib.escapeShellArg cfg.auth.scopes}
+        write_remote=${lib.escapeShellArg cfg.auth.writeRemote}
+        write_scopes=${lib.escapeShellArg cfg.auth.writeScopes}
         marker=sharepoint-nix
         auth=()
         ${lib.optionalString (cfg.auth.clientId != null) ''
@@ -421,6 +500,40 @@ in {
             n=$((n + 1))
           done < <(rclone config dump | jq -r --arg m "$marker" 'to_entries[] | select(.value.description == $m) | .key')
           echo "Signed in; $n libraries updated."
+        }
+
+        # The second, read-write sign-in (9A): its own remote, never handed the
+        # read token (its description isn't sharepoint-nix*), used only by
+        # `sharepoint send`, `undo` and `doctor`'s probe.
+        signin_write() {
+          echo "A second sign-in, for sending agents' changes back to SharePoint."
+          echo "It asks Microsoft for full access to your files (read and write);"
+          echo "sharepoint uses it only to send a working copy to a folder you allowed"
+          echo "(sharepoint allow-write). Mounts, copies and backups keep the read-only one."
+          echo "Over SSH: reconnect with 'ssh -L 53682:localhost:53682 <host>' and open"
+          echo "the http://127.0.0.1:53682/auth?... link it prints on your machine."
+          if has "$write_remote"; then
+            rclone config update "$write_remote" access_scopes="$write_scopes" config_refresh_token=true
+          else
+            # The account's app (client id/secret), as `add` does.
+            extra=()
+            for k in client_id client_secret; do
+              v=$(conf "$account" "$k")
+              [ -z "$v" ] || extra+=("$k=$v")
+            done
+            if [ "''${#extra[@]}" -eq 0 ] && [ "''${#auth[@]}" -gt 0 ]; then
+              read -rsp "Client secret of the app registration (kept obscured in rclone.conf): " secret
+              echo
+              extra=("''${auth[@]}" client_secret="$secret")
+              rclone config create "$write_remote" onedrive access_scopes="$write_scopes" \
+                description=sharepoint-write "''${extra[@]}"
+            else
+              # Copied values are already obscured.
+              rclone config create "$write_remote" onedrive access_scopes="$write_scopes" \
+                description=sharepoint-write "''${extra[@]}" --no-obscure
+            fi
+          fi
+          echo "Signed in for writing ($write_remote)."
         }
 
         # A current access token: listing the account refreshes it if needed.
@@ -482,12 +595,13 @@ in {
           fi
         }
 
-        remember() { # remote site library web_url -> remotes.json (atomic, locked)
-          sharepoint-core remember "$1" --site "$2" --library "$3" --web-url "$4"
+        remember() { # remote site library web_url drive_id site_id site_url -> remotes.json (atomic, locked)
+          sharepoint-core remember "$1" --site "$2" --library "$3" --web-url "$4" \
+            --drive-id "$5" --site-id "$6" --site-url "$7"
         }
 
         add() {
-          remote=''${1:-} site=''${2:-} library=''${3:-}
+          remote=''${1:-} site=''${2:-} library=''${3:-} siteid="" siteurl=""
           TOKEN=$(token)
           if [ -z "$site" ]; then
             site=$( { printf 'Your OneDrive\tonedrive\n'; sites | awk -F'\t' '{printf "%s  (%s)\t%s\n", $1, $2, $3}'; } |
@@ -501,8 +615,10 @@ in {
             weburl=$(jq -r '.webUrl // empty' <<<"$drive")
           else
             site=$(resolve_site "$site")
+            siteid=$site
             sinfo=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/v1.0/sites/$site?\$select=displayName,webUrl")
             sname=$(jq -r .displayName <<<"$sinfo")
+            siteurl=$(jq -r '.webUrl // empty' <<<"$sinfo")
             sdisplay=$sname
             drives=$(drives_of "$site")
             if [ -z "$library" ]; then
@@ -517,19 +633,25 @@ in {
             weburl=$(jq -r --arg n "$library" 'select(.name == $n) | .webUrl // empty' <<<"$drives" | head -1)
             type=documentLibrary
           fi
+          # The same library again, under whatever name it was connected
+          # (e.g. before remotes.json existed): refresh what remotes.json
+          # knows of it. Not the sign-ins' own remotes.
+          existing=$(rclone config dump | jq -r --arg id "$id" --arg a "$account" --arg w "$write_remote" \
+            '[to_entries[] | select(.key != $a and .key != $w and (.value.drive_id // "") == $id) | .key][0] // empty')
+          if [ -n "$existing" ]; then
+            remember "$existing" "$sdisplay" "$library" "$weburl" "$id" "$siteid" "$siteurl"
+            echo "$existing → $sname / $library (connected already; details refreshed)"
+            return 0
+          fi
           if [ -z "$remote" ]; then
             remote=$(slug "$sname")
+            # A name without Latin letters (an Arabic site): the site's address.
+            [ -n "$remote" ] || remote=$(slug "''${siteurl##*/}")
+            [ -n "$remote" ] || remote=site
             case "$library" in Documents | "Shared Documents" | OneDrive) ;; *) remote="$remote-$(slug "$library")" ;; esac
             if [ -t 0 ]; then read -rei "$remote" -p "Name for it: " remote; fi
           fi
-          if has "$remote"; then
-            # The same library again (e.g. connected before remotes.json
-            # existed): refresh what remotes.json knows of it.
-            if [ "$(conf "$remote" drive_id)" = "$id" ]; then
-              remember "$remote" "$sdisplay" "$library" "$weburl"
-              echo "$remote → $sname / $library (connected already; details refreshed)"
-              return 0
-            fi
+          if has "$remote" || [ "$remote" = "$account" ] || [ "$remote" = "$write_remote" ]; then
             echo "'$remote' exists already." >&2
             exit 1
           fi
@@ -541,7 +663,7 @@ in {
           rclone config create "$remote" onedrive token="$(conf "$account" token)" \
             drive_id="$id" drive_type="$type" access_scopes="$scopes" description="$marker" \
             "''${extra[@]}" config_refresh_token=false --non-interactive --no-obscure >/dev/null
-          remember "$remote" "$sdisplay" "$library" "$weburl"
+          remember "$remote" "$sdisplay" "$library" "$weburl" "$id" "$siteid" "$siteurl"
           echo "$remote → $sname / $library"
           rclone lsf --max-depth 1 "$remote:" | head -10 | sed 's/^/  /'
           echo
@@ -550,9 +672,15 @@ in {
           echo "  preferences.sharepoint.syncs.<name> = {remote = \"$remote\"; path = \"<folder>\";};"
         }
 
-        usage() { echo "usage: sharepoint-login login | add [remote] [site] [library] | sites [--json] | libraries <site> [--json]" >&2; exit 2; }
+        usage() { echo "usage: sharepoint-login login [--write] | add [remote] [site] [library] | sites [--json] | libraries <site> [--json]" >&2; exit 2; }
         case "''${1:-}" in
-          login) signin ;;
+          login)
+            case "''${2:-}" in
+              "") signin ;;
+              --write) signin_write ;;
+              *) usage ;;
+            esac
+            ;;
           add) shift; add "$@" ;;
           sites)
             if [ "''${2:-}" = --json ]; then
@@ -618,9 +746,12 @@ in {
 
     cli = pkgs.writeShellApplication {
       name = "sharepoint";
-      runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk check login core];
+      runtimeInputs = [pkgs.rclone pkgs.systemd pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.gawk pkgs.jq check login core];
       text = ''
         ${lib.concatStrings (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") coreEnv)}
+        # This CLI, for the core's `open --connect` (add, then mount).
+        SHAREPOINT_CLI=$(realpath -e -- "$0" 2>/dev/null || echo sharepoint)
+        export SHAREPOINT_CLI
         state="''${XDG_STATE_HOME:-$HOME/.local/state}/sharepoint"
         adhoc="$state/adhoc"
         units="''${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -633,17 +764,69 @@ in {
 
           status [--json]                 everything at a glance (default); --json:
                                           status.json plus live mounts
-          where <path>                    the SharePoint source and web link of a file
-                                          in a copy or mount (JSON)
+          where <path> [--offline]        the SharePoint source and web link of a file
+                                          in a copy, mount or drafts folder, whether
+                                          agents may write it, who changed it last
+                                          (JSON; --offline: no SharePoint call)
           fresh <copy> --within <age>     exit 0 when the copy's last good run is
                                           within <age> (90s, 15m, 2h, 3d), 1 if not
           ls                              mounts and copies, nix or ad hoc
           login                           sign in (or again, when it expired): every
                                           library picks up the new sign-in
+          login --write                   the second sign-in, read-write, used only
+                                          to send agents' changes to allowed folders
+          allow-write <path|remote:path>  let agents write in this folder (you only:
+                                          from a terminal or the launcher)
+          deny-write <path|remote:path>   stop agents writing there
+          writable [--json]               folders agents may write in
+          writable --check <remote:path|path> [--dir] [--json]
+                                          may agents write there, through what entry
+          writable --signed-in            exit 0 when the write sign-in exists, else 6
+          edit <file> [--refresh] [--json]
+                                          a working copy of a SharePoint file in an
+                                          allowed folder, in the drafts folder
+                                          (--refresh: SharePoint's version again,
+                                          yours kept as <name>.mine)
+          send <working copy> -m <note> [--as-copy] [--no-wait]
+                                          send it back; exit 3 (nothing sent) when
+                                          SharePoint's file changed meanwhile or the
+                                          name is taken, 4 not allowed there, 5 open
+                                          in Word, 6 no write sign-in
+          drafts [--json]                 working copies and their state
+          discard <working copy>          move a working copy aside and forget it
+          sent [--json] [--since 7d]      what agents sent, newest first, and what
+                                          waits for Word to close (--json: queued
+                                          ones as {"waiting": true, ...})
+          undo <id>                       put back the version an agent's send
+                                          replaced (exit 3 when it changed since)
+          doctor [--share-link <url>] [--probe-folder <path|remote:path>] [--word] [--json]
+                                          probe the tenant once, after a deploy: sign-ins,
+                                          whether sharing links resolve, whether If-Match
+                                          is honoured (a probe file is created in an
+                                          allowed folder and deleted), and --word, a save
+                                          while the file is open in Word for the web
+                                          (needs a terminal); results in doctor.json
           add [remote] [site] [library]   pick a site, then a library, and connect it
+          open <link|path|name> [--print|--json] [--connect]
+                                          the local file of a pasted SharePoint link
+                                          (mount, or an offline copy first); exit 3
+                                          when its library isn't connected (--connect
+                                          connects and mounts it), 4 no access
+          search <text> [--json] [--limit <n>]
+                                          find files by name across SharePoint,
+                                          connected libraries first
           sites [--json]                  the SharePoint sites you can reach
           libraries <site> [--json]       a site's libraries (site id, URL or onedrive)
           mount <remote>                  mount a library now (ad hoc, kept until unmount)
+          projects [--json]               project folders (one per site) and their libraries
+          add-project <site link> [--library <name>]... [--all]
+                                          connect a site's libraries (all but the
+                                          system ones; --all: those too), mount them;
+                                          the last line is "project <folder>"
+          project-plan <site link> [--site-name <name>] [--json]
+                                          the folder add-project would use (creates nothing)
+          migrate-projects [--dry-run]    move every library into its project folder
+                                          (the old paths become links), then remount
           unmount <remote>                stop an ad hoc mount
           copy <name> <remote>:<path> [--every <OnCalendar>] [--max-delete <n|none>]
                                           keep a synced copy in ~/${cfg.syncDir}/<name>
@@ -673,9 +856,16 @@ in {
           for y in "$@"; do [ "$x" = "$y" ] && return 0; done
           return 1
         }
+        # Template instances are wired in by hand (want, below): home-manager
+        # owns the templates, and an [Install] there makes it start the
+        # bare template on every switch.
         adhoc_mounts() {
-          systemctl --user list-unit-files --no-legend 'sharepoint-mount@*.service' 2>/dev/null |
-            awk '$2 == "enabled" {print $1}' | sed -E 's/^sharepoint-mount@(.*)\.service$/\1/'
+          local f
+          for f in "$units"/default.target.wants/sharepoint-mount@*.service; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            f=''${f##*/sharepoint-mount@}
+            echo "''${f%.service}"
+          done
         }
         adhoc_copies() {
           local f
@@ -686,6 +876,27 @@ in {
           done
         }
         has_remote() { rclone listremotes | grep -qxF "$1:"; }
+        # The sign-ins' own remotes are not libraries: the read one is a whole
+        # personal OneDrive, and the write one must never be mounted or copied.
+        not_signin() {
+          if [ "$1" = "$SHAREPOINT_WRITE_REMOTE" ]; then
+            echo "'$1' is the write sign-in (sharepoint login --write), not a library: it is never mounted or copied." >&2
+            exit 2
+          fi
+          if [ "$1" = "$SHAREPOINT_ACCOUNT_REMOTE" ]; then
+            echo "'$1' is the sign-in's own remote, not a library. Connect a library: sharepoint add" >&2
+            exit 2
+          fi
+        }
+        # The relative link `systemctl enable` would make, to the template
+        # home-manager keeps current. Not `systemctl add-wants`: it copies
+        # the target and pins the instance to today's store path.
+        want() {
+          local template=''${2%%@*}@.''${2##*.}
+          mkdir -p "$units/$1.wants"
+          ln -sfn "../$template" "$units/$1.wants/$2"
+          systemctl --user daemon-reload
+        }
         drop_timer_override() {
           rm -f "$units/sharepoint-copy@$1.timer.d/every.conf"
           rmdir "$units/sharepoint-copy@$1.timer.d" 2>/dev/null || true
@@ -747,12 +958,19 @@ in {
           ls) list ;;
           check) sharepoint-check ;;
           login | reconnect)
+            if [ "''${2:-}" = --write ]; then
+              exec sharepoint-login login --write
+            fi
+            [ $# -le 1 ] || { usage; exit 2; }
             sharepoint-login login
             start_units
             ;;
           add | setup)
             shift
-            out=$(sharepoint-login add "$@" | tee /dev/stderr)
+            # Not `| tee /dev/stderr`: under the launcher stderr can't be
+            # reopened, and pipefail turned that into a failed connect.
+            out=$(sharepoint-login add "$@")
+            printf '%s\n' "$out"
             remote=$(sed -nE '1s/^([^ ]+) → .*/\1/p' <<<"$out")
             if [ -n "$remote" ] && [ -t 0 ]; then
               read -rp "Mount $remote now (ad hoc)? [Y/n] " yn
@@ -762,8 +980,23 @@ in {
           sites) shift; sharepoint-login sites "$@" ;;
           libraries) shift; sharepoint-login libraries "$@" ;;
           where)
-            [ $# -eq 2 ] || { usage; exit 2; }
-            exec sharepoint-core where "$2"
+            shift
+            [ $# -ge 1 ] || { usage; exit 2; }
+            exec sharepoint-core where "$@"
+            ;;
+          allow-write | deny-write | writable)
+            # The core refuses allow/deny without a terminal or
+            # SHAREPOINT_FROM_LAUNCHER=1, and refreshes AGENTS.md after a change.
+            exec sharepoint-core "$@"
+            ;;
+          edit | send | drafts | discard | sent | undo)
+            # Working copies (sp_drafts.py): allow-list checked in the core.
+            exec sharepoint-core "$@"
+            ;;
+          open | search | doctor)
+            verb=$1
+            shift
+            exec sharepoint-core "$verb" "$@"
             ;;
           fresh)
             if [ $# -ne 4 ] || [ "$3" != --within ]; then usage; exit 2; fi
@@ -772,15 +1005,81 @@ in {
           mount)
             [ $# -eq 2 ] || { usage; exit 2; }
             valid "$2"
+            not_signin "$2"
             if in_list "$2" "''${nix_mounts[@]}"; then echo "$2 is mounted by the host config already." >&2; exit 1; fi
             has_remote "$2" || { echo "No library '$2'. Connect it first: sharepoint add $2" >&2; exit 1; }
-            systemctl --user enable --now "sharepoint-mount@$2.service"
-            echo "Mounted at ~/${cfg.mountDir}/$2"
+            want default.target "sharepoint-mount@$2.service"
+            systemctl --user start "sharepoint-mount@$2.service"
+            echo "Mounted at $(sharepoint-core mount-dir "$2")"
+            ;;
+          projects | project-plan)
+            verb=$1
+            shift
+            exec sharepoint-core "$verb" "$@"
+            ;;
+          migrate-projects)
+            shift
+            sharepoint-core migrate-projects "$@"
+            if [ "''${1:-}" != --dry-run ]; then start_units; fi
+            ;;
+          add-project)
+            [ $# -ge 2 ] || { usage; exit 2; }
+            link=$2
+            shift 2
+            libs=() all=0
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --library) [ $# -ge 2 ] || { usage; exit 2; }; libs+=("$2"); shift 2 ;;
+                --all) all=1; shift ;;
+                *) usage; exit 2 ;;
+              esac
+            done
+            # SharePoint's own libraries, not a project's files.
+            system_libs=("Site Assets" "Form Templates" "Style Library" "Site Pages" "Preservation Hold Library")
+            if [ "''${#libs[@]}" -eq 0 ]; then
+              names=$(sharepoint-login libraries "$link" --json | jq -r '.[].name')
+              while IFS= read -r n; do
+                [ -n "$n" ] || continue
+                if [ "$all" = 1 ] || ! in_list "$n" "''${system_libs[@]}"; then libs+=("$n"); fi
+              done <<<"$names"
+            fi
+            [ "''${#libs[@]}" -gt 0 ] || { echo "No libraries to connect in $link." >&2; exit 1; }
+            dir="" failed=0 err=$(mktemp)
+            for n in "''${libs[@]}"; do
+              # remember assigns the project; no name prompt (stdin closed).
+              # A library that fails is reported; the others still connect.
+              if ! out=$(sharepoint-login add "" "$link" "$n" </dev/null 2>"$err"); then
+                printf '%s: %s\n' "$n" "$(tr '\n' ' ' <"$err" | sed 's/ *$//')" >&2
+                failed=1
+                continue
+              fi
+              cat -- "$err" >&2
+              printf '%s\n' "$out"
+              remote=$(sed -nE '1s/^([^ ]+) → .*/\1/p' <<<"$out")
+              [ -n "$remote" ] || continue
+              if [ "$remote" = "$SHAREPOINT_WRITE_REMOTE" ] || [ "$remote" = "$SHAREPOINT_ACCOUNT_REMOTE" ]; then
+                echo "$n: '$remote' is a sign-in, not a library; not mounted" >&2
+                failed=1
+                continue
+              fi
+              if ! in_list "$remote" "''${nix_mounts[@]}"; then
+                want default.target "sharepoint-mount@$remote.service"
+                systemctl --user start "sharepoint-mount@$remote.service" || true
+              fi
+              dir=$(dirname -- "$(sharepoint-core mount-dir "$remote")")
+            done
+            rm -f -- "$err"
+            sharepoint-core project-sync || true
+            # Machine-readable for the launcher: only when a library was connected.
+            [ -z "$dir" ] || echo "project $dir"
+            exit "$failed"
             ;;
           unmount)
             [ $# -eq 2 ] || { usage; exit 2; }
             if in_list "$2" "''${nix_mounts[@]}"; then echo "$2 comes from the host config: remove it there." >&2; exit 1; fi
-            systemctl --user disable --now "sharepoint-mount@$2.service"
+            systemctl --user stop "sharepoint-mount@$2.service" || true
+            rm -f "$units/default.target.wants/sharepoint-mount@$2.service"
+            systemctl --user daemon-reload
             ;;
           copy)
             [ $# -ge 3 ] || { usage; exit 2; }
@@ -796,6 +1095,7 @@ in {
             valid "$name"
             if in_list "$name" "''${nix_syncs[@]}"; then echo "$name is a copy in the host config already." >&2; exit 1; fi
             [[ $src == *:* ]] || { echo "Source is <remote>:<path>, e.g. alex-survey:Field Data/2026" >&2; exit 2; }
+            not_signin "''${src%%:*}"
             has_remote "''${src%%:*}" || { echo "No library ''${src%%:*}. Connect it first: sharepoint add" >&2; exit 1; }
             [[ $maxdel =~ ^([0-9]+|none)$ ]] || { echo "--max-delete takes a number or none." >&2; exit 2; }
             if [ -n "$every" ]; then systemd-analyze calendar "$every" >/dev/null || exit 2; fi
@@ -810,7 +1110,8 @@ in {
               drop_timer_override "$name"
             fi
             systemctl --user daemon-reload
-            systemctl --user enable --now "sharepoint-copy@$name.timer"
+            want timers.target "sharepoint-copy@$name.timer"
+            systemctl --user start "sharepoint-copy@$name.timer"
             run_copy "$name"
             ;;
           uncopy)
@@ -818,7 +1119,8 @@ in {
             name=$2
             if in_list "$name" "''${nix_syncs[@]}"; then echo "$name comes from the host config: remove it there." >&2; exit 1; fi
             [ -f "$adhoc/copy-$name.env" ] || { echo "No ad hoc copy '$name'." >&2; exit 1; }
-            systemctl --user disable --now "sharepoint-copy@$name.timer" || true
+            systemctl --user stop "sharepoint-copy@$name.timer" || true
+            rm -f "$units/timers.target.wants/sharepoint-copy@$name.timer"
             rm -f "$adhoc/copy-$name.env" "$state/synced-$name"
             sharepoint-core forget copy "$name" || true
             drop_timer_override "$name"
@@ -855,27 +1157,17 @@ in {
     };
 
     # coreEnv as systemd Environment= entries (quoted: values may hold spaces).
-    coreEnvUnit = lib.mapAttrsToList (k: v: ''"${k}=${v}"'') coreEnv;
+    # Newlines (SHAREPOINT_NIX_WRITABLE) as C escapes: systemd unescapes
+    # quoted Environment= values, and a raw newline would end the line.
+    coreEnvUnit = lib.mapAttrsToList (k: v: ''"${k}=${lib.replaceStrings ["\n"] ["\\n"] v}"'') coreEnv;
 
-    mountArgs = remote: dir: size: age: extra:
-      lib.concatStringsSep " " ([
-          rclone
-          "mount"
-          "${remote}:"
-          dir
-          "--read-only"
-          "--vfs-cache-mode full"
-          "--vfs-cache-max-size ${size}"
-          "--vfs-cache-max-age ${age}"
-          "--dir-cache-time 15m"
-          "--poll-interval 1m"
-          "--cache-dir %C/rclone-sharepoint"
-          "--log-level NOTICE"
-        ]
-        ++ extra);
+    # rclone mount through sharepoint-mount-run (where it mounts comes from
+    # the core: the project folder or <mountDir>/<remote>).
+    mountStart = remote: size: age: extra:
+      lib.concatStringsSep " " ([(lib.getExe mountRun) "start" remote size age] ++ extra);
+    mountStop = remote: "-${lib.getExe mountRun} stop ${remote}";
 
     mountUnit = remote: let
-      dir = "%h/${cfg.mountDir}/${remote}";
       lib' = cfg.libraries.${remote};
     in {
       Unit = {
@@ -885,11 +1177,10 @@ in {
       };
       Service = {
         Type = "notify";
-        Environment = [fusePath];
+        Environment = [fusePath] ++ coreEnvUnit;
         ExecCondition = "${hasRemote} ${remote}";
-        ExecStartPre = "${lib.getExe' pkgs.coreutils "mkdir"} -p ${dir}";
-        ExecStart = mountArgs remote dir lib'.cacheMaxSize lib'.cacheMaxAge lib'.extraArgs;
-        ExecStopPost = ["-/run/wrappers/bin/fusermount3 -uz ${dir}" notifyAfter];
+        ExecStart = mountStart remote lib'.cacheMaxSize lib'.cacheMaxAge lib'.extraArgs;
+        ExecStopPost = [(mountStop remote) notifyAfter];
         Restart = "on-failure";
         RestartSec = 30;
       };
@@ -979,6 +1270,20 @@ in {
             remotes get their tokens from it. Not mounted.
           '';
         };
+        writeRemote = lib.mkOption {
+          type = lib.types.str;
+          default = "sharepoint-write";
+          description = ''
+            rclone remote of the second, read-write sign-in (`sharepoint
+            login --write`), used only to send agents' working copies to
+            folders allowed for writing. Never mounted or copied.
+          '';
+        };
+        writeScopes = lib.mkOption {
+          type = lib.types.str;
+          default = "Files.ReadWrite.All Sites.Read.All offline_access";
+          description = "Microsoft Graph scopes of the write sign-in (rclone access_scopes).";
+        };
         clientId = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
@@ -1002,7 +1307,8 @@ in {
         description = ''
           rclone remotes (one per SharePoint document library or OneDrive),
           by remote name. Each is mounted read-only at ~/<mountDir>/<name>
-          unless `mount = false` (then it only feeds `syncs`).
+          (or in its project folder, see `projectsDir`) unless `mount =
+          false` (then it only feeds `syncs`).
         '';
         example = lib.literalExpression ''
           { tfc-projects = {}; tfc-data = { mount = false; }; }
@@ -1148,6 +1454,45 @@ in {
         default = "sharepoint";
         description = "Mount root, relative to home.";
       };
+      projectsDir = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "work/tfc";
+        description = ''
+          Projects' root, relative to home: one folder per SharePoint site
+          (named after it; never one that exists already), holding its
+          libraries' mounts, offline/ links to its copies, drafts/ and an
+          AGENTS.md. Libraries connected before it was set move there with
+          `sharepoint migrate-projects`. null: mounts stay in `mountDir`.
+        '';
+      };
+      writable = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [];
+        example = ["tfc-proposals:Proposals" "wri-numo:Reports/2026"];
+        description = ''
+          Folders agents may write in (through `sharepoint edit` and `send`),
+          as "remote:path in the library" ("remote:" for the whole library).
+          Added to those allowed by hand (`sharepoint allow-write`); these
+          can't be denied by hand.
+        '';
+      };
+      draftsDir = lib.mkOption {
+        type = lib.types.str;
+        default = "sharepoint-drafts";
+        description = "Working copies of libraries without a project, relative to home.";
+      };
+      bookmark = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = "SharePoint";
+        example = "TfC projects";
+        description = ''
+          File-manager sidebar entry (GTK bookmarks: Thunar, Nautilus) for
+          the projects root (`projectsDir`), else the mount root, under this
+          name; null for none. Added to the existing bookmarks file, never
+          replacing it.
+        '';
+      };
       syncDir = lib.mkOption {
         type = lib.types.str;
         default = "data/sharepoint";
@@ -1163,6 +1508,49 @@ in {
         # Library, SharePoint Backups), where vicinae is enabled; built like
         # the wallpaper one (vicinae-wallpapers.nix) from its package-lock.
         imports = [
+          # Sidebar entry: one line in ~/.config/gtk-3.0/bookmarks, replaced
+          # in place (the user's other bookmarks stay; home-manager's
+          # gtk.gtk3.bookmarks would own the whole file).
+          ({lib, ...}: {
+            home.activation.sharepointBookmark = lib.mkIf (cfg.bookmark != null) (
+              lib.hm.dag.entryAfter ["writeBoundary"] ''
+                sp_dir="$HOME/${
+                  if cfg.projectsDir != null
+                  then cfg.projectsDir
+                  else cfg.mountDir
+                }"
+                sp_old="$HOME/${cfg.mountDir}"
+                sp_file="''${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/bookmarks"
+                run mkdir -p "$sp_dir" "$(dirname "$sp_file")"
+                sp_name=${lib.escapeShellArg cfg.bookmark}
+                sp_tmp="$sp_file.sharepoint.tmp"
+                # Drop this entry wherever it pointed before (same name, this
+                # place, or the mount root it pointed at before projects),
+                # keep every other line, then add it back.
+                {
+                  if [ -f "$sp_file" ]; then
+                    while IFS= read -r sp_line || [ -n "$sp_line" ]; do
+                      case "$sp_line" in
+                        "file://$sp_dir" | "file://$sp_dir "*) ;;
+                        "file://$sp_old" | "file://$sp_old "*) ;;
+                        *" $sp_name") [ "''${sp_line#* }" = "$sp_name" ] || echo "$sp_line" ;;
+                        *) echo "$sp_line" ;;
+                      esac
+                    done <"$sp_file"
+                  fi
+                  echo "file://$sp_dir $sp_name"
+                } >"$sp_tmp"
+                run mv "$sp_tmp" "$sp_file"
+              ''
+            );
+            # Right-click entries in Thunar: our SharePoint submenu merged into
+            # uca.xml, every other action kept. Never fails the activation.
+            home.activation.sharepointThunar = lib.mkIf config.preferences.desktop.enable (
+              lib.hm.dag.entryAfter ["writeBoundary"] ''
+                run ${lib.getExe core} thunar-install || echo "sharepoint: could not update Thunar's uca.xml" >&2
+              ''
+            );
+          })
           ({config, ...}: {
             programs.vicinae.extensions = lib.mkIf config.programs.vicinae.enable [
               (config.lib.vicinae.mkExtension {
@@ -1187,15 +1575,14 @@ in {
               };
               Service = {
                 Type = "notify";
-                Environment = [fusePath];
+                Environment = [fusePath] ++ coreEnvUnit;
                 ExecCondition = "${hasRemote} %i";
-                ExecStartPre = "${lib.getExe' pkgs.coreutils "mkdir"} -p %h/${cfg.mountDir}/%i";
-                ExecStart = mountArgs "%i" "%h/${cfg.mountDir}/%i" cfg.cacheMaxSize "720h" [];
-                ExecStopPost = ["-/run/wrappers/bin/fusermount3 -uz %h/${cfg.mountDir}/%i" notifyAfter];
+                ExecStart = mountStart "%i" cfg.cacheMaxSize "720h" [];
+                ExecStopPost = [(mountStop "%i") notifyAfter];
                 Restart = "on-failure";
                 RestartSec = 30;
               };
-              Install.WantedBy = ["default.target"];
+              # No [Install]: see adhoc_mounts in the CLI.
             };
             "sharepoint-copy@" = {
               Unit.Description = "SharePoint copy %i (ad hoc)";
@@ -1243,6 +1630,16 @@ in {
                 ExecStopPost = notifyAfter;
               };
             };
+            # Agents' sends that found the file open in Word (exit 5).
+            sharepoint-send-queue = {
+              Unit.Description = "SharePoint: send the working copies queued behind Word";
+              Service = {
+                Type = "oneshot";
+                Environment = coreEnvUnit;
+                ExecStart = "${lib.getExe core} send-queued";
+                ExecStopPost = notifyAfter;
+              };
+            };
           };
 
         # status.json replaced (a run, a check, a pause) → notify-scan.
@@ -1256,13 +1653,21 @@ in {
           lib.mapAttrs' (n: s: lib.nameValuePair "sharepoint-sync-${n}" (timer "SharePoint copy ${n}" s.interval)) cfg.syncs
           // lib.mapAttrs' (n: b: lib.nameValuePair "sharepoint-backup-${n}" (timer "SharePoint backup ${n}" b.interval)) cfg.backups
           // {
-            "sharepoint-copy@" = timer "SharePoint copy %i (ad hoc)" "hourly";
+            "sharepoint-copy@" = removeAttrs (timer "SharePoint copy %i (ad hoc)" "hourly") ["Install"];
             sharepoint-index = {
               Unit.Description = "SharePoint file-name index, daily";
               Timer = {
                 OnCalendar = "daily";
                 Persistent = true;
                 RandomizedDelaySec = "30min";
+              };
+              Install.WantedBy = ["timers.target"];
+            };
+            sharepoint-send-queue = {
+              Unit.Description = "SharePoint: queued sends, hourly";
+              Timer = {
+                OnCalendar = "hourly";
+                Persistent = true;
               };
               Install.WantedBy = ["timers.target"];
             };

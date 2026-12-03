@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SharePoint on the desktop: design review, round 1</title>
+<title>SharePoint on the desktop: design review, round 2</title>
 <!--
   SharePoint daily experience on butternut (Sway): mockups round 1, 2026-12-02.
   System it sits on: modules/nixos/features/sharepoint.nix. Kit: design/sharepoint/kit.css.
@@ -28,7 +28,9 @@
      modules/wrappedPrograms/kitty.nix      .term (ANSI 1 to 6 from the palette)
    Fonts: IBM Plex Sans and BlexMono Nerd Font are installed on the desktop and named first in the
    stacks; they are not embedded. Icons are drawn stand-ins for the Nerd Font / Papirus glyphs.
-   NEW (exists nowhere in the desktop yet): .badge, .emb (file-manager emblems), .meter reuse of osd bar. */
+   NEW (exists nowhere in the desktop yet): .badge, .emb (file-manager emblems), .meter reuse of osd bar.
+   Round 2 (2026-12-02): glyphs i-lock, i-pen, i-up, i-clip, i-user, i-undo; .emb-lock stands in for
+   Thunar's own read-only emblem (Papirus emblem-readonly, already on the desktop: not NEW). */
 .app {
   --surface: light-dark(#eff1f5, #1e1e2e);
   --surface-container-low: light-dark(#e6e9ef, #181825);
@@ -112,6 +114,12 @@
 .app .i-term { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 3.5h12v9H2zM4.5 6.5l2 1.5-2 1.5M8 10h3'/%3E%3C/svg%3E"); }
 .app .i-wifi { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.5a8 8 0 0 1 11 0M4.5 9a5 5 0 0 1 7 0M8 11.8v.1'/%3E%3C/svg%3E"); }
 .app .i-vol { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6.5h2l3-2.5v8L5 9.5H3zM10.5 6a3 3 0 0 1 0 4'/%3E%3C/svg%3E"); }
+.app .i-lock { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7.5h8v6H4zM5.8 7.5V5.2a2.2 2.2 0 0 1 4.4 0v2.3'/%3E%3C/svg%3E"); }
+.app .i-pen { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 13l.6-2.8 7-7 2.2 2.2-7 7L3 13zM9.3 4.5l2.2 2.2'/%3E%3C/svg%3E"); }
+.app .i-up { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 13.5v-8M4.5 8.5L8 5l3.5 3.5M3 2.5h10'/%3E%3C/svg%3E"); }
+.app .i-clip { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 3.5h-2v10h9v-10h-2M5.5 2.5h5V5h-5z'/%3E%3C/svg%3E"); }
+.app .i-user { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM3 13.5a5 5 0 0 1 10 0'/%3E%3C/svg%3E"); }
+.app .i-undo { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 4L3 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H7'/%3E%3C/svg%3E"); }
 
 /* waybar: vertical, right edge (waybar.nix; bar.* tokens) */
 .app .bar { position: absolute; inset: 0 0 0 auto; width: 36px; background: var(--surface-container-low);
@@ -207,6 +215,10 @@
 .app .emb.e-err { background: var(--error); } .app .emb.e-sync { background: var(--accent); }
 .app .emb.e-cloud { background: var(--surface); border-color: var(--fg-faint); }
 
+/* Thunar's read-only emblem (emblem-readonly), drawn on every file of a read-only mount */
+.app .ficon .i.emb-lock { position: absolute; right: -6px; bottom: -5px; width: 10px; height: 10px; color: var(--fg-muted); }
+.app .gtk-row.sel .ficon .i.emb-lock { color: var(--on-selection); }
+
 /* kitty */
 .app .term { position: absolute; inset: 0; margin: 0; padding: var(--space-md) var(--space-lg); background: var(--surface); color: var(--fg);
   font: 400 12px/1.5 var(--font-mono); white-space: pre; overflow: hidden; }
@@ -293,11 +305,16 @@ details[open] > summary { color: var(--rv-ink); }
 <body>
 
 <header class="rv-top"><div class="rv-wrap">
-  <div class="rv-title"><h1>SharePoint on the desktop</h1><span>Round 1 · 6 decisions open · design system: the desktop's own (theme.nix, design-tokens.nix)</span></div>
+  <div class="rv-title"><h1>SharePoint on the desktop</h1><span>Round 2 · 5 decisions open (7 to 11) · round 1 decided and built · design system: the desktop's own (theme.nix, design-tokens.nix)</span></div>
   <nav class="rv-nav">
-    <a href="#decide">Decide</a><a href="#compare">Compare</a>
-    <a href="#Now">Now</a><a href="#1A" class="rec">1A Launcher</a><a href="#1B">1B Files</a><a href="#1C">1C Console</a>
-    <a href="#2A" class="rec">2A Notifications</a><a href="#4A" class="rec">4A Agent's view</a><a href="#5A" class="rec">5A Backups</a><a href="#6A" class="rec">6A Signing in</a>
+    <a href="#decide">Decide</a><a href="#compare">Compare</a><a href="#Now2">Now</a>
+    <a href="#7A" class="rec">7A Paste in the launcher</a><a href="#7B">7B Offer on copy</a><a href="#7C">7C Catch every click</a>
+    <a href="#8A">8A In place</a><a href="#8B" class="rec">8B Edit a copy, send it back</a><a href="#8C">8C Drafts beside the original</a>
+    <a href="#9A" class="rec">9A Marked folders</a><a href="#9B">9B Whole libraries</a>
+    <a href="#%31%30A" class="rec">10A Locks with a way out</a>
+    <a href="#%31%31A" class="rec">11A Folder per project</a><a href="#%31%31B">11B Launcher groups</a>
+    <a href="#Now">Before round 1</a><a href="#1A">1A Launcher</a><a href="#1B">1B Files</a><a href="#1C">1C Console</a>
+    <a href="#2A">2A Notifications</a><a href="#4A">4A Agent's view</a><a href="#5A">5A Backups</a><a href="#6A">6A Signing in</a>
     <a href="#appendix">Appendix</a>
   </nav>
 </div></header>
@@ -305,8 +322,25 @@ details[open] > summary { color: var(--rv-ink); }
 <main class="rv-wrap">
 
 <section class="rv-view" id="decide">
-  <p class="rv-lede">How SharePoint shows up in a normal working day on butternut: where you look to trust a copy, and where you fix it. Round 1, nothing built yet.</p>
-  <details><summary>The daily moments these designs answer, ranked by how often and how much they hurt (16)</summary>
+  <p class="rv-lede">Round 2. Round 1 is decided and built. This round: a pasted SharePoint link opens the local file, agents may change files, and a project becomes the unit you work in. The five recommended picks together are about 9.5 days.</p>
+  <details><summary>Ideas considered this round: 9 kept, 11 dropped</summary>
+    <ul class="rv-notes">
+      <li><b>Kept, as decisions:</b> paste a link (7); how agents write (8); where they may write (9); locks and right-click in the file manager (10); projects as the unit (11).</li>
+      <li><b>Kept, inside those:</b> search by name and text across libraries (7A); "Copy for an agent" (7A); a "Sent by agents" list with undo (8B); rules for agents written into each project folder (11A).</li>
+      <li><b>Dropped: opening every clicked link locally.</b> Drawn as 7C so you can see it, not recommended: Outlook and Teams run in the browser, which never asks.</li>
+      <li><b>Dropped: a "recent files" list.</b> Microsoft's list mixes in everything you ever opened; pasting the link and searching by name reach the same file faster.</li>
+      <li><b>Dropped: starred files.</b> SharePoint's own favourites are not readable from outside; a second, local set of stars is one more thing to keep.</li>
+      <li><b>Dropped: creating sharing links.</b> It changes who can see a file. The plain link (already there) works for colleagues on the project.</li>
+      <li><b>Dropped: a version-history browser.</b> SharePoint's own page does it well; one "Version history" action opens it (7A).</li>
+      <li><b>Dropped: two-way sync like OneDrive on Windows.</b> It guesses on every clash and Word files clash constantly. 8A is the honest form of it.</li>
+      <li><b>Dropped: checking a file out so nobody else can edit.</b> It blocks colleagues, and most TfC libraries don't have it switched on.</li>
+      <li><b>Dropped: two cursors in one document for agents.</b> Only Word itself can do that.</li>
+      <li><b>Dropped: hiding the lock.</b> It would hide it on every read-only file on the PC; the lock is true (10).</li>
+      <li><b>Dropped: "who has it open" badges in the file manager.</b> Known only at the moment of sending, and badges go stale (round 1, 1B).</li>
+      <li><b>Dropped: reading Teams and Outlook for links.</b> The Microsoft 365 connector does that for an agent that needs it; nothing to build here.</li>
+    </ul>
+  </details>
+  <details><summary>Round 1: the daily moments, ranked by how often and how much they hurt (16)</summary>
     <ol class="rv-notes">
       <li><b>Is my copy current?</b> Many times a day, by you and by every agent. A quietly old copy gives a wrong analysis.</li>
       <li><b>The sign-in expired: fix it in one step.</b> Every week or two. Everything stops without a sound until it is fixed.</li>
@@ -327,6 +361,103 @@ details[open] > summary { color: var(--rv-ink); }
     </ol>
   </details>
 
+  <article class="rv-q" data-q="7" data-status="decided">
+    <h3><b>7</b>A SharePoint link arrives in Outlook or Teams. How does it become the local file?</h3>
+    <div class="rv-opts">
+      <label class="rec"><input type="radio" name="q7" value="A" checked><span><b>7A</b> Paste in the launcher <small>· 2 days</small></span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q7" value="B"><span><b>7B</b> Offer on copy <small>· 3 days</small></span></label>
+      <label><input type="radio" name="q7" value="C"><span><b>7C</b> Catch every click <small>· 3 days</small></span></label>
+    </div>
+    <p class="rv-why" data-why><b>Why 7A:</b> the launcher you already open takes the link, shows where the file is on this PC, and connects a missing library in one step.
+      <span class="rv-principle">Consistency with the rest of the desktop</span><span class="rv-principle">Information scent</span></p>
+    <details><summary>What 7A gives up, why not the others, and what is the same in all three</summary>
+      <ul class="rv-notes">
+        <li><b>7A gives up:</b> two keystrokes after copying (open the launcher, Enter). The copied link is already the first row, so you rarely paste.</li>
+        <li><b>Not 7B:</b> it speaks every time you copy a link, also when you copy one to send to someone, and needs a program watching the clipboard all day.</li>
+        <li><b>Not 7C:</b> Outlook and Teams run in the browser here, and links clicked inside a browser never reach it. To catch the rest it must stand in front of every web link on the PC. I would not build it.</li>
+        <li><b>Same in all three:</b> every link shape works; search by name across libraries; and a command for agents, so a link pasted into a chat is enough.</li>
+        <li>See <a href="#7A">7A</a>, <a href="#7A/connect">7A, Library not connected</a>, <a href="#7A/search">7A, Search by name</a>.</li>
+      </ul>
+    </details>
+  </article>
+
+  <article class="rv-q" data-q="8" data-status="decided">
+    <h3><b>8</b>How should an agent change a file that lives on SharePoint?</h3>
+    <div class="rv-opts">
+      <label><input type="radio" name="q8" value="A"><span><b>8A</b> In place <small>· 1.5 days</small></span></label>
+      <label class="rec"><input type="radio" name="q8" value="B" checked><span><b>8B</b> Edit a copy, send it back <small>· 3.5 days</small></span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q8" value="C"><span><b>8C</b> Drafts beside the original <small>· 2 days</small></span></label>
+    </div>
+    <p class="rv-why" data-why><b>Why 8B:</b> an agent's change arrives as one checked upload: refused if a colleague saved meanwhile, and listed so you can undo it.
+      <span class="rv-principle">Error prevention and recovery</span><span class="rv-principle">Visibility of system status</span></p>
+    <details><summary>What 8B gives up, why not the others, and what SharePoint itself does</summary>
+      <ul class="rv-notes">
+        <li><b>8B gives up:</b> it is not "in place" as on your colleagues' PCs. The agent runs one command before and one after, and the file exists twice while it is worked on.</li>
+        <li><b>Not 8A:</b> saving is uploading, so there is no moment to check; whoever saves last wins and nobody is told. A wrong delete by an agent deletes on SharePoint for everyone.</li>
+        <li><b>Not 8C:</b> safe, but every agent edit leaves another file for a person to merge by hand in Word. Take it if you want agents never to replace anything.</li>
+        <li><b>Same in all three:</b> a second, separate sign-in for writing; SharePoint's version history as the safety net; your edits by hand stay in Word in the browser.</li>
+        <li><b>What SharePoint does:</b> it keeps every replaced version; it refuses an upload while someone has the file open in desktop Word; it adjusts Word files slightly after upload. Two people typing in one document works only inside Word, in none of these.</li>
+        <li><b>How an agent knows:</b> the "where" command says whether it may write there, who changed the file last and when. See <a href="#8B">8B</a>, <a href="#8B/clash">8B, A colleague got there first</a>, <a href="#8B/you">8B, What you see</a>.</li>
+      </ul>
+    </details>
+  </article>
+
+  <article class="rv-q" data-q="9" data-status="decided">
+    <h3><b>9</b>Where may agents write?</h3>
+    <div class="rv-opts">
+      <label class="rec"><input type="radio" name="q9" value="A" checked><span><b>9A</b> Only folders you mark <small>· 1 day</small></span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q9" value="B"><span><b>9B</b> Whole libraries you mark <small>· half a day</small></span></label>
+    </div>
+    <p class="rv-why" data-why><b>Why 9A:</b> a confused agent or a wrong path cannot touch contracts, raw data or signed deliverables, because only the folders you named accept a send.
+      <span class="rv-principle">Error prevention</span></p>
+    <details><summary>What 9A gives up, why not 9B, and what the second sign-in really allows</summary>
+      <ul class="rv-notes">
+        <li><b>9A gives up:</b> you allow each folder once (one key in the launcher). Nothing is writable until you do.</li>
+        <li><b>Not 9B:</b> a project library holds contracts and signed reports beside the proposals. But it is the only choice if you pick 8A.</li>
+        <li><b>The sign-in:</b> Microsoft offers "edit everything you can edit" or nothing. The limit to your folders is kept by this PC. It guards against mistakes, not against a program that sets out to get around it.</li>
+        <li>Browsing, copies and backups keep the read-only sign-in in both. See <a href="#9A">9A</a>, <a href="#9A/signin">9A, second sign-in</a>, <a href="#9B">9B</a>.</li>
+      </ul>
+    </details>
+  </article>
+
+  <article class="rv-q" data-q="10" data-status="decided">
+    <h3><b>10</b>Confirm: the lock stays, and right-click offers what to do about it?</h3>
+    <div class="rv-opts">
+      <label class="rec"><input type="radio" name="q10" value="yes" checked><span>Yes <small>· 1 day</small></span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q10" value="no"><span>No, leave the file manager as it is</span></label>
+    </div>
+    <p class="rv-why" data-why><b>Why yes:</b> the lock then means one thing, "SharePoint's copy", and the menu on that file offers the way to change it.
+      <span class="rv-principle">Visibility of system status</span><span class="rv-principle">Recognition over recall</span></p>
+    <details><summary>Why the lock cannot simply go, the entries, and what it gives up</summary>
+      <ul class="rv-notes">
+        <li>The lock is true: nothing in that folder can be changed from this PC. It could only be hidden for every read-only file at once.</li>
+        <li>On a SharePoint file: "Open on SharePoint", "Copy SharePoint link", "Edit a copy". On a working copy (no lock): "Send to SharePoint". The last two need 8B or 8C.</li>
+        <li>Round 1 offered the first two and you left them out. Asking again because you turned out to look in the file manager first.</li>
+        <li><b>Gives up:</b> the file manager's list of custom actions becomes owned by the config; one added by hand in its settings is gone after the next deploy.</li>
+        <li>See <a href="#%31%30A">10A</a>, <a href="#%31%30A/drafts">10A, In your drafts</a>.</li>
+      </ul>
+    </details>
+  </article>
+
+  <article class="rv-q" data-q="11" data-status="decided">
+    <h3><b>11</b>Should a project, not a library, be the unit you and agents work in?</h3>
+    <div class="rv-opts">
+      <label class="rec"><input type="radio" name="q11" value="A" checked><span><b>11A</b> A folder per project <small>· 2 days</small></span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q11" value="B"><span><b>11B</b> Grouped in the launcher only <small>· half a day</small></span></label>
+    </div>
+    <p class="rv-why" data-why><b>Why 11A:</b> you start an agent in one project folder and it finds SharePoint's files, its working copies and the rules, without you explaining paths.
+      <span class="rv-principle">Proximity and common region</span><span class="rv-principle">Recognition over recall</span></p>
+    <details><summary>What 11A gives up, why not 11B, and adding a new project</summary>
+      <ul class="rv-notes">
+        <li><b>11A gives up:</b> paths move. The old ones stay as links so nothing breaks, but there are two names for a while.</li>
+        <li><b>Not 11B:</b> the launcher gets tidier, the disk does not. An agent still needs the library, the offline copy and the drafts folder pointed out each time.</li>
+        <li><b>A new project:</b> paste the site's link, tick its libraries, Enter. See <a href="#%31%31A/new">11A, A new project</a>.</li>
+        <li><b>For agents:</b> each project folder carries a short generated file: where things are, where writing is allowed, what never to do. See <a href="#%31%31A/rules">11A, What an agent reads</a>.</li>
+      </ul>
+    </details>
+  </article>
+
+  <details><summary>Decided in round 1 (6): 1A Launcher, and yes to 2 to 6</summary>
   <article class="rv-q" data-q="1" data-status="decided">
     <h3><b>1</b>Where do you look at SharePoint and act on it, day to day?</h3>
     <div class="rv-opts">
@@ -433,11 +564,72 @@ details[open] > summary { color: var(--rv-ink); }
     </details>
   </article>
 
-  <details><summary>Already decided (0)</summary><ul class="rv-notes"></ul></details>
-  <div class="rv-answer"><output id="rv-answer">Pick above, then paste this in the chat</output><button id="rv-copy">Copy</button></div>
+  </details>
+  <div class="rv-answer"><output id="rv-answer">Pick above, then paste this in the chat, like: 7A 8B 9A 10:yes 11A</output><button id="rv-copy">Copy</button></div>
 </section>
 
 <section class="rv-view" id="compare">
+  <h2>7 · From a link to the local file</h2>
+  <div class="rv-strip" data-strip="7"></div>
+  <div class="rv-scroll"><table class="rv-matrix">
+    <thead><tr><th></th><th>Now</th><th class="rec">7A Paste in the launcher ★</th><th>7B Offer on copy</th><th>7C Catch every click</th></tr></thead>
+    <tbody>
+      <tr><th>Links clicked in Outlook or Teams</th><td class="worst">Open in the browser</td><td>Copy the link, then launcher</td><td class="best">Copy the link, one click</td><td class="worst">Not caught: the browser keeps them</td></tr>
+      <tr><th>Speaks when you did not ask</th><td class="best">Never</td><td class="best">Never</td><td class="worst">On every copied link</td><td class="worst">On every clicked link</td></tr>
+      <tr><th>The library is not connected</th><td class="worst">Find and connect it by hand</td><td class="best">Offers to connect, then opens</td><td>Same offer, in a message</td><td>Same offer, in a window</td></tr>
+      <tr><th>Find a file by name instead</th><td class="worst">Connected names only</td><td class="best">Same field, all libraries</td><td>Open the launcher anyway</td><td>Open the launcher anyway</td></tr>
+      <tr><th>Runs all day in the background</th><td class="best">Nothing</td><td class="best">Nothing</td><td>A clipboard watcher</td><td class="worst">A gate before every web link</td></tr>
+      <tr><th>Cost</th><td class="best">None</td><td>2 days</td><td>3 days</td><td class="worst">3 days, and fragile</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2>8 · How an agent changes a file</h2>
+  <div class="rv-strip" data-strip="8"></div>
+  <div class="rv-scroll"><table class="rv-matrix">
+    <thead><tr><th></th><th>Now</th><th>8A In place</th><th class="rec">8B Edit a copy, send it back ★</th><th>8C Drafts beside the original</th></tr></thead>
+    <tbody>
+      <tr><th>A colleague saved while the agent worked</th><td>Cannot happen</td><td class="worst">Last save wins, nobody told</td><td class="best">Send refused; agent redoes on hers</td><td>No clash: a separate file</td></tr>
+      <tr><th>A colleague has it open in Word</th><td>Cannot happen</td><td class="worst">Upload fails later, out of sight</td><td class="best">Waits, then tells you</td><td>No clash: a separate file</td></tr>
+      <tr><th>An agent deletes the wrong thing</th><td class="best">Cannot reach SharePoint</td><td class="worst">Deleted for everyone</td><td class="best">No delete exists</td><td class="best">No delete exists</td></tr>
+      <tr><th>What colleagues find</th><td>Nothing</td><td>The file, changed</td><td class="best">The file, changed, with a note</td><td class="worst">More files to merge by hand</td></tr>
+      <tr><th>You can see and undo it</th><td>Nothing to undo</td><td class="worst">Only in SharePoint's history</td><td class="best">A list, with undo</td><td>A list; delete the draft</td></tr>
+      <tr><th>What the agent must do</th><td class="worst">Ask you to upload</td><td class="best">Save, as with any file</td><td>One command before, one after</td><td>One command before, one after</td></tr>
+      <tr><th>Cost</th><td class="best">None</td><td>1.5 days</td><td class="worst">3.5 days</td><td>2 days</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2>9 · Where agents may write</h2>
+  <div class="rv-strip" data-strip="9"></div>
+  <div class="rv-scroll"><table class="rv-matrix">
+    <thead><tr><th></th><th class="rec">9A Only folders you mark ★</th><th>9B Whole libraries you mark</th></tr></thead>
+    <tbody>
+      <tr><th>What a confused agent can change</th><td class="best">The folders you named</td><td class="worst">Contracts and raw data too</td></tr>
+      <tr><th>Setting it up</th><td>One key per folder</td><td class="best">One switch per library</td></tr>
+      <tr><th>Works with</th><td>8B and 8C</td><td class="best">8A, 8B and 8C</td></tr>
+      <tr><th>Sign-in asked for</th><td>The same second sign-in</td><td>The same second sign-in</td></tr>
+      <tr><th>Cost</th><td>1 day</td><td class="best">Half a day</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2>10 · The lock, and right-click</h2>
+  <div class="rv-strip" data-strip="10"></div>
+  <p class="rv-notes">No: the file manager stays as in <a href="#Now2">Now</a>, locks unexplained.</p>
+
+  <h2>11 · Projects</h2>
+  <div class="rv-strip" data-strip="11"></div>
+  <div class="rv-scroll"><table class="rv-matrix">
+    <thead><tr><th></th><th>Now</th><th class="rec">11A A folder per project ★</th><th>11B Grouped in the launcher only</th></tr></thead>
+    <tbody>
+      <tr><th>Starting an agent on a project</th><td class="worst">Explain three paths each time</td><td class="best">Start it in the project folder</td><td>Copy paths from the launcher</td></tr>
+      <tr><th>In the file manager</th><td class="worst">Flat list of short names</td><td class="best">One folder per project</td><td class="worst">Flat list of short names</td></tr>
+      <tr><th>A new project</th><td class="worst">Connect each library separately</td><td class="best">Paste site link, tick libraries</td><td class="worst">Connect each library separately</td></tr>
+      <tr><th>Rules an agent reads</th><td>The general guidelines</td><td class="best">In each project folder</td><td>The general guidelines</td></tr>
+      <tr><th>Today's paths</th><td class="best">Unchanged</td><td class="worst">Move; old ones kept as links</td><td class="best">Unchanged</td></tr>
+      <tr><th>Cost</th><td class="best">None</td><td>2 days</td><td>Half a day</td></tr>
+    </tbody>
+  </table></div>
+
+  <details><summary>Round 1 comparisons (decided)</summary>
   <h2>1 · Where you look and act</h2>
   <div class="rv-strip" data-strip="1"></div>
   <div class="rv-scroll"><table class="rv-matrix">
@@ -453,7 +645,7 @@ details[open] > summary { color: var(--rv-ink); }
   </table></div>
   <h2>2 · Notifications with a fix button</h2>
   <div class="rv-strip" data-strip="2"></div>
-  <p class="rv-notes">No: the single red message in <a href="#Now">Now</a> stays.</p>
+  <p class="rv-notes">No: the single red message in <a href="#Now">Before round 1</a> stays.</p>
   <h2>3 · Adding folders without a deploy</h2>
   <p class="rv-notes">Yes: see <a href="#1A/add">1A, Add a folder</a>, <a href="#1B/library">1B, In a library</a>, <a href="#1C/add">1C, Add a folder</a>. No: nothing changes.</p>
   <h2>4 · The agent's view</h2>
@@ -471,10 +663,377 @@ details[open] > summary { color: var(--rv-ink); }
   </table></div>
   <h2>6 · Signing in</h2>
   <div class="rv-strip" data-strip="6"></div>
-  <p class="rv-notes">No: the wizard and the command in <a href="#Now">Now</a> stay.</p>
+  <p class="rv-notes">No: the wizard and the command in <a href="#Now">Before round 1</a> stay.</p>
+  </details>
+</section>
+<section class="rv-view" id="Now2" data-decision="10 11">
+<p class="rv-lede"><b>Now</b> · round 1 as built: one sidebar entry, libraries in a flat list by their short names, a lock on everything, nothing in the right-click menu.</p>
+<div class="rv-state" data-state="files"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620" data-key data-crop="8,8,948,330"><div class="app"><div class="win focused" style="left:8px;top:8px;width:948px;height:604px">
+  <div class="gtk-head"><span class="gtk-btn"><i class="i i-back "></i></span><span class="gtk-btn faint"><i class="i i-chev "></i></span>
+    <div class="gtk-path mono clip">~/work/tfc/sharepoint</div><span class="gtk-btn"><i class="i i-search "></i></span></div>
+  <div class="gtk-body"><div class="gtk-side"><h6>Places</h6><div class="gtk-row"><span class="ficon"><i class="i i-home "></i></span><span class="grow clip">Home</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">Documents</span></div><div class="gtk-row"><span class="ficon"><i class="i i-down "></i></span><span class="grow clip">Downloads</span></div><h6></h6><div class="gtk-row sel"><span class="ficon"><i class="i i-cloud "></i></span><span class="grow clip">TfC SharePoint</span></div><h6>Devices</h6><div class="gtk-row"><span class="ficon"><i class="i i-disk "></i></span><span class="grow clip">File System</span></div></div><div class="grow" style="position:relative">
+    <div class="gtk-cols"><span class="grow">Name</span><span class="gtk-c-size">Size</span><span class="gtk-c-date">Modified</span></div>
+    <div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">alex-paratransit</span><span class="gtk-c-size muted">38 items</span><span class="gtk-c-date muted">Today 11:20</span></div><div class="gtk-row sel"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">brt-ringroad</span><span class="gtk-c-size muted">12 items</span><span class="gtk-c-date muted">Today 14:02</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">brt-ringroad-gis</span><span class="gtk-c-size muted">9 items</span><span class="gtk-c-date muted">Mon 30 Nov 17:44</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">giza-bus-network</span><span class="gtk-c-size muted">21 items</span><span class="gtk-c-date muted">Yesterday 16:05</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">tfc-data</span><span class="gtk-c-size muted">14 items</span><span class="gtk-c-date muted">Today 09:48</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">tfc-proposals</span><span class="gtk-c-size muted">56 items</span><span class="gtk-c-date muted">Fri 27 Nov 13:10</span></div></div></div>
+  <div class="gtk-status">6 folders · "brt-ringroad" selected · read-only</div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (3)</summary><ul class="rv-notes"><li>The launcher and the notifications are as decided in round 1 (<a href="#1A">1A</a>, <a href="#2A">2A</a>); they are not redrawn.</li><li>A pasted link finds nothing today: the launcher searches names of copies and libraries only.</li><li>Nothing on this PC can change a file on SharePoint.</li></ul></details>
+</section>
+<section class="rv-view" id="7A" data-decision="7">
+<p class="rv-lede"><b>7A Paste in the launcher</b> · the SharePoint command's search field takes a link, a path or a name, and lands on the local file · 2 days</p>
+<div class="rv-states"><button data-state="link">Pasted link</button><button data-state="clip">Link on the clipboard</button><button data-state="actions">Actions</button><button data-state="connect">Library not connected</button><button data-state="search">Search by name</button></div>
+<div class="rv-state" data-state="link"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620" data-key data-crop="97,70,870,480"><div class="app"><div class="launcher rv-diff" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="grow clip">https://tfc.sharepoint.example/:w:/r/sites/BRTRingRoad/Shared%20Documents/Proposals/2026-12%20Ring…</span><span class="l-caret"></span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">From the pasted link</div><div class="l-row sel"><i class="i i-file "></i><span class="grow clip">Technical Proposal v3.docx</span><span class="acc">BRT Ring Road</span></div><div class="l-sec">Same folder</div><div class="l-row"><i class="i i-file "></i><span class="grow clip"><bdi>العرض الفني - النسخة ٣.docx</bdi></span><span class="acc">today 11:40</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip">Budget v3.xlsx</span><span class="acc">yesterday</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip">methodology.md</span><span class="acc">Mon</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip">kickoff-deck.html</span><span class="acc">Mon</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Annexes</span><span class="acc">7 files</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">Technical Proposal v3.docx</span><span class="badge ok">On this PC</span></div><div class="muted">Changed today 14:02 by Salma R. · 2.4 MB</div><dl class="kv"><dt>On this PC</dt><dd><span class="mono" style="overflow-wrap:anywhere">~/work/tfc/sharepoint/brt-ringroad/Proposals/2026-12 Ring Road Phase 2/Technical Proposal v3.docx</span></dd><dt>On SharePoint</dt><dd>BRT Ring Road › Documents › Proposals › 2026-12 Ring Road Phase 2</dd><dt>Offline copy</dt><dd>No: opens on demand</dd><dt>Agents</dt><dd>read only</dd></dl><hr class="rule"><div class="callout muted">Found from the link. Nothing is downloaded until you open the file.</div></div></div>
+  <div class="l-foot"><span class="grow clip">Link understood · BRT Ring Road is connected</span><span class="med" style="color:var(--fg)">Show in folder<span class="kbd">Enter</span></span><span>Actions<span class="kbd">Ctrl K</span></span></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="clip"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620"><div class="app"><div class="launcher rv-diff" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="l-caret"></span><span class="muted grow">Search, or paste a SharePoint link</span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">Copied link</div><div class="l-row sel"><i class="i i-clip "></i><span class="grow clip">Technical Proposal v3.docx</span><span class="acc">BRT Ring Road</span></div><div class="l-sec">Needs you</div><div class="l-row"><i class="i i-warn warn"></i><span class="grow clip">paratransit-counts</span><span class="acc">stopped, 2 days</span></div><div class="l-sec">Offline copies</div><div class="l-row"><i class="i i-check ok"></i><span class="grow clip">gtfs-cairo</span><span class="acc">12 min ago</span></div><div class="l-row"><i class="i i-check ok"></i><span class="grow clip">brt-ringroad</span><span class="acc">9 min ago</span></div><div class="l-row"><i class="i i-check ok"></i><span class="grow clip">abm-inputs</span><span class="acc">41 min ago</span></div><div class="l-sec">Libraries, browsed online</div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">BRT Ring Road · Documents</span><span class="acc">connected</span></div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">Data</span><span class="acc">connected</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">Technical Proposal v3.docx</span><span class="badge ok">On this PC</span></div><div class="muted">Changed today 14:02 by Salma R. · 2.4 MB</div><dl class="kv"><dt>On this PC</dt><dd><span class="mono" style="overflow-wrap:anywhere">~/work/tfc/sharepoint/brt-ringroad/Proposals/2026-12 Ring Road Phase 2/Technical Proposal v3.docx</span></dd><dt>On SharePoint</dt><dd>BRT Ring Road › Documents › Proposals › 2026-12 Ring Road Phase 2</dd><dt>Offline copy</dt><dd>No: opens on demand</dd><dt>Agents</dt><dd>read only</dd></dl><hr class="rule"><div class="callout muted">You copied this link 20 seconds ago. It is only looked up when you open this command.</div></div></div>
+  <div class="l-foot"><span class="grow clip">Cache 31.2 of 50 GB · checked 15:10</span><span class="med" style="color:var(--fg)">Show in folder<span class="kbd">Enter</span></span><span>Actions<span class="kbd">Ctrl K</span></span></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="actions"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620"><div class="app"><div class="launcher rv-diff" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="grow clip">https://tfc.sharepoint.example/:w:/r/sites/BRTRingRoad/Shared%20Documents/Proposals/2026-12%20Ring…</span><span class="l-caret"></span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">From the pasted link</div><div class="l-row sel"><i class="i i-file "></i><span class="grow clip">Technical Proposal v3.docx</span><span class="acc">BRT Ring Road</span></div><div class="l-sec">Same folder</div><div class="l-row"><i class="i i-file "></i><span class="grow clip"><bdi>العرض الفني - النسخة ٣.docx</bdi></span><span class="acc">today 11:40</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip">Budget v3.xlsx</span><span class="acc">yesterday</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip">methodology.md</span><span class="acc">Mon</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip">kickoff-deck.html</span><span class="acc">Mon</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Annexes</span><span class="acc">7 files</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">Technical Proposal v3.docx</span><span class="badge ok">On this PC</span></div><div class="muted">Changed today 14:02 by Salma R. · 2.4 MB</div><dl class="kv"><dt>On this PC</dt><dd><span class="mono" style="overflow-wrap:anywhere">~/work/tfc/sharepoint/brt-ringroad/Proposals/2026-12 Ring Road Phase 2/Technical Proposal v3.docx</span></dd><dt>On SharePoint</dt><dd>BRT Ring Road › Documents › Proposals › 2026-12 Ring Road Phase 2</dd><dt>Offline copy</dt><dd>No: opens on demand</dd><dt>Agents</dt><dd>read only</dd></dl></div></div>
+  <div class="l-foot"><span class="grow clip">Link understood · BRT Ring Road is connected</span><span class="med" style="color:var(--fg)">Show in folder<span class="kbd">Enter</span></span><span>Actions<span class="kbd">Ctrl K</span></span></div><div class="l-menu rv-diff" style="bottom:40px"><div class="l-row sel"><i class="i i-folder "></i><span class="grow clip">Show in folder</span><span class="kbd">Enter</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip">Open the file</span><span class="kbd">Ctrl Enter</span></div><div class="l-row"><i class="i i-clip "></i><span class="grow clip">Copy local path</span><span class="kbd">Ctrl C</span></div><div class="l-row"><i class="i i-user "></i><span class="grow clip">Copy for an agent: path, link, age</span><span class="kbd">Ctrl G</span></div><div class="l-row"><i class="i i-ext "></i><span class="grow clip">Open on SharePoint</span><span class="kbd">Ctrl O</span></div><div class="l-row"><i class="i i-clock "></i><span class="grow clip">Version history on SharePoint</span></div><div class="l-row"><i class="i i-down "></i><span class="grow clip">Keep this folder offline</span></div><div class="l-row"><i class="i i-pen "></i><span class="grow clip">Edit a copy (decision 8)</span></div></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="connect"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620"><div class="app"><div class="launcher rv-diff" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="grow clip">https://tfc.sharepoint.example/sites/AlexParatransit/Shared%20Documents/Deliverables/D1%20Incep…</span><span class="l-caret"></span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">From the pasted link</div><div class="l-row sel"><i class="i i-file warn"></i><span class="grow clip">Inception Report - draft 2.docx</span><span class="acc">not connected</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">Inception Report - draft 2.docx</span><span class="badge warn">Not on this PC</span></div><div class="muted">Changed yesterday 16:48 by Karim T. · 5.1 MB</div><dl class="kv"><dt>On SharePoint</dt><dd>Alexandria Paratransit Mapping › Documents › Deliverables › D1 Inception</dd><dt>Library</dt><dd>Documents, 1 of 2 in this project site</dd><dt>Sign-in</dt><dd>Already signed in: no new sign-in</dd><dt>After connecting</dt><dd><span class="mono" style="overflow-wrap:anywhere">~/work/tfc/sharepoint/alex-paratransit/Deliverables/D1 Inception/</span></dd></dl><hr class="rule"><div class="callout muted">Enter connects this library for browsing (read-only) and shows the file. About 5 seconds. Remove it again from Actions.</div></div></div>
+  <div class="l-foot"><span class="grow clip">Link understood · library not connected</span><span class="med" style="color:var(--fg)">Connect and show<span class="kbd">Enter</span></span><span>Open in browser<span class="kbd">Ctrl O</span></span></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="search"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620"><div class="app"><div class="launcher rv-diff" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="grow clip">inception</span><span class="l-caret"></span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">On SharePoint · connected libraries</div><div class="l-row sel"><i class="i i-file "></i><span class="grow clip">Inception Report - draft 2.docx</span><span class="acc">Giza Bus Network</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip"><bdi>تقرير البداية.docx</bdi></span><span class="acc">BRT Ring Road</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip">inception-deck.html</span><span class="acc">BRT Ring Road</span></div><div class="l-row"><i class="i i-file "></i><span class="grow clip">Inception workshop notes.md</span><span class="acc">Giza Bus Network</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">D1 Inception</span><span class="acc">Giza Bus Network</span></div><div class="l-sec">In sites not connected yet</div><div class="l-row"><i class="i i-file faint"></i><span class="grow clip">Inception Report - draft 2.docx</span><span class="acc">Alexandria Paratransit</span></div><div class="l-row"><i class="i i-file faint"></i><span class="grow clip">Inception comments.xlsx</span><span class="acc">Cairo Cycling Count</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">Inception Report - draft 2.docx</span><span class="badge ok">On this PC</span></div><div class="muted">Changed Sun 29 Nov by Salma R. · 3.8 MB</div><dl class="kv"><dt>On this PC</dt><dd><span class="mono" style="overflow-wrap:anywhere">~/work/tfc/sharepoint/giza-bus-network/Deliverables/D1 Inception/Inception Report - draft 2.docx</span></dd><dt>On SharePoint</dt><dd>Giza Bus Network Redesign › Documents › Deliverables › D1 Inception</dd><dt>Matched</dt><dd>File name, and 3 places in the text</dd></dl></div></div>
+  <div class="l-foot"><span class="grow clip">7 results from Microsoft's search · 0.6 s</span><span class="med" style="color:var(--fg)">Show in folder<span class="kbd">Enter</span></span><span>Actions<span class="kbd">Ctrl K</span></span></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (6)</summary><ul class="rv-notes"><li>All link shapes work: a sharing link from Teams, the address bar of a folder, "Copy link" in Word.</li><li>A link to a folder lands in that folder; a link to a file shows the folder with the file selected.</li><li>If the file is also in an offline copy, both places are listed and the copy is first.</li><li>"Copy for an agent" puts the local path, the SharePoint link and the file's age on the clipboard, ready to paste into a thread.</li><li>Agents get the same as a command: paste a link into a chat and the agent finds the local file itself.</li><li>A link you have no access to says so and offers the browser.</li></ul></details>
+</section>
+<section class="rv-view" id="7B" data-decision="7">
+<p class="rv-lede"><b>7B Offer on copy</b> · copying a SharePoint link anywhere raises a message with the local file one click away · 3 days</p>
+<div class="rv-state" data-state="toast"><div class="rv-frame" style="max-width:600px" data-w="600" data-h="300" data-key><div class="app"><div style="position:absolute;right:44px;top:8px"><div class="toast rv-diff"><div class="row"><span class="cap muted grow">SharePoint</span><span class="time">now</span></div><div class="summary">SharePoint link copied</div><div class="body">Technical Proposal v3.docx is on this PC, in BRT Ring Road › Proposals › 2026-12 Ring Road Phase 2.</div><div class="toast-actions"><div class="action focus">Show in folder</div><div class="action">Copy local path</div></div></div><div class="muted" style="width:360px">Appears about a second after you copy any SharePoint link, in any program. Gone after 10 seconds.</div></div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (3)</summary><ul class="rv-notes"><li>Needs a small program watching the clipboard all day, and a lookup at Microsoft for every SharePoint link copied.</li><li>It also fires when you copy a link in order to send it to someone.</li><li>Includes 7A's paste and search, which it is built on.</li></ul></details>
+</section>
+<section class="rv-view" id="7C" data-decision="7">
+<p class="rv-lede"><b>7C Catch every click</b> · clicking a SharePoint link in any program asks: this PC, or the browser · 3 days · not recommended</p>
+<div class="rv-state" data-state="ask"><div class="rv-frame" style="max-width:600px" data-w="600" data-h="300" data-key><div class="app"><div class="win focused rv-diff" style="left:70px;top:40px;width:460px;height:236px"><div style="padding:16px">
+  <div class="title">Open this SharePoint link</div><div class="muted">Technical Proposal v3.docx · BRT Ring Road › Proposals</div>
+  <div style="margin-top:12px"><div class="l-row sel"><i class="i i-folder "></i><span class="grow">Show in folder on this PC</span><span class="kbd">Enter</span></div>
+  <div class="l-row"><i class="i i-file "></i><span class="grow">Open the file</span><span class="kbd">Ctrl Enter</span></div>
+  <div class="l-row"><i class="i i-ext "></i><span class="grow">Open in the browser, as before</span><span class="kbd">Ctrl O</span></div></div>
+  <hr class="rule"><div class="row muted"><span style="width:12px;height:12px;border:1px solid var(--outline);border-radius:var(--space-xs)"></span><span>Always do this for Word files</span></div>
+</div></div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (4)</summary><ul class="rv-notes"><li>Outlook and Teams run inside the browser on this PC. Links clicked there never leave the browser, so this would not see them: the main case is missed.</li><li>To catch the rest, this must stand in front of every web link opened from any program and pass the others on. If it breaks, links stop opening.</li><li>Microsoft's own sign-in pages are also on these addresses and must be let through.</li><li>Includes 7A's paste and search.</li></ul></details>
+</section>
+<section class="rv-view" id="8A" data-decision="8">
+<p class="rv-lede"><b>8A In place</b> · chosen libraries are mounted writable; an agent saves into the SharePoint folder like your colleagues' PCs do · 1.5 days</p>
+<div class="rv-state" data-state="agent"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="540" data-key data-crop="8,8,948,300"><div class="app"><div class="win focused rv-diff" style="left:8px;top:8px;width:948px;height:524px"><pre class="term"><span class="t-acc">~/work/tfc</span> <b>sharepoint where "sharepoint/brt-ringroad/Proposals/2026-12 Ring Road Phase 2/Technical Proposal v3.docx"</b>
+library      BRT Ring Road › Documents    <span class="t-warn">mounted read-write</span>
+changed      today 14:02 by Salma R.
+write        yes, in place. A save here is on SharePoint about 5 seconds later.
+
+<span class="t-acc">~/work/tfc</span> <b>cd "sharepoint/brt-ringroad/Proposals/2026-12 Ring Road Phase 2"</b>
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <b>docx-section "Technical Proposal v3.docx" --replace 4.2 ~/notes/4.2-fleet.md</b>
+<span class="t-dim">saved 15:31:07</span>
+
+<span class="t-dim"># What nobody on this PC is told:</span>
+<span class="t-dim"># 15:12  Salma had saved her own changes to section 3. The agent started from the 14:02 file.</span>
+<span class="t-dim"># 15:31  The agent's file replaced hers. Her 15:12 version is in SharePoint's version history, not in the document.</span>
+
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <b>sharepoint where "Technical Proposal v3.docx"</b>
+changed      today 15:31 by you
+
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <b>rm -r old</b>
+<span class="t-err"># deleted on SharePoint for everyone, 5 seconds later (the site's recycle bin keeps it 93 days)</span>
+
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <span class="t-inv"> </span></pre></div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (5)</summary><ul class="rv-notes"><li>This is what the Windows sync gives your colleagues, minus Word's own protection: Word on Windows talks to SharePoint directly and merges; a file written by a script does not.</li><li>No moment exists at which to ask "did someone change it meanwhile": the save is the upload.</li><li>Editors' temporary files and half-written files are uploaded too, then removed again.</li><li>If someone has the file open in desktop Word, the upload fails a few seconds after the agent was told "saved"; the retry happens out of sight.</li><li>The lock goes away on the whole library, for you and for every program.</li></ul></details>
+</section>
+<section class="rv-view" id="8B" data-decision="8">
+<p class="rv-lede"><b>8B Edit a copy, send it back</b> · the agent takes a working copy, edits it, and sends it; the send is refused if SharePoint's file changed meanwhile · 3.5 days</p>
+<div class="rv-states"><button data-state="agent">What the agent does</button><button data-state="clash">A colleague got there first</button><button data-state="you">What you see</button></div>
+<div class="rv-state" data-state="agent"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="540" data-key data-crop="8,8,948,300"><div class="app"><div class="win focused rv-diff" style="left:8px;top:8px;width:948px;height:524px"><pre class="term"><span class="t-acc">~/work/tfc</span> <b>sharepoint edit "sharepoint/brt-ringroad/Proposals/2026-12 Ring Road Phase 2/Technical Proposal v3.docx"</b>
+working copy <span class="t-cy">drafts/brt-ringroad/Proposals/2026-12 Ring Road Phase 2/Technical Proposal v3.docx</span>
+from         today 14:02, by Salma R. (1 h 20 min ago)
+write        <span class="t-ok">yes</span>: you allowed agents to write in Proposals on 2 Dec
+note         nobody has it open right now. Send checks again.
+
+<span class="t-acc">~/work/tfc</span> <b>cd "drafts/brt-ringroad/Proposals/2026-12 Ring Road Phase 2"</b>
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <b>docx-section "Technical Proposal v3.docx" --replace 4.2 ~/notes/4.2-fleet.md</b>
+<span class="t-dim">saved</span>
+
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <b>sharepoint send "Technical Proposal v3.docx" -m "4.2 fleet sizing rewritten from the November counts"</b>
+checked      unchanged on SharePoint since 14:02
+<span class="t-ok">sent</span>         15:31, BRT Ring Road › Documents › Proposals › 2026-12 Ring Road Phase 2 › Technical Proposal v3.docx
+previous     kept in SharePoint's version history (14:02, Salma R.), with your note on the new one
+link         https://tfc.sharepoint.example/sites/BRTRingRoad/Shared%20Documents/Proposals/2026-12%20Ring%20Road%20Phase%202/…
+
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <b>sharepoint edit ~/work/tfc/sharepoint/brt-ringroad/Contracts/Consultancy-Agreement-signed.pdf</b>
+<span class="t-err">write        no: agents may not write in Contracts. Ask the owner, or put a new file in a folder that allows it.</span>
+<span class="t-dim">exit 4</span>
+
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <span class="t-inv"> </span></pre></div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="clash"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="540"><div class="app"><div class="win focused rv-diff" style="left:8px;top:8px;width:948px;height:524px"><pre class="term"><span class="t-acc">…/2026-12 Ring Road Phase 2</span> <b>sharepoint send "Technical Proposal v3.docx" -m "4.2 fleet sizing rewritten"</b>
+<span class="t-err">stopped      Salma R. saved a newer version at 15:12. You started from 14:02. Nothing was sent.</span>
+choose       <b>sharepoint edit --refresh</b> &lt;file&gt;    take her version as the working copy, yours is kept beside it; redo your change
+             <b>sharepoint send --as-copy</b> &lt;file&gt;   upload yours beside hers as "Technical Proposal v3 (agent 2 Dec 15.31).docx"
+<span class="t-dim">exit 3</span>
+
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <b>sharepoint send "<bdi>ملخص تنفيذي.docx</bdi>" -m "figures updated"</b>
+<span class="t-warn">waiting      Karim T. has this file open in Word. Trying again every minute for 10 minutes.</span>
+<span class="t-warn">queued       still open at 15:44. It stays in the queue; the owner has been told. Your working copy is safe.</span>
+<span class="t-dim">exit 5</span>
+
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <b>sharepoint drafts</b>
+STATE                          FROM          FILE
+<span class="t-err">behind: newer version 15:12</span>    14:02 Salma   brt-ringroad/…/Technical Proposal v3.docx
+<span class="t-warn">queued: open in Word</span>           11:40 Karim   brt-ringroad/…/<bdi>ملخص تنفيذي.docx</bdi>
+<span class="t-ok">sent 15:29</span>                     Mon   you     brt-ringroad/…/kickoff-deck.html
+
+<span class="t-acc">…/2026-12 Ring Road Phase 2</span> <span class="t-inv"> </span></pre></div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item warn"><i class="i i-cloud "></i><small>1</small></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="you"><div class="rv-frame" style="max-width:1220px" data-w="1220" data-h="620"><div class="app"><div class="launcher rv-diff" style="left:16px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="l-caret"></span><span class="muted grow">Sent by agents</span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">Waiting</div><div class="l-row"><i class="i i-pause warn"></i><span class="grow clip"><bdi>ملخص تنفيذي.docx</bdi></span><span class="acc">open in Word, Karim T.</span></div><div class="l-sec">Sent by agents today</div><div class="l-row sel"><i class="i i-up "></i><span class="grow clip">Technical Proposal v3.docx</span><span class="acc">15:31</span></div><div class="l-row"><i class="i i-up "></i><span class="grow clip">kickoff-deck.html</span><span class="acc">15:29</span></div><div class="l-row"><i class="i i-up "></i><span class="grow clip">methodology.md</span><span class="acc">11:05</span></div><div class="l-sec">Earlier this week</div><div class="l-row"><i class="i i-up "></i><span class="grow clip"><bdi>محضر اجتماع ٢٤ نوفمبر.docx</bdi></span><span class="acc">Mon 16:20</span></div><div class="l-row"><i class="i i-up "></i><span class="grow clip">Inception Report - draft 2.docx</span><span class="acc">Sun 13:02</span></div><div class="l-row"><i class="i i-undo faint"></i><span class="grow clip">Budget notes.md</span><span class="acc">Sun, undone</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">Technical Proposal v3.docx</span><span class="badge ok">Sent</span></div><div class="muted">Today 15:31 · BRT Ring Road › Proposals › 2026-12 Ring Road Phase 2</div><dl class="kv"><dt>Note</dt><dd>4.2 fleet sizing rewritten from the November counts</dd><dt>By</dt><dd>Claude Code, thread “Ring Road proposal”</dd><dt>Replaced</dt><dd>Version of 14:02 by Salma R., kept on SharePoint</dd><dt>Size</dt><dd>2.4 MB → 2.5 MB</dd><dt>Working copy</dt><dd><span class="mono" style="overflow-wrap:anywhere">~/work/tfc/drafts/brt-ringroad/Proposals/2026-12 Ring Road Phase 2/Technical Proposal v3.docx</span></dd></dl><hr class="rule"><div class="callout muted">Undo puts the 14:02 version back as the current one. The agent's version stays in the history.</div></div></div>
+  <div class="l-foot"><span class="grow clip">6 sent this week · 1 waiting · 1 undone</span><span class="med" style="color:var(--fg)">Open on SharePoint<span class="kbd">Enter</span></span><span>Undo<span class="kbd">Ctrl Z</span></span></div>
+</div><div style="position:absolute;left:810px;top:70px"><div class="toast rv-diff"><div class="row"><span class="cap muted grow">SharePoint</span><span class="time">now</span></div><div class="summary">An agent sent 2 files to BRT Ring Road</div><div class="body">Technical Proposal v3.docx and kickoff-deck.html, in Proposals. The earlier versions are kept on SharePoint.</div><div class="toast-actions"><div class="action focus">Review</div><div class="action">Undo both</div></div></div><div class="toast rv-diff"><div class="row"><span class="cap muted grow">SharePoint</span><span class="time">15:44</span></div><div class="summary">1 file is waiting: open in Word</div><div class="body">ملخص تنفيذي.docx is open on Karim T.’s PC. It will be sent when he closes it, or send it as a copy.</div><div class="toast-actions"><div class="action focus">Send as a copy</div><div class="action">Keep waiting</div></div></div></div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item warn"><i class="i i-cloud "></i><small>1</small></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (7)</summary><ul class="rv-notes"><li>Working copies live in an ordinary folder beside the SharePoint one, mirroring its folders. No lock there: they are yours.</li><li>A new file is the same: write it under the drafts folder, send it; it is refused if a file of that name already exists.</li><li>There is no delete and no rename. An agent that wants a file gone says so in its report.</li><li>One message per batch of sends, not one per file. "Review" opens the list.</li><li>After a send, SharePoint adjusts Word files slightly; the working copy is refreshed so the next edit starts from what SharePoint holds.</li><li>"Has it open" is known for desktop Word. Someone typing in Word in the browser shows up as a newer version instead, which stops the send the same way.</li><li>Markdown and HTML go the same route. For those, "refresh" can merge both sides' changes; for Word it cannot.</li></ul></details>
+</section>
+<section class="rv-view" id="8C" data-decision="8">
+<p class="rv-lede"><b>8C Drafts beside the original</b> · agents never replace a file; each send is a new, dated file next to it for a person to merge · 2 days</p>
+<div class="rv-state" data-state="folder"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620" data-key data-crop="8,8,948,330"><div class="app"><div class="win focused" style="left:8px;top:8px;width:948px;height:604px">
+  <div class="gtk-head"><span class="gtk-btn"><i class="i i-back "></i></span><span class="gtk-btn faint"><i class="i i-chev "></i></span>
+    <div class="gtk-path mono clip">~/work/tfc/sharepoint/brt-ringroad/Proposals/2026-12 Ring Road Phase 2</div><span class="gtk-btn"><i class="i i-search "></i></span></div>
+  <div class="gtk-body"><div class="gtk-side"><h6>Places</h6><div class="gtk-row"><span class="ficon"><i class="i i-home "></i></span><span class="grow clip">Home</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">Documents</span></div><div class="gtk-row"><span class="ficon"><i class="i i-down "></i></span><span class="grow clip">Downloads</span></div><h6></h6><div class="gtk-row sel"><span class="ficon"><i class="i i-cloud "></i></span><span class="grow clip">TfC SharePoint</span></div><h6>Devices</h6><div class="gtk-row"><span class="ficon"><i class="i i-disk "></i></span><span class="grow clip">File System</span></div></div><div class="grow" style="position:relative">
+    <div class="gtk-cols"><span class="grow">Name</span><span class="gtk-c-size">Size</span><span class="gtk-c-date">Modified</span></div>
+    <div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Annexes</span><span class="gtk-c-size muted">7 items</span><span class="gtk-c-date muted">Mon 30 Nov 10:12</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Budget v3.xlsx</span><span class="gtk-c-size muted">184 KB</span><span class="gtk-c-date muted">Yesterday 17:30</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">kickoff-deck.html</span><span class="gtk-c-size muted">1.1 MB</span><span class="gtk-c-date muted">Mon 30 Nov 12:40</span></div><div class="rv-diff"><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">kickoff-deck (agent draft 2 Dec 15.29).html</span><span class="gtk-c-size muted">1.1 MB</span><span class="gtk-c-date muted">Today 15:29</span></div></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">methodology.md</span><span class="gtk-c-size muted">22 KB</span><span class="gtk-c-date muted">Mon 30 Nov 09:02</span></div><div class="gtk-row sel"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Technical Proposal v3.docx</span><span class="gtk-c-size muted">2.4 MB</span><span class="gtk-c-date muted">Today 14:02</span></div><div class="rv-diff"><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Technical Proposal v3 (agent draft 1 Dec 18.10).docx</span><span class="gtk-c-size muted">2.4 MB</span><span class="gtk-c-date muted">Yesterday 18:10</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Technical Proposal v3 (agent draft 2 Dec 11.05).docx</span><span class="gtk-c-size muted">2.5 MB</span><span class="gtk-c-date muted">Today 11:05</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Technical Proposal v3 (agent draft 2 Dec 15.31).docx</span><span class="gtk-c-size muted">2.5 MB</span><span class="gtk-c-date muted">Today 15:31</span></div></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip"><bdi>العرض الفني - النسخة ٣.docx</bdi></span><span class="gtk-c-size muted">2.2 MB</span><span class="gtk-c-date muted">Today 11:40</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip"><bdi>ملخص تنفيذي.docx</bdi></span><span class="gtk-c-size muted">310 KB</span><span class="gtk-c-date muted">Today 11:40</span></div></div></div>
+  <div class="gtk-status">11 items · 4 agent drafts · read-only</div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (3)</summary><ul class="rv-notes"><li>Nothing an agent does can clash with a colleague, and nothing is replaced.</li><li>Someone has to carry each draft's changes into the real document by hand, in Word. Your colleagues see the drafts too.</li><li>The agent's side is the same as <a href="#8B">8B</a>, with "send" always behaving like "send as a copy".</li></ul></details>
+</section>
+<section class="rv-view" id="9A" data-decision="9">
+<p class="rv-lede"><b>9A Only folders you mark</b> · nothing is writable until you allow a folder; it covers that folder and everything below · 1 day</p>
+<div class="rv-states"><button data-state="mark">Allow a folder</button><button data-state="signin">First time: second sign-in</button></div>
+<div class="rv-state" data-state="mark"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620" data-key data-crop="97,70,870,480"><div class="app"><div class="launcher rv-diff" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="l-caret"></span><span class="muted grow">BRT Ring Road › Documents</span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">BRT Ring Road › Documents</div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Admin & Contracts</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Data</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Deliverables</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Meetings · <bdi>الاجتماعات</bdi></span></div><div class="l-row"><i class="i i-pen ink"></i><span class="grow clip">Presentations</span><span class="acc">agents may write</span></div><div class="l-row sel"><i class="i i-folder "></i><span class="grow clip">Proposals</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Reference</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">Proposals</span><span class="badge ">Read only</span></div><div class="muted">14 folders, 212 files · BRT Ring Road › Documents</div><dl class="kv"><dt>Agents</dt><dd>May read. May not write.</dd><dt>If allowed</dt><dd>Agents may replace and add files here and in the 14 folders below. Never delete, never rename.</dd><dt>Colleagues</dt><dd>See each change in the file's version history, under your name</dd></dl><hr class="rule"><div class="callout muted">You can take it back at any time. Files already sent stay.</div></div></div>
+  <div class="l-foot"><span class="grow clip">1 folder allows agents to write</span><span class="med" style="color:var(--fg)">Open folder<span class="kbd">Enter</span></span><span>Actions<span class="kbd">Ctrl K</span></span></div><div class="l-menu rv-diff" style="bottom:40px"><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Open folder</span><span class="kbd">Enter</span></div><div class="l-row"><i class="i i-ext "></i><span class="grow clip">Open on SharePoint</span><span class="kbd">Ctrl O</span></div><div class="l-row"><i class="i i-down "></i><span class="grow clip">Keep this folder offline</span></div><div class="l-row sel"><i class="i i-pen "></i><span class="grow clip">Let agents write in this folder</span><span class="kbd">Ctrl W</span></div></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="signin"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620"><div class="app"><div class="launcher rv-diff" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="l-caret"></span><span class="muted grow">BRT Ring Road › Documents</span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">BRT Ring Road › Documents</div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Admin & Contracts</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Data</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Deliverables</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Meetings · <bdi>الاجتماعات</bdi></span></div><div class="l-row"><i class="i i-pen ink"></i><span class="grow clip">Presentations</span><span class="acc">agents may write</span></div><div class="l-row sel"><i class="i i-folder "></i><span class="grow clip">Proposals</span></div><div class="l-row"><i class="i i-folder "></i><span class="grow clip">Reference</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">Let agents write in Proposals</span></div><div class="muted">First time only: one more sign-in</div><dl class="kv"><dt>Now</dt><dd>This PC can read your SharePoint and change nothing.</dd><dt>Added</dt><dd>A second sign-in, used only when an agent sends a file. Microsoft will ask for “Have full access to all files you have access to”.</dd><dt>Kept apart</dt><dd>Browsing, copies and backups keep the read-only sign-in. A stray delete in a folder still cannot reach SharePoint.</dd></dl><hr class="rule"><div class="callout warn">Microsoft cannot limit this sign-in to one folder. The limit to the folders you allow is kept by this PC.</div></div></div>
+  <div class="l-foot"><span class="grow clip">Step 1 of 1 · opens Microsoft's page in the browser</span><span class="med" style="color:var(--fg)">Sign in to allow writing<span class="kbd">Enter</span></span><span>Cancel<span class="kbd">Esc</span></span></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (4)</summary><ul class="rv-notes"><li>Also from the file manager's right-click menu if decision 10 is yes, and as a command for you (not for agents).</li><li>An agent learns it from the "where" command and from the refusal: "agents may not write in Contracts".</li><li>Marking a whole library is marking its top folder; nothing stops you.</li><li>Only possible with <a href="#8B">8B</a> or <a href="#8C">8C</a>. A writable mount (8A) is writable as a whole.</li></ul></details>
+</section>
+<section class="rv-view" id="9B" data-decision="9">
+<p class="rv-lede"><b>9B Whole libraries you mark</b> · a third switch per library, beside "browse" and "back up" · half a day</p>
+<div class="rv-state" data-state="libs"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620" data-key data-crop="97,70,870,480"><div class="app"><div class="launcher rv-diff" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="l-caret"></span><span class="muted grow">Search libraries</span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">Libraries</div><div class="l-row sel"><i class="i i-pen "></i><span class="grow clip">BRT Ring Road · Documents</span><span class="acc">agents may write</span></div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">BRT Ring Road · GIS</span><span class="acc">read only</span></div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">Alexandria Paratransit · Documents</span><span class="acc">read only</span></div><div class="l-row"><i class="i i-pen ink"></i><span class="grow clip">Proposals & Bids · Documents</span><span class="acc">agents may write</span></div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">Giza Bus Network · Documents</span><span class="acc">read only</span></div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">Data</span><span class="acc">read only</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">BRT Ring Road · Documents</span><span class="badge ok">Agents may write</span></div><div class="muted">7 folders, 1,480 files</div><dl class="kv"><dt>Browse</dt><dd><span class="badge ok">on</span></dd><dt>Back up nightly</dt><dd><span class="badge ok">on</span></dd><dt>Agents may write</dt><dd><span class="badge ok">on</span> <span class="muted">everything in this library</span></dd></dl><hr class="rule"><div class="callout warn">Includes Admin & Contracts, Data and signed Deliverables.</div></div></div>
+  <div class="l-foot"><span class="grow clip">2 of 6 libraries allow agents to write</span><span class="med" style="color:var(--fg)">Change<span class="kbd">Enter</span></span><span>Actions<span class="kbd">Ctrl K</span></span></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (2)</summary><ul class="rv-notes"><li>The same second sign-in as <a href="#9A/signin">9A</a>.</li><li>The only choice that works with a writable mount (8A).</li></ul></details>
+</section>
+<section class="rv-view" id="10A" data-decision="10">
+<p class="rv-lede"><b>10A Locks with a way out</b> · the lock stays and means "SharePoint's copy"; right-click offers the three things to do about it · 1 day</p>
+<div class="rv-states"><button data-state="locked">In a SharePoint folder</button><button data-state="drafts">In your drafts</button></div>
+<div class="rv-state" data-state="locked"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620" data-key data-crop="8,8,948,400"><div class="app"><div class="win focused" style="left:8px;top:8px;width:948px;height:604px">
+  <div class="gtk-head"><span class="gtk-btn"><i class="i i-back "></i></span><span class="gtk-btn faint"><i class="i i-chev "></i></span>
+    <div class="gtk-path mono clip">~/work/tfc/sharepoint/brt-ringroad/Proposals/2026-12 Ring Road Phase 2</div><span class="gtk-btn"><i class="i i-search "></i></span></div>
+  <div class="gtk-body"><div class="gtk-side"><h6>Places</h6><div class="gtk-row"><span class="ficon"><i class="i i-home "></i></span><span class="grow clip">Home</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">Documents</span></div><div class="gtk-row"><span class="ficon"><i class="i i-down "></i></span><span class="grow clip">Downloads</span></div><h6></h6><div class="gtk-row sel"><span class="ficon"><i class="i i-cloud "></i></span><span class="grow clip">TfC SharePoint</span></div><div class="rv-diff" style="margin:4px 2px"><div class="gtk-row"><span class="ficon"><i class="i i-pen "></i></span><span class="grow clip">TfC drafts</span></div></div><h6>Devices</h6><div class="gtk-row"><span class="ficon"><i class="i i-disk "></i></span><span class="grow clip">File System</span></div></div><div class="grow" style="position:relative">
+    <div class="gtk-cols"><span class="grow">Name</span><span class="gtk-c-size">Size</span><span class="gtk-c-date">Modified</span></div>
+    <div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Annexes</span><span class="gtk-c-size muted">7 items</span><span class="gtk-c-date muted">Mon 30 Nov 10:12</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Budget v3.xlsx</span><span class="gtk-c-size muted">184 KB</span><span class="gtk-c-date muted">Yesterday 17:30</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">kickoff-deck.html</span><span class="gtk-c-size muted">1.1 MB</span><span class="gtk-c-date muted">Mon 30 Nov 12:40</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">methodology.md</span><span class="gtk-c-size muted">22 KB</span><span class="gtk-c-date muted">Mon 30 Nov 09:02</span></div><div class="gtk-row sel"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Technical Proposal v3.docx</span><span class="gtk-c-size muted">2.4 MB</span><span class="gtk-c-date muted">Today 14:02</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip"><bdi>العرض الفني - النسخة ٣.docx</bdi></span><span class="gtk-c-size muted">2.2 MB</span><span class="gtk-c-date muted">Today 11:40</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip"><bdi>ملخص تنفيذي.docx</bdi></span><span class="gtk-c-size muted">310 KB</span><span class="gtk-c-date muted">Today 11:40</span></div><div class="gtk-menu rv-diff" style="left:190px;top:150px"><div class="gtk-mi"><i class="i i-file "></i><span>Open</span></div><div class="gtk-mi"><i class="i i-term "></i><span>Open terminal here</span></div><div class="gtk-sep"></div><div class="gtk-mi"><i class="i i-ext "></i><span>Open on SharePoint</span></div><div class="gtk-mi"><i class="i i-link "></i><span>Copy SharePoint link</span></div><div class="gtk-mi hover"><i class="i i-pen "></i><span>Edit a copy (this one is read-only)</span></div><div class="gtk-sep"></div><div class="gtk-mi"><i class="i i-file "></i><span>Properties</span></div></div></div></div>
+  <div class="gtk-status">7 items · "Technical Proposal v3.docx" selected · read-only</div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="drafts"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620"><div class="app"><div class="win focused" style="left:8px;top:8px;width:948px;height:604px">
+  <div class="gtk-head"><span class="gtk-btn"><i class="i i-back "></i></span><span class="gtk-btn faint"><i class="i i-chev "></i></span>
+    <div class="gtk-path mono clip">~/work/tfc/drafts/brt-ringroad/Proposals/2026-12 Ring Road Phase 2</div><span class="gtk-btn"><i class="i i-search "></i></span></div>
+  <div class="gtk-body"><div class="gtk-side"><h6>Places</h6><div class="gtk-row"><span class="ficon"><i class="i i-home "></i></span><span class="grow clip">Home</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">Documents</span></div><div class="gtk-row"><span class="ficon"><i class="i i-down "></i></span><span class="grow clip">Downloads</span></div><h6></h6><div class="gtk-row"><span class="ficon"><i class="i i-cloud "></i></span><span class="grow clip">TfC SharePoint</span></div><div class="gtk-row sel"><span class="ficon"><i class="i i-pen "></i></span><span class="grow clip">TfC drafts</span></div><h6>Devices</h6><div class="gtk-row"><span class="ficon"><i class="i i-disk "></i></span><span class="grow clip">File System</span></div></div><div class="grow" style="position:relative">
+    <div class="gtk-cols"><span class="grow">Name</span><span class="gtk-c-size">Size</span><span class="gtk-c-date">Modified</span></div>
+    <div class="gtk-row"><span class="ficon"><i class="i i-file "></i></span><span class="grow clip">kickoff-deck.html</span><span class="gtk-c-size muted">1.1 MB</span><span class="gtk-c-date muted">Today 15:28</span></div><div class="gtk-row sel"><span class="ficon"><i class="i i-file "></i></span><span class="grow clip">Technical Proposal v3.docx</span><span class="gtk-c-size muted">2.5 MB</span><span class="gtk-c-date muted">Today 15:30</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i></span><span class="grow clip"><bdi>ملخص تنفيذي.docx</bdi></span><span class="gtk-c-size muted">312 KB</span><span class="gtk-c-date muted">Today 15:41</span></div><div class="gtk-menu rv-diff" style="left:190px;top:96px"><div class="gtk-mi"><i class="i i-file "></i><span>Open</span></div><div class="gtk-mi"><i class="i i-term "></i><span>Open terminal here</span></div><div class="gtk-sep"></div><div class="gtk-mi hover"><i class="i i-up "></i><span>Send to SharePoint</span></div><div class="gtk-mi"><i class="i i-ext "></i><span>Open the original on SharePoint</span></div><div class="gtk-mi"><i class="i i-undo "></i><span>Discard this copy</span></div><div class="gtk-sep"></div><div class="gtk-mi"><i class="i i-file "></i><span>Properties</span></div></div></div></div>
+  <div class="gtk-status">3 items · "Technical Proposal v3.docx" selected · yours to change</div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (5)</summary><ul class="rv-notes"><li>The lock is the file manager's own sign for "cannot be changed here", and that is true. Hiding it would hide it on system files too.</li><li>The file manager allows no banner or explanation of its own, so the menu entry carries the explanation.</li><li>"Open on SharePoint" opens Word in the browser: the right place when you edit by hand, with colleagues' cursors.</li><li>"Edit a copy", "TfC drafts" and "Send to SharePoint" exist only with <a href="#8B">8B</a> or <a href="#8C">8C</a>. With 8A the lock simply goes from writable libraries.</li><li>The entries appear only inside SharePoint and drafts folders, not on other files.</li></ul></details>
+</section>
+<section class="rv-view" id="11A" data-decision="11">
+<p class="rv-lede"><b>11A A folder per project</b> · each project site becomes one folder holding its libraries, offline copies, drafts and the rules for agents · 2 days</p>
+<div class="rv-states"><button data-state="project">A project folder</button><button data-state="all">All projects</button><button data-state="rules">What an agent reads</button><button data-state="new">A new project</button></div>
+<div class="rv-state" data-state="project"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620" data-key data-crop="8,8,948,330"><div class="app"><div class="win focused" style="left:8px;top:8px;width:948px;height:604px">
+  <div class="gtk-head"><span class="gtk-btn"><i class="i i-back "></i></span><span class="gtk-btn faint"><i class="i i-chev "></i></span>
+    <div class="gtk-path mono clip">~/work/tfc/brt-ringroad</div><span class="gtk-btn"><i class="i i-search "></i></span></div>
+  <div class="gtk-body"><div class="gtk-side"><h6>Places</h6><div class="gtk-row"><span class="ficon"><i class="i i-home "></i></span><span class="grow clip">Home</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">Documents</span></div><div class="gtk-row"><span class="ficon"><i class="i i-down "></i></span><span class="grow clip">Downloads</span></div><h6></h6><div class="rv-diff" style="margin:4px 2px"><div class="gtk-row sel"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">TfC projects</span></div></div><h6>Devices</h6><div class="gtk-row"><span class="ficon"><i class="i i-disk "></i></span><span class="grow clip">File System</span></div></div><div class="grow" style="position:relative">
+    <div class="gtk-cols"><span class="grow">Name</span><span class="gtk-c-size">Size</span><span class="gtk-c-date">Modified</span></div>
+    <div class="rv-diff"><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">Documents</span><span class="gtk-c-size muted">7 items</span><span class="gtk-c-date muted">Today 14:02</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">GIS</span><span class="gtk-c-size muted">9 items</span><span class="gtk-c-date muted">Mon 30 Nov 17:44</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i><i class="i i-lock emb-lock"></i></span><span class="grow clip">offline</span><span class="gtk-c-size muted">2 items</span><span class="gtk-c-date muted">Today 15:22</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">drafts</span><span class="gtk-c-size muted">3 items</span><span class="gtk-c-date muted">Today 15:41</span></div><div class="gtk-row"><span class="ficon"><i class="i i-file "></i></span><span class="grow clip">AGENTS.md</span><span class="gtk-c-size muted">2 KB</span><span class="gtk-c-date muted">Today 09:00</span></div></div></div></div>
+  <div class="gtk-status">5 items · BRT Ring Road · signed in, checked 15:10</div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="all"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620"><div class="app"><div class="win focused" style="left:8px;top:8px;width:948px;height:604px">
+  <div class="gtk-head"><span class="gtk-btn"><i class="i i-back "></i></span><span class="gtk-btn faint"><i class="i i-chev "></i></span>
+    <div class="gtk-path mono clip">~/work/tfc</div><span class="gtk-btn"><i class="i i-search "></i></span></div>
+  <div class="gtk-body"><div class="gtk-side"><h6>Places</h6><div class="gtk-row"><span class="ficon"><i class="i i-home "></i></span><span class="grow clip">Home</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">Documents</span></div><div class="gtk-row"><span class="ficon"><i class="i i-down "></i></span><span class="grow clip">Downloads</span></div><h6></h6><div class="rv-diff" style="margin:4px 2px"><div class="gtk-row sel"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">TfC projects</span></div></div><h6>Devices</h6><div class="gtk-row"><span class="ficon"><i class="i i-disk "></i></span><span class="grow clip">File System</span></div></div><div class="grow" style="position:relative">
+    <div class="gtk-cols"><span class="grow">Name</span><span class="gtk-c-size">Size</span><span class="gtk-c-date">Modified</span></div>
+    <div class="rv-diff"><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">alex-paratransit</span><span class="gtk-c-size muted">4 items</span><span class="gtk-c-date muted">Today 11:20</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">brt-ringroad</span><span class="gtk-c-size muted">5 items</span><span class="gtk-c-date muted">Today 15:41</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">giza-bus-network</span><span class="gtk-c-size muted">4 items</span><span class="gtk-c-date muted">Yesterday 16:05</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">proposals-and-bids</span><span class="gtk-c-size muted">3 items</span><span class="gtk-c-date muted">Fri 27 Nov 13:10</span></div><div class="gtk-row"><span class="ficon"><i class="i i-folder "></i></span><span class="grow clip">tfc-data</span><span class="gtk-c-size muted">3 items</span><span class="gtk-c-date muted">Today 09:48</span></div></div></div></div>
+  <div class="gtk-status">5 folders · one per project site</div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="rules"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="540"><div class="app"><div class="win focused rv-diff" style="left:8px;top:8px;width:948px;height:524px"><pre class="term"><span class="t-acc">~/work/tfc/brt-ringroad</span> <b>cat AGENTS.md</b>
+<span class="t-dim"># BRT Ring Road — written by `sharepoint`, refreshed at each sign-in check. Do not edit.</span>
+
+Site       https://tfc.sharepoint.example/sites/BRTRingRoad
+Documents  ./Documents   SharePoint's files, read-only, opened on demand
+GIS        ./GIS         SharePoint's files, read-only, opened on demand
+offline    ./offline     full copies for bulk reading: Data/Counts (9 min old), Deliverables (41 min old)
+drafts     ./drafts      your working copies. The only place to write.
+
+To change a file:  sharepoint edit &lt;file&gt;   then   sharepoint send &lt;working copy&gt; -m "what changed"
+Agents may write:  Documents/Proposals, Documents/Presentations
+Never:             delete, rename, write under ./Documents ./GIS ./offline, run sharepoint login
+Given a link:      sharepoint open &lt;link&gt; prints the local path
+Check age first:   sharepoint fresh &lt;path&gt; --within 2h
+
+<span class="t-acc">~/work/tfc/brt-ringroad</span> <span class="t-inv"> </span></pre></div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div><div class="rv-state" data-state="new"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620"><div class="app"><div class="launcher rv-diff" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">Add a project</span><span class="grow clip">https://tfc.sharepoint.example/sites/AlexParatransit</span><span class="l-caret"></span></div>
+  <div class="l-main"><div class="l-list"><div class="l-sec">Project site</div><div class="l-row sel"><i class="i i-cloud "></i><span class="grow clip">Alexandria Paratransit Mapping</span><span class="acc">from the pasted link</span></div><div class="l-sec">Its libraries</div><div class="l-row"><i class="i i-check ok"></i><span class="grow clip">Documents</span><span class="acc">browse</span></div><div class="l-row"><i class="i i-check ok"></i><span class="grow clip">Field Photos</span><span class="acc">browse</span></div><div class="l-row"><i class="i i-x faint"></i><span class="grow clip">Site Assets</span><span class="acc">skip</span></div><div class="l-row"><i class="i i-x faint"></i><span class="grow clip">Form Templates</span><span class="acc">skip</span></div></div><div class="l-detail"><div class="row"><span class="title grow clip">Alexandria Paratransit Mapping</span><span class="badge ">New project</span></div><div class="muted">4 libraries on this site · 2 chosen</div><dl class="kv"><dt>Creates</dt><dd><span class="mono" style="overflow-wrap:anywhere">~/work/tfc/alex-paratransit/</span></dd><dt>Inside</dt><dd>Documents, Field Photos (read-only), drafts, AGENTS.md</dd><dt>Offline</dt><dd>Nothing yet: add folders later</dd><dt>Agents may write</dt><dd>Nowhere yet</dd><dt>Sign-in</dt><dd>Already signed in</dd></dl><hr class="rule"><div class="callout muted">One step. The folder is there in about 5 seconds; files download when opened.</div></div></div>
+  <div class="l-foot"><span class="grow clip">Space toggles a library</span><span class="med" style="color:var(--fg)">Add project<span class="kbd">Enter</span></span><span>Rename folder<span class="kbd">Ctrl R</span></span></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (6)</summary><ul class="rv-notes"><li>You start an agent in the project folder; it has everything and the rules in one place.</li><li>Libraries appear under the names they have on SharePoint ("Documents", "GIS"), not short names.</li><li>The sidebar gets one entry, "TfC projects", replacing "TfC SharePoint".</li><li>Today's paths (<code>~/work/tfc/sharepoint/…</code>, <code>~/data/sharepoint/…</code>) keep working as links, so running jobs and scripts are not broken.</li><li>"offline" and "drafts" appear only when the project has any.</li><li>The launcher groups by project too, as in <a href="#%31%31B">11B</a>.</li></ul></details>
+</section>
+<section class="rv-view" id="11B" data-decision="11">
+<p class="rv-lede"><b>11B Grouped in the launcher only</b> · the launcher lists libraries and copies under their project; folders on disk stay as they are · half a day</p>
+<div class="rv-state" data-state="home"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620" data-key data-crop="97,70,870,480"><div class="app"><div class="launcher" style="left:97px;top:70px">
+  <div class="l-search"><span class="l-crumb">SharePoint</span><span class="l-caret"></span><span class="muted grow">Search projects, files, or paste a link</span></div>
+  <div class="l-main"><div class="l-list"><div class="rv-diff"><div class="l-sec">BRT Ring Road</div><div class="l-row sel"><i class="i i-cloud "></i><span class="grow clip">Documents</span><span class="acc">connected</span></div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">GIS</span><span class="acc">connected</span></div><div class="l-row"><i class="i i-check ok"></i><span class="grow clip">Data/Counts</span><span class="acc">9 min ago</span></div><div class="l-row"><i class="i i-check ok"></i><span class="grow clip">Deliverables</span><span class="acc">41 min ago</span></div><div class="l-sec">Alexandria Paratransit Mapping</div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">Documents</span><span class="acc">connected</span></div><div class="l-row"><i class="i i-warn warn"></i><span class="grow clip">Field counts</span><span class="acc">stopped, 2 days</span></div><div class="l-sec">Giza Bus Network Redesign</div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">Documents</span><span class="acc">connected</span></div><div class="l-row"><i class="i i-sync ink"></i><span class="grow clip">Household survey</span><span class="acc">syncing, 38%</span></div><div class="l-sec">Proposals & Bids</div><div class="l-row"><i class="i i-cloud "></i><span class="grow clip">Documents</span><span class="acc">connected</span></div></div></div><div class="l-detail"><div class="row"><span class="title grow clip">BRT Ring Road · Documents</span><span class="badge ok">Connected</span></div><div class="muted">7 folders, 1,480 files · opens on demand</div><dl class="kv"><dt>On this PC</dt><dd><span class="mono" style="overflow-wrap:anywhere">~/work/tfc/sharepoint/brt-ringroad</span></dd><dt>On SharePoint</dt><dd>BRT Ring Road › Documents</dd><dt>Project</dt><dd>2 libraries, 2 offline copies</dd><dt>Agents may write</dt><dd>Proposals, Presentations</dd></dl></div></div>
+  <div class="l-foot"><span class="grow clip">4 projects · cache 31.2 of 50 GB</span><span class="med" style="color:var(--fg)">Open folder<span class="kbd">Enter</span></span><span>Actions<span class="kbd">Ctrl K</span></span></div>
+</div><div class="bar">
+  <div class="bar-ws"></div><div class="bar-ws on"></div><div class="bar-ws"></div><div class="bar-ws"></div>
+  <div style="flex:1"></div>
+  <div class="bar-item "><i class="i i-cloud "></i></div>
+  <div class="bar-item"><i class="i i-sync "></i></div><div class="bar-item"><i class="i i-wifi "></i></div><div class="bar-item"><i class="i i-vol "></i><small>40</small></div>
+  <div class="bar-item bar-clock"><b>15</b><br>31</div>
+</div></div></div></div>
+<details><summary>Notes (2)</summary><ul class="rv-notes"><li>Whatever needs you still comes first, above the projects.</li><li>An agent still needs three paths explained: the library, the offline copy, the drafts.</li></ul></details>
 </section>
 <section class="rv-view" id="Now" data-decision="1">
-<p class="rv-lede">Now · a red message with a command in it, and a status command that prints service lines. The top-right 1000 × 620 of the screen.</p>
+<p class="rv-lede">Before round 1 · a red message with a command in it, and a status command that prints service lines. The top-right 1000 × 620 of the screen.</p>
 
 <div class="rv-state on" data-state="status"><div class="rv-frame" style="max-width:1000px" data-w="1000" data-h="620" data-key data-crop="0,0,1000,330"><div class="app"><div class="win focused" style="left:8px;top:8px;width:948px;height:604px"><pre class="term"><span class="t-acc">~</span> <b>sharepoint status</b>
   UNIT                                    LOAD   ACTIVE   SUB     DESCRIPTION
@@ -916,13 +1475,52 @@ write        no: one-way copy. Change it on SharePoint (web, Teams, or the Micro
 </section>
 
 <section class="rv-view" id="appendix">
-  <details><summary>Design system used</summary><div class="rv-notes">
+  <details><summary>Round 2: regions and their limits</summary><ul class="rv-notes">
+    <li>Launcher search field: about 90 characters of a link show, the rest is cut with an ellipsis. File names up to 34 characters in the list; Arabic names keep their direction.</li>
+    <li>File manager: only sidebar entries, emblems it draws itself, and right-click entries. No banner, no custom status text, no extra column.</li>
+    <li>Agent terminal: 126 columns drawn; long paths are shortened with an ellipsis only in the mockup, never in real output.</li>
+    <li>Kit additions this round: six glyphs and a stand-in for the file manager's own read-only emblem. No new colours, nothing marked NEW.</li>
+  </ul></details>
+  <details><summary>Round 2, for engineering: what each choice needs beyond what exists</summary><div class="rv-notes">
+    <p><b>Decision 7 (7A, about 2 days).</b></p>
+    <ul>
+      <li><code>sharepoint open &lt;link|path&gt; [--print]</code> in <code>sharepoint_core.py</code>: Graph <code>GET /shares/u!{base64url(link)}/driveItem?$select=id,name,webUrl,file,folder,size,lastModifiedDateTime,lastModifiedBy,parentReference</code> with the existing read-only token. It resolves sharing links (<code>:w:/r/</code>, <code>:f:/s/</code>), plain <code>/sites/&lt;site&gt;/Shared Documents/…</code> addresses and <code>?id=</code> forms. <code>parentReference.driveId</code> is matched against each remote's <code>drive_id</code> in rclone.conf; <code>parentReference.path</code> (after <code>root:</code>) joined to the mount root gives the local path. An offline copy whose source contains the path is listed first.</li>
+      <li>No match: <code>parentReference.siteId</code> and the drive's name feed the existing non-interactive add (<code>rclone config create … drive_id=</code>) and <code>sharepoint mount</code>, then open. Exit codes: 0 found, 2 not a SharePoint link, 3 library not connected (the JSON names it), 4 no access.</li>
+      <li>Verify on the tenant: that <code>/shares</code> works with <code>Files.Read.All</code> for organisation-scoped sharing links without the <code>redeemSharingLink</code> preference (which would add a permission and needs write).</li>
+      <li>Launcher: the SharePoint command treats a query starting with <code>https://</code> on a SharePoint host as a link (debounced, one request); on open it reads the clipboard once and, if it holds such a link, shows the "Copied link" row. "Show in folder" is <code>thunar &lt;file&gt;</code> via the FileManager1 D-Bus <code>ShowItems</code> call so the file is selected.</li>
+      <li>Search by name: Graph <code>POST /search/query</code> (<code>entityTypes: ["driveItem"]</code>), results grouped by whether <code>parentReference.driveId</code> is a connected remote. No local index.</li>
+      <li>"Copy for an agent": the text of <code>sharepoint where</code> for that path.</li>
+      <li>7B adds a <code>wl-paste --watch</code> user service and a notification per match (about 1 day more). 7C adds a desktop entry registered for <code>x-scheme-handler/https</code> that forwards non-SharePoint addresses to the real browser (about 1 day more, and a single point of failure for every link).</li>
+    </ul>
+    <p><b>Decision 8 (8B, about 3.5 days).</b></p>
+    <ul>
+      <li>A second rclone account remote with <code>access_scopes = Files.ReadWrite.All Sites.Read.All offline_access</code>, created by <code>sharepoint login --write</code>. Only <code>send</code> reads it; mounts, copies and backups keep the read-only remote and <code>--read-only</code>.</li>
+      <li><code>sharepoint edit &lt;path&gt;</code>: checks the allow-list (decision 9), copies the file to the drafts tree mirroring the remote path, and records <code>{drive_id, item_id, eTag, cTag, lastModifiedDateTime, lastModifiedBy}</code> in a sidecar state file outside the tree (<code>~/.local/state/sharepoint/drafts.json</code>). <code>--refresh</code> re-downloads, keeping the agent's version as <code>&lt;name&gt;.mine&lt;ext&gt;</code>.</li>
+      <li><code>sharepoint send &lt;draft&gt; -m &lt;note&gt;</code>: upload through Graph, not rclone, so the request can carry <code>If-Match: &lt;eTag&gt;</code> (small files <code>PUT …/items/{id}/content</code>; over 4 MB an upload session). <code>412</code> means changed upstream: stop, exit 3. <code>423</code> means locked (open in desktop Word): retry for 10 minutes, then queue (a user timer retries hourly) and notify. New files: <code>PUT …:/name:/content?@microsoft.graph.conflictBehavior=fail</code>. <code>--as-copy</code> uploads under a dated name.</li>
+      <li>After a successful upload: store the returned eTag, re-download the file (SharePoint injects properties into Office files, so size and hash differ from what was sent), and write the note as the version comment where the library accepts one (<code>PATCH …/listItem/fields</code> is not reliable for this; the note always goes in the local journal).</li>
+      <li>A journal (<code>sent.jsonl</code>: time, file, item id, version before and after, note, calling thread from <code>T3_THREAD_ID</code> or the working directory) feeds the launcher's "Sent by agents" list and one notification per batch (10-second window). Undo is <code>POST …/items/{id}/versions/{before}/restoreVersion</code>.</li>
+      <li>Verify on the tenant: that <code>If-Match</code> is honoured on upload sessions; that a file open in Word for the web returns 423 or, failing that, always shows a newer eTag within the autosave interval.</li>
+      <li><code>sharepoint where</code> gains <code>write</code> (yes, and through which command; or no, and why) and <code>changed</code> (who, when). The agent guidelines' three SharePoint lines are replaced by: edit through <code>sharepoint edit</code> and <code>send</code>; never write under a mount or a copy; exit 3 means refresh and redo, never force.</li>
+      <li>8A instead: drop <code>--read-only</code> on chosen mounts, mount them with the write remote, add <code>--vfs-write-back 30s</code>. About 1.5 days including the sign-in. No hook exists for an upstream check. 8C instead: 8B with <code>send</code> fixed to <code>--as-copy</code> and no eTag check (about 2 days).</li>
+      <li>Not solved by any variant: agents that run as other users (<code>agent-&lt;name&gt;</code>) cannot read the token or the mounts; round 1 left that open and it stays open.</li>
+    </ul>
+    <p><b>Decision 9 (9A, about 1 day).</b> An allow-list (<code>~/.config/sharepoint/writable.json</code>: remote, path prefix, date) edited by <code>sharepoint allow-write &lt;path&gt;</code> and <code>deny-write</code>, which refuse to run without a terminal or the launcher (so an agent cannot widen its own access by accident), plus a Nix option for folders that should always be writable. Enforced in <code>edit</code> and <code>send</code>. This is a guard, not a boundary: the write token is readable by any process of the user. 9B is the same list holding only library roots.</p>
+    <p><b>Decision 10 (about 1 day).</b> Thunar custom actions in <code>uca.xml</code>, owned by home-manager, with path conditions done in the action's command (Thunar can filter by file type, not by location: the entries are shown everywhere unless the command is wrapped, so each calls a small script that is only offered through a <code>%f</code> pattern under the mount and drafts roots). One more GTK bookmark for drafts.</p>
+    <p><b>Decision 11 (11A, about 2 days).</b></p>
+    <ul>
+      <li><code>remotes.json</code> gains <code>site_id</code>, <code>site_name</code> and a <code>project</code> slug per remote; remotes sharing a site form a project. Mount points become <code>~/work/tfc/&lt;project&gt;/&lt;library display name&gt;</code>; <code>mountDir</code> and <code>~/data/sharepoint/&lt;name&gt;</code> stay as symlinks into them for one release.</li>
+      <li><code>sharepoint add-project &lt;site link&gt;</code>: Graph <code>/sites/{host}:/sites/{name}</code> then <code>/drives</code>, hiding system libraries (Site Assets, Form Templates, Style Library) by default; creates the remotes, mounts and the folder.</li>
+      <li><code>AGENTS.md</code> (with <code>CLAUDE.md</code> as a symlink) is generated in each project folder from <code>status.json</code>, <code>remotes.json</code> and the allow-list, and rewritten when any of them changes. It sits in the project folder, which is local, never inside a mount.</li>
+      <li>11B is a grouping key in the launcher list only (about half a day); it needs the same <code>site_name</code> field.</li>
+    </ul>
+  </div></details>
+  <details><summary>Design system used (round 1, unchanged)</summary><div class="rv-notes">
     <p>The desktop's own system, mirrored in <code>design/sharepoint/kit.css</code> from <code>modules/theme.nix</code> (Catppuccin Latte and Mocha roles), <code>modules/design-tokens.nix</code> and <code>docs/plans/2026-11-17-design-system.md</code>; components mirrored from the waybar, swaync, vicinae, GTK and kitty modules. The page follows your light or dark setting.</p>
     <p>Fonts are named, not embedded: IBM Plex Sans and BlexMono Nerd Font. Glyphs are drawn stand-ins for the bar's Nerd Font glyphs and Papirus icons.</p>
     <p>Proposed additions (exist nowhere yet): a status badge, file-manager status dots (1B only), a 4 px meter reusing the volume bar's look. No new colours.</p>
     <p>The kit sits beside this page because this round was limited to <code>design/sharepoint/</code>; it belongs in <code>design/_kit/</code> once a second desktop mockup uses it.</p>
   </div></details>
-  <details><summary>Regions and their limits</summary><ul class="rv-notes">
+  <details><summary>Round 1: regions and their limits</summary><ul class="rv-notes">
     <li>Frames are the top-right 1000 × 620 of the 1920 × 1080 screen, at real size. The bar is the vertical one on the right edge.</li>
     <li>Bar glyph: 16 px glyph, an 11 px count under it only when something is wrong. Ink (accent) only while copying.</li>
     <li>Bar tooltip: text only, six lines at most.</li>
@@ -931,7 +1529,7 @@ write        no: one-way copy. Change it on SharePoint (web, Teams, or the Micro
     <li>File manager: no custom columns, no banners; only sidebar entries, dots and menu entries are possible.</li>
     <li>Console: 126 columns drawn; under 100 columns the "From" column drops.</li>
   </ul></details>
-  <details><summary>For engineering: what each choice needs beyond what exists</summary><div class="rv-notes">
+  <details><summary>Round 1, for engineering (built; kept for the record)</summary><div class="rv-notes">
     <p><b>Shared base, every direction (about 2 days).</b></p>
     <ul>
       <li><code>~/.local/state/sharepoint/status.json</code>, written atomically by the check and by every sync run: per remote (state, last ok, error class) and per copy (state, last ok, last attempt, duration, files, bytes, changed and deleted counts, last error class, next run). The line-format <code>status</code> file and the <code>synced-&lt;name&gt;</code> stamps stay for compatibility.</li>
@@ -980,12 +1578,12 @@ write        no: one-way copy. Change it on SharePoint (web, Teams, or the Micro
 
   // Compare: clone each variant's key frame into its decision's strip.
   $("[data-strip]").forEach(strip => {
-    $(`.rv-view[data-decision="${strip.dataset.strip}"]`).forEach(v => {
+    $(`.rv-view[data-decision~="${strip.dataset.strip}"]`).forEach(v => {
       const key = v.querySelector(".rv-frame[data-key]"); if (!key) return;
       const fig = document.createElement("figure"), a = document.createElement("a");
       a.href = "#" + v.id; a.append(key.cloneNode(true));
       const cap = document.createElement("figcaption");
-      cap.textContent = links.find(l => l.hash === "#" + v.id)?.textContent ?? v.id;
+      cap.textContent = links.find(l => decodeURIComponent(l.hash) === "#" + v.id)?.textContent ?? v.id;
       fig.append(a, cap); strip.append(fig);
     });
   });
@@ -1007,21 +1605,22 @@ write        no: one-way copy. Change it on SharePoint (web, Teams, or the Micro
     const [id, state] = (decodeURIComponent(location.hash.slice(1)) || "decide").split("/");
     document.body.classList.toggle("all", id === "all");
     views.forEach(v => { v.classList.toggle("on", v.id === id); if (v.id === id && state) v.rvShow?.(state); });
-    links.forEach(l => l.hash === "#" + id ? l.setAttribute("aria-current", "page") : l.removeAttribute("aria-current"));
+    links.forEach(l => decodeURIComponent(l.hash) === "#" + id ? l.setAttribute("aria-current", "page") : l.removeAttribute("aria-current"));
     fit(); scrollTo(0, 0);
   };
   addEventListener("hashchange", route); addEventListener("resize", () => fit()); route();
+  document.addEventListener("toggle", e => fit(e.target), true);
 
   // The answer line: what the owner pastes back into the chat.
   const out = document.getElementById("rv-answer");
   const compose = () => {
-    const parts = $(".rv-q").map(q => {
+    const parts = $('.rv-q:not([data-status="decided"])').map(q => {
       const c = q.querySelector("input:checked"); if (!c) return null;
       return /^[A-Z]$/.test(c.value) ? q.dataset.q + c.value : `${q.dataset.q}:${c.value}`;
     }).filter(Boolean);
     if (parts.length) out.textContent = parts.join(" ");
   };
-  $(".rv-q input").forEach(i => i.onchange = compose);
+  $('.rv-q:not([data-status="decided"]) input').forEach(i => i.onchange = compose);
   document.getElementById("rv-copy").onclick = e => {
     navigator.clipboard?.writeText(out.textContent).then(() => { e.target.textContent = "Copied"; }, () => {});
     getSelection().selectAllChildren(out);
