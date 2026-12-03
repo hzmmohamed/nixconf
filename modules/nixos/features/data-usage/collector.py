@@ -405,7 +405,7 @@ def main():
     threading.Thread(target=system.watch_docker, daemon=True).start()
     if args.routes_port:
         import routes
-        threading.Thread(target=routes.serve, args=(args.routes_port, store), daemon=True).start()
+        threading.Thread(target=routes.serve, args=(args.routes_port, Path(args.db)), daemon=True).start()
     try:
         import tokens
         tokens_thread = threading.Thread(target=tokens.root_loop, args=(Path(args.db),), daemon=True)

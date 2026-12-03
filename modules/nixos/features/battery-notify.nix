@@ -179,13 +179,16 @@
     } (builtins.readFile ./battery-notify/battery-alert.py);
     batteryAlert = pkgs.writeShellApplication {
       name = "battery-alert";
-      runtimeInputs = [
-        pkgs.libnotify
-        pkgs.pipewire # pw-play, pw-dump
-        pkgs.wireplumber # wpctl
-        pkgs.kdePackages.kdeconnect-kde
-        pkgs.systemd # udevadm, systemctl
-      ];
+      runtimeInputs =
+        [
+          pkgs.libnotify
+          pkgs.pipewire # pw-play, pw-dump
+          pkgs.wireplumber # wpctl
+          pkgs.kdePackages.kdeconnect-kde
+          pkgs.systemd # udevadm, systemctl
+        ]
+        # The remote item's tailnet route (LAN / internet / relay).
+        ++ lib.optional config.services.tailscale.enable config.services.tailscale.package;
       text = ''exec ${alertScript} "$@"'';
     };
   in {
@@ -305,7 +308,9 @@
       # The bar: click a battery to silence its alarm. A watched remote gets
       # its own item under this one: a faint laptop while on AC, laptop +
       # percent on battery (tier colours), "?" if it vanished on battery,
-      # hidden while unknown (not reachable since login).
+      # hidden while unknown (not reachable since login). The tooltip says
+      # how the tailnet reaches it; "net"/"relay" and a warning colour only
+      # while that route spends quota (design/data-usage, decision 7A).
       (lib.mkIf waybarShell {
         home-manager.users.${user}.programs.waybar = {
           settings.mainBar =
@@ -338,6 +343,8 @@
                 ${i}.discharging { color: @fg; }
                 ${i}.discharging.low, ${i}.lost { color: @warning; }
                 ${i}.discharging.warning { color: @error; }
+                ${i}.costly { color: @warning; }
+                ${i}.relayed { color: @error; }
                 ${i}.discharging.critical { color: @on-error; background: @error; }
               '')
               cfg.remotes}
@@ -345,5 +352,13 @@
         };
       })
     ];
+  };
+
+  perSystem = {pkgs, ...}: {
+    checks.battery-notify = pkgs.runCommand "battery-notify-check" {nativeBuildInputs = [pkgs.python3];} ''
+      cp -r ${./battery-notify} battery-notify
+      python3 -m unittest discover -s battery-notify/tests -v
+      touch $out
+    '';
   };
 }

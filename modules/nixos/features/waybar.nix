@@ -717,6 +717,7 @@
       #custom-wifi.limited, #custom-wifi.offline { color: @warning; }
       #custom-tailscale.up { color: @fg-muted; }
       #custom-tailscale.exit { color: @accent; }
+      #custom-tailscale.costly { color: @warning; }
       #custom-tailscale.stopped { color: @fg-faint; }
       #custom-tailscale.error { color: @warning; }
 

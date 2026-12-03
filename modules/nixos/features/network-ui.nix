@@ -60,6 +60,14 @@
       def small($s): "\n<span size='small'>\($s)</span>";
       def trustword($t): if $t == "" then "untrusted" else "trusted" end;
       def ipx($a): if $a == "" then "no address" else $a end;
+      # Tailnet route per peer (design/data-usage, decision 6A): a private
+      # CurAddr is the LAN, a public one (a carrier's 100.64/10 too) goes over
+      # the internet and spends quota, none while active means a DERP relay.
+      def tshost($a): $a | sub(":[0-9]+$"; "") | ltrimstr("[") | rtrimstr("]");
+      def lanaddr: test("^(10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|169\\.254\\.|[fF][eE]80:|[fF][cCdD])");
+      def route: if (.CurAddr // "") != "" then (if (tshost(.CurAddr) | lanaddr) then "LAN" else "internet" end)
+                 elif (.Active // false) then "relay" else "idle" end;
+      def pad($n): (. + "                ")[0:$n];
 
       ($ts | try fromjson catch null) as $t
       | (($t | type) == "object") as $tsok
@@ -81,6 +89,10 @@
                   | ((.DNSName // "") | split(".")[0]) as $n
                   | if $n != "" then $n else .HostName end ][0] ) // "?"
           else "" end ) as $exit
+      | ( if $tsok then [ ($t.Peer // {})[] | select(.Online // false) ]
+                        | sort_by((.HostName // "") | ascii_downcase)
+          else [] end ) as $peers
+      | [ $peers[] | select((.Active // false) and (route == "internet" or route == "relay")) | route ] as $costly
       | ( ( if $wdev == "" then [] else
               [ "<b>Wired</b>  \($wdev) · " + (
                   if $wk == "lan" then "LAN (\($wconn)) · \(ipx($wip)) · \(trustword($wtrust))"
@@ -103,6 +115,9 @@
                     if $tstate == "Running" then
                       "up · \($t.Self.TailscaleIPs[0] // "?")"
                       + (if $exit != "" then " · exit node \($exit)" else "" end)
+                      + ( [ $peers[] | "\n  " + ((.HostName // "?") | pad(11)) + (route | pad(10))
+                            + (if route == "relay" then "DERP " + (.Relay // "?")
+                               elif route == "idle" then "" else tshost(.CurAddr) end) ] | join("") )
                     elif $tstate == "Stopped" then "down"
                     elif $tstate == "" then "tailscaled not running"
                     else $tstate end | esc ) ]
@@ -129,6 +144,8 @@
             ( if $tsen != "yes" then {text: "", class: ["none"]}
               elif $tstate == "Running" then
                 ( if $exit != "" then {text: ("󰖂" + small("exit")), class: ["up", "exit"]}
+                  elif ($costly | length) > 0 then
+                    {text: ("󰖂" + small(if any($costly[]; . == "relay") then "relay" else "net" end)), class: ["up", "costly"]}
                   else {text: "󰖂", class: ["up"]} end )
               elif $tstate == "Stopped" then {text: "󰖂", class: ["stopped"]}
               else {text: "󰖂", class: ["error"]} end ) }
