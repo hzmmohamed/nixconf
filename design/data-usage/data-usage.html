@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Data usage — design review, round 1</title>
+<title>Data usage — design review, round 2</title>
 <style>
 /* kit:start */
 /* design/_kit/kit.css: the desktop's design system, mirrored for mockups.
@@ -259,6 +259,16 @@
 .app .tile { border: 1px solid var(--hairline); border-radius: var(--radius-panel); padding: var(--space-lg) var(--space-xl); }
 .app .tile .big { font-size: 28px; font-weight: 500; line-height: 1.1; }
 .app .card { border: 1px solid var(--hairline); border-radius: var(--radius-panel); padding: var(--space-lg) var(--space-xl); }
+/* NEW (data usage round 2): phone system UI, drawn by Android in its own neutral colours.
+   Values mirrored from design/grove/grove.html (.sys, .ph, .t-l, .t-c). */
+.app .phone { position: absolute; inset: 0; background: var(--sysbg); color: var(--sysfg); font: 400 16px/24px var(--font-ui); }
+.app.sys, .app .sys { --sysbg: light-dark(#e7e4ea, #1a181d); --systile: light-dark(#f7f4fa, #2b2930); --sysfg: light-dark(#1d1b20, #e6e0e9);
+  --sysm: light-dark(#49454f, #cac4d0); --sysacc: light-dark(#4f5b92, #b8c4ff); --sysonacc: light-dark(#fff, #1f2b61); }
+.app .t-l { font-size: 14px; line-height: 20px; font-weight: 500; } .app .t-c { font-size: 12px; line-height: 16px; }
+.app .qs-tile { height: 72px; border-radius: 20px; padding: 0 16px; display: flex; align-items: center; gap: 12px; background: var(--systile); color: var(--sysfg); }
+.app .qs-tile.on { background: var(--sysacc); color: var(--sysonacc); }
+.app .widget { border-radius: 24px; background: var(--surface); color: var(--fg); padding: 14px 16px; }
+.app .sys-notif { background: var(--systile); border-radius: 20px; padding: 14px 16px; }
 
 /* kit:end */
 
@@ -337,14 +347,14 @@ details[open] > summary { color: var(--rv-ink); }
 <body>
 
 <header class="rv-top"><div class="rv-wrap">
-  <div class="rv-title"><h1>Data usage on butternut</h1><span>Round 1 · decided 2026-12-03: 1A 2A 3A 4A 5:yes · design system: design/_kit/kit.css</span></div>
+  <div class="rv-title"><h1>Data usage on butternut</h1><span>Round 2 · 3 decisions open · round 1 decided: 1A 2A 3A 4A 5:yes · design system: design/_kit/kit.css</span></div>
   <nav class="rv-nav">
     <a href="#decide">Decide</a><a href="#compare">Compare</a>
     <a href="#1A" class="rec">1A Today</a><a href="#1B">1B Left</a><a href="#1C">1C Quiet</a>
     <a href="#2A" class="rec">2A Verdict first</a><a href="#2B">2B Ledger</a>
     <a href="#3A" class="rec">3A Report page</a><a href="#3B">3B Launcher</a><a href="#3C">3C Terminal</a>
     <a href="#4A" class="rec">4A Overview + tabs</a><a href="#4B">4B Day grid</a>
-    <a href="#5">5 Warning</a>
+    <a href="#5">5 Warning</a><a href="#6A" class="rec">6A Network tooltip</a><a href="#6B">6B Data tooltip</a><a href="#7A" class="rec">7A Only when it costs</a><a href="#7B">7B Always</a><a href="#8A">8A Widget</a><a href="#8B" class="rec">8B Tile</a><a href="#8C">8C Notice</a>
     <a href="#appendix">Appendix</a>
   </nav>
 </div></header>
@@ -420,7 +430,49 @@ details[open] > summary { color: var(--rv-ink); }
       <span class="rv-principle">Visibility of system status</span></p>
   </article>
 
-  <details><summary>Already decided (2)</summary><ul class="rv-notes">
+
+  <h2>Round 2 · tailnet route</h2>
+  <p class="rv-lede">Is the tailnet going over the LAN, directly over the internet (spends quota), or through a relay? Assurance only: on Dec 2 every path was direct, nothing relayed.</p>
+  <article class="rv-q" data-q="6" data-status="open">
+    <h3><b>6</b>On butternut, where do peers' routes show?</h3>
+    <div class="rv-opts">
+      <label class="rec"><input type="radio" name="q6" value="A"><span><b>6A</b> Network tooltip, Tailscale line <small>· small</small></span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q6" value="B"><span><b>6B</b> Data tooltip, Tailnet section <small>· small</small></span></label>
+    </div>
+    <p class="rv-why" data-why><b>Why 6A:</b> a route is a connection fact; it belongs beside Wi-Fi and Tailscale, where you already look.
+      <span class="rv-principle">Consistency</span><span class="rv-principle">Proximity</span></p>
+    <details><summary>What 6A gives up, and why not 6B</summary><ul class="rv-notes">
+      <li><b>6A gives up:</b> GB per peer lives in the report (the phone's line shows it when costly).</li>
+      <li><b>Not 6B:</b> the data tooltip grows past 20 lines; routes hide behind the quota cell.</li></ul></details>
+  </article>
+  <article class="rv-q" data-q="7" data-status="open">
+    <h3><b>7</b>On hazel's butternut item, when does the route show?</h3>
+    <div class="rv-opts">
+      <label class="rec"><input type="radio" name="q7" value="A"><span><b>7A</b> Only when it costs: "net" / "relay" <small>· small</small></span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q7" value="B"><span><b>7B</b> Always: LAN / net / relay caption <small>· small</small></span></label>
+    </div>
+    <p class="rv-why" data-why><b>Why 7A:</b> LAN is the normal case; the faint laptop stays quiet and speaks up only when hazel spends quota.
+      <span class="rv-principle">Signal over noise</span></p>
+    <details><summary>What 7A gives up, and why not 7B</summary><ul class="rv-notes">
+      <li><b>7A gives up:</b> "it's LAN" needs a hover.</li>
+      <li><b>Not 7B:</b> a permanent "LAN" caption under the laptop: noise on every normal day.</li></ul></details>
+  </article>
+  <article class="rv-q" data-q="8" data-status="open">
+    <h3><b>8</b>On the phone, how does the route show?</h3>
+    <div class="rv-opts">
+      <label><input type="radio" name="q8" value="A"><span><b>8A</b> Home-screen widget (Pollen) <small>· medium</small></span></label>
+      <label class="rec"><input type="radio" name="q8" value="B"><span><b>8B</b> Quick-settings tile (Pollen) <small>· small</small></span><span class="rv-tag">Recommended</span></label>
+      <label><input type="radio" name="q8" value="C"><span><b>8C</b> Notice only while it costs data <small>· small</small></span></label>
+    </div>
+    <p class="rv-why" data-why><b>Why 8B:</b> one swipe away exactly when you wonder, no home-screen space, drawn by the system so little to maintain.
+      <span class="rv-principle">Recognition over recall</span></p>
+    <details><summary>What 8B gives up, and why not the others</summary><ul class="rv-notes">
+      <li><b>8B gives up:</b> you pull the shade down; it never tells you on its own.</li>
+      <li><b>Not 8A:</b> a widget needs a refresh loop and a home-screen spot, for a fact that is "LAN" most days.</li>
+      <li><b>Not 8C:</b> nice when it fires, but it can't give the silent "all LAN" assurance that is the point.</li></ul></details>
+  </article>
+
+  <details><summary>Decided in conversation (2)</summary><ul class="rv-notes">
     <li>Counting: our own probe, per kernel control group (agents, CI containers, nix-daemon, apps), remote addresses kept.</li>
     <li>Threads include their delegates' traffic and tokens.</li></ul></details>
 
@@ -472,6 +524,22 @@ details[open] > summary { color: var(--rv-ink); }
 
   <h2>5 · Warning notification</h2>
   <p class="rv-notes">Yes: see <a href="#5">5 Warning</a>. No: nothing beyond the bar colour.</p>
+
+  <h2>6 · Routes on butternut</h2>
+  <div class="rv-strip" data-strip="6"></div>
+  <h2>7 · Hazel's butternut item</h2>
+  <div class="rv-strip" data-strip="7"></div>
+  <div class="rv-scroll"><table class="rv-matrix">
+    <thead><tr><th></th><th class="rec">7A Only when it costs ★</th><th>7B Always</th></tr></thead>
+    <tbody><tr><th>Normal day (LAN)</th><td class="best">Faint laptop, unchanged</td><td class="worst">"LAN" caption</td></tr>
+    <tr><th>Costly path</th><td>"net"/"relay", warning colour</td><td>Same</td></tr></tbody></table></div>
+  <h2>8 · The phone</h2>
+  <div class="rv-strip" data-strip="8"></div>
+  <div class="rv-scroll"><table class="rv-matrix">
+    <thead><tr><th></th><th>8A Widget</th><th class="rec">8B Tile ★</th><th>8C Notice</th></tr></thead>
+    <tbody><tr><th>Tells you without looking</th><td>If on home screen</td><td class="worst">No</td><td class="best">Yes</td></tr>
+    <tr><th>Gives "all LAN" assurance</th><td class="best">Yes</td><td class="best">Yes</td><td class="worst">No</td></tr>
+    <tr><th>To maintain</th><td class="worst">Widget + refresh</td><td class="best">Tile, on pull</td><td>Background check</td></tr></tbody></table></div>
 </section>
 
 <section class="rv-view" id="1A" data-decision="1">
@@ -756,6 +824,134 @@ $ <span style="background:var(--fg)"> </span></pre></div></div>
   </div></div></div>
 </section>
 
+
+<section class="rv-view" id="6A" data-decision="6">
+  <p class="rv-lede"><b>6A Network tooltip</b> · the shared network tooltip lists each peer's route; the Tailscale glyph says "net" when a peer costs quota · small</p>
+  <div class="rv-frame" data-w="600" data-h="380" data-key data-crop="0,0,600,380" style="max-width:602px"><div class="app">
+  <div class="bar" style="padding-top:var(--space-lg)">
+    <div class="bar-item"><svg width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M5 2.5v10M2.5 10L5 12.5 7.5 10M11 13.5v-10M8.5 6L11 3.5 13.5 6'/></svg><small>3.1G</small></div>
+    <div class="bar-item hover"><span class="i i-wifi"></span></div>
+    <div class="bar-item warn rv-diff"><svg width='16' height='16' viewBox='0 0 16 16' fill='currentColor'><circle cx='4' cy='4' r='1.4'/><circle cx='8' cy='4' r='1.4'/><circle cx='12' cy='4' r='1.4'/><circle cx='4' cy='8' r='1.4'/><circle cx='8' cy='8' r='1.4'/><circle cx='12' cy='8' r='1.4'/><circle cx='8' cy='12' r='1.4'/></svg><small>net</small></div>
+    <div class="bar-item"><span class="i i-vol"></span><small>40</small></div>
+  </div><div class="tip pango" style="right:44px;top:60px"><b>Wi-Fi</b>  home (home) · 78% · 192.168.100.4 · trusted
+<b>Tailscale</b>  up · 100.105.41.75
+<span class="rv-diff">  hazel      LAN       192.168.100.8
+  phone      <span class="warn">internet</span>  mobile data · 0.9 GB today
+  peacelily  LAN       192.168.100.6
+  maple      idle</span>
+Internet: full
+
+Click: network menu · Right: nmtui</div></div></div>
+  <details><summary>Notes (2)</summary><ul class="rv-notes"><li>Route from Tailscale's status: private address = LAN, public = internet, no address but a relay = relay. Idle peers say "idle".</li>
+  <li>The glyph caption appears only when an active peer is on "internet" or "relay".</li></ul></details>
+</section>
+<section class="rv-view" id="6B" data-decision="6">
+  <p class="rv-lede"><b>6B Data tooltip</b> · a Tailnet section at the end of the data cell's tooltip · small</p>
+  <div class="rv-frame" data-w="600" data-h="380" data-key data-crop="0,0,600,380" style="max-width:602px"><div class="app">
+  <div class="bar" style="padding-top:var(--space-lg)">
+    <div class="bar-item hover"><svg width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M5 2.5v10M2.5 10L5 12.5 7.5 10M11 13.5v-10M8.5 6L11 3.5 13.5 6'/></svg><small>3.1G</small></div>
+    <div class="bar-item"><span class="i i-wifi"></span></div>
+    <div class="bar-item rv-diff"><svg width='16' height='16' viewBox='0 0 16 16' fill='currentColor'><circle cx='4' cy='4' r='1.4'/><circle cx='8' cy='4' r='1.4'/><circle cx='12' cy='4' r='1.4'/><circle cx='4' cy='8' r='1.4'/><circle cx='8' cy='8' r='1.4'/><circle cx='12' cy='8' r='1.4'/><circle cx='8' cy='12' r='1.4'/></svg></div>
+    <div class="bar-item"><span class="i i-vol"></span><small>40</small></div>
+  </div><div class="tip pango" style="right:44px;top:20px"><b>Data today   3.1 GB</b>   <span class="muted">↑0.6  ↓2.5</span>
+<span class="ok">On track.</span> 71 GB left of butternut's 120,
+about 6 GB a working day until the reset.
+…
+<span class="rv-diff"><b>Tailnet</b>   1.2 GB today, 0.9 of it on quota
+  phone      <span class="warn">internet</span>  0.9 GB  mobile data
+  hazel      LAN       0.3 GB
+  peacelily  LAN       0.0 GB</span>
+
+<span class="muted">Click: report · right-click: today by thread</span></div></div></div>
+</section>
+<section class="rv-view" id="7A" data-decision="7">
+  <p class="rv-lede"><b>7A Only when it costs</b> · hazel's faint butternut laptop gains "net" or "relay" only on a costly path · small</p>
+  <div class="rv-states"><button data-state="net">Over the internet</button><button data-state="lan">LAN (hover)</button><button data-state="relay">Relay</button></div>
+  <div class="rv-state" data-state="net"><div class="rv-frame" data-w="420" data-h="300" data-key data-crop="0,60,420,240" style="max-width:422px"><div class="app">
+  <div class="bar" style="padding-top:var(--space-lg)">
+    <div class="bar-item"><span class="i i-disk"></span><small>64%</small></div>
+    <div class="bar-item"><span class="i i-wifi"></span></div>
+    <div class="bar-item"><span class="i i-disk"></span><small>81</small></div>
+    <div class="bar-item warn hover rv-diff"><svg width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M3 4.5h10v6H3zM1.5 12.5h13'/></svg><small>net</small></div>
+  </div><div class="tip pango" style="right:44px;top:120px">Butternut · on AC · 100%
+Reached <span class="warn">over the internet</span>: spends quota
+<span class="muted">different networks; tailnet direct</span></div></div></div></div>
+  <div class="rv-state" data-state="lan"><div class="rv-frame" data-w="420" data-h="300" data-crop="0,60,420,240" style="max-width:422px"><div class="app">
+  <div class="bar" style="padding-top:var(--space-lg)">
+    <div class="bar-item"><span class="i i-disk"></span><small>64%</small></div>
+    <div class="bar-item"><span class="i i-wifi"></span></div>
+    <div class="bar-item"><span class="i i-disk"></span><small>81</small></div>
+    <div class="bar-item hover rv-diff" style="color:var(--fg-faint)"><svg width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M3 4.5h10v6H3zM1.5 12.5h13'/></svg></div>
+  </div><div class="tip pango" style="right:44px;top:120px">Butternut · on AC · 100%
+Reached over <b>LAN</b> (192.168.100.4)</div></div></div></div>
+  <div class="rv-state" data-state="relay"><div class="rv-frame" data-w="420" data-h="300" data-crop="0,60,420,240" style="max-width:422px"><div class="app">
+  <div class="bar" style="padding-top:var(--space-lg)">
+    <div class="bar-item"><span class="i i-disk"></span><small>64%</small></div>
+    <div class="bar-item"><span class="i i-wifi"></span></div>
+    <div class="bar-item"><span class="i i-disk"></span><small>81</small></div>
+    <div class="bar-item err hover rv-diff"><svg width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M3 4.5h10v6H3zM1.5 12.5h13'/></svg><small>relay</small></div>
+  </div><div class="tip pango" style="right:44px;top:120px">Butternut · on AC · 100%
+Reached <span class="err">via relay (DERP Frankfurt)</span>: slow, spends quota</div></div></div></div>
+</section>
+<section class="rv-view" id="7B" data-decision="7">
+  <p class="rv-lede"><b>7B Always</b> · a route caption under the laptop at all times · small</p>
+  <div class="rv-states"><button data-state="lan">LAN</button><button data-state="net">Over the internet</button></div>
+  <div class="rv-state" data-state="lan"><div class="rv-frame" data-w="420" data-h="300" data-key data-crop="0,60,420,240" style="max-width:422px"><div class="app">
+  <div class="bar" style="padding-top:var(--space-lg)">
+    <div class="bar-item"><span class="i i-disk"></span><small>64%</small></div>
+    <div class="bar-item"><span class="i i-wifi"></span></div>
+    <div class="bar-item"><span class="i i-disk"></span><small>81</small></div>
+    <div class="bar-item rv-diff" style="color:var(--fg-faint)"><svg width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M3 4.5h10v6H3zM1.5 12.5h13'/></svg><small>LAN</small></div>
+  </div></div></div></div>
+  <div class="rv-state" data-state="net"><div class="rv-frame" data-w="420" data-h="300" data-crop="0,60,420,240" style="max-width:422px"><div class="app">
+  <div class="bar" style="padding-top:var(--space-lg)">
+    <div class="bar-item"><span class="i i-disk"></span><small>64%</small></div>
+    <div class="bar-item"><span class="i i-wifi"></span></div>
+    <div class="bar-item"><span class="i i-disk"></span><small>81</small></div>
+    <div class="bar-item warn hover rv-diff"><svg width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M3 4.5h10v6H3zM1.5 12.5h13'/></svg><small>net</small></div>
+  </div><div class="tip pango" style="right:44px;top:120px">Butternut · on AC · 100%
+Reached <span class="warn">over the internet</span>: spends quota
+<span class="muted">different networks; tailnet direct</span></div></div></div></div>
+</section>
+<section class="rv-view" id="8A" data-decision="8">
+  <p class="rv-lede"><b>8A Widget</b> · a small Pollen home-screen widget: butternut ⇄ phone and the route · medium</p>
+  <div class="rv-states"><button data-state="net">Mobile data</button><button data-state="lan">Home Wi-Fi</button></div>
+  <div class="rv-state" data-state="net"><div class="rv-frame" data-w="390" data-h="520" data-key style="max-width:392px"><div class="app"><div class="phone sys"><div class="row t-c" style="padding:10px 20px;color:var(--sysm)"><span>15:40</span><span class="grow"></span><span>5G · 71%</span></div><div style="padding:8px 16px"><div class="t-c" style="color:var(--sysm);margin:8px 4px">Home screen</div>
+<div class="widget rv-diff" style="width:220px"><div class="t-l">butternut ⇄ phone</div>
+<div class="title warn" style="margin-top:6px">Over the internet</div><div class="cap muted">mobile data · 0.9 GB today</div></div>
+<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:28px;opacity:.5"><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div></div></div></div></div></div></div>
+  <div class="rv-state" data-state="lan"><div class="rv-frame" data-w="390" data-h="520" style="max-width:392px"><div class="app"><div class="phone sys"><div class="row t-c" style="padding:10px 20px;color:var(--sysm)"><span>15:40</span><span class="grow"></span><span>5G · 71%</span></div><div style="padding:8px 16px"><div class="t-c" style="color:var(--sysm);margin:8px 4px">Home screen</div>
+<div class="widget rv-diff" style="width:220px"><div class="t-l">butternut ⇄ phone</div>
+<div class="title " style="margin-top:6px">LAN</div><div class="cap muted">home Wi-Fi · 192.168.100.4</div></div>
+<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:28px;opacity:.5"><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div><div style="height:56px;border-radius:16px;background:var(--systile)"></div></div></div></div></div></div></div>
+</section>
+<section class="rv-view" id="8B" data-decision="8">
+  <p class="rv-lede"><b>8B Tile</b> · a Pollen quick-settings tile: "Butternut" with the route as its subtitle; tap opens details · small</p>
+  <div class="rv-states"><button data-state="net">Mobile data</button><button data-state="lan">Home Wi-Fi</button></div>
+  <div class="rv-state" data-state="net"><div class="rv-frame" data-w="390" data-h="520" data-key style="max-width:392px"><div class="app"><div class="phone sys"><div class="row t-c" style="padding:10px 20px;color:var(--sysm)"><span>15:40</span><span class="grow"></span><span>5G · 71%</span></div><div style="padding:8px 16px"><div class="t-c" style="color:var(--sysm);margin:8px 4px">Quick settings</div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+<div class="qs-tile"><span class="i i-wifi"></span><div><div class="t-l">Internet</div><div class="t-c">Mobile data</div></div></div>
+<div class="qs-tile on rv-diff"><span class="i i-link"></span><div style="min-width:0"><div class="t-l">Butternut</div><div class="t-c" style="white-space:nowrap">Internet · 0.9 GB</div></div></div>
+<div class="qs-tile"><span class="i i-clock"></span><div><div class="t-l">Do not disturb</div><div class="t-c">Off</div></div></div>
+<div class="qs-tile"><span class="i i-vol"></span><div><div class="t-l">Grove</div><div class="t-c">Tap to record</div></div></div></div>
+<div class="t-c" style="color:var(--sysm);margin:12px 4px">The tile lights up while the route spends data.</div></div></div></div></div></div>
+  <div class="rv-state" data-state="lan"><div class="rv-frame" data-w="390" data-h="520" style="max-width:392px"><div class="app"><div class="phone sys"><div class="row t-c" style="padding:10px 20px;color:var(--sysm)"><span>15:40</span><span class="grow"></span><span>5G · 71%</span></div><div style="padding:8px 16px"><div class="t-c" style="color:var(--sysm);margin:8px 4px">Quick settings</div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+<div class="qs-tile"><span class="i i-wifi"></span><div><div class="t-l">Internet</div><div class="t-c">Home</div></div></div>
+<div class="qs-tile rv-diff"><span class="i i-link"></span><div style="min-width:0"><div class="t-l">Butternut</div><div class="t-c" style="white-space:nowrap">LAN</div></div></div>
+<div class="qs-tile"><span class="i i-clock"></span><div><div class="t-l">Do not disturb</div><div class="t-c">Off</div></div></div>
+<div class="qs-tile"><span class="i i-vol"></span><div><div class="t-l">Grove</div><div class="t-c">Tap to record</div></div></div></div>
+<div class="t-c" style="color:var(--sysm);margin:12px 4px">On LAN the tile stays plain.</div></div></div></div></div></div>
+</section>
+<section class="rv-view" id="8C" data-decision="8">
+  <p class="rv-lede"><b>8C Notice</b> · a silent notification only while the route costs data; nothing otherwise · small</p>
+  <div class="rv-frame" data-w="390" data-h="520" data-key style="max-width:392px"><div class="app"><div class="phone sys"><div class="row t-c" style="padding:10px 20px;color:var(--sysm)"><span>15:40</span><span class="grow"></span><span>5G · 71%</span></div><div style="padding:8px 16px"><div class="t-c" style="color:var(--sysm);margin:8px 4px">Notification shade (only while it costs data)</div>
+<div class="sys-notif rv-diff"><div class="row t-c" style="color:var(--sysm)"><span class="i i-warn sm"></span><span>Pollen · now</span></div>
+<div class="t-l" style="margin-top:4px">Butternut over mobile data</div>
+<div class="t-c" style="color:var(--sysm)">T3 and sync to butternut use your data and its quota: 0.9 GB today. Clears when you're back on Wi-Fi.</div></div>
+<div class="t-c" style="color:var(--sysm);margin:16px 4px">On home Wi-Fi: nothing is shown.</div></div></div></div></div>
+</section>
+
 <section class="rv-view" id="appendix">
   <details><summary>Design system used</summary><p class="rv-notes">design/_kit/kit.css (moved from design/sharepoint/kit.css; same tokens: modules/theme.nix, modules/design-tokens.nix, waybar.nix, swaync.nix, vicinae.nix). Proposed additions, marked NEW in the kit: chart series tokens --series-1..4 and --series-other (the desktop's ANSI pastels fail the colour-blind check for adjacent stacked bars, so the series come from a validated reference palette), .web, .tabs, .tbl, .tile, .card, .swatch, .tip.pango.</p></details>
   <details><summary>Regions and their limits</summary><ul class="rv-notes">
@@ -765,7 +961,9 @@ $ <span style="background:var(--fg)"> </span></pre></div></div>
   <details><summary>For engineering</summary><ul class="rv-notes">
     <li>All numbers are invented. The real reset day, quota and share are private settings, kept out of this repo.</li>
     <li>Series order agents, CI, nix, desktop, then grey "not traced": validated for adjacent pairs in light and dark.</li>
-    <li>The report is a static file written by a timer from the SQLite history; it carries its data as JSON for the tabs. No server.</li></ul></details>
+    <li>The report is a static file written by a timer from the SQLite history; it carries its data as JSON for the tabs. No server.</li>
+    <li>Tailnet volume: tailnet addresses (100.64/10, fd7a:115c:a1e0::/48) are counted as their own class, per peer and per program; they never count toward the quota themselves. Their quota cost shows as tailscaled's public UDP. vnstat also gets tailscale0.</li>
+    <li>Phone and hazel read the route from butternut: a small JSON next to the battery endpoint (trusted networks only), so the phone needs no Tailscale API. Hazel is down at the moment; 7 ships for when it's back.</li></ul></details>
 </section>
 
 </main>

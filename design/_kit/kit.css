@@ -251,3 +251,13 @@
 .app .tile { border: 1px solid var(--hairline); border-radius: var(--radius-panel); padding: var(--space-lg) var(--space-xl); }
 .app .tile .big { font-size: 28px; font-weight: 500; line-height: 1.1; }
 .app .card { border: 1px solid var(--hairline); border-radius: var(--radius-panel); padding: var(--space-lg) var(--space-xl); }
+/* NEW (data usage round 2): phone system UI, drawn by Android in its own neutral colours.
+   Values mirrored from design/grove/grove.html (.sys, .ph, .t-l, .t-c). */
+.app .phone { position: absolute; inset: 0; background: var(--sysbg); color: var(--sysfg); font: 400 16px/24px var(--font-ui); }
+.app.sys, .app .sys { --sysbg: light-dark(#e7e4ea, #1a181d); --systile: light-dark(#f7f4fa, #2b2930); --sysfg: light-dark(#1d1b20, #e6e0e9);
+  --sysm: light-dark(#49454f, #cac4d0); --sysacc: light-dark(#4f5b92, #b8c4ff); --sysonacc: light-dark(#fff, #1f2b61); }
+.app .t-l { font-size: 14px; line-height: 20px; font-weight: 500; } .app .t-c { font-size: 12px; line-height: 16px; }
+.app .qs-tile { height: 72px; border-radius: 20px; padding: 0 16px; display: flex; align-items: center; gap: 12px; background: var(--systile); color: var(--sysfg); }
+.app .qs-tile.on { background: var(--sysacc); color: var(--sysonacc); }
+.app .widget { border-radius: 24px; background: var(--surface); color: var(--fg); padding: 14px 16px; }
+.app .sys-notif { background: var(--systile); border-radius: 20px; padding: 14px 16px; }
