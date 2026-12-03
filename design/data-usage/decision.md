@@ -42,3 +42,28 @@ module, not literals.
 
 - How thread titles and parents are read from T3 (`t3ctl thread list --json`
   as the user) is unverified from the agent sandbox; see the design doc.
+
+## Round 2: tailnet route (decided by the user, 2026-12-03: `6A 7A 8B`)
+
+Assurance, not a fix: on Dec 2 every tailnet path was direct. Route per peer
+from `tailscale status --json`: private `CurAddr` = LAN, public = internet
+(spends quota), empty `CurAddr` with `Relay` = relay.
+
+6. **6A Network tooltip.** The shared Wi-Fi/Tailscale tooltip lists peers
+   under the Tailscale line (LAN / internet / relay / idle; GB today for a
+   costly one). The Tailscale glyph gets a "net"/"relay" caption only while
+   an active peer is on a costly path. *Rejected:* 6B (data tooltip past 20
+   lines; routes hidden behind the quota cell).
+7. **7A Only when it costs.** Hazel's faint butternut laptop (battery-notify
+   remote item) is unchanged on LAN, with the route in its tooltip; "net" or
+   "relay" caption in warning/error only on a costly path. *Rejected:* 7B
+   (permanent "LAN" caption is noise).
+8. **8B Pollen quick-settings tile** "Butternut", route as subtitle, lit
+   while the route spends data; tap opens details. Butternut serves the
+   route (how it reaches the phone peer) as JSON on the trusted networks.
+   *Rejected:* 8A widget (refresh loop + home-screen spot), 8C notice only
+   (no silent "all LAN" assurance).
+
+Volume: `tailscale0` added to vnstat; tailnet addresses counted as their own
+class per peer and program (never quota themselves; their quota cost is
+tailscaled's public UDP).

@@ -1,6 +1,6 @@
 # Data usage accounting on butternut: design
 
-Date: 2026-12-03. Status: draft for the user's approval. Builder check done; isolation mode, home detection on the wired link and agent access settled.
+Date: 2026-12-03. Status: **approved by the user 2026-12-03** (with round 2: tailnet route). Builder check done; isolation mode, home detection on the wired link and agent access settled.
 UI decided in `design/data-usage/decision.md` (page: `design/data-usage/data-usage.html`).
 
 ## Why
@@ -315,6 +315,51 @@ The database is readable by the user (group of `preferences.user.name`, mode
   without `NX_FORCE`, and agents follow the metered guidance.
 - The user is told in the PR that this changes behaviour at home on every
   host with these profiles.
+
+### 9. Tailnet route indicator (round 2: `6A 7A 8B`)
+
+Assurance, not a fix. Details in `design/data-usage/decision.md`.
+
+- **Route per peer**, from `tailscale status --json`:
+  - LAN: `CurAddr` is a private address
+  - internet: `CurAddr` is a public address; this spends quota
+  - relay: `CurAddr` is empty and `Relay` is set
+  - idle: no recent handshake
+- **Shared helper:** `data-usage routes [--json]` (no usage numbers, so it is
+  allowed in agent sessions).
+  - The collector also serves it as JSON on the trusted networks, next to
+    battery-notify's `/battery` endpoint pattern: `GET /routes` on a small
+    port opened only on trusted interfaces.
+  - Each entry: peer name, route, address, and for the asking peer, "how
+    butternut reaches you".
+  - The phone tile shows a GB figure, so that number is served only to the
+    tailnet's own devices. Those devices belong to the user, so this is not
+    agent access.
+- **Butternut (6A):** `network-ui.nix`'s Tailscale tooltip line gains the peer
+  list. The tailscale cell gets a `net`/`relay` caption and a warning class
+  while an active peer is on a costly path.
+  - network-ui reads the route helper only when the data-usage feature is
+    present (`lib.hasAttrByPath`), so features stay independent.
+- **Hazel (7A):** battery-notify's remote bar item fetches butternut's
+  `/routes` with the battery status and reads its own entry.
+  - LAN: unchanged item; the route goes in the tooltip.
+  - internet / relay: caption and warning or error class.
+  - Hazel is down right now: build and evaluate it, and test it when hazel
+    is back.
+- **Phone (8B):** a Pollen quick-settings tile "Butternut".
+  - The subtitle is the route (plus GB today when costly); it is lit while
+    costly.
+  - It polls `http://butternut.<tailnet>:<port>/routes` when the tile is
+    shown (TileService `onStartListening`). No background loop.
+  - The code goes in `apps/phone/app`, with JVM tests for parsing and the
+    route → label mapping.
+- **Volume:**
+  - vnstat gains `tailscale0`.
+  - The collector counts tailnet addresses (100.64/10,
+    `fd7a:115c:a1e0::/48`) as class `tailnet`, per peer (address → peer name
+    from tailscale status) and per program.
+  - The report's Programs tab lists tailnet per peer. Tailnet traffic never
+    counts toward the quota itself; its quota cost is tailscaled's public UDP.
 
 ## Packaging
 

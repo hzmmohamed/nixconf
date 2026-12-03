@@ -347,7 +347,7 @@ details[open] > summary { color: var(--rv-ink); }
 <body>
 
 <header class="rv-top"><div class="rv-wrap">
-  <div class="rv-title"><h1>Data usage on butternut</h1><span>Round 2 · 3 decisions open · round 1 decided: 1A 2A 3A 4A 5:yes · design system: design/_kit/kit.css</span></div>
+  <div class="rv-title"><h1>Data usage on butternut</h1><span>Round 2 · all decided 2026-12-03: 1A 2A 3A 4A 5:yes 6A 7A 8B · design system: design/_kit/kit.css</span></div>
   <nav class="rv-nav">
     <a href="#decide">Decide</a><a href="#compare">Compare</a>
     <a href="#1A" class="rec">1A Today</a><a href="#1B">1B Left</a><a href="#1C">1C Quiet</a>
@@ -433,10 +433,10 @@ details[open] > summary { color: var(--rv-ink); }
 
   <h2>Round 2 · tailnet route</h2>
   <p class="rv-lede">Is the tailnet going over the LAN, directly over the internet (spends quota), or through a relay? Assurance only: on Dec 2 every path was direct, nothing relayed.</p>
-  <article class="rv-q" data-q="6" data-status="open">
+  <article class="rv-q" data-q="6" data-status="decided">
     <h3><b>6</b>On butternut, where do peers' routes show?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q6" value="A"><span><b>6A</b> Network tooltip, Tailscale line <small>· small</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q6" value="A" checked><span><b>6A</b> Network tooltip, Tailscale line <small>· small</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q6" value="B"><span><b>6B</b> Data tooltip, Tailnet section <small>· small</small></span></label>
     </div>
     <p class="rv-why" data-why><b>Why 6A:</b> a route is a connection fact; it belongs beside Wi-Fi and Tailscale, where you already look.
@@ -445,10 +445,10 @@ details[open] > summary { color: var(--rv-ink); }
       <li><b>6A gives up:</b> GB per peer lives in the report (the phone's line shows it when costly).</li>
       <li><b>Not 6B:</b> the data tooltip grows past 20 lines; routes hide behind the quota cell.</li></ul></details>
   </article>
-  <article class="rv-q" data-q="7" data-status="open">
+  <article class="rv-q" data-q="7" data-status="decided">
     <h3><b>7</b>On hazel's butternut item, when does the route show?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q7" value="A"><span><b>7A</b> Only when it costs: "net" / "relay" <small>· small</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q7" value="A" checked><span><b>7A</b> Only when it costs: "net" / "relay" <small>· small</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q7" value="B"><span><b>7B</b> Always: LAN / net / relay caption <small>· small</small></span></label>
     </div>
     <p class="rv-why" data-why><b>Why 7A:</b> LAN is the normal case; the faint laptop stays quiet and speaks up only when hazel spends quota.
@@ -457,11 +457,11 @@ details[open] > summary { color: var(--rv-ink); }
       <li><b>7A gives up:</b> "it's LAN" needs a hover.</li>
       <li><b>Not 7B:</b> a permanent "LAN" caption under the laptop: noise on every normal day.</li></ul></details>
   </article>
-  <article class="rv-q" data-q="8" data-status="open">
+  <article class="rv-q" data-q="8" data-status="decided">
     <h3><b>8</b>On the phone, how does the route show?</h3>
     <div class="rv-opts">
       <label><input type="radio" name="q8" value="A"><span><b>8A</b> Home-screen widget (Pollen) <small>· medium</small></span></label>
-      <label class="rec"><input type="radio" name="q8" value="B"><span><b>8B</b> Quick-settings tile (Pollen) <small>· small</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q8" value="B" checked><span><b>8B</b> Quick-settings tile (Pollen) <small>· small</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q8" value="C"><span><b>8C</b> Notice only while it costs data <small>· small</small></span></label>
     </div>
     <p class="rv-why" data-why><b>Why 8B:</b> one swipe away exactly when you wonder, no home-screen space, drawn by the system so little to maintain.
