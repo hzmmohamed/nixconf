@@ -1,0 +1,222 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import collector  # noqa: E402
+from collector import Collector, Sample  # noqa: E402
+from store import Store  # noqa: E402
+
+T3 = ("/user.slice/user-1000.slice/user@1000.service/app.slice/app-t3code.slice/"
+      "app-t3code-agents.slice/app-t3code-agents-7be0cd1392d5.slice/t3code-claude-77bcd3e0.scope")
+
+
+class FakeSystem:
+    """Stands in for /proc, cgroupfs, NetworkManager and docker."""
+
+    def __init__(self):
+        self.paths = {}        # cgroup id -> path
+        self.procs = {}        # pid -> dict(cmdline, environ, cwd, ppid, cgroup)
+        self.docker = {}       # container id -> {name, image, labels}
+        self.conn = ("home", "wlo1")
+        self.iface = (0, 0)
+        self.peers = {}
+
+    # collector's system interface
+    def cgroup_path(self, cg):
+        return self.paths.get(cg)
+
+    def cgroup_id_of_pid(self, pid):
+        p = self.procs.get(pid)
+        return p and p["cgroup"]
+
+    def pids_in(self, cg):
+        return [pid for pid, p in self.procs.items() if p["cgroup"] == cg]
+
+    def cmdline(self, pid):
+        return self.procs.get(pid, {}).get("cmdline", [])
+
+    def environ(self, pid):
+        return self.procs.get(pid, {}).get("environ", {})
+
+    def cwd(self, pid):
+        return self.procs.get(pid, {}).get("cwd")
+
+    def ppid(self, pid):
+        return self.procs.get(pid, {}).get("ppid", 0)
+
+    def docker_info(self, cid):
+        return self.docker.get(cid)
+
+    def active_connection(self):
+        return self.conn
+
+    def iface_counters(self, dev):
+        return self.iface
+
+    def tailnet_peers(self):
+        return self.peers
+
+    def add(self, pid, cg, cmdline, environ=None, cwd=None, ppid=1):
+        self.procs[pid] = dict(cgroup=cg, cmdline=cmdline, environ=environ or {}, cwd=cwd, ppid=ppid)
+
+
+class Parse(unittest.TestCase):
+    def test_parse_probe_line(self):
+        s = collector.parse_probe_line("@b[tx, 1234, 567, 160.79.104.10, claude]: 9999")
+        self.assertEqual(s, Sample(1234, 567, "claude", "tx", "160.79.104.10", 9999))
+        s6 = collector.parse_probe_line("@b[rx, 9, 1, 2606:4700::1, Web Content, x]: 5")
+        self.assertEqual((s6.addr, s6.comm, s6.dir), ("2606:4700::1", "Web Content, x", "rx"))
+
+    def test_parse_garbage(self):
+        for line in ["", "garbage", "@b[tx, x, 1, 1.2.3.4, a]: 3", "--flush"]:
+            self.assertIsNone(collector.parse_probe_line(line))
+
+
+class Label(unittest.TestCase):
+    def test_label_t3_scope(self):
+        c = collector.label_cgroup(
+            T3, {"T3CODE_THREAD_ID": "t1", "CLAUDE_CONFIG_DIR": "/home/u/.claude-work"},
+            ["claude", "--output-format", "stream-json", "--resume=abc"], "/home/u/.t3/worktrees/x/y", None)
+        self.assertEqual((c.kind, c.thread_id, c.session_id, c.config_dir, c.cwd),
+                         ("thread", "t1", "abc", "/home/u/.claude-work", "/home/u/.t3/worktrees/x/y"))
+
+    def test_label_session_id_flag_form(self):
+        c = collector.label_cgroup(T3, {}, ["claude", "--session-id", "s9"], None, None)
+        self.assertEqual(c.session_id, "s9")
+
+    def test_label_isolated_agent(self):
+        c = collector.label_cgroup("/agents.slice/agents-nixconf.slice/run-r1.scope",
+                                   {"T3CODE_THREAD_ID": "t2"}, ["claude"], None, None)
+        self.assertEqual((c.kind, c.name, c.thread_id), ("thread", "nixconf", "t2"))
+
+    def test_label_docker_ci(self):
+        info = {"name": "runner-abc-project-7-concurrent-0-123-build", "image": "registry/ci:1",
+                "labels": {"com.gitlab.gitlab-runner.job.id": "123", "com.gitlab.gitlab-runner.job.ref": "feature-x",
+                           "com.gitlab.gitlab-runner.project.id": "7", "com.gitlab.gitlab-runner.job.name": "test"}}
+        c = collector.label_cgroup("/system.slice/docker-" + "a" * 64 + ".scope", {}, [], None, info)
+        self.assertEqual((c.kind, c.ci_ref, c.ci_job, c.ci_project, c.image, c.name),
+                         ("container", "feature-x", "123", "7", "registry/ci:1", "CI test"))
+
+    def test_label_unit(self):
+        c = collector.label_cgroup("/system.slice/nix-daemon.service", {}, [], None, None)
+        self.assertEqual((c.kind, c.name), ("unit", "nix-daemon"))
+
+    def test_label_app_scope(self):
+        c = collector.label_cgroup(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-sway-firefox-1234.scope", {}, [], None, None)
+        self.assertEqual((c.kind, c.name), ("unit", "firefox"))
+
+    def test_nix_client_pid(self):
+        self.assertEqual(collector.nix_client_pid(["nix-daemon", "253850"]), 253850)
+        self.assertIsNone(collector.nix_client_pid(["nix-daemon", "--daemon"]))
+        self.assertIsNone(collector.nix_client_pid(["curl", "1"]))
+
+    def test_quota_minute(self):
+        with tempfile.TemporaryDirectory() as t:
+            td = Path(t)
+            self.assertTrue(collector.is_quota_minute("home", "wlo1", td))
+            self.assertFalse(collector.is_quota_minute("lan", "eno2", td))
+            (td / "eno2").write_text("lan via 192.168.100.1")
+            self.assertTrue(collector.is_quota_minute("lan", "eno2", td))
+            self.assertFalse(collector.is_quota_minute("office", "wlo1", td))
+            self.assertFalse(collector.is_quota_minute(None, None, td))
+
+
+class Flush(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.trusted = Path(self.tmp.name) / "trusted"
+        self.trusted.mkdir()
+        self.store = Store(Path(self.tmp.name) / "u.sqlite")
+        self.sys = FakeSystem()
+        self.c = Collector(self.store, self.sys, trusted_dir=self.trusted, boot="b")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def rows(self):
+        return self.store.db.execute(
+            "SELECT c.kind, c.name, c.thread_id, t.program, t.rclass, t.peer, t.quota, t.conn, t.tx, t.rx "
+            "FROM traffic t JOIN consumers c ON c.id = t.consumer ORDER BY t.tx").fetchall()
+
+    def test_thread_traffic(self):
+        self.sys.paths[10] = T3
+        self.sys.add(100, 10, ["claude", "--resume=s1"], {"T3CODE_THREAD_ID": "t1"})
+        self.c.flush([Sample(10, 100, "claude", "tx", "160.79.104.10", 500)], now=120)
+        self.assertEqual(self.rows(), [("thread", "claude", "t1", "claude", "public", "", 1, "home", 500, 0)])
+
+    def test_local_traffic_dropped(self):
+        self.sys.paths[10] = "/system.slice/syncthing.service"
+        self.c.flush([Sample(10, 1, "syncthing", "tx", "192.168.100.8", 500)], now=120)
+        self.assertEqual(self.rows(), [])
+
+    def test_tailnet_counted_not_quota(self):
+        self.sys.paths[11] = "/system.slice/sshd.service"
+        self.sys.peers = {"100.88.1.2": "phone"}
+        self.c.flush([Sample(11, 1, "sshd", "tx", "100.88.1.2", 700)], now=120)
+        self.assertEqual(self.rows(), [("unit", "sshd", None, "sshd", "tailnet", "phone", 0, "home", 700, 0)])
+
+    def test_vanished_cgroup_keeps_bytes(self):
+        self.c.flush([Sample(999, 5, "curl", "rx", "1.1.1.1", 42)], now=120)
+        self.assertEqual(self.rows(), [("unknown", "cgroup 999", None, "curl", "public", "", 1, "home", 0, 42)])
+
+    def test_label_cached_after_cgroup_vanishes(self):
+        self.sys.paths[12] = "/system.slice/docker-" + "b" * 64 + ".scope"
+        self.sys.docker["b" * 64] = {"name": "web", "image": "nginx", "labels": {}}
+        self.c.flush([Sample(12, 5, "nginx", "rx", "1.1.1.1", 1)], now=60)
+        del self.sys.paths[12]
+        self.c.flush([Sample(12, 5, "nginx", "rx", "1.1.1.1", 2)], now=120)
+        self.assertEqual({r[1] for r in self.rows()}, {"web"})
+
+    def test_minute_gate_uses_flush_connection(self):
+        self.sys.paths[10] = "/system.slice/x.service"
+        self.sys.conn = ("office", "wlo1")
+        self.c.flush([Sample(10, 1, "x", "tx", "1.1.1.1", 10)], now=120)
+        self.assertEqual(self.rows()[0][6:8], (0, "office"))
+
+    def test_nix_worker_attributed_to_client(self):
+        self.sys.paths[20] = "/system.slice/nix-daemon.service"
+        self.sys.paths[10] = T3
+        self.sys.add(300, 10, ["nix", "build"], {"T3CODE_THREAD_ID": "t1"})
+        self.sys.add(400, 20, ["nix-daemon", "300"])
+        self.sys.add(401, 20, ["curl"], ppid=400)  # a fetcher under the worker
+        self.c.flush([Sample(20, 401, "curl", "rx", "1.1.1.1", 9000)], now=120)
+        self.assertEqual(self.rows()[0][:4], ("thread", "claude", "t1", "nix (via nix-daemon)"))
+
+    def test_docker_build_split_between_threads(self):
+        self.sys.paths[30] = "/system.slice/docker.service"
+        self.sys.paths[10] = T3
+        self.sys.add(500, 10, ["docker", "build", "."], {"T3CODE_THREAD_ID": "t1"})
+        self.c.flush([Sample(10, 500, "docker", "tx", "1.1.1.1", 1)], now=60)  # thread seen
+        self.c.flush([Sample(30, 2, "dockerd", "rx", "1.1.1.1", 1000)], now=120)
+        got = [r for r in self.rows() if r[3] == "docker build (estimated)"]
+        self.assertEqual([(r[2], r[9]) for r in got], [("t1", 1000)])
+
+    def test_iface_minute(self):
+        self.sys.iface = (1000, 5000)
+        self.c.flush([], now=60)
+        self.sys.iface = (1500, 9000)
+        self.c.flush([], now=120)
+        self.assertEqual(self.store.db.execute("SELECT ts, conn, dev, quota, tx, rx FROM iface").fetchall(),
+                         [(120, "home", "wlo1", 1, 500, 4000)])
+
+    def test_iface_counter_reset_ignored(self):
+        self.sys.iface = (1000, 5000)
+        self.c.flush([], now=60)
+        self.sys.iface = (10, 10)  # interface re-created
+        self.c.flush([], now=120)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM iface").fetchone(), (0,))
+
+    def test_remote_prefixes(self):
+        self.sys.paths[10] = "/system.slice/x.service"
+        self.c.flush([Sample(10, 1, "x", "rx", "140.82.112.3", 10), Sample(10, 1, "x", "rx", "140.82.112.9", 5)], now=7200 + 60)
+        self.assertEqual(self.store.db.execute("SELECT hour, prefix, rx FROM remotes").fetchall(),
+                         [(7200, "140.82.112.0/24", 15)])
+
+
+if __name__ == "__main__":
+    unittest.main()

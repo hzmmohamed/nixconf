@@ -1,0 +1,108 @@
+// data-usage probe: socket payload bytes per (direction, cgroup, tgid, remote
+// address, comm), dumped and cleared every minute between "--flush" and
+// "--end" lines (collector.py parses `@b[tx, <cg>, <pid>, <addr>, <comm>]: <n>`).
+// comm is last in the key: it may contain ", ".
+//
+// TCP: tcp_sendmsg (size = arg2) and tcp_cleanup_rbuf (copied = arg1), remote
+// address from the socket. UDP: udp_sendmsg / udpv6_sendmsg, destination from
+// the socket when connected, else from msg_name (tailscaled's WireGuard and
+// most QUIC servers are unconnected); receive via skb_consume_udp with the
+// source from the IP header. udpv6_sendmsg hands IPv4(-mapped) destinations
+// to udp_sendmsg, so those are skipped there to avoid counting twice.
+
+config = {
+    max_map_keys = 65536
+}
+
+kprobe:tcp_sendmsg
+{
+    $sk = (struct sock *)arg0;
+    $af = $sk->__sk_common.skc_family;
+    if ($af == 2) {
+        @b["tx", cgroup, pid, ntop(2, $sk->__sk_common.skc_daddr), comm] = sum(arg2);
+    } else if ($af == 10) {
+        @b["tx", cgroup, pid, ntop(10, $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8), comm] = sum(arg2);
+    }
+}
+
+kprobe:tcp_cleanup_rbuf
+/(int32)arg1 > 0/
+{
+    $sk = (struct sock *)arg0;
+    $af = $sk->__sk_common.skc_family;
+    if ($af == 2) {
+        @b["rx", cgroup, pid, ntop(2, $sk->__sk_common.skc_daddr), comm] = sum((int32)arg1);
+    } else if ($af == 10) {
+        @b["rx", cgroup, pid, ntop(10, $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8), comm] = sum((int32)arg1);
+    }
+}
+
+kprobe:udp_sendmsg
+{
+    $sk = (struct sock *)arg0;
+    $msg = (struct msghdr *)arg1;
+    $d = $sk->__sk_common.skc_daddr;
+    if ($d == 0 && $msg->msg_name != 0) {
+        $sin = (struct sockaddr_in *)$msg->msg_name;
+        if ($sin->sin_family == 2) {
+            $d = $sin->sin_addr.s_addr;
+        }
+    }
+    @b["tx", cgroup, pid, ntop(2, $d), comm] = sum(arg2);
+}
+
+kprobe:udpv6_sendmsg
+{
+    $sk = (struct sock *)arg0;
+    $msg = (struct msghdr *)arg1;
+    $a = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32;
+    $use_sock = 1;
+    if ($msg->msg_name != 0) {
+        $sin6 = (struct sockaddr_in6 *)$msg->msg_name;
+        if ($sin6->sin6_family == 2) {
+            return;  // AF_INET destination: udp_sendmsg counts it
+        }
+        if ($sin6->sin6_family == 10) {
+            $use_sock = 0;
+            $m = $sin6->sin6_addr.in6_u.u6_addr32;
+            if ($m[0] == 0 && $m[1] == 0 && $m[2] == 0xffff0000) {
+                return;  // v4-mapped: udp_sendmsg counts it
+            }
+            @b["tx", cgroup, pid, ntop(10, $sin6->sin6_addr.in6_u.u6_addr8), comm] = sum(arg2);
+        }
+    }
+    if ($use_sock) {
+        if ($a[0] == 0 && $a[1] == 0 && $a[2] == 0xffff0000) {
+            return;
+        }
+        @b["tx", cgroup, pid, ntop(10, $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8), comm] = sum(arg2);
+    }
+}
+
+kprobe:skb_consume_udp
+/(int32)arg2 > 0/
+{
+    $skb = (struct sk_buff *)arg1;
+    $nh = $skb->head + $skb->network_header;
+    $ver = (*(uint8 *)$nh) >> 4;
+    if ($ver == 4) {
+        $ip = (struct iphdr *)$nh;
+        @b["rx", cgroup, pid, ntop(2, $ip->saddr), comm] = sum((int32)arg2);
+    } else if ($ver == 6) {
+        $ip6 = (struct ipv6hdr *)$nh;
+        @b["rx", cgroup, pid, ntop(10, $ip6->saddr.in6_u.u6_addr8), comm] = sum((int32)arg2);
+    }
+}
+
+interval:s:60
+{
+    printf("--flush\n");
+    print(@b);
+    clear(@b);
+    printf("--end\n");
+}
+
+END
+{
+    clear(@b);
+}
