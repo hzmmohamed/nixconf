@@ -157,7 +157,13 @@ The reply is the same decision, smaller. In order:
    the open decisions (the card's numbers, labels and order, the
    recommended option first), so the thread shows as waiting for input
    instead of done. More than four open decisions: ask the four that
-   block the most work.
+   block the most work. Labels are the variant ids and names (`1A
+   Band`), descriptions say what changes for the user. T3 has no
+   "Other" or notes and sends on click, so end each question with how
+   to answer otherwise: "Or type a mix below, like `1B with 1A's
+   header`." A request for changes to an existing build is free text,
+   not a pick: ask for the changes themselves, with options only for
+   "ship as is" / "show me first" outcomes.
 
 Outside T3 Code (no `html_render`): steps 2–4, plus one line per
 decision: `1. question: 1A (rec) / 1B. Why in ten words`.
