@@ -78,7 +78,8 @@ class Store:
         finally:
             os.umask(old)
         os.chmod(self.path, 0o640)
-        self.db.execute("PRAGMA journal_mode=WAL")
+        # Rollback journal, not WAL: the user's group only reads, and WAL
+        # readers need a writable -shm file.
         self.db.executescript(SCHEMA)
         self.db.commit()
 

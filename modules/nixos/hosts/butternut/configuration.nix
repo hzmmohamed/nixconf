@@ -86,6 +86,10 @@
       self.nixosModules.wifi-home
       self.nixosModules.syncthing
       self.nixosModules.sharepoint
+      # Who used the household quota: per program, CI job and T3 thread;
+      # waybar cell + report (features/data-usage.nix). Private settings:
+      # `data-usage set reset-day N` (never in this repo).
+      self.nixosModules.data-usage
 
       self.nixosModules.powersave
 
