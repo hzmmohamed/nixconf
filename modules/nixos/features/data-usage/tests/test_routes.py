@@ -38,6 +38,13 @@ class Route(unittest.TestCase):
         self.assertEqual(routes.route_of({"CurAddr": "[2a02:1:2::3]:41641", "Active": True}), "internet")
         self.assertEqual(routes.route_of({"CurAddr": "[fe80::1]:41641", "Active": True}), "lan")
 
+    def test_lan_definition_matches_network_ui(self):
+        # Same list as network-ui's jq and battery-alert: 10/8, 172.16/12, 192.168/16, 169.254/16, fe80::/10, fc00::/7
+        for a in ("10.1.2.3", "172.20.1.1", "192.168.1.1", "169.254.9.9", "[fe80::1]", "[fd12::1]"):
+            self.assertEqual(routes.route_of({"CurAddr": f"{a}:1", "Active": True}), "lan", a)
+        for a in ("192.0.0.8", "198.18.0.1", "100.70.1.1", "41.1.1.1"):
+            self.assertEqual(routes.route_of({"CurAddr": f"{a}:1", "Active": True}), "internet", a)
+
     def test_route_relay(self):
         self.assertEqual(routes.route_of(self.peer("peacelily")), "relay")
 

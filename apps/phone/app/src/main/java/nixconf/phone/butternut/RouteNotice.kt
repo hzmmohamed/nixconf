@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.app.Notification
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import nixconf.phone.AppServices
 import nixconf.phone.R
@@ -41,10 +42,15 @@ object RouteNotice {
 
     fun update(context: Context, route: Route?) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        if (!shouldNotify(route) || route == null) {
-            nm.cancel(ID)
-            return
+        when (noticeAction(route)) {
+            NoticeAction.KEEP -> return
+            NoticeAction.CANCEL -> {
+                nm.cancel(ID)
+                return
+            }
+            NoticeAction.POST -> Unit
         }
+        if (route == null) return
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.butternut_notice_channel), NotificationManager.IMPORTANCE_LOW),
         )
@@ -64,13 +70,22 @@ object RouteNotice {
     }
 }
 
+/** Within a background receiver's goAsync() budget. */
+private const val RETRY_MS = 8_000L
+
 class RouteReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
         val app = AppServices.of(context)
         app.scope.launch {
             try {
-                RouteNotice.update(context, RouteClient(app.http).fetch())
+                val client = RouteClient(app.http)
+                val first = client.fetch()
+                RouteNotice.update(context, first)
+                if (needsRetry(first)) {
+                    delay(RETRY_MS) // Tailscale re-handshakes after the switch
+                    RouteNotice.update(context, client.fetch())
+                }
             } finally {
                 pending.finish()
             }

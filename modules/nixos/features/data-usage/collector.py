@@ -37,6 +37,15 @@ GITLAB = "com.gitlab.gitlab-runner."
 NIX_VIA = "nix (via nix-daemon)"
 DOCKER_EST = "docker build (estimated)"
 DOCKER_UNITS = {"docker", "containerd"}
+# Per consumer per flush: a process spraying addresses or rotating names
+# can't make the store grow without bound; the rest folds into "other".
+MAX_PROGRAMS = 24
+MAX_PREFIXES = 16
+# LAN bytes are socket payload; the interface counts the wire (TCP/IP
+# headers, ACKs). Scaled up before subtracting so LAN copies don't leak
+# ~5 % into the quota.
+LAN_OVERHEAD = 1.05
+IDLE_FORGET = 86400  # cgroups unseen this long leave the in-memory caches
 
 
 class Sample(NamedTuple):
@@ -124,7 +133,19 @@ class Collector:
     def __init__(self, store: Store, system, trusted_dir: Path = Path("/run/trusted-networks"), boot: str = ""):
         self.store, self.sys, self.trusted_dir, self.boot = store, system, Path(trusted_dir), boot
         self.labels = {}   # cgroup id -> Consumer
-        self.ids = {}      # cgroup id -> consumer row id
+        self.ids = {}      # (cgroup id, kind, name, thread) -> consumer row id
+        self.seen = {}     # cgroup id -> last flush it had traffic
+
+    def prune(self, now: int):
+        """Forget cgroups idle for IDLE_FORGET (their rows stay in the store)."""
+        old = {cg for cg, t in self.seen.items() if now - t > IDLE_FORGET}
+        for cg in old:
+            self.seen.pop(cg, None)
+            self.labels.pop(cg, None)
+            forget = getattr(self.sys, "forget", None)
+            if forget:
+                forget(cg)
+        self.ids = {k: v for k, v in self.ids.items() if k[0] not in old}
 
     # ------------------------------------------------------------ labelling
     def consumer(self, cg: int, pid: int) -> Consumer:
@@ -214,6 +235,7 @@ class Collector:
             if any(ip.version == n.version and ip in n for n in subnets):
                 lan[0 if s.dir == "tx" else 1] += s.bytes
                 continue
+            self.seen[s.cg] = ts
             rclass = classify(s.addr)
             if rclass == "local":
                 continue
@@ -236,12 +258,33 @@ class Collector:
                 if rclass == "public":
                     racc = remotes.setdefault((hour, cid, _prefix(s.addr)), [0, 0])
                     racc[0 if s.dir == "tx" else 1] += n
+        rows = _cap(rows, by=lambda k: k[3], limit=MAX_PROGRAMS, fold=lambda k: (*k[:4], "other", *k[5:]))
+        remotes = _cap(remotes, by=lambda k: k[1], limit=MAX_PREFIXES, fold=lambda k: (k[0], k[1], "other"))
         if rows:
             self.store.upsert_traffic([(*k, tx, rx) for k, (tx, rx) in rows.items()])
         if remotes:
             self.store.upsert_remotes([(*k, tx, rx) for k, (tx, rx) in remotes.items()])
         if dev and (lan[0] or lan[1]):
-            self.store.upsert_lan(ts, conn or "", dev, int(quota_min), lan[0], lan[1])
+            self.store.upsert_lan(ts, conn or "", dev, int(quota_min),
+                                  round(lan[0] * LAN_OVERHEAD), round(lan[1] * LAN_OVERHEAD))
+
+
+def _cap(acc: dict, by, limit: int, fold) -> dict:
+    """Keep the `limit` biggest keys per group (`by(key)`); fold the rest
+    into `fold(key)`, adding their bytes. Nothing is lost."""
+    groups = {}
+    for k, v in acc.items():
+        groups.setdefault(by(k), []).append((k, v))
+    out = {}
+    for items in groups.values():
+        items.sort(key=lambda kv: -(kv[1][0] + kv[1][1]))
+        for k, v in items[:limit]:
+            out[k] = list(v)
+        for k, v in items[limit:]:
+            o = out.setdefault(fold(k), [0, 0])
+            o[0] += v[0]
+            o[1] += v[1]
+    return out
 
 
 class IfaceSampler:
@@ -327,6 +370,9 @@ class RealSystem:
             self._walk()
         return self.paths.get(cg)
 
+    def forget(self, cg):
+        self.paths.pop(cg, None)
+
     def on_docker_start(self, ev: dict):
         attrs = ev.get("Actor", {}).get("Attributes", {})
         cid = ev.get("id") or ev.get("Actor", {}).get("ID")
@@ -334,6 +380,8 @@ class RealSystem:
             return
         self.docker[cid] = {"name": attrs.get("name"), "image": attrs.get("image"),
                             "labels": {k: v for k, v in attrs.items() if k.startswith(GITLAB)}}
+        while len(self.docker) > 2000:  # oldest first (insertion order)
+            self.docker.pop(next(iter(self.docker)))
         scope = self.CGROOT / "system.slice" / f"docker-{cid}.scope"
         try:
             self.paths[os.stat(scope).st_ino] = self._rel(scope)
@@ -455,7 +503,15 @@ class RealSystem:
         return peers
 
 
-def vnstat_backfill(store: Store, devs=("wlo1", "eno2")):
+VIRTUAL = re.compile(r"^(lo|tailscale\d*|docker\d*|br-.*|veth.*|virbr\d*|wg\d*|tun\d*|tap\d*|vnet\d*)$")
+
+
+def backfill_devices(names):
+    """The physical uplinks among vnstat's interfaces (no bridges, tunnels)."""
+    return [n for n in names if not VIRTUAL.match(n)]
+
+
+def vnstat_backfill(store: Store):
     if store.backfill_days():
         return
     out = _run(["vnstat", "--json", "d"], timeout=20)
@@ -463,6 +519,7 @@ def vnstat_backfill(store: Store, devs=("wlo1", "eno2")):
         data = json.loads(out) if out else {}
     except ValueError:
         return
+    devs = set(backfill_devices([i.get("name", "") for i in data.get("interfaces", [])]))
     for iface in data.get("interfaces", []):
         if iface.get("name") not in devs:
             continue
@@ -478,9 +535,6 @@ def main():
     ap.add_argument("--db", default="/var/lib/data-usage/usage.sqlite")
     ap.add_argument("--probe", required=True)
     ap.add_argument("--bpftrace", default="bpftrace")
-    ap.add_argument("--routes-port", type=int, default=0)
-    ap.add_argument("--figures-for", action="append", default=[],
-                    help="tailnet IP allowed today's GB in /routes (the phones); repeatable")
     args = ap.parse_args()
 
     store = Store(Path(args.db))
@@ -490,10 +544,6 @@ def main():
     vnstat_backfill(store)
     threading.Thread(target=run_sampler, args=(Path(args.db), system, boot), daemon=True).start()
     threading.Thread(target=system.watch_docker, daemon=True).start()
-    if args.routes_port:
-        import routes
-        threading.Thread(target=routes.serve, args=(args.routes_port, Path(args.db), frozenset(args.figures_for)),
-                         daemon=True).start()
     try:
         import tokens
         tokens_thread = threading.Thread(target=tokens.root_loop, args=(Path(args.db),), daemon=True)
@@ -503,6 +553,10 @@ def main():
 
     # errors="replace": a process name that isn't UTF-8 must not kill the loop.
     probe = subprocess.Popen([args.bpftrace, "-q", args.probe], stdout=subprocess.PIPE, text=True, errors="replace")
+    # On stop (KillMode=mixed: SIGTERM reaches only us), ask bpftrace to end:
+    # its END block prints the last partial minute, flushed below.
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: probe.send_signal(signal.SIGINT))
     batch, last_rollup = [], 0
     parsed = unparsed = 0  # health counts only: never log usage itself
     for line in probe.stdout:
@@ -511,7 +565,11 @@ def main():
             col.flush(batch, now)
             batch = []
             if now - last_rollup > 3600:
-                store.rollup(now)
+                try:
+                    store.rollup(now)
+                except sqlite3.Error as e:
+                    print(f"data-usage-collector: rollup failed: {e}", file=sys.stderr, flush=True)
+                col.prune(now)
                 print(f"data-usage-collector: last hour parsed {parsed} probe lines, {unparsed} unparsed",
                       flush=True)
                 parsed = unparsed = 0
@@ -525,7 +583,12 @@ def main():
             parsed += 1
         else:
             unparsed += 1
-    sys.exit(f"data-usage-collector: probe exited ({probe.wait()})")
+    if batch:
+        col.flush(batch, int(time.time()))
+    code = probe.wait()
+    if code in (0, -signal.SIGINT, 130):  # stopped on request
+        return
+    sys.exit(f"data-usage-collector: probe exited ({code})")
 
 
 if __name__ == "__main__":

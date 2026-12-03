@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 ROLLUP_AFTER = 14 * 86400
+REMOTES_KEEP = 90 * 86400  # remote prefixes are for explaining recent days
 GB = 1_000_000_000
 
 SCHEMA = """
@@ -163,6 +164,7 @@ class Store:
     def rollup(self, now: int):
         cut = now - ROLLUP_AFTER
         with self.db:
+            self.db.execute("DELETE FROM remotes WHERE hour < ?", (now - REMOTES_KEEP,))
             self.db.execute(
                 "CREATE TEMP TABLE IF NOT EXISTS t_roll AS SELECT * FROM traffic WHERE 0")
             self.db.execute("DELETE FROM t_roll")

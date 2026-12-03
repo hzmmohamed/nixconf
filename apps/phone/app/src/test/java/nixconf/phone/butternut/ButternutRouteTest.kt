@@ -46,6 +46,22 @@ class ButternutRouteTest {
     }
 
     @Test
+    fun failedFetchKeepsTheNotice() {
+        assertEquals(NoticeAction.KEEP, noticeAction(null))
+        assertEquals(NoticeAction.POST, noticeAction(Route("internet", 0.9)))
+        assertEquals(NoticeAction.CANCEL, noticeAction(Route("lan", 0.1)))
+        assertEquals(NoticeAction.CANCEL, noticeAction(Route("idle", null)))
+    }
+
+    @Test
+    fun retryWhileTailscaleMayStillBeSwitching() {
+        assertTrue(needsRetry(null))
+        assertTrue(needsRetry(Route("lan", 0.1)))
+        assertTrue(needsRetry(Route("idle", null)))
+        assertFalse(needsRetry(Route("relay", null)))
+    }
+
+    @Test
     fun noticeText() {
         assertEquals(
             "T3 and sync to butternut use your data and its quota: 0.9 GB today. Clears when you're back on Wi-Fi.",

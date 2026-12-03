@@ -97,6 +97,27 @@ class CliTest(unittest.TestCase):
         self.assertIn("Data usage accounting", bar["tooltip"])  # top thread named (rolled up)
         self.assertIn("Fri–Sat quiet", bar["tooltip"])
 
+    def test_bar_names_this_host(self):
+        tip = json.loads(self.f.run("bar", env={"DATA_USAGE_HOST": "maple"})[1])["tooltip"]
+        self.assertIn("maple's share", tip)
+        self.assertNotIn("butternut", tip)
+
+    def test_no_access_says_relogin(self):
+        import os
+        locked = Path(self.tmp.name) / "locked"
+        locked.mkdir()
+        os.chmod(locked, 0)
+        env = {"DATA_USAGE_DB": str(locked / "usage.sqlite")}
+        try:
+            bar = json.loads(self.f.run("bar", env=env)[1])
+            code, _, err = self.f.run("refresh", env=env)
+        finally:
+            os.chmod(locked, 0o700)
+        self.assertEqual(bar["class"], ["noaccess"])
+        self.assertIn("systemd-tmpfiles --create", bar["tooltip"])
+        self.assertEqual(code, 4)
+        self.assertIn("systemd-tmpfiles --create", err)
+
     def test_bar_unset_hint(self):
         tmp2 = tempfile.TemporaryDirectory()
         self.addCleanup(tmp2.cleanup)
@@ -118,6 +139,8 @@ class CliTest(unittest.TestCase):
         cfg = json.loads((Path(self.f.env["XDG_CONFIG_HOME"]) / "data-usage" / "settings.json").read_text())
         self.assertEqual((cfg["reset_day"], cfg["share_pct"], cfg["topups"]), (14, 70, [{"date": "2026-12-20", "gb": 100.0}]))
         self.assertEqual(self.f.run("set", "reset-day", "40")[0], 2)
+        for bad in ("-5", "0", "nan", "inf"):
+            self.assertEqual(self.f.run("set", "quota", bad)[0], 2, bad)
 
     def test_threads_rollup(self):
         code, out, _ = self.f.run("threads", "--today", "--json")

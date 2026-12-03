@@ -24,14 +24,14 @@ PALETTE_KEYS = ["surface", "surfaceLow", "fg", "fgMuted", "fgFaint", "hairline",
 TEMPLATE = Path(__file__).resolve().parent / "report.html.tmpl"
 LEVEL_TEXT = {
     "over_pace": "Data: over pace",
-    "80": "Data: 80% of butternut's share used",
-    "95": "Data: 95% of butternut's share used",
+    "80": "Data: 80% of {host}'s share used",
+    "95": "Data: 95% of {host}'s share used",
 }
 
 
 # ---------------------------------------------------------------- data
 
-def build_report_data(store, udb, today: date, day_fraction: float, s: core.Settings) -> dict:
+def build_report_data(store, udb, today: date, day_fraction: float, s: core.Settings, host: str = "") -> dict:
     daily = store.daily_quota_gb(today, 70)
     f = core.forecast(daily, today, day_fraction, s)
     lo, hi = views.bounds(today, today)
@@ -75,6 +75,7 @@ def build_report_data(store, udb, today: date, day_fraction: float, s: core.Sett
     total14 = sum(cat14.values())
     return {
         "generated": datetime.now().strftime("%H:%M"),
+        "host": host or __import__("socket").gethostname(),
         "today": today.isoformat(),
         "tiles": {
             "today_gb": (tx + rx) / GB, "up_gb": tx / GB, "down_gb": rx / GB,
@@ -158,7 +159,7 @@ def maybe_notify(db: userdb.UserDB, cycle_start: date, level, body: str, send):
     db.db.commit()
 
 
-def notify_send(report_path: Path):
+def notify_send(report_path: Path, host: str):
     def send(level, body) -> bool:
         """Shown in a transient user unit: the refresh oneshot's cgroup would
         be killed when it exits, taking notify-send (and its actions) along."""
@@ -169,7 +170,7 @@ def notify_send(report_path: Path):
                   'case "$a" in open) xdg-open "$3" ;; threads) xdg-open "$3#threads" ;; esac')
         try:
             p = subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--unit", f"data-usage-notify-{level}",
-                                "--", "sh", "-c", script, "notify", LEVEL_TEXT[level], body, url],
+                                "--", "sh", "-c", script, "notify", LEVEL_TEXT[level].format(host=host), body, url],
                                capture_output=True, timeout=10)
             return p.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
@@ -177,9 +178,9 @@ def notify_send(report_path: Path):
     return send
 
 
-def warning_body(f: core.Forecast, today_gb: float, top: str) -> str:
+def warning_body(f: core.Forecast, today_gb: float, top: str, host: str) -> str:
     if f.runout and f.verdict == "over_pace":
-        s = (f"At this rate butternut's share runs out {f.runout:%a %-d %b}, "
+        s = (f"At this rate {host}'s share runs out {f.runout:%a %-d %b}, "
              f"{(f.cycle_end - f.runout).days} days before the reset.")
     else:
         s = f"{f.used_gb:.0f} of {f.budget_gb:.0f} GB used this cycle."
@@ -196,7 +197,7 @@ def refresh(ctx) -> int:
         print("data-usage: no data yet (is data-usage-collector running?)", file=sys.stderr)
         return 0
     s = ctx.settings
-    data = build_report_data(ctx.store, udb, ctx.today, ctx.day_fraction, s)
+    data = build_report_data(ctx.store, udb, ctx.today, ctx.day_fraction, s, ctx.host)
     out = ctx.state / "report.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".tmp")
@@ -212,5 +213,6 @@ def refresh(ctx) -> int:
         big = max(views.CATEGORIES, key=lambda c: cats[c])
         top = f"{views.CATEGORY_LABEL[big]} used {cats[big] / GB:.1f} of it" if cats[big] else ""
         level = notify_level(f, 100 * f.used_gb / f.budget_gb)
-        maybe_notify(udb, f.cycle_start, level, warning_body(f, data["tiles"]["today_gb"], top), notify_send(out))
+        maybe_notify(udb, f.cycle_start, level, warning_body(f, data["tiles"]["today_gb"], top, ctx.host),
+                     notify_send(out, ctx.host))
     return 0

@@ -1,4 +1,4 @@
-"""data-usage: butternut's quota use, for the bar, the terminal and the report.
+"""data-usage: this host's quota use, for the bar, the terminal and the report.
 
     data-usage bar                      Waybar JSON (GB today, verdict tooltip)
     data-usage today [--json]           today by category
@@ -10,7 +10,7 @@
     data-usage routes [--json]          tailnet route per peer (no usage figures)
 
 Usage data never reaches an agent: inside an agent session every command
-that prints figures exits 3. Everything is computed here, on butternut.
+that prints figures exits 3. Everything is computed here, on this host.
 """
 import argparse
 import html
@@ -29,6 +29,8 @@ from store import GB, Store  # noqa: E402
 from userdb import UserDB, state_dir  # noqa: E402
 
 REFUSAL = "data-usage: usage data is not shown to agents"
+NO_ACCESS = ("No access to the usage history (/var/lib/data-usage). A deploy grants it; "
+             "if it persists: doas systemd-tmpfiles --create")
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 SPARK = "▁▂▃▄▅▆▇█"
 FIGURES = {"bar", "today", "report", "threads", "refresh"}
@@ -46,7 +48,15 @@ class Ctx:
         st = env.get("XDG_STATE_HOME") or str(Path(env.get("HOME", str(Path.home()))) / ".local" / "state")
         self.state = Path(st) / "data-usage"
         self.db_path = Path(env.get("DATA_USAGE_DB") or "/var/lib/data-usage/usage.sqlite")
+        import socket
+        self.host = env.get("DATA_USAGE_HOST") or socket.gethostname()
         self._store = self._udb = None
+        self._daily = {}
+
+    def no_access(self) -> bool:
+        """The store's directory exists but this session can't enter it."""
+        d = self.db_path.parent
+        return d.exists() and not os.access(d, os.X_OK)
 
     @property
     def settings(self):
@@ -70,7 +80,9 @@ class Ctx:
                 db.close()
 
     def daily(self, days=70):
-        return self.store.daily_quota_gb(self.today, days)
+        if days not in self._daily:  # the bar asks several times per run
+            self._daily[days] = self.store.daily_quota_gb(self.today, days)
+        return self._daily[days]
 
     def forecast(self):
         return core.forecast(self.daily(), self.today, self.day_fraction, self.settings)
@@ -91,16 +103,16 @@ def tooltip(ctx: Ctx) -> tuple:
     if f.verdict == "unset":
         lines += ["No quota cycle yet. Set the reset day:", "  data-usage set reset-day N"]
     elif f.verdict == "used_up":
-        lines += [f"<b>Used up.</b> Butternut's share of {f.budget_gb:.0f} GB is spent.{learning}"]
+        lines += [f"<b>Used up.</b> {ctx.host.capitalize()}'s share of {f.budget_gb:.0f} GB is spent.{learning}"]
     elif f.verdict == "over_pace":
         early = (f.cycle_end - f.runout).days
-        lines += [f"<b>Over pace.</b> At this rate butternut's share",
+        lines += [f"<b>Over pace.</b> At this rate {ctx.host}'s share",
                   f"runs out <b>{f.runout:%a %-d %b}</b>, {early} days before the reset.{learning}"]
         if f.per_working_day_gb is not None:
             lines.append(f"To last: up to {f.per_working_day_gb:.1f} GB a working day.")
     else:
         left = f.budget_gb - f.used_gb
-        lines += [f"<b>On track.</b> {left:.0f} GB left of butternut's {f.budget_gb:.0f},{learning}"]
+        lines += [f"<b>On track.</b> {left:.0f} GB left of {ctx.host}'s {f.budget_gb:.0f},{learning}"]
         if f.per_working_day_gb is not None:
             lines.append(f"about {f.per_working_day_gb:.0f} GB a working day until the reset.")
     if f.verdict != "unset":
@@ -134,6 +146,9 @@ def tooltip(ctx: Ctx) -> tuple:
 
 
 def cmd_bar(ctx, args):
+    if ctx.no_access():
+        print(json.dumps({"text": "?", "tooltip": NO_ACCESS, "class": ["noaccess"], "alt": "noaccess"}))
+        return 0
     try:
         verdict, tip, today = tooltip(ctx)
     except Exception as e:  # noqa: BLE001 - the bar must always get JSON
@@ -196,7 +211,7 @@ def cmd_report(ctx, args):
         print(json.dumps([{"date": d.isoformat(), **{k: v / GB for k, v in c.items()}} for d, c in days], indent=2))
         return 0
     f = ctx.forecast()
-    print(f"butternut · {f.verdict.replace('_', ' ')} · {f.used_gb:.1f} / {f.budget_gb or 0:.0f} GB"
+    print(f"{ctx.host} · {f.verdict.replace('_', ' ')} · {f.used_gb:.1f} / {f.budget_gb or 0:.0f} GB"
           + (f" · runs out {f.runout:%a %-d %b}" if f.runout else ""))
     print(f"{'day':<12}{'total':>7}" + "".join(f"{views.CATEGORY_LABEL[c]:>12}" for c in (*views.CATEGORIES, "untraced")))
     for d, c in days:
@@ -215,7 +230,10 @@ def cmd_set(ctx, args):
                 raise ValueError
             s.reset_day = v
         elif args.key == "quota":
-            s.quota_gb = float(args.value)
+            v = float(args.value)
+            if not 0 < v < float("inf"):  # also rejects nan
+                raise ValueError
+            s.quota_gb = v
         elif args.key == "share":
             v = float(args.value)
             if not 0 < v <= 100:
@@ -283,6 +301,9 @@ def main(argv=None, env=None) -> int:
     ctx = Ctx(env)
     try:
         if args.cmd == "refresh":
+            if ctx.no_access():
+                print(f"data-usage: {NO_ACCESS}", file=sys.stderr)
+                return 4
             import report
             return report.refresh(ctx)
         return COMMANDS[args.cmd](ctx, args)

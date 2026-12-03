@@ -110,7 +110,11 @@ interval:s:60
     printf("--end\n");
 }
 
+// On SIGINT (the collector stopping): print the partial minute, then stop.
 END
 {
+    printf("--flush\n");
+    print(@b);
     clear(@b);
+    printf("--end\n");
 }
