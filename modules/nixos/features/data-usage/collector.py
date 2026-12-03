@@ -259,13 +259,26 @@ class IfaceSampler:
         quota = is_quota_minute(conn, dev, self.trusted_dir)
         self.store.upsert_iface(now // 60 * 60, conn or "", dev, int(quota), dtx, drx)
 
-    def loop(self, every=60):
-        while True:
+    def loop(self, every=60, iterations=None):
+        n = 0
+        while iterations is None or n < iterations:
+            n += 1
             try:
                 self.sample(int(time.time()))
             except sqlite3.Error as e:
                 print(f"data-usage-collector: interface sample failed: {e}", file=sys.stderr, flush=True)
-            time.sleep(every - time.time() % every)
+            if every:
+                time.sleep(every - time.time() % every)
+
+
+def run_sampler(db_path, system, boot, trusted_dir=Path("/run/trusted-networks"), every=60, iterations=None):
+    """Thread target: the sampler's own SQLite connection, opened in this
+    thread (sqlite3 objects can't cross threads)."""
+    store = Store(Path(db_path))
+    try:
+        IfaceSampler(store, system, trusted_dir, boot).loop(every, iterations)
+    finally:
+        store.close()
 
 
 # ================================================================ the real system
@@ -462,8 +475,7 @@ def main():
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     col = Collector(store, system, boot=boot)
     vnstat_backfill(store)
-    sampler = IfaceSampler(Store(Path(args.db)), system, boot=boot)  # its own connection: sqlite is per thread
-    threading.Thread(target=sampler.loop, daemon=True).start()
+    threading.Thread(target=run_sampler, args=(Path(args.db), system, boot), daemon=True).start()
     threading.Thread(target=system.watch_docker, daemon=True).start()
     if args.routes_port:
         import routes

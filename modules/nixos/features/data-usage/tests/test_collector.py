@@ -268,6 +268,24 @@ class Sampler(unittest.TestCase):
         self.assertEqual(self.iface(), [])
 
 
+class SamplerThread(unittest.TestCase):
+    def test_run_sampler_in_its_own_thread(self):
+        import threading
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / "u.sqlite"
+            Store(path).close()
+            fake = FakeSystem()
+            ticks = iter([(100, 100), (300, 700)])
+            fake.iface_counters = lambda dev: next(ticks)
+            th = threading.Thread(target=collector.run_sampler, args=(path, fake, "b"),
+                                  kwargs={"trusted_dir": Path(t), "every": 0, "iterations": 2})
+            th.start()
+            th.join(10)
+            st = Store(path)
+            self.addCleanup(st.close)
+            self.assertEqual(st.db.execute("SELECT conn, dev, tx, rx FROM iface").fetchall(), [("home", "wlo1", 200, 600)])
+
+
 class RealSystemPaths(unittest.TestCase):
     def test_vanished_cgroup_path_remembered(self):
         with tempfile.TemporaryDirectory() as t:
