@@ -86,6 +86,23 @@
 # hash never match what was uploaded: syncs pass --ignore-size and
 # --ignore-checksum and compare modification times. Mounts are read-only:
 # write through the web UI, Teams, or the M365 connector.
+#
+# Round 2. Links: `sharepoint open <link|path|name>` maps a pasted link to
+# the local file (offline for plain addresses, Graph /shares for sharing
+# links; exit 3 = library not connected, 4 = no access), `search` asks
+# Graph by name. Writing (agents): `edit` takes a working copy under
+# drafts/, `send` uploads it through Graph with If-Match after re-checking
+# the eTag/cTag (exit 3 = changed on SharePoint, 4 = folder not allowed,
+# 5 = queued while open in Word, 6 = sign-in missing); no delete, no
+# rename; `sent`/`undo` restore through SharePoint's version history.
+# Uploads use a second, separate sign-in (`login --write`, remote
+# `auth.writeRemote`); mounts, copies and backups keep the read-only one.
+# Only folders in ~/.config/sharepoint/writable.json or `writable` accept
+# a send (`allow-write`, from a terminal or the launcher only): a guard
+# against mistakes, not a boundary. `doctor` probes the three tenant
+# behaviours this relies on. Thunar gets a "SharePoint" submenu merged
+# into uca.xml (it has no location condition, so the entries say "Not a
+# SharePoint file" elsewhere).
 {self, ...}: let
   # Python core: state (status.json), run classification, where/fresh/bar.
   # Paths and nix-declared mounts come in through the environment (`env`

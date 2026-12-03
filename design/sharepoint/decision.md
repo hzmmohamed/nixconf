@@ -97,6 +97,18 @@ Picked by the user: `7A 8B 9A 10:yes 11A` (all recommended; about 9.5 days).
   drafts and a generated `AGENTS.md`; a new project is paste the site link,
   tick libraries, Enter. Old paths stay as links.
 
+Built on `feat/sharepoint-ux-round2` (plan
+`docs/superpowers/plans/2026-12-02-sharepoint-round2.md`). Deviations:
+offline copies keep their data in `~/data/sharepoint/<name>` and
+`<project>/offline/<name>` links to them (not the other way round);
+Thunar's entries sit in one "SharePoint" submenu shown on every file,
+because uca.xml has no location condition; AGENTS.md shows absolute
+"last copied" times instead of ages; no separate "TfC drafts" bookmark
+(drafts live in each project). Not built (the CLI has no data for them):
+11A "Rename folder", 7A "After connecting" and "Matched". Unverified on
+the tenant until `sharepoint doctor` runs: /shares with read-only scopes,
+If-Match on upload sessions, an upload while open in Word for the web.
+
 Round 2 was drawn before any picks; the context it was drawn from: Real use since round 1: the
 libraries were found in the launcher but not in the file manager (fixed with
 the "TfC SharePoint" sidebar entry), and the lock Thunar draws on every
