@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS iface (
   ts INTEGER, conn TEXT, dev TEXT, quota INTEGER, tx INTEGER, rx INTEGER,
   PRIMARY KEY (ts, dev, conn)
 );
+CREATE TABLE IF NOT EXISTS lan (
+  ts INTEGER, conn TEXT, dev TEXT, quota INTEGER, tx INTEGER, rx INTEGER,
+  PRIMARY KEY (ts, dev, conn)
+);
+CREATE TABLE IF NOT EXISTS iface_last (dev TEXT PRIMARY KEY, boot TEXT, tx INTEGER, rx INTEGER);
 CREATE TABLE IF NOT EXISTS remotes (
   hour INTEGER, consumer INTEGER, prefix TEXT, tx INTEGER, rx INTEGER,
   PRIMARY KEY (hour, consumer, prefix)
@@ -42,7 +47,7 @@ CREATE TABLE IF NOT EXISTS tokens_root (
   session_id TEXT, day TEXT, input INTEGER, cache_read INTEGER,
   cache_write INTEGER, output INTEGER, cwd TEXT, PRIMARY KEY (session_id, day)
 );
-CREATE TABLE IF NOT EXISTS offsets_root (file TEXT PRIMARY KEY, pos INTEGER);
+CREATE TABLE IF NOT EXISTS offsets_root (file TEXT PRIMARY KEY, pos INTEGER, last_id TEXT);
 """
 
 
@@ -114,6 +119,23 @@ class Store:
             (ts, conn, dev, quota, tx, rx))
         self.db.commit()
 
+    def upsert_lan(self, ts, conn, dev, quota, tx, rx):
+        """Socket bytes to the default-route device's own subnets: on the
+        interface counters, but not quota (LAN copies, a LAN tailnet path)."""
+        self.db.execute(
+            "INSERT INTO lan (ts, conn, dev, quota, tx, rx) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx",
+            (ts, conn, dev, quota, tx, rx))
+        self.db.commit()
+
+    def iface_last(self, dev, boot):
+        row = self.db.execute("SELECT tx, rx FROM iface_last WHERE dev = ? AND boot = ?", (dev, boot)).fetchone()
+        return tuple(row) if row else None
+
+    def set_iface_last(self, dev, boot, tx, rx):
+        self.db.execute("INSERT OR REPLACE INTO iface_last (dev, boot, tx, rx) VALUES (?,?,?,?)", (dev, boot, tx, rx))
+        self.db.commit()
+
     def upsert_remotes(self, rows):
         self.db.executemany(
             "INSERT INTO remotes (hour, consumer, prefix, tx, rx) VALUES (?,?,?,?,?) "
@@ -137,15 +159,16 @@ class Store:
             self.db.execute(
                 "INSERT INTO traffic SELECT * FROM t_roll WHERE 1 "
                 "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx")
-            self.db.execute("CREATE TEMP TABLE IF NOT EXISTS i_roll AS SELECT * FROM iface WHERE 0")
-            self.db.execute("DELETE FROM i_roll")
-            self.db.execute(
-                "INSERT INTO i_roll SELECT ts - ts % 3600, conn, dev, quota, sum(tx), sum(rx) "
-                "FROM iface WHERE ts < ? AND ts % 3600 != 0 GROUP BY 1, 2, 3, 4", (cut,))
-            self.db.execute("DELETE FROM iface WHERE ts < ? AND ts % 3600 != 0", (cut,))
-            self.db.execute(
-                "INSERT INTO iface SELECT * FROM i_roll WHERE 1 "
-                "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx")
+            for table in ("iface", "lan"):
+                self.db.execute(f"CREATE TEMP TABLE IF NOT EXISTS {table}_roll AS SELECT * FROM {table} WHERE 0")
+                self.db.execute(f"DELETE FROM {table}_roll")
+                self.db.execute(
+                    f"INSERT INTO {table}_roll SELECT ts - ts % 3600, conn, dev, quota, sum(tx), sum(rx) "
+                    f"FROM {table} WHERE ts < ? AND ts % 3600 != 0 GROUP BY 1, 2, 3, 4", (cut,))
+                self.db.execute(f"DELETE FROM {table} WHERE ts < ? AND ts % 3600 != 0", (cut,))
+                self.db.execute(
+                    f"INSERT INTO {table} SELECT * FROM {table}_roll WHERE 1 "
+                    "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx")
 
     # ------------------------------------------------------------ reads
     def daily_quota_gb(self, today: date, days: int):
@@ -157,12 +180,22 @@ class Store:
         for ts, tx, rx in self.db.execute("SELECT ts, tx, rx FROM iface WHERE quota = 1 AND ts >= ?", (lo,)):
             d = _local_day(ts)
             out[d] = out.get(d, 0.0) + (tx + rx) / GB
+        for ts, tx, rx in self.db.execute("SELECT ts, tx, rx FROM lan WHERE quota = 1 AND ts >= ?", (lo,)):
+            d = _local_day(ts)
+            out[d] = max(out.get(d, 0.0) - (tx + rx) / GB, 0.0)
         tracked = {_local_day(ts) for (ts,) in self.db.execute("SELECT ts FROM iface WHERE ts >= ?", (lo,))}
         for day, tx, rx in self.db.execute("SELECT day, sum(tx), sum(rx) FROM backfill GROUP BY day"):
             d = date.fromisoformat(day)
             if start <= d <= today and d not in tracked:
                 out[d] = out.get(d, 0.0) + (tx + rx) / GB
         return out
+
+    def quota_split(self, lo, hi):
+        """(tx, rx) quota bytes in [lo, hi): interface counters minus LAN."""
+        q = "SELECT coalesce(sum(tx),0), coalesce(sum(rx),0) FROM {} WHERE quota = 1 AND ts >= ? AND ts < ?"
+        tx, rx = self.db.execute(q.format("iface"), (lo, hi)).fetchone()
+        ltx, lrx = self.db.execute(q.format("lan"), (lo, hi)).fetchone()
+        return max(tx - ltx, 0), max(rx - lrx, 0)
 
     def backfill_days(self):
         return {date.fromisoformat(d) for (d,) in self.db.execute("SELECT DISTINCT day FROM backfill")}

@@ -58,6 +58,28 @@ class StoreTest(unittest.TestCase):
         self.assertAlmostEqual(daily[date(2026, 12, 3)], 1.0)
         self.assertEqual(self.s.backfill_days(), {date(2026, 12, 1), date(2026, 12, 3)})
 
+    def test_root_tokens_scan(self):
+        import tokens
+        root = Path(self.tmp.name) / "agents" / "nixconf" / "claude" / "projects" / "x"
+        root.mkdir(parents=True)
+        (root / "s.jsonl").write_text((Path(__file__).parent / "fixtures" / "session.jsonl").read_text())
+        tokens.scan(self.s.db, [root.parent.parent], tokens="tokens_root", offsets="offsets_root")
+        self.assertEqual(self.s.db.execute("SELECT sum(output) FROM tokens_root").fetchone(), (15,))
+
+    def test_lan_subtracted_from_quota(self):
+        ts = ts_of(2026, 12, 3, 10)
+        self.s.upsert_iface(ts, "home", "wlo1", 1, 1_000_000_000, 4_000_000_000)
+        self.s.upsert_lan(ts, "home", "wlo1", 1, 0, 3_000_000_000)
+        self.s.upsert_lan(ts, "office", "wlo1", 0, 0, 9_000_000_000)  # not a quota minute: ignored
+        self.assertAlmostEqual(self.s.daily_quota_gb(today=date(2026, 12, 3), days=1)[date(2026, 12, 3)], 2.0)
+        self.assertEqual(self.s.quota_split(ts - 60, ts + 60), (1_000_000_000, 1_000_000_000))
+
+    def test_iface_last_roundtrip(self):
+        self.assertIsNone(self.s.iface_last("wlo1", "b1"))
+        self.s.set_iface_last("wlo1", "b1", 10, 20)
+        self.assertEqual(self.s.iface_last("wlo1", "b1"), (10, 20))
+        self.assertIsNone(self.s.iface_last("wlo1", "b2"))
+
     def test_rollup(self):
         cid = self.s.consumer_id(Consumer(cgroup_id=1, kind="unit", name="x"), boot="b")
         old = ts_of(2026, 11, 1, 10, 0)

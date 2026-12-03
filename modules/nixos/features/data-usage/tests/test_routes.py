@@ -57,6 +57,16 @@ class Route(unittest.TestCase):
             self.assertIsNone(body["you"])
             self.assertTrue(all("gb_today" not in p for p in body["peers"]), ip)
 
+    def test_non_tailnet_requester_gets_no_figures(self):
+        for ip in ("192.168.1.10", "172.17.0.1", "8.8.8.8"):
+            body = routes.routes_body(STATUS, {"21081111RG": 900_000_000}, requester=ip)
+            self.assertIsNone(body["you"], ip)
+            self.assertTrue(all("gb_today" not in p for p in body["peers"]), ip)
+
+    def test_no_status_gives_no_figures(self):
+        body = routes.routes_body({}, {"x": 1}, requester="100.88.1.2")
+        self.assertEqual((body["you"], body["peers"]), (None, []))
+
     def test_mapped_requester(self):
         body = routes.routes_body(STATUS, {}, requester="::ffff:100.88.1.2")
         self.assertEqual(body["you"]["name"], "21081111RG")

@@ -33,9 +33,7 @@ def bounds(start: date, end_inclusive: date):
 
 
 def iface_split(store, lo, hi):
-    row = store.db.execute("SELECT coalesce(sum(tx),0), coalesce(sum(rx),0) FROM iface "
-                           "WHERE quota = 1 AND ts >= ? AND ts < ?", (lo, hi)).fetchone()
-    return row[0], row[1]
+    return store.quota_split(lo, hi)
 
 
 def by_category(store, lo, hi):

@@ -82,11 +82,23 @@ class Notify(unittest.TestCase):
         sent = []
         start = date(2026, 11, 29)
         for _ in range(3):
-            report.maybe_notify(db, start, "over_pace", "body", send=lambda lvl, body: sent.append(lvl))
-        report.maybe_notify(db, start, "80", "body", send=lambda lvl, body: sent.append(lvl))
-        report.maybe_notify(db, start, "over_pace", "body", send=lambda lvl, body: sent.append(lvl))
-        report.maybe_notify(db, date(2026, 12, 29), "over_pace", "body", send=lambda lvl, body: sent.append(lvl))
+            report.maybe_notify(db, start, "over_pace", "body", send=lambda lvl, body: sent.append(lvl) or True)
+        report.maybe_notify(db, start, "80", "body", send=lambda lvl, body: sent.append(lvl) or True)
+        report.maybe_notify(db, start, "over_pace", "body", send=lambda lvl, body: sent.append(lvl) or True)
+        report.maybe_notify(db, date(2026, 12, 29), "over_pace", "body", send=lambda lvl, body: sent.append(lvl) or True)
         self.assertEqual(sent, ["over_pace", "80", "over_pace"])
+
+    def test_failed_send_not_recorded(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        from userdb import UserDB
+        db = UserDB(Path(tmp.name) / "u.sqlite")
+        self.addCleanup(db.close)
+        start = date(2026, 11, 29)
+        report.maybe_notify(db, start, "80", "b", send=lambda lvl, body: False)
+        sent = []
+        report.maybe_notify(db, start, "80", "b", send=lambda lvl, body: sent.append(lvl) or True)
+        self.assertEqual(sent, ["80"])
 
 
 if __name__ == "__main__":

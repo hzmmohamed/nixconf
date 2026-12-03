@@ -23,6 +23,7 @@ class FakeSystem:
         self.conn = ("home", "wlo1")
         self.iface = (0, 0)
         self.peers = {}
+        self.subnets = ["192.168.100.0/24"]
 
     # collector's system interface
     def cgroup_path(self, cg):
@@ -58,6 +59,9 @@ class FakeSystem:
 
     def tailnet_peers(self):
         return self.peers
+
+    def device_subnets(self, dev):
+        return self.subnets
 
     def add(self, pid, cg, cmdline, environ=None, cwd=None, ppid=1):
         self.procs[pid] = dict(cgroup=cg, cmdline=cmdline, environ=environ or {}, cwd=cwd, ppid=ppid)
@@ -196,26 +200,100 @@ class Flush(unittest.TestCase):
         got = [r for r in self.rows() if r[3] == "docker build (estimated)"]
         self.assertEqual([(r[2], r[9]) for r in got], [("t1", 1000)])
 
-    def test_iface_minute(self):
-        self.sys.iface = (1000, 5000)
-        self.c.flush([], now=60)
-        self.sys.iface = (1500, 9000)
-        self.c.flush([], now=120)
-        self.assertEqual(self.store.db.execute("SELECT ts, conn, dev, quota, tx, rx FROM iface").fetchall(),
-                         [(120, "home", "wlo1", 1, 500, 4000)])
+    def test_lan_bytes_recorded_for_subtraction(self):
+        self.sys.paths[10] = "/system.slice/nix-serve.service"
+        self.c.flush([Sample(10, 1, "nix-serve", "tx", "192.168.100.8", 3000),
+                      Sample(10, 1, "nix-serve", "tx", "10.42.0.2", 500),  # cable: another device, not wlo1
+                      Sample(10, 1, "x", "rx", "127.0.0.1", 99)], now=120)
+        self.assertEqual(self.store.db.execute("SELECT ts, conn, dev, quota, tx, rx FROM lan").fetchall(),
+                         [(120, "home", "wlo1", 1, 3000, 0)])
+        self.assertEqual(self.rows(), [])
 
-    def test_iface_counter_reset_ignored(self):
-        self.sys.iface = (1000, 5000)
-        self.c.flush([], now=60)
-        self.sys.iface = (10, 10)  # interface re-created
-        self.c.flush([], now=120)
-        self.assertEqual(self.store.db.execute("SELECT count(*) FROM iface").fetchone(), (0,))
+    def test_flush_survives_db_error(self):
+        self.sys.paths[10] = "/system.slice/x.service"
+        self.store.db.execute("DROP TABLE traffic")
+        self.c.flush([Sample(10, 1, "x", "tx", "1.1.1.1", 10)], now=120)  # logged, not raised
+
 
     def test_remote_prefixes(self):
         self.sys.paths[10] = "/system.slice/x.service"
         self.c.flush([Sample(10, 1, "x", "rx", "140.82.112.3", 10), Sample(10, 1, "x", "rx", "140.82.112.9", 5)], now=7200 + 60)
         self.assertEqual(self.store.db.execute("SELECT hour, prefix, rx FROM remotes").fetchall(),
                          [(7200, "140.82.112.0/24", 15)])
+
+
+class Sampler(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.trusted = Path(self.tmp.name)
+        self.path = Path(self.tmp.name) / "u.sqlite"
+        self.store = Store(self.path)
+        self.sys = FakeSystem()
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def iface(self):
+        return self.store.db.execute("SELECT ts, conn, dev, quota, tx, rx FROM iface ORDER BY ts").fetchall()
+
+    def test_iface_minute(self):
+        s = collector.IfaceSampler(self.store, self.sys, self.trusted, boot="b")
+        self.sys.iface = (1000, 5000)
+        s.sample(now=60)
+        self.sys.iface = (1500, 9000)
+        s.sample(now=120)
+        self.assertEqual(self.iface(), [(120, "home", "wlo1", 1, 500, 4000)])
+
+    def test_restart_keeps_baseline(self):
+        self.sys.iface = (100, 100)
+        collector.IfaceSampler(self.store, self.sys, self.trusted, boot="b").sample(now=60)
+        self.sys.iface = (300, 500)
+        collector.IfaceSampler(self.store, self.sys, self.trusted, boot="b").sample(now=600)
+        self.assertEqual(self.iface(), [(600, "home", "wlo1", 1, 200, 400)])
+
+    def test_new_boot_rebaselines(self):
+        self.sys.iface = (100, 100)
+        collector.IfaceSampler(self.store, self.sys, self.trusted, boot="b1").sample(now=60)
+        self.sys.iface = (50, 50)
+        collector.IfaceSampler(self.store, self.sys, self.trusted, boot="b2").sample(now=120)
+        self.assertEqual(self.iface(), [])
+
+    def test_counter_reset_ignored(self):
+        s = collector.IfaceSampler(self.store, self.sys, self.trusted, boot="b")
+        self.sys.iface = (1000, 5000)
+        s.sample(now=60)
+        self.sys.iface = (10, 10)
+        s.sample(now=120)
+        self.assertEqual(self.iface(), [])
+
+
+class RealSystemPaths(unittest.TestCase):
+    def test_vanished_cgroup_path_remembered(self):
+        with tempfile.TemporaryDirectory() as t:
+            rs = collector.RealSystem()
+            rs.CGROOT = Path(t)
+            d = Path(t) / "system.slice" / ("docker-" + "c" * 64 + ".scope")
+            d.mkdir(parents=True)
+            ino = d.stat().st_ino
+            rs._walk()
+            d.rmdir()
+            rs._walk()
+            self.assertEqual(rs.cgroup_path(ino), "/system.slice/docker-" + "c" * 64 + ".scope")
+
+    def test_docker_start_registers_cgroup(self):
+        with tempfile.TemporaryDirectory() as t:
+            rs = collector.RealSystem()
+            rs.CGROOT = Path(t)
+            cid = "d" * 64
+            d = Path(t) / "system.slice" / f"docker-{cid}.scope"
+            d.mkdir(parents=True)
+            ino = d.stat().st_ino
+            rs.on_docker_start({"id": cid, "Actor": {"Attributes": {
+                "name": "runner-x", "image": "ci:1", "com.gitlab.gitlab-runner.job.ref": "feature-x"}}})
+            d.rmdir()
+            self.assertEqual(rs.cgroup_path(ino), f"/system.slice/docker-{cid}.scope")
+            self.assertEqual(rs.docker_info(cid)["labels"]["com.gitlab.gitlab-runner.job.ref"], "feature-x")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 // "--end" lines (collector.py parses `@b[tx, <cg>, <pid>, <addr>, <comm>]: <n>`).
 // comm is last in the key: it may contain ", ".
 //
-// TCP: tcp_sendmsg (size = arg2) and tcp_cleanup_rbuf (copied = arg1), remote
+// TCP: tcp_sendmsg (accepted = return value) and tcp_cleanup_rbuf (copied = arg1), remote
 // address from the socket. UDP: udp_sendmsg / udpv6_sendmsg, destination from
 // the socket when connected, else from msg_name (tailscaled's WireGuard and
 // most QUIC servers are unconnected); receive via skb_consume_udp with the
@@ -14,14 +14,25 @@ config = {
     max_map_keys = 65536
 }
 
+// Sends count what the kernel accepted (the return value), not what was
+// asked: a partial non-blocking write retried later would count twice.
 kprobe:tcp_sendmsg
 {
-    $sk = (struct sock *)arg0;
-    $af = $sk->__sk_common.skc_family;
-    if ($af == 2) {
-        @b["tx", cgroup, pid, ntop(2, $sk->__sk_common.skc_daddr), comm] = sum(arg2);
-    } else if ($af == 10) {
-        @b["tx", cgroup, pid, ntop(10, $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8), comm] = sum(arg2);
+    @tsk[tid] = arg0;
+}
+
+kretprobe:tcp_sendmsg
+/@tsk[tid]/
+{
+    $sk = (struct sock *)@tsk[tid];
+    delete(@tsk[tid]);
+    if ((int64)retval > 0) {
+        $af = $sk->__sk_common.skc_family;
+        if ($af == 2) {
+            @b["tx", cgroup, pid, ntop(2, $sk->__sk_common.skc_daddr), comm] = sum((int64)retval);
+        } else if ($af == 10) {
+            @b["tx", cgroup, pid, ntop(10, $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8), comm] = sum((int64)retval);
+        }
     }
 }
 
@@ -39,22 +50,45 @@ kprobe:tcp_cleanup_rbuf
 
 kprobe:udp_sendmsg
 {
-    $sk = (struct sock *)arg0;
-    $msg = (struct msghdr *)arg1;
-    $d = $sk->__sk_common.skc_daddr;
-    if ($d == 0 && $msg->msg_name != 0) {
-        $sin = (struct sockaddr_in *)$msg->msg_name;
-        if ($sin->sin_family == 2) {
-            $d = $sin->sin_addr.s_addr;
+    @usk[tid] = arg0;
+    @umsg[tid] = arg1;
+}
+
+kretprobe:udp_sendmsg
+/@usk[tid]/
+{
+    $sk = (struct sock *)@usk[tid];
+    $msg = (struct msghdr *)@umsg[tid];
+    delete(@usk[tid]);
+    delete(@umsg[tid]);
+    if ((int64)retval > 0) {
+        $d = $sk->__sk_common.skc_daddr;
+        if ($d == 0 && $msg->msg_name != 0) {
+            $sin = (struct sockaddr_in *)$msg->msg_name;
+            if ($sin->sin_family == 2) {
+                $d = $sin->sin_addr.s_addr;
+            }
         }
+        @b["tx", cgroup, pid, ntop(2, $d), comm] = sum((int64)retval);
     }
-    @b["tx", cgroup, pid, ntop(2, $d), comm] = sum(arg2);
 }
 
 kprobe:udpv6_sendmsg
 {
-    $sk = (struct sock *)arg0;
-    $msg = (struct msghdr *)arg1;
+    @u6sk[tid] = arg0;
+    @u6msg[tid] = arg1;
+}
+
+kretprobe:udpv6_sendmsg
+/@u6sk[tid]/
+{
+    $sk = (struct sock *)@u6sk[tid];
+    $msg = (struct msghdr *)@u6msg[tid];
+    delete(@u6sk[tid]);
+    delete(@u6msg[tid]);
+    if ((int64)retval <= 0) {
+        return;
+    }
     $a = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32;
     $use_sock = 1;
     if ($msg->msg_name != 0) {
@@ -68,14 +102,14 @@ kprobe:udpv6_sendmsg
             if ($m[0] == 0 && $m[1] == 0 && $m[2] == 0xffff0000) {
                 return;  // v4-mapped: udp_sendmsg counts it
             }
-            @b["tx", cgroup, pid, ntop(10, $sin6->sin6_addr.in6_u.u6_addr8), comm] = sum(arg2);
+            @b["tx", cgroup, pid, ntop(10, $sin6->sin6_addr.in6_u.u6_addr8), comm] = sum((int64)retval);
         }
     }
     if ($use_sock) {
         if ($a[0] == 0 && $a[1] == 0 && $a[2] == 0xffff0000) {
             return;
         }
-        @b["tx", cgroup, pid, ntop(10, $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8), comm] = sum(arg2);
+        @b["tx", cgroup, pid, ntop(10, $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8), comm] = sum((int64)retval);
     }
 }
 
@@ -105,4 +139,9 @@ interval:s:60
 END
 {
     clear(@b);
+    clear(@tsk);
+    clear(@usk);
+    clear(@umsg);
+    clear(@u6sk);
+    clear(@u6msg);
 }

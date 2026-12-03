@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -121,7 +122,6 @@ class Collector:
         self.store, self.sys, self.trusted_dir, self.boot = store, system, Path(trusted_dir), boot
         self.labels = {}   # cgroup id -> Consumer
         self.ids = {}      # cgroup id -> consumer row id
-        self.last_iface = {}
 
     # ------------------------------------------------------------ labelling
     def consumer(self, cg: int, pid: int) -> Consumer:
@@ -180,17 +180,34 @@ class Collector:
 
     # ------------------------------------------------------------ minute
     def flush(self, samples, now: int):
+        try:
+            self._flush(samples, now)
+        except sqlite3.Error as e:  # a locked or broken DB loses this minute, not the collector
+            print(f"data-usage-collector: flush failed: {e}", file=sys.stderr, flush=True)
+
+    def _flush(self, samples, now: int):
         ts = now // 60 * 60
         hour = ts - ts % 3600
         conn, dev = self.sys.active_connection()
         quota_min = is_quota_minute(conn, dev, self.trusted_dir)
-        self._iface(ts, conn, dev, quota_min)
+        subnets = None
+        lan = [0, 0]
 
         peers = None
         rows, remotes = {}, {}
         for s in samples:
             rclass = classify(s.addr)
             if rclass == "local":
+                # Bytes to the uplink's own subnets cross the interface counters
+                # but not the quota: recorded so they can be subtracted.
+                if subnets is None:
+                    subnets = [ipaddress.ip_network(n, strict=False) for n in (self.sys.device_subnets(dev) if dev else [])]
+                try:
+                    ip = ipaddress.ip_address(s.addr)
+                except ValueError:
+                    continue
+                if any(ip.version == n.version and ip in n for n in subnets):
+                    lan[0 if s.dir == "tx" else 1] += s.bytes
                 continue
             peer = ""
             if rclass == "tailnet":
@@ -212,21 +229,43 @@ class Collector:
             self.store.upsert_traffic([(*k, tx, rx) for k, (tx, rx) in rows.items()])
         if remotes:
             self.store.upsert_remotes([(*k, tx, rx) for k, (tx, rx) in remotes.items()])
+        if dev and (lan[0] or lan[1]):
+            self.store.upsert_lan(ts, conn or "", dev, int(quota_min), lan[0], lan[1])
 
-    def _iface(self, ts, conn, dev, quota_min):
+
+class IfaceSampler:
+    """The minute's ground truth: the default-route device's counters,
+    sampled on its own timer so quota totals don't depend on the probe. The
+    last counters are kept per device and boot, so a collector restart
+    doesn't lose the gap."""
+
+    def __init__(self, store: Store, system, trusted_dir: Path = Path("/run/trusted-networks"), boot: str = ""):
+        self.store, self.sys, self.trusted_dir, self.boot = store, system, Path(trusted_dir), boot
+
+    def sample(self, now: int):
+        conn, dev = self.sys.active_connection()
         if not dev:
             return
         cur = self.sys.iface_counters(dev)
         if cur is None:
             return
-        prev = self.last_iface.get(dev)
-        self.last_iface[dev] = cur
+        prev = self.store.iface_last(dev, self.boot)
+        self.store.set_iface_last(dev, self.boot, *cur)
         if prev is None:
             return
         dtx, drx = cur[0] - prev[0], cur[1] - prev[1]
         if dtx < 0 or drx < 0:  # counters reset (interface re-created)
             return
-        self.store.upsert_iface(ts, conn or "", dev, int(quota_min), dtx, drx)
+        quota = is_quota_minute(conn, dev, self.trusted_dir)
+        self.store.upsert_iface(now // 60 * 60, conn or "", dev, int(quota), dtx, drx)
+
+    def loop(self, every=60):
+        while True:
+            try:
+                self.sample(int(time.time()))
+            except sqlite3.Error as e:
+                print(f"data-usage-collector: interface sample failed: {e}", file=sys.stderr, flush=True)
+            time.sleep(every - time.time() % every)
 
 
 # ================================================================ the real system
@@ -243,22 +282,39 @@ class RealSystem:
     CGROOT = Path("/sys/fs/cgroup")
 
     def __init__(self):
-        self.paths = {}
+        self.paths = {}    # cgroup id -> path; kept after the cgroup is gone (short CI jobs)
         self.docker = {}
+        self.walked = 0.0
+
+    def _rel(self, path) -> str:
+        rel = os.path.relpath(path, self.CGROOT)
+        return "/" if rel == "." else "/" + rel
 
     def _walk(self):
-        paths = {}
-        for root, dirs, _ in os.walk(self.CGROOT):
+        for root, _, _ in os.walk(self.CGROOT):
             try:
-                paths[os.stat(root).st_ino] = "/" + os.path.relpath(root, self.CGROOT).lstrip(".")
+                self.paths[os.stat(root).st_ino] = self._rel(root)
             except OSError:
                 pass
-        self.paths = {k: (v if v != "/" else "/") for k, v in paths.items()}
+        self.walked = time.monotonic()
 
     def cgroup_path(self, cg):
-        if cg not in self.paths:
+        if cg not in self.paths and time.monotonic() - self.walked > 10:  # at most one walk per 10 s
             self._walk()
         return self.paths.get(cg)
+
+    def on_docker_start(self, ev: dict):
+        attrs = ev.get("Actor", {}).get("Attributes", {})
+        cid = ev.get("id") or ev.get("Actor", {}).get("ID")
+        if not cid:
+            return
+        self.docker[cid] = {"name": attrs.get("name"), "image": attrs.get("image"),
+                            "labels": {k: v for k, v in attrs.items() if k.startswith(GITLAB)}}
+        scope = self.CGROOT / "system.slice" / f"docker-{cid}.scope"
+        try:
+            self.paths[os.stat(scope).st_ino] = self._rel(scope)
+        except OSError:
+            pass
 
     def cgroup_id_of_pid(self, pid):
         try:
@@ -326,14 +382,9 @@ class RealSystem:
                                       "--format", "{{json .}}"], stdout=subprocess.PIPE, text=True)
                 for line in p.stdout:
                     try:
-                        ev = json.loads(line)
+                        self.on_docker_start(json.loads(line))
                     except ValueError:
                         continue
-                    attrs = ev.get("Actor", {}).get("Attributes", {})
-                    cid = ev.get("id") or ev.get("Actor", {}).get("ID")
-                    if cid:
-                        self.docker[cid] = {"name": attrs.get("name"), "image": attrs.get("image"),
-                                            "labels": {k: v for k, v in attrs.items() if k.startswith(GITLAB)}}
             except OSError:
                 pass
             time.sleep(30)
@@ -356,6 +407,15 @@ class RealSystem:
             return (int((base / "tx_bytes").read_text()), int((base / "rx_bytes").read_text()))
         except (OSError, ValueError):
             return None
+
+    def device_subnets(self, dev):
+        out = _run(["ip", "-j", "addr", "show", "dev", dev])
+        try:
+            addrs = json.loads(out) if out else []
+        except ValueError:
+            return []
+        return [f"{a['local']}/{a['prefixlen']}" for i in addrs for a in i.get("addr_info", [])
+                if a.get("local") and a.get("prefixlen") is not None]
 
     def tailnet_peers(self):
         out = _run(["tailscale", "status", "--json"])
@@ -402,6 +462,8 @@ def main():
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     col = Collector(store, system, boot=boot)
     vnstat_backfill(store)
+    sampler = IfaceSampler(Store(Path(args.db)), system, boot=boot)  # its own connection: sqlite is per thread
+    threading.Thread(target=sampler.loop, daemon=True).start()
     threading.Thread(target=system.watch_docker, daemon=True).start()
     if args.routes_port:
         import routes

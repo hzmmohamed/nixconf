@@ -50,7 +50,10 @@ def _own(status: dict, requester) -> bool:
 def routes_body(status: dict, today_bytes: dict, requester) -> dict:
     if requester and requester.lower().startswith("::ffff:"):  # dual-stack socket, IPv4 client
         requester = requester[7:]
-    local = _own(status, requester)
+    # Figures only for the tailnet's own devices (allowlist): never for
+    # butternut itself, the LAN, containers, or when tailscale is unknown.
+    tailnet_ips = {ip for p in (status.get("Peer") or {}).values() for ip in (p.get("TailscaleIPs") or [])}
+    local = _own(status, requester) or requester not in tailnet_ips
     peers, you = [], None
     for p in sorted((status.get("Peer") or {}).values(), key=lambda p: (p.get("HostName") or "").lower()):
         if not p.get("Online", True):

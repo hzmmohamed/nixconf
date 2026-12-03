@@ -43,7 +43,7 @@
       } ''
         makeWrapper ${py}/bin/python3 $out/bin/data-usage \
           --add-flags ${src}/cli.py \
-          --suffix PATH : ${lib.makeBinPath ([pkgs.git pkgs.libnotify pkgs.xdg-utils] ++ lib.optional tailscale.enable tailscale.package)}
+          --suffix PATH : ${lib.makeBinPath ([pkgs.git pkgs.libnotify pkgs.xdg-utils pkgs.bash pkgs.systemd] ++ lib.optional tailscale.enable tailscale.package)}
       '';
     exe = lib.getExe cli;
     openReport = anchor: ''${pkgs.xdg-utils}/bin/xdg-open "file://$HOME/.local/state/data-usage/report.html${anchor}"'';

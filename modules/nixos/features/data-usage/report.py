@@ -151,24 +151,29 @@ def maybe_notify(db: userdb.UserDB, cycle_start: date, level, body: str, send):
     done = {r[0] for r in db.db.execute("SELECT level FROM notified WHERE cycle_start = ?", (key,))}
     if level in done:
         return
-    send(level, body)
+    if not send(level, body):
+        return  # not shown: try again on the next refresh
     for lv in ORDER[: ORDER.index(level) + 1]:
         db.db.execute("INSERT OR IGNORE INTO notified (cycle_start, level) VALUES (?, ?)", (key, lv))
     db.db.commit()
 
 
 def notify_send(report_path: Path):
-    def send(level, body):
+    def send(level, body) -> bool:
+        """Shown in a transient user unit: the refresh oneshot's cgroup would
+        be killed when it exits, taking notify-send (and its actions) along."""
         url = report_path.as_uri()
         script = ('a=$(notify-send -a "Data usage" -i network-transmit-receive '
                   '-h string:x-canonical-private-synchronous:data-usage '
                   '-A open="Open report" -A threads="Today by thread" "$1" "$2"); '
                   'case "$a" in open) xdg-open "$3" ;; threads) xdg-open "$3#threads" ;; esac')
         try:
-            subprocess.Popen(["sh", "-c", script, "notify", LEVEL_TEXT[level], body, url], start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
+            p = subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--unit", f"data-usage-notify-{level}",
+                                "--", "sh", "-c", script, "notify", LEVEL_TEXT[level], body, url],
+                               capture_output=True, timeout=10)
+            return p.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
     return send
 
 
