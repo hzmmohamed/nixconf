@@ -74,6 +74,21 @@
     shareMine = "${me}-shares";
     sharePeer = "${cfg.peer}-shares";
 
+    # The household quota: `lan` behind the home router (trusted-networks'
+    # gateway check left /run/trusted-networks/<dev>) is marked metered on
+    # the device, at runtime; any other wired network stays as it is.
+    homeLanMetered = pkgs.writeShellScript "cable-home-lan-metered" ''
+      [ "$CONNECTION_ID" = lan ] || exit 0
+      case "$2" in
+        up | reapply | dhcp4-change)
+          [ -e /run/trusted-networks/"$1" ] || exit 0
+          # `device modify` fires `reapply` again: only once.
+          case $(${nm}/bin/nmcli -g GENERAL.METERED device show "$1") in yes*) exit 0 ;; esac
+          ${nm}/bin/nmcli device modify "$1" connection.metered yes >/dev/null || true
+          ;;
+      esac
+    '';
+
     # nmcli `ifname` argument when the NIC is known.
     ifnameArg = lib.optionalString (cfg.interface != null) " ifname ${cfg.interface}";
 
@@ -226,6 +241,17 @@
         '';
       };
 
+      homeLanMetered = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Mark `lan` metered while it is the home LAN (trusted-networks found
+          the home router's gateway IP + MAC): the household quota. `lan` is
+          any wired network, so this is set per device at runtime by an NM
+          dispatcher hook, not in the profile.
+        '';
+      };
+
       peerSharesMetered = lib.mkOption {
         type = lib.types.bool;
         default = false;
@@ -312,6 +338,14 @@
         if cfg.interface == null
         then "*"
         else "interface-name:${cfg.interface}";
+
+      # After trusted-networks' hook (mkAfter): it writes the marker this reads.
+      networking.networkmanager.dispatcherScripts = lib.mkIf cfg.homeLanMetered (lib.mkAfter [
+        {
+          type = "basic";
+          source = homeLanMetered;
+        }
+      ]);
 
       preferences.trustedNetworks = {
         connections = ["cable" shareMine sharePeer];

@@ -5,6 +5,7 @@
   #
   #   profile  priority  trusted*  secret (sops, env-file format)
   #   home     30        yes       secrets/shared/wifi.yaml          key wifi_env:
+  #            (metered: the household quota; preferences.wifi.home.metered)
   #                                  WIFI_HOME_PSK=...
   #   office   20        no        secrets/shared/wifi-office.yaml   key wifi_office_env:
   #                                  WIFI_OFFICE_SSID=...  WIFI_OFFICE_PSK=...
@@ -77,6 +78,16 @@
       extra;
   in {
     options.preferences.wifi = {
+      home.metered = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Mark the home profile metered: the household Wi-Fi has a monthly
+          quota, so `agent-net`, `nx` and apps that honour NetworkManager's
+          metered flag back off at home too.
+        '';
+      };
+
       home.ssid = lib.mkOption {
         type = lib.types.str;
         default = "WE_93CBE9";
@@ -124,6 +135,9 @@
               inherit (cfg.home) ssid;
               psk = "$WIFI_HOME_PSK";
               priority = 30;
+              extra = lib.optionalAttrs cfg.home.metered {
+                connection.metered = 1; # keyfile encoding of "yes"
+              };
             };
           }
           // lib.optionalAttrs office.on {
