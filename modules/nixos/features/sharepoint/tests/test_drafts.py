@@ -202,13 +202,17 @@ class SendTests(DraftCase):
     def test_send_happy_path_if_match_and_redownload(self):
         self.edit()
         self.draft.write_bytes(b"agent v2")
-        self.serve_item(meta(), meta(etag="E2", ctag="C2", size=18, when=ago_iso(30), by="Hazem"),
+        before = meta()
+        self.serve_item(before, meta(etag="E2", ctag="C2", size=18, when=ago_iso(30), by="Hazem"),
                         content=b"server v2 adjusted")
         self.g.route("PUT", ITEM + "/content", meta(etag="E2"))
         self.g.route_seq("GET", ITEM + "/versions?$top=1", [(200, {"value": [{"id": "1.0"}]}),
                                                            (200, {"value": [{"id": "2.0"}]})])
         r = self.send(str(self.draft), "-m", "4.2 rewritten")
         self.assertEqual(r.returncode, 0, r.stderr)
+        # The replaced version, for the launcher's "Replaced" line.
+        j = self.journal()[0]
+        self.assertEqual((j["replaced_modified"], j["replaced_by"]), (before["lastModifiedDateTime"], "Salma R."))
         put = self.calls("PUT", ITEM + "/content")
         self.assertEqual(len(put), 1)
         self.assertEqual(put[0][2].get("If-Match"), '"{E1},1"')
@@ -573,7 +577,8 @@ class JournalTests(DraftCase):
         e = j[0]
         self.assertEqual(sorted(e), sorted(["id", "time", "draft", "remote", "path", "drive_id", "item_id",
                                             "version_before", "version_after", "note", "by", "size_before",
-                                            "size_after", "new_file", "as_copy", "undone"]))
+                                            "size_after", "new_file", "as_copy", "undone", "replaced_modified",
+                                        "replaced_by"]))
         self.assertRegex(e["id"], r"^\d{13}-[0-9a-f]{8}$")
         self.assertEqual((e["by"], e["path"], e["item_id"], e["version_before"], e["version_after"], e["note"],
                           e["size_before"], e["size_after"], e["new_file"], e["as_copy"], e["undone"]),

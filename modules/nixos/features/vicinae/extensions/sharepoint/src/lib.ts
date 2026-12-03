@@ -5,7 +5,8 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // ------------------------------------------------------------ state formats
 
@@ -44,7 +45,24 @@ export type Backup = {
 	error_class: string | null;
 	error: string | null;
 };
-export type Library = { site: string; library: string; web_url: string | null };
+// remotes.json's entries (round-2 fields may be missing on older ones).
+export type Library = {
+	site: string;
+	library: string;
+	web_url: string | null;
+	site_url?: string | null;
+	project?: string | null;
+	drive_id?: string | null;
+};
+export type Project = {
+	slug: string;
+	dir: string;
+	site_url: string | null;
+	site_name: string | null;
+	libraries: { remote: string; dir: string; mounted: boolean }[];
+	copies: string[];
+	writable: string[];
+};
 export type Status = {
 	version: number;
 	updated: string | null;
@@ -57,20 +75,95 @@ export type Status = {
 	mounts: Record<string, "active" | "inactive">;
 	mount_dir: string;
 	libraries: Record<string, Library>;
+	// Where each library is mounted (its project folder, or mount_dir/<remote>).
+	mount_paths: Record<string, string>;
+	projects: Project[];
+	write_signed_in?: boolean;
 };
 export type Site = { id: string; name: string; web_url: string | null };
 export type Change = { backup: string; stamp: string; op: "+" | "*" | "-"; path: string };
 export type Version = { path: string; stamp: string; size: number };
 export type Entry = { Path: string; Name: string; Size: number; ModTime: string; IsDir: boolean };
+// `open --json`: what a link, path or name points at.
+export type OpenInfo = {
+	kind: "file" | "folder" | null;
+	name: string | null;
+	remote: string | null;
+	rel: string | null;
+	local: string | null;
+	web_url: string | null;
+	versions_url: string | null;
+	modified: string | null;
+	modified_by: string | null;
+	size: number | null;
+	site: string | null;
+	library: string | null;
+	drive_id: string | null;
+	site_id: string | null;
+	copies: string[];
+	connected: boolean;
+};
+// `search --json`: connected libraries first, Graph's ranking within each.
+export type SearchHit = {
+	name: string | null;
+	web_url: string | null;
+	modified: string | null;
+	modified_by: string | null;
+	drive_id: string | null;
+	connected: boolean;
+	remote: string | null;
+	rel: string | null;
+	local: string | null;
+};
+// `sent --json`: queued drafts first ({waiting: true}), then sends, newest first.
+export type Waiting = {
+	waiting: true;
+	draft: string;
+	remote: string | null;
+	path: string | null;
+	name: string;
+	note: string | null;
+	queued_at: string | null;
+	expired: boolean;
+};
+export type Sent = {
+	waiting?: false;
+	id: string;
+	time: string;
+	draft: string;
+	remote: string;
+	path: string;
+	name: string;
+	item_id: string | null;
+	version_before: string | null;
+	version_after: string | null;
+	note: string | null;
+	by: string | null;
+	size_before: number | null;
+	size_after: number | null;
+	new_file: boolean;
+	as_copy: boolean;
+	undone: boolean;
+	// The version the send replaced (absent on older lines).
+	replaced_modified?: string | null;
+	replaced_by?: string | null;
+};
+// `writable --json`: folders agents may write in ('' = the whole library).
+export type Writable = { remote: string; path: string; added: string | null; nix: boolean };
+// `edit --json`.
+export type Draft = { draft: string; remote: string; path: string; write: { allowed: boolean }; mine: string | null };
 
 // ------------------------------------------------------------ running things
 
-// Exit code and stderr of a failed command (`sharepoint` exits 3 when not signed in).
+// Exit code, stderr (the message) and stdout of a failed command
+// (`sharepoint` exits 3 when not signed in; `open` prints its JSON on 3 too).
 export class CommandError extends Error {
 	code: number | null;
-	constructor(message: string, code: number | null) {
+	stdout: string;
+	constructor(message: string, code: number | null, stdout = "") {
 		super(message);
 		this.code = code;
+		this.stdout = stdout;
 	}
 }
 
@@ -84,16 +177,22 @@ function candidates(cmd: string): string[] {
 	];
 }
 
-export function exec(cmd: string, args: string[], timeout = 120_000): Promise<string> {
+export function exec(
+	cmd: string,
+	args: string[],
+	timeout = 120_000,
+	env?: Record<string, string>,
+): Promise<string> {
 	const tries = candidates(cmd);
+	const options = { timeout, maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : undefined };
 	return new Promise((resolve, reject) => {
 		const attempt = (i: number) => {
-			execFile(tries[i], args, { timeout, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+			execFile(tries[i], args, options, (err, stdout, stderr) => {
 				if (err && (err as NodeJS.ErrnoException).code === "ENOENT" && i + 1 < tries.length)
 					return attempt(i + 1);
 				if (err) {
 					const code = typeof err.code === "number" ? err.code : null;
-					return reject(new CommandError(stderr.trim() || err.message, code));
+					return reject(new CommandError(stderr.trim() || err.message, code, stdout));
 				}
 				resolve(stdout);
 			});
@@ -102,7 +201,8 @@ export function exec(cmd: string, args: string[], timeout = 120_000): Promise<st
 	});
 }
 
-export const run = (args: string[], timeout?: number) => exec("sharepoint", args, timeout);
+export const run = (args: string[], timeout?: number, env?: Record<string, string>) =>
+	exec("sharepoint", args, timeout, env);
 
 export async function status(): Promise<Status> {
 	return JSON.parse(await run(["status", "--json"])) as Status;
@@ -111,9 +211,10 @@ export async function status(): Promise<Status> {
 // The only sign-in path: the user asked for it. Detached, as the
 // notification's "Sign in" does: rclone opens Microsoft's page in the browser.
 // The CLI by absolute path: the user manager's PATH may lack the profiles.
-export async function signIn(): Promise<void> {
+// `write`: the separate write sign-in (9A), only for agents' sends.
+export async function signIn(write = false): Promise<void> {
 	const cli = candidates("sharepoint").find((c) => c.includes("/") && existsSync(c)) ?? "sharepoint";
-	await exec("systemd-run", ["--user", "--collect", "--quiet", "--", cli, "login"]);
+	await exec("systemd-run", ["--user", "--collect", "--quiet", "--", cli, "login", ...(write ? ["--write"] : [])]);
 }
 
 // A notification-style fix that the CLI has no verb for (sharepoint-core act).
@@ -149,6 +250,150 @@ export async function restore(backup: string, path: string, version?: string): P
 	return (await run(["restore", backup, path, ...(version ? ["--version", version] : [])])).trim();
 }
 
+// ------------------------------------------------------------ round 2 verbs
+
+// `open <x> --json [--connect]`: exit 0 (found) and 3 (library not
+// connected) carry the item; 2 (not a link), 4 (no access), 6 (sign-in
+// missing) and 1 reject with a CommandError carrying the code.
+export async function openLink(text: string, connect = false): Promise<{ code: number; info: OpenInfo }> {
+	const args = ["open", text.trim(), "--json", ...(connect ? ["--connect"] : [])];
+	try {
+		return { code: 0, info: JSON.parse(await run(args, connect ? 600_000 : 60_000)) as OpenInfo };
+	} catch (e) {
+		if (e instanceof CommandError && e.code === 3 && e.stdout.trim())
+			return { code: 3, info: JSON.parse(e.stdout) as OpenInfo };
+		throw e;
+	}
+}
+
+export async function search(text: string): Promise<SearchHit[]> {
+	return JSON.parse(await run(["search", text, "--json"], 60_000)) as SearchHit[];
+}
+
+export async function sent(): Promise<(Waiting | Sent)[]> {
+	return JSON.parse(await run(["sent", "--json"])) as (Waiting | Sent)[];
+}
+
+export const undo = (id: string) => run(["undo", id]).then((o) => o.trim());
+
+export const sendAsCopy = (draft: string, note: string) =>
+	run(["send", draft, "-m", note, "--as-copy", "--no-wait"], 600_000).then((o) => o.trim());
+
+// allow-write/deny-write refuse agents: the launcher says it is the user.
+const FROM_LAUNCHER = { SHAREPOINT_FROM_LAUNCHER: "1" };
+export const allowWrite = (remote: string, path: string) =>
+	run(["allow-write", `${remote}:${path}`], undefined, FROM_LAUNCHER).then((o) => o.trim());
+export const denyWrite = (remote: string, path: string) =>
+	run(["deny-write", `${remote}:${path}`], undefined, FROM_LAUNCHER).then((o) => o.trim());
+
+export async function writable(): Promise<Writable[]> {
+	return JSON.parse(await run(["writable", "--json"])) as Writable[];
+}
+
+export async function projects(): Promise<Project[]> {
+	return JSON.parse(await run(["projects", "--json"])) as Project[];
+}
+
+// The project folder (the last line printed).
+export async function addProject(link: string, libs: string[]): Promise<string> {
+	const out = await run(["add-project", link, ...libs.flatMap((l) => ["--library", l])], 900_000);
+	return out.trim().split("\n").pop() ?? "";
+}
+
+export async function editCopy(path: string): Promise<Draft> {
+	return JSON.parse(await run(["edit", path, "--json"], 300_000)) as Draft;
+}
+
+// Thunar (or any FileManager1) opens the folder with the item selected;
+// without one, the folder itself.
+export async function showInFolder(path: string): Promise<void> {
+	try {
+		await exec("busctl", [
+			"--user",
+			"call",
+			"org.freedesktop.FileManager1",
+			"/org/freedesktop/FileManager1",
+			"org.freedesktop.FileManager1",
+			"ShowItems",
+			"ass",
+			"1",
+			pathToFileURL(path).href,
+			"",
+		]);
+	} catch {
+		await exec("xdg-open", [dirname(path)]);
+	}
+}
+
+// ------------------------------------------------------------ links and rules
+
+// sp_links.is_sharepoint_host: *.sharepoint.com, or the host of a connected
+// library's or site's address.
+function knownHosts(s: Status): Set<string> {
+	const out = new Set<string>();
+	for (const l of Object.values(s.libraries ?? {}))
+		for (const u of [l?.web_url, l?.site_url]) {
+			if (!u) continue;
+			try {
+				out.add(new URL(u).hostname.toLowerCase());
+			} catch {}
+		}
+	return out;
+}
+
+// What the core's `parse` takes for a link (not a local path or a name).
+export function isSharePointLink(text: string, s: Status): boolean {
+	const t = text.trim();
+	if (!t.includes("://") || /\s/.test(t)) return false;
+	let u: URL;
+	try {
+		u = new URL(t);
+	} catch {
+		return false;
+	}
+	if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+	const host = u.hostname.toLowerCase();
+	return host.endsWith(".sharepoint.com") || knownHosts(s).has(host);
+}
+
+// A site's address (https://host/sites/<x>) from any link into it, the
+// sharing-link form /:w:/r/sites/<x>/… included.
+export function siteUrlOf(text: string): string | null {
+	let u: URL;
+	try {
+		u = new URL(text.trim());
+	} catch {
+		return null;
+	}
+	const m = u.pathname.replace(/^\/:[a-z]+:\/[a-z]/i, "").match(/^\/(sites|teams)\/([^/]+)/i);
+	return m ? `${u.protocol}//${u.host}/${m[1]}/${m[2]}` : null;
+}
+
+// Where an agent finds it: the offline copy first, else the mount.
+export const localOf = (info: OpenInfo): string | null => info.copies[0] ?? info.local;
+
+// "Copy for an agent": three lines to paste into a thread.
+export function agentText(info: OpenInfo): string {
+	const changed = info.modified ? `${info.modified}${info.modified_by ? ` by ${info.modified_by}` : ""}` : "unknown";
+	return [`local ${localOf(info) ?? "unknown"}`, `link ${info.web_url ?? "unknown"}`, `changed ${changed}`].join("\n");
+}
+
+const segs = (p: string) => p.split("/").filter(Boolean);
+
+// sp_write.allowed: the longest entry covering the folder (a file: its
+// parent), segment-wise and case-insensitive; null when agents may not write.
+export function writeRule(entries: Writable[], remote: string, rel: string, isDir: boolean): Writable | null {
+	const folder = isDir ? segs(rel) : segs(rel).slice(0, -1);
+	let best: Writable | null = null;
+	for (const x of entries) {
+		const f = segs(x.path).map((p) => p.toLowerCase());
+		if (x.remote !== remote || f.length > folder.length) continue;
+		if (f.some((p, i) => p !== folder[i].toLowerCase())) continue;
+		if (!best || f.length > segs(best.path).length) best = x;
+	}
+	return best;
+}
+
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const notSignedIn = (e: unknown) => e instanceof CommandError && e.code === 3;
 
@@ -163,6 +408,29 @@ export function ago(iso: string | null, now: number = Date.now()): string {
 	if (s < 3600) return `${Math.floor(s / 60)} min ago`;
 	if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
 	return `${Math.floor(s / 86400)} d ago`;
+}
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const startOfDay = (t: number) => new Date(new Date(t).setHours(0, 0, 0, 0)).getTime();
+
+export function sameDay(iso: string | null, now: number = Date.now()): boolean {
+	const t = iso ? Date.parse(iso) : Number.NaN;
+	return !Number.isNaN(t) && startOfDay(t) === startOfDay(now);
+}
+
+// As the frames write times: "today 14:02", "yesterday 16:48", "Mon 16:20"
+// within the week, "Sun 22 Nov" before.
+export function when(iso: string | null, now: number = Date.now()): string {
+	const t = iso ? Date.parse(iso) : Number.NaN;
+	if (Number.isNaN(t)) return "never";
+	const d = new Date(t);
+	const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+	const days = Math.round((startOfDay(now) - startOfDay(t)) / 86_400_000);
+	if (days === 0) return `today ${hm}`;
+	if (days === 1) return `yesterday ${hm}`;
+	if (days > 1 && days < 7) return `${DAYS[d.getDay()]} ${hm}`;
+	return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 
 export function bytes(n: number | null | undefined): string {

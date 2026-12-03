@@ -134,7 +134,8 @@ def journal_append(entry):
     `notify-sent` in 10 s. A unit that already exists means a batch is
     pending (it picks this line up): its failure is fine. entry: {id, time,
     draft, remote, path, drive_id, item_id, version_before, version_after,
-    note, by, size_before, size_after, new_file, as_copy, undone}."""
+    note, by, size_before, size_after, new_file, as_copy, undone,
+    replaced_modified, replaced_by}."""
     with sent_lock():
         with open(journal_file(), "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -721,7 +722,10 @@ def _send(path, remote, rel, note, as_copy):
         "version_before": version_before, "version_after": version_after,
         "note": note, "by": os.environ.get("T3_THREAD_ID") or os.getcwd(),
         "size_before": (before or {}).get("size"), "size_after": after.get("size", size),
-        "new_file": new, "as_copy": as_copy, "undone": False})
+        "new_file": new, "as_copy": as_copy, "undone": False,
+        # The version it replaced, as the launcher shows it ("of 14:02 by Salma R.").
+        "replaced_modified": (before or {}).get("lastModifiedDateTime"),
+        "replaced_by": who(before) if before else None})
     if (e or {}).get("state") == "queued":  # it left the queue
         refresh_notifications()
     if before:

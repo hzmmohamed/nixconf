@@ -408,6 +408,12 @@ sys.exit(1)
         s = json.loads(self.run_core("status", "--json").stdout)
         self.assertTrue(s["mount_dir"])
         self.assertEqual(sorted(s["libraries"]), ["alex"])
+        self.assertIs(s["write_signed_in"], False)  # the fake rclone fails
+
+    def test_status_json_write_signed_in(self):
+        self.fb.add("rclone", stdout="sharepoint-nix:\nsharepoint-write:\nalex:\n")
+        s = json.loads(self.run_core("status", "--json").stdout)
+        self.assertIs(s["write_signed_in"], True)
 
 
 class NotifyTests(CoreCase):
