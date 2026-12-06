@@ -23,6 +23,9 @@ fun hints(s: Snapshot, fleet: Fleet): List<Hint> {
         out += Hint(HintKey.BATTERY, host, it.percent?.let { p -> " on battery $p%" } ?: " on battery", Tone.ERROR)
     }
     agentsLine(r?.working ?: 0, r?.waiting ?: 0)?.let { (text, tone) -> out += Hint(HintKey.AGENTS, "T3", " $text", tone) }
+    if (r == null && s.vpnUp == true && s.routesFailedAt != null) {
+        out += Hint(HintKey.DOWN, host, " unreachable", Tone.WARNING)
+    }
     if (r != null) {
         val online = r.peers.map { it.name }.toSet()
         fleet.hosts.filter { it.alwaysOn && it.name != host && it.tailnetName !in online }

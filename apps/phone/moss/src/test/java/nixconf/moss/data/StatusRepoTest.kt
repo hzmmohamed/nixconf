@@ -82,4 +82,34 @@ class StatusRepoTest {
         assertEquals(true, parseModelsLoaded(chat))
         assertNull(parseModelsLoaded("{}"))
     }
+
+    @Test
+    fun f3_tailnetOffSkipsTheTailnetFetches() = runTest {
+        var vpnOn = false
+        var tailnetCalls = 0
+        val r = StatusRepo(
+            routes = { tailnetCalls++; Fx.routes() },
+            battery = { tailnetCalls++; null },
+            sync = { false },
+            models = { tailnetCalls++; true },
+            vpn = { vpnOn },
+            now = { clock },
+        )
+        r.refresh()
+        assertEquals(0, tailnetCalls)
+        assertEquals(false, r.snapshot.value.vpnUp)
+        assertEquals(false, r.snapshot.value.fresh(r.snapshot.value.syncBehind))
+    }
+
+    @Test
+    fun f4_failedRoutesAttemptIsRecorded() = runTest {
+        routesResult = null
+        val r = repo()
+        r.refresh()
+        assertEquals(0L, r.snapshot.value.routesFailedAt)
+        routesResult = Fx.routes()
+        clock = 60_000
+        r.refresh()
+        assertNull(r.snapshot.value.routesFailedAt)
+    }
 }

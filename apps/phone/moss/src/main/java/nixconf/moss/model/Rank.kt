@@ -6,13 +6,17 @@ import java.util.Locale
 /** A label folded for matching: lower case, accents stripped; [map] gives each char's index in the original. */
 internal class Folded(val text: String, val map: IntArray)
 
+/** Arabic letters typed interchangeably: alef maqsura/yeh, teh marbuta/heh (audit F33). */
+private val ARABIC_FOLD = mapOf('ى' to 'ي', 'ة' to 'ه')
+
 internal fun fold(s: String): Folded {
     val out = StringBuilder()
     val map = ArrayList<Int>()
     s.forEachIndexed { i, c ->
+        if (c == 'ـ') return@forEachIndexed // tatweel: stretching, not a letter
         Normalizer.normalize(c.toString(), Normalizer.Form.NFD).forEach { d ->
             if (Character.getType(d) != Character.NON_SPACING_MARK.toInt()) {
-                out.append(d.lowercaseChar())
+                out.append(ARABIC_FOLD[d] ?: d.lowercaseChar())
                 map.add(i)
             }
         }
@@ -72,6 +76,13 @@ fun rank(query: String, entries: List<Entry>, frecency: Map<String, Double>): Li
         val label = fold(e.label)
         when {
             alias != null && alias == q -> Scored(ALIAS, Hit(e, emptyList()))
+            e.isRemote -> when {
+                // A remote action never wins on its label or a fragment: its alias reaches the top
+                // only once the query has its whole first word ("caffeine", "server").
+                alias != null && alias.startsWith(q) && q.length >= alias.substringBefore(' ').length -> Scored(PREFIX, Hit(e, emptyList()))
+                alias != null && alias.startsWith(q) -> Scored(WORD, Hit(e, emptyList()))
+                else -> matchLabel(q, label.text)?.let { (t, r) -> Scored(maxOf(t, WORD), Hit(e, unfold(label, r))) }
+            }
             else -> {
                 val m = matchLabel(q, label.text)
                 when {

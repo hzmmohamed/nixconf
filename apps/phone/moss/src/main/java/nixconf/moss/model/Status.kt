@@ -18,6 +18,8 @@ data class Snapshot(
     val battery: Timed<BatteryState>?,
     val syncBehind: Timed<Boolean>?,
     val modelsLoaded: Timed<Boolean>?,
+    /** When the last /routes attempt failed while the tailnet was up; null after a success. */
+    val routesFailedAt: Long? = null,
 ) {
     fun <T> fresh(t: Timed<T>?): T? = t?.takeIf { now - it.at <= STALE_MS }?.value
 

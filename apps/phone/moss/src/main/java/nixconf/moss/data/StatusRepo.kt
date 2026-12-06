@@ -2,6 +2,7 @@ package nixconf.moss.data
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -37,21 +38,23 @@ class StatusRepo(
         val prev = last
         if (!force && prev != null && t - prev < REFRESH_FLOOR_MS) return@withLock
         last = t
+        // The tailnet state is local and instant: publish it before anything slow (audit F3),
+        // and don't wait for fetches that can only time out without it.
+        val vpnNow = vpn() ?: _snapshot.value.vpnUp
+        _snapshot.value = _snapshot.value.copy(now = t, vpnUp = vpnNow)
+        val tailnet = vpnNow != false
+        fun <T : Any> keep(new: T?, prior: Timed<T>?): Timed<T>? = if (new != null) Timed(new, t) else prior
         coroutineScope {
-            val r = async { routes() }
-            val b = async { battery() }
             val s = async { sync() }
-            val m = async { models() }
-            val old = _snapshot.value
-            fun <T : Any> keep(new: T?, prior: Timed<T>?): Timed<T>? = if (new != null) Timed(new, t) else prior
-            _snapshot.value = Snapshot(
-                now = t,
-                vpnUp = vpn() ?: old.vpnUp,
-                routes = keep(r.await(), old.routes),
-                battery = keep(b.await(), old.battery),
-                syncBehind = keep(s.await(), old.syncBehind),
-                modelsLoaded = keep(m.await(), old.modelsLoaded),
-            )
+            if (tailnet) {
+                launch {
+                    val r = routes()
+                    _snapshot.value = _snapshot.value.copy(routes = keep(r, _snapshot.value.routes), routesFailedAt = if (r == null) t else null)
+                }
+                launch { battery().let { b -> _snapshot.value = _snapshot.value.copy(battery = keep(b, _snapshot.value.battery)) } }
+                launch { models().let { m -> _snapshot.value = _snapshot.value.copy(modelsLoaded = keep(m, _snapshot.value.modelsLoaded)) } }
+            }
+            s.await().let { v -> _snapshot.value = _snapshot.value.copy(syncBehind = keep(v, _snapshot.value.syncBehind)) }
         }
     }
 

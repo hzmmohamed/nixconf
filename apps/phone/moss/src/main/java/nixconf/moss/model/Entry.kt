@@ -10,9 +10,8 @@ sealed interface Entry {
 
 enum class Kind { APP, COMMAND, HOST, SHORTCUT }
 
-/** A launchable activity; id `app:<pkg>/<activity>`. */
-data class AppEntry(override val id: String, override val label: String, val pkg: String) : Entry {
-    override val alias: String? get() = null
+/** A launchable activity; id `app:<pkg>/<activity>`; [alias] is the user's own (long-press → Alias…). */
+data class AppEntry(override val id: String, override val label: String, val pkg: String, override val alias: String? = null) : Entry {
     override val kind get() = Kind.APP
 }
 
@@ -30,8 +29,8 @@ data class HostEntry(val name: String, val role: String) : Entry {
     override val kind get() = Kind.HOST
 }
 
-/** An app's shortcut (LauncherApps); id `sc:<pkg>/<shortcutId>`. */
-data class ShortcutEntry(val pkg: String, val shortcutId: String, override val label: String) : Entry {
+/** An app's shortcut (LauncherApps); id `sc:<pkg>/<shortcutId>`; [appLabel] says whose it is. */
+data class ShortcutEntry(val pkg: String, val shortcutId: String, override val label: String, val appLabel: String = "") : Entry {
     override val id get() = "sc:$pkg/$shortcutId"
     override val alias: String? get() = null
     override val kind get() = Kind.SHORTCUT

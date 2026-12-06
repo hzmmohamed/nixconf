@@ -66,6 +66,8 @@ fun launch(context: Context, spec: CommandSpec): LaunchResult = when (spec) {
         }
     }
     is CommandSpec.Url -> start(context, Intent(Intent.ACTION_VIEW, Uri.parse(spec.url)), null)
+    is CommandSpec.WebSearch -> start(context, Intent(Intent.ACTION_WEB_SEARCH).putExtra(android.app.SearchManager.QUERY, spec.query), null)
+        .let { if (it is LaunchResult.Missing) start(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://duckduckgo.com/?q=" + Uri.encode(spec.query))), null) else it }
     is CommandSpec.App -> context.packageManager.getLaunchIntentForPackage(spec.pkg)
         ?.let { start(context, it, spec.pkg) } ?: LaunchResult.Missing(spec.pkg)
     is CommandSpec.ShareText -> {

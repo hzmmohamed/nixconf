@@ -16,7 +16,31 @@ sealed interface CommandSpec {
     data class Shortcut(val pkg: String, val id: String) : CommandSpec
 
     data class App(val pkg: String) : CommandSpec
+
+    /** The default browser's web search (ACTION_WEB_SEARCH). */
+    data class WebSearch(val query: String) : CommandSpec
 }
+
+/** Runs out of sight on another machine: matched by alias only (audit F1). */
+val Entry.isRemote: Boolean get() = this is CommandEntry && (spec as? CommandSpec.Termux)?.background == true
+
+/** Remote actions with a cost if fired by accident: the first Go arms, the second sends. */
+fun needsConfirm(e: Entry): Boolean = e is CommandEntry && e.alias in setOf("server b", "fern up", "fern down")
+
+/** The faint word at a result's end. */
+fun kindLabel(e: Entry): String = when {
+    e.isRemote -> "runs on " + ((e as CommandEntry).spec as CommandSpec.Termux).args.let { a -> a[a.size - 2] }
+    e is ShortcutEntry && e.appLabel.isNotEmpty() -> e.appLabel
+    else -> when (e.kind) {
+        Kind.APP -> "app"
+        Kind.COMMAND -> "command"
+        Kind.HOST -> "device"
+        Kind.SHORTCUT -> "shortcut"
+    }
+}
+
+/** The Go target when nothing matches (audit F16). */
+fun fallback(query: String) = CommandEntry("?web", "Search the web for \"${query.trim()}\"", CommandSpec.WebSearch(query.trim()))
 
 const val GROVE = "nixconf.grove"
 const val KDE_CONNECT = "org.kde.kdeconnect_tp"
