@@ -280,6 +280,29 @@ COMPONENTS = r"""
 .app .p-bar { display: flex; gap: 12px; padding: 12px 16px 28px; background: var(--panel); border-top: 1px solid var(--hairline); }
 .app .p-bar .btn { height: 56px; border-radius: 8px; font-size: 16px; justify-content: center; }
 .app .p-bar .btn.ink { flex: 2; } .app .p-bar .btn:not(.ink) { flex: 1; background: var(--card); }
+/* phone, Record and Entry: source docs/plans/2026-11-29-grove-design-system.md §5, §7 (RecordButton, Waveform, TranscriptLine, PlayerBar) */
+.app .p-chip { height: 36px; display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--hairline); font-size: 14px; font-weight: 500; background: var(--card); }
+.app .p-rec { flex: 1; display: flex; flex-direction: column; align-items: center; padding: 0 16px; }
+.app .p-timer { font-size: 48px; line-height: 56px; margin-top: 56px; }
+.app .p-wave { display: flex; align-items: center; gap: 2px; height: 120px; width: 328px; margin-top: 40px; justify-content: center; }
+.app .p-wave b { width: 4px; border-radius: 2px; background: color-mix(in srgb, var(--fg) 38%, var(--ground)); }
+.app .p-wave b.ink { background: var(--accent); }
+.app .p-stoprow { display: flex; align-items: center; gap: 28px; margin-top: 72px; padding-inline-start: 84px; }
+.app .p-stop { width: 96px; height: 96px; border-radius: 99px; background: var(--error); display: grid; place-items: center; }
+.app .p-stop i { width: 30px; height: 30px; border-radius: 6px; background: var(--on-accent); }
+.app .p-mark56 { width: 56px; height: 56px; border-radius: 99px; background: var(--card); border: 1px solid var(--hairline); display: grid; place-items: center; }
+.app .p-sub { font-size: 12px; line-height: 16px; color: var(--fg-muted); }
+.app .p-lines { flex: 1; margin: 12px 16px 0; padding: 8px; background: var(--card); border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; }
+.app .p-line { display: flex; gap: 10px; padding: 8px; border-radius: 8px; }
+.app .p-line span { width: 34px; flex: none; font-size: 12px; line-height: 24px; color: var(--fg-faint); }
+.app .p-line p { margin: 0; font: 400 16px/24px var(--font-reading); }
+.app .p-line.on { background: var(--tint10); } .app .p-line.on span { color: var(--accent-text); font-weight: 500; }
+.app .p-player { background: var(--panel); border-top: 1px solid var(--hairline); padding: 14px 16px 26px; }
+.app .p-scrub { height: 4px; border-radius: 4px; background: var(--track); position: relative; }
+.app .p-scrub b { position: absolute; inset: 0 62% 0 0; background: var(--accent); border-radius: 4px; }
+.app .p-scrub i { position: absolute; left: 38%; top: -6px; width: 16px; height: 16px; margin-left: -8px; border-radius: 99px; background: var(--accent); }
+.app .p-ctl { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; font-size: 14px; font-weight: 500; }
+.app .p-play { width: 56px; height: 56px; border-radius: 99px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; }
 /* decision 3 and 4 boards */
 .app .board { padding: 28px; display: grid; gap: 16px; }
 .app .board.five { grid-template-columns: repeat(5, 1fr); }
@@ -394,6 +417,44 @@ def type_board(cls):
 <div class="card read" style="padding:28px 32px"><div class="label">GROVE · ENTRY</div><h2>Thu 3 December</h2><div class="muted">21:02 · 3:24</div>
   <p>Walked back along the canal after the long call. The light was low and gold, and for once I was not in a hurry.</p></div>
 </div></div>'''
+
+
+def phone_record(cls):
+    hs = [18, 30, 44, 26, 60, 38, 72, 50, 28, 64, 90, 46, 34, 70, 52, 24, 40, 58, 84, 66, 36, 48, 76, 100, 62, 30, 54, 88, 44, 68, 96, 56, 38, 74, 50, 82, 60, 42, 92, 70, 34, 58, 80, 46, 66, 104, 72, 52]
+    wave = "".join(f'<b class="{"ink" if i >= len(hs) - 14 else ""}" style="height:{h}px"></b>' for i, h in enumerate(hs))
+    return f"""<div class="app phone {cls} ink-grove">
+<div class="p-status"><span>21:02</span><span>▂▄▆ &nbsp;78 %</span></div>
+<div class="p-top"><span style="flex:1"></span><span class="p-chip">{ICON["mic"].replace('"22"', '"18"')}Earbuds</span></div>
+<div class="p-rec"><div class="p-timer">3:24</div><div class="p-sub" style="margin-top:6px">Thu 3 Dec · 21:02</div>
+  <div class="p-wave">{wave}</div>
+  <div class="p-stoprow"><div style="text-align:center"><div class="p-stop"><i></i></div><div style="font-size:14px;font-weight:500;margin-top:10px">Stop</div></div>
+    <div style="text-align:center;margin-bottom:30px"><div class="p-mark56">{ICON["pen"]}</div><div class="p-sub" style="margin-top:8px">Mark</div></div></div>
+</div></div>"""
+
+
+def phone_entry(cls):
+    lines = [("0:00", "Walked back along the canal after the long call, and I think it went better than I feared.", False, False),
+             ("0:41", "The light was low and gold, and for once I was not in a hurry.", True, False),
+             ("1:18", "وأنا راجع افتكرت إن الحديقة محتاجة مية قبل ما الشمس تطلع بكرة.", False, True),
+             ("2:05", "Tomorrow I want to start with the hard thing first, before messages.", False, False),
+             ("2:52", "That is all. Tired, but the good kind.", False, False)]
+    body = "".join(f'<div class="p-line {"on" if on else ""}"><span>{t}</span><p{" dir=rtl style=flex:1" if rtl else ""}>{x}</p></div>' for t, x, on, rtl in lines)
+    back = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 5l-7 7 7 7"/></svg>'
+    return f"""<div class="app phone {cls} ink-grove">
+<div class="p-status"><span>21:14</span><span>▂▄▆ &nbsp;78 %</span></div>
+<div class="p-top">{back}<div style="flex:1"><div style="font:500 20px/28px var(--font-title)">Thursday 3 December</div><div class="p-sub">21:02 · 3:24</div></div><span style="font-size:22px">⋮</span></div>
+<div style="display:flex;gap:8px;padding:4px 16px 0"><span class="p-chip"><span class="p-mark" style="height:16px"></span>calm · tired</span><span class="p-chip">Earbuds</span><span class="p-chip">{ICON["pen"].replace('"20"', '"16"')}Edit</span></div>
+<div class="p-lines">{body}</div>
+<div class="p-player"><div class="p-scrub"><b></b><i></i></div>
+  <div class="row p-sub" style="margin-top:8px"><span>1:18</span><span>3:24</span></div>
+  <div class="p-ctl"><span>1×</span><span>−10</span><span class="p-play"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span><span>+10</span><span>⋮</span></div></div>
+</div>"""
+
+
+def grove_view(vid, lede, cls, key):
+    s = states([(k + d, f"{label} · {'dark' if d else 'light'}", frame(fn(cls + (" dark" if d else "")), 390, 844, key and k == "home" and not d))
+                for d in ("", "-dark") for k, label, fn in (("home", "Home", phone), ("record", "Record", phone_record), ("entry", "Entry", phone_entry))])
+    return f'<section class="rv-view" id="{vid}" data-decision="7"><p class="rv-lede">{lede}</p>{s}</section>'
 
 
 def frame(inner, w, h, key=False, crop=None):
@@ -511,6 +572,11 @@ def build():
           "<b>Why yes:</b> today the same colours are typed by hand in four places and two chart palettes exist; a change reaches one app.",
           ["Single source of truth", "Consistency"],
           ["<b>Gives up:</b> attn and kb take a build step that fetches the tokens instead of owning a CSS file."]),
+        q(7, "Confirm: Grove on Linen as drawn (Home, Record, Entry)?",
+          [("yes", "Yes, as drawn", True), ("no", "No, I will say what to change", False)],
+          "<b>Why yes:</b> green ink, type and layout are untouched; only the paper warms and the entries move onto bright sheets.",
+          ["Consistency with the rest of the family"],
+          ["<b>Gives up:</b> the cool pastel paper Grove has today; the 7A tab shows the old one next to 7B."]),
     ])
     # Round 1 answers (2026-12-06): 1A, 2B, 4A (the owner likes Grove's type as it is), 5 apps first.
     for n, pick in ((1, "A"), (2, "B"), (3, "A"), (4, "A"), (5, "later"), (6, "yes")):
@@ -544,7 +610,7 @@ def build():
             ("Arabic and English together", ("best", "One voice"), ("worst", "Two voices")),
             ("Reading feel", "Plain, clear", ("best", "Bookish")),
             ("Fonts shipped in the phone apps", ("best", "4 files"), "6 files"),
-        ]) + ('<h2>5 · Desktop</h2><p class="rv-notes">Nothing is drawn: the desktop keeps today\'s look until you say otherwise.</p>'
+        ]) + ('<h2>7 · Grove on Linen</h2><div class="rv-strip" data-strip="7"></div><h2>5 · Desktop</h2><p class="rv-notes">Nothing is drawn: the desktop keeps today\'s look until you say otherwise.</p>'
               '<h2>6 · One source</h2><p class="rv-notes">Nothing is drawn: it changes where the values live, not how they look.</p></section>')
 
     views = "".join([
@@ -562,6 +628,8 @@ def build():
         paper_view("2B", 2, "<b>2B Sheets</b> · tinted page, content on the brightest sheets (drawn on Linen) · small", "t-sheets",
                    ["In dark mode sheets are lighter than the page, which is how raised surfaces usually read at night.",
                     "The page tone could take more colour later; this draw keeps it close to Linen."]),
+        grove_view("7A", "<b>7A Today</b> · Grove on the Catppuccin paper, as shipped.", "t-now", True),
+        grove_view("7B", "<b>7B Linen</b> · the same three screens on Linen with bright sheets · confirm", "t-sheets", True),
         board_view("3A", 3, "<b>3A Per app</b> · Leaf, Pollen gold, Plum, Iris, Juniper: one named ink each · small",
                    inks("t-sheets", None), inks("t-sheets dark", None), 304,
                    ["Every ink is text grade: 4.5:1 or more on page, sheet and control, in both modes.",
@@ -594,9 +662,9 @@ def build():
     nav = ('<a href="#decide">Decide</a><a href="#compare">Compare</a><a href="#Now">Now</a><a href="#1A" class="rec">1A Linen</a>'
            '<a href="#1B">1B Sage</a><a href="#1C">1C Clay</a><a href="#2A">2A Sunk</a><a href="#2B" class="rec">2B Sheets</a>'
            '<a href="#3A" class="rec">3A Per app</a><a href="#3B">3B One green</a><a href="#3C">3C As today</a>'
-           '<a href="#4A" class="rec">4A Sans</a><a href="#4B">4B Serif</a><a href="#appendix">Appendix</a>')
+           '<a href="#4A" class="rec">4A Sans</a><a href="#4B">4B Serif</a><a href="#7A">7A Grove today</a><a href="#7B" class="rec">7B Grove on Linen</a><a href="#appendix">Appendix</a>')
     body = (f'</style>\n</head>\n<body>\n<header class="rv-top"><div class="rv-wrap"><div class="rv-title"><h1>Design system</h1>'
-            f'<span>Round 1 · all decided: 1A, 2B, 3A, 4A, 5 apps first, 6 yes · design system: modules/theme.nix, attn DESIGN.md, Grove design system</span></div>'
+            f'<span>Round 2 · 1 confirmation open (7) · decided: 1A, 2B, 3A, 4A, 5 apps first, 6 yes · design system: modules/theme.nix, attn DESIGN.md, Grove design system</span></div>'
             f'<nav class="rv-nav">{nav}</nav></div></header>\n<main class="rv-wrap">\n{decide}\n{compare}\n{views}\n{appendix}\n</main>\n')
     page = head + "/* kit:start */\n" + kit + "\n/* kit:end */" + style_tail + body + script
     (HERE / "design-system.html").write_text(page, encoding="utf8")

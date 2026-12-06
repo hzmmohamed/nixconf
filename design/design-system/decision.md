@@ -16,5 +16,5 @@ Tokens marked NEW in `kit.css`, to add to `modules/theme.nix` as a second
 palette next to `palettes.catppuccin`: the Linen neutrals in Sheets order
 (`.t-sheets`), light and dark; the five named inks.
 
-Open: Grove's Record and Entry
-screens drawn on Linen; the web edition (audit gaps 6 to 11).
+Open: decision 7, the owner's confirmation of Grove on Linen (tabs 7A, 7B);
+the web edition (audit gaps 6 to 11).

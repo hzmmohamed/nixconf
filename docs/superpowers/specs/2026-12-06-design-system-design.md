@@ -1,0 +1,209 @@
+# One design system for the apps: Linen paper, sheets, named inks (2026-12-06)
+
+Status: draft for the owner's approval. Decisions taken in
+`design/design-system/decision.md` (round 1, 2026-12-06); mockups in
+`design/design-system/design-system.html`; gaps in
+`docs/plans/2026-12-06-design-system-audit.md`.
+
+## 1. Intent
+
+The apps (Grove, Pollen, Prune on the phone; attn and kb on the web; the
+small report pages in this repo) share one look today, "one ink on
+paper", borrowed from the desktop's Catppuccin theme. On web pages it
+reads as murky grey: blue-grey paper, slate text, and content on cards
+that are darker than the page. The owner likes Grove's type, green ink
+and layout and wants those kept.
+
+This change gives the apps their own paper and a rule for colour, and
+puts the values in one place, so the next apps start from it.
+
+## 2. Goals, non-goals, anti-goals
+
+Goals
+- A second palette, **Linen**, next to Catppuccin: warm cream neutrals,
+  near-black text, light and dark, meeting the existing contrast
+  contract.
+- **Sheets** layering: content sits on the brightest surface; the page
+  ground is tinted.
+- **One named ink per app**, with a rule for choosing the next one.
+- **One source** for palette, inks and chart colours, generated into
+  every app; **one chart palette**.
+- Grove, Prune and the repo's web pages render with it. attn gets a
+  ready token file and a short change list (its repo, its own PR).
+
+Non-goals (each is a later round)
+- The desktop (Sway, terminal, GTK, Qt) stays on Catppuccin.
+- The web edition: shared type scale, components, state patterns, icon
+  set, Arabic direction rule (audit gaps 6 to 11).
+- Moving Pollen from `NixconfTheme` to the shared phone theme. Pollen's
+  ink is defined here; Pollen itself does not change.
+- Wallpaper-reactive palettes for apps.
+
+Anti-goals
+- Grove's type, layout, components or copy changing. Only colour values
+  move.
+- A white page, a grey page, shadows, blur, transparency or gradients.
+- Any hex typed by hand in an app after this lands.
+
+## 3. Constraints
+
+- Flakes see only tracked files; the phone build and attn's CI are
+  Nix-free, so generated files are checked in and a flake check compares
+  them with a fresh render (the `phone-design` pattern).
+- attn is a flake input of this repo, so attn cannot import this flake.
+- Public repo. Mockups use invented data only.
+- Contract: the minimums in `2026-11-17-design-system.md` §2.2 hold on
+  every surface a role is used on, in both modes.
+- Role names stay as they are, so consumers change values, not code.
+
+## 4. Approaches considered
+
+| | approach | trade-off | |
+|---|---|---|---|
+| A | Add Linen as a palette in `modules/theme.nix`, apps select it; desktop stays Catppuccin | two palettes to keep under the contract; apps and desktop differ for now | **chosen** (decisions 1, 5) |
+| B | Replace Catppuccin with Linen everywhere | one palette, but 88 contrast pairs, terminal colours and every toolkit redone before the paper has been lived with | rejected by the owner |
+| C | Each app owns a tuned copy | no shared work; the drift found in the audit continues | rejected (decision 6) |
+
+## 5. Design
+
+### 5.1 Layers (Sheets)
+
+Roles keep their names and are defined by **function**, not lightness:
+
+| role | function | light | dark |
+|---|---|---|---|
+| `surface` | page ground | `#efeadd` | `#121009` |
+| `surfaceContainerLow` | sheet: cards, panels, top and bottom bars | `#fefbf4` | `#201d16` |
+| `surfaceContainer` | controls on a sheet, input fill | `#f3ede1` | `#2d2a22` |
+| `surfaceContainerHigh` | tracks, hover | `#e5dfd1` | `#3b3830` |
+| `surfaceContainerHighest` | pressed | builder: one step past High | |
+| `fg` | text, icons | `#2d2615` | `#ebe8df` |
+| `fgMuted` | supporting text | `#5d584c` | `#b8b4aa` |
+| `fgFaint`, `outline` | placeholders, input frames | `#7e7a71` | `#8d8980` |
+| `outlineVariant` | decorative borders | `#d5cfc0` | `#3c372c` |
+| `inverseSurface` / `onInverseSurface` | inversion plates | `fg` / sheet (light), `fg` / ground (dark) | |
+| `error`, `warning`, `success`, `info` | unchanged hues; values as Catppuccin's stepped ones, re-stepped only if a pair fails | | |
+| `hairline*`, `tint*` | opaque mixes of `fg` over the **sheet** | derived | |
+
+Measured (`build.py`): `fg` 12.5:1 on ground and 14.5:1 on sheet
+(light), 15.5 / 13.7 (dark); `fgMuted` ≥ 6.1 on controls.
+
+Rule 1 of the signature becomes: *Paper, not glass. Content sits on
+sheets, the brightest paper; the ground behind them is tinted. A sheet
+has a 1 px hairline; nothing has a shadow.* In dark mode a sheet is
+lighter than the ground.
+
+The values come from `design/design-system/build.py` (`neutral(88,
+.016, sheets=True)`): OKLCH hue 88, stepped to the contract. The
+generator, not this table, is authoritative if they differ by a step.
+
+### 5.2 Inks
+
+| app | ink | light | dark |
+|---|---|---|---|
+| Grove | Leaf | `#207a20` | `#8bdb87` |
+| Pollen | Pollen gold | `#796905` | `#dac559` |
+| Prune | Plum | `#9a4485` | `#efabdb` |
+| attn | Iris | `#5259c8` | `#b4c0fe` |
+| kb | Juniper | `#057488` | `#85d2e5` |
+
+The repo's own tool pages (data-usage report, dictation lab) belong to no
+app: they use `inks.system`, the same value as Iris (the heir of today's
+lavender). *My call, not the owner's.*
+
+Each is text grade: ≥ 4.5:1 on ground, sheet and control, both modes;
+`onAccent` is the sheet colour in light and the ground in dark. `accent`,
+`accentText`, `selection` and `focus` are the same value in Linen.
+
+Grove's light ink moves from `#297816` to `#207a20` (the same hue,
+re-stepped for the new surfaces). Builder's call: keep `#297816` if it
+passes on all three Linen surfaces, since the launcher icon already uses
+it.
+
+Rule for a new app: hue ≥ 40° from error (≈ 20°) and warning (≈ 50°) and
+≥ 30° from every existing ink; lightness stepped until the contract
+holds. An app whose ink is green draws "success" in ink (Grove's
+existing rule); Prune must not use plum for errors.
+
+### 5.3 Chart palette
+
+One categorical set of 7, plus `dataNone` and `dataUnknown`, in
+`theme.nix` for both palettes. Requirements: marks ≥ 3:1 on the sheet,
+adjacent pairs separable under the common colour-vision deficiencies,
+no slot within 30° of any app ink at similar lightness is used as slot 1.
+Builder picks the values with the `dataviz` skill's validator, starting
+from attn's seven and data-usage's four; attn's rule "hue says what,
+shape says how" is unchanged.
+
+### 5.4 Source and generation
+
+- `modules/theme.nix`: `palettes.linen.{light,dark}` with the same role
+  keys as `palettes.catppuccin`; `inks.<app>.{light,dark}`;
+  `dataPalette.{linen,catppuccin}`.
+- `checks.design-contrast` covers Linen, every ink on its three
+  surfaces, and the chart marks.
+- A generator (extend `phone-design`, or a sibling `design-tokens`
+  package; builder's call) renders, per app:
+  - Android `values{,-night}/palette.xml` (existing names
+    `paper_*`), from Linen plus the app's ink;
+  - `tokens.css`: custom properties named in kebab case of the role keys
+    (`--surface-container-low`), light and dark under
+    `prefers-color-scheme` and `[data-theme]`, plus `--data-1…7`;
+  - `tokens.json` with the same content.
+- Generated files are checked in; a flake check fails when they differ
+  from a fresh render.
+- attn and kb vendor `tokens.css` by copy, with the source commit in the
+  header. attn's own names (`--surface-low`, `--s-3`) are mapped in
+  attn, in its PR.
+
+### 5.5 What changes where
+
+| target | change |
+|---|---|
+| Grove, Prune (`apps/phone/`) | regenerated `palette.xml`; Prune gets its own ink (today it inherits Grove's). No Kotlin changes expected: if a screen assumed "Low is darker than surface", fix it against the mockup (7B tabs) |
+| Pollen | nothing now; ink recorded for its theme pass |
+| data-usage report, dictation lab page | read generated tokens instead of typed values; sheets layering |
+| attn (other repo) | hand-over: `tokens.css`, the name map, and the list of rules that assume the old order; done as attn's own PR |
+| kb | starts from the generated tokens |
+| desktop, `design/_kit/kit.css` | unchanged |
+| docs | `2026-11-29-grove-design-system.md` §1.1 and §2, attn `DESIGN.md` §1 and §2: point to this document for paper, layers and inks |
+
+Known from the repo:
+- `palette.xml` lives once in `apps/phone/core`; Grove and Prune both read
+  `@color/paper_accent`. Prune's own ink therefore needs a per-module
+  override of the accent colours (builder's call how). Pollen references
+  no `paper_*` colour and is unaffected.
+- `GroveTheme.kt` maps `surfaceContainerLowest = surface`: the one place
+  that assumes the old layer order.
+- The two web pages read `config.preferences.theme.palette` today (the
+  report at runtime through `preferences.theme.files."data-usage.json"`,
+  the lab at build time), so they follow a wallpaper palette on hazel.
+  After this change they are fixed Linen: that `theme.files` entry and
+  the `series1..4` roles in `mkPalette` go. *My call.*
+- attn's source is only a private flake input; read it from the input's
+  store path for the hand-over, build nothing.
+
+Order: theme data and checks, generator, phone apps, repo pages, attn
+hand-over. Each step leaves every app working.
+
+## 6. Verification
+
+- `nix build .#checks.x86_64-linux.design-contrast` and the generated-file
+  check pass; `just check` passes.
+- Phone: `nix run .#phone-app -- test`; Grove Home, Record and Entry
+  compared with `design/design-system/design-system.html#7B` in light
+  and dark (screenshots from the debug build or the Compose previews in
+  `GroveThemePreviews.kt`).
+- Web pages: opened in light and dark next to the page's `2B` tab.
+
+## 7. Left to the builder
+
+- Linen `surfaceContainerHighest`, `tint5/16`, `hairlineStrong`, status
+  re-steps, ANSI roles (copy Catppuccin's; unused by apps).
+- The seven chart colours (§5.3).
+- Generator shape and file locations for `tokens.css` / `tokens.json`.
+- Whether Grove's light ink stays `#297816` (§5.2).
+
+## 8. Open
+
+- Owner's confirmation of Grove on Linen (decision 7 on the page).

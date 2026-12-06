@@ -243,6 +243,29 @@
 .app .p-bar { display: flex; gap: 12px; padding: 12px 16px 28px; background: var(--panel); border-top: 1px solid var(--hairline); }
 .app .p-bar .btn { height: 56px; border-radius: 8px; font-size: 16px; justify-content: center; }
 .app .p-bar .btn.ink { flex: 2; } .app .p-bar .btn:not(.ink) { flex: 1; background: var(--card); }
+/* phone, Record and Entry: source docs/plans/2026-11-29-grove-design-system.md §5, §7 (RecordButton, Waveform, TranscriptLine, PlayerBar) */
+.app .p-chip { height: 36px; display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--hairline); font-size: 14px; font-weight: 500; background: var(--card); }
+.app .p-rec { flex: 1; display: flex; flex-direction: column; align-items: center; padding: 0 16px; }
+.app .p-timer { font-size: 48px; line-height: 56px; margin-top: 56px; }
+.app .p-wave { display: flex; align-items: center; gap: 2px; height: 120px; width: 328px; margin-top: 40px; justify-content: center; }
+.app .p-wave b { width: 4px; border-radius: 2px; background: color-mix(in srgb, var(--fg) 38%, var(--ground)); }
+.app .p-wave b.ink { background: var(--accent); }
+.app .p-stoprow { display: flex; align-items: center; gap: 28px; margin-top: 72px; padding-inline-start: 84px; }
+.app .p-stop { width: 96px; height: 96px; border-radius: 99px; background: var(--error); display: grid; place-items: center; }
+.app .p-stop i { width: 30px; height: 30px; border-radius: 6px; background: var(--on-accent); }
+.app .p-mark56 { width: 56px; height: 56px; border-radius: 99px; background: var(--card); border: 1px solid var(--hairline); display: grid; place-items: center; }
+.app .p-sub { font-size: 12px; line-height: 16px; color: var(--fg-muted); }
+.app .p-lines { flex: 1; margin: 12px 16px 0; padding: 8px; background: var(--card); border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; }
+.app .p-line { display: flex; gap: 10px; padding: 8px; border-radius: 8px; }
+.app .p-line span { width: 34px; flex: none; font-size: 12px; line-height: 24px; color: var(--fg-faint); }
+.app .p-line p { margin: 0; font: 400 16px/24px var(--font-reading); }
+.app .p-line.on { background: var(--tint10); } .app .p-line.on span { color: var(--accent-text); font-weight: 500; }
+.app .p-player { background: var(--panel); border-top: 1px solid var(--hairline); padding: 14px 16px 26px; }
+.app .p-scrub { height: 4px; border-radius: 4px; background: var(--track); position: relative; }
+.app .p-scrub b { position: absolute; inset: 0 62% 0 0; background: var(--accent); border-radius: 4px; }
+.app .p-scrub i { position: absolute; left: 38%; top: -6px; width: 16px; height: 16px; margin-left: -8px; border-radius: 99px; background: var(--accent); }
+.app .p-ctl { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; font-size: 14px; font-weight: 500; }
+.app .p-play { width: 56px; height: 56px; border-radius: 99px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; }
 /* decision 3 and 4 boards */
 .app .board { padding: 28px; display: grid; gap: 16px; }
 .app .board.five { grid-template-columns: repeat(5, 1fr); }
