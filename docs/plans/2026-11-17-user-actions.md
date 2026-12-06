@@ -1161,6 +1161,15 @@ PR's CI run, the branch's pre-release `moss-alpha-<branch>` holds "Moss α".
 
   then Settings → Apps → Moss α → Permissions → Additional permissions →
   "Run commands in Termux environment" → Allow.
+- [ ] **Remote actions** (`caffeine b`, `server b`, `play`, `fern up|down`) run
+  `ssh butternut …` in the background, so Termux needs a key butternut
+  accepts without a prompt. In Termux, if `ssh -p 7654 butternut true` asks
+  for anything: `ssh-keygen -t ed25519` (no passphrase, or load it in an
+  agent), then add `~/.ssh/id_ed25519.pub` to butternut's authorized keys
+  (`modules/ssh-keys.nix`) and deploy butternut.
+- [ ] **Release key** (once, on butternut): `bash apps/phone/moss/tools/moss-signing-keys.sh`,
+  then back up the two files it names. After that every merge to main
+  publishes a signed `moss-v<version>` release; until then Moss α is the APK.
 - [ ] **Sync hint** (optional): Syncthing-Fork → Settings → Options → API key
   → copy, paste into Moss (long-press the empty middle of home → Syncthing).
 - [ ] **Lock on double tap** (optional): Settings → Additional settings →

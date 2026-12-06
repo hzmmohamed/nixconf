@@ -16,5 +16,9 @@ Pull down from the top for every device.
 - Logic with JVM tests: `src/main/java/nixconf/moss/model/` (ranking, hints,
   devices, gestures, day clock, commands). Fixtures only: no real usage data.
 - Build and test: `nix run .#phone-app -- test`, `nix run .#phone-app -- build --alpha moss`.
+- Release: `tools/moss-signing-keys.sh` once (key + GitHub secrets); CI then publishes
+  `moss-v<version>` from main (`.github/workflows/phone.yml`).
+- Remote actions (`caffeine b`, `server b`, `play`, `fern up|down`) are background
+  `ssh butternut …` through Termux: ssh's key auth is the access control.
 - Setup on the phone: "Moss" in `docs/plans/2026-11-17-user-actions.md`.
 - Written from scratch; inspired by Olauncher (GPL-3.0), no code copied.
