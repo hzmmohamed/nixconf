@@ -89,13 +89,14 @@ Roles keep their names and are defined by **function**, not lightness:
 | `surfaceContainerLow` | sheet: cards, panels, top and bottom bars | `#fefbf4` | `#201d16` |
 | `surfaceContainer` | controls on a sheet, input fill | `#f3ede1` | `#2d2a22` |
 | `surfaceContainerHigh` | tracks, hover | `#e5dfd1` | `#3b3830` |
-| `surfaceContainerHighest` | pressed | builder: one step past High | |
+| `surfaceContainerHighest` | pressed | `#d9d2c2` (one step past High) | `#49463e` |
 | `fg` | text, icons | `#2d2615` | `#ebe8df` |
 | `fgMuted` | supporting text | `#5d584c` | `#b8b4aa` |
 | `fgFaint`, `outline` | placeholders, input frames | `#7e7a71` | `#8d8980` |
 | `outlineVariant` | decorative borders | `#d5cfc0` | `#3c372c` |
 | `inverseSurface` / `onInverseSurface` | inversion plates | `fg` / sheet (light), `fg` / ground (dark) | |
-| `error`, `warning`, `success`, `info` | unchanged hues; values as Catppuccin's stepped ones, re-stepped only if a pair fails | | |
+| `error`, `warning`, `success`, `info` | unchanged hues; values as Catppuccin's stepped ones, re-stepped only if a pair fails (none did) | | |
+| `mode` | a binding mode is active | `#ad3d92` (Catppuccin's `#b04095` one OKLCH step deeper: 4.36 → 4.5:1 against `onMode`, the ground) | Mocha pink, as Catppuccin |
 | `hairline*`, `tint*` | opaque mixes of `fg` over the **sheet** | derived | |
 
 Measured (`build.py`): `fg` 12.5:1 on ground and 14.5:1 on sheet

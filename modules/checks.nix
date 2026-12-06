@@ -48,6 +48,21 @@
         lib.filterAttrs (k: v: builtins.isString v || k == "accentName")
         (builtins.removeAttrs self.palettes.catppuccin.${mode} ["noHash"])
       ));
+    # Linen (the apps' paper) as-is and with each app's ink applied, light
+    # and dark in one file. `ink` marks the palette as inked, so --check also
+    # holds accent/accentText/selection to text grade on ground, sheet and
+    # control (theme-palette.py INK_CONTRACT).
+    jsonPalette = p:
+      lib.filterAttrs (k: v: builtins.isString v || k == "accentName")
+      (builtins.removeAttrs p ["noHash"]);
+    linenJson = name: inked:
+      pkgs.writeText "linen-${name}.json" (builtins.toJSON (lib.genAttrs ["light" "dark"] (mode:
+            jsonPalette (inked mode) // {ink = name;})));
+    linenChecks =
+      [(linenJson "palette" (mode: self.palettes.linen.${mode}))]
+      ++ lib.mapAttrsToList (app: ink:
+        linenJson "ink-${app}" (mode: self.withInk self.palettes.linen.${mode} ink.${mode}))
+      self.inks;
     # Themed modules: every .nix file that may read the palette
     # (wrappedPrograms/noctalia/noctalia.nix is the dead v4 config).
     nixOnly = name:
@@ -173,6 +188,8 @@
             fail=0
             echo "== Catppuccin (modules/theme.nix)"
             python3 ${generator} --check ${paletteJson "light"} --check ${paletteJson "dark"} || fail=1
+            echo "== Linen (modules/theme.nix), as-is and with each app's ink"
+            python3 ${generator} ${lib.concatMapStringsSep " " (f: "--check ${f}") linenChecks} || fail=1
 
             mkdir -p empty
             for which in light dark; do
