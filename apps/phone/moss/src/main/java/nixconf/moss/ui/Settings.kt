@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -98,6 +99,11 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
         if (!granted) m.openAppDetails()
     }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(m::addFolder) }
+    var calendar by remember { mutableStateOf(context.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) }
+    val askCalendar = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        calendar = granted
+        if (granted) m.refreshAmbient(net = false) else m.openAppDetails()
+    }
     Screen(topBar = { TopBar("Moss", nav = NavIcon.Back, navLabel = "Back", onNav = { m.page = Page.Home }) }) {
         tick.let {}
         Section("Setup")
@@ -159,7 +165,7 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
 
         Section("Search shows")
         Text(
-            "The A–Z list is always apps. These choose what typing finds too. help, apps, dev, n, sun and moss always work.",
+            "The A–Z list is always apps. These choose what typing finds too. help, apps, dev, n, sun, w, day, cal and moss always work.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -246,6 +252,111 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
                         textAlign = TextAlign.Center,
                     )
                 }
+            }
+        }
+
+        Section("Weather and sun")
+        Text(
+            "Typed once, rounded to about 10 km; no GPS. Moss asks Open-Meteo for this place when home shows and its weather is over an hour old, never in the background.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        var city by remember { mutableStateOf("") }
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Text(
+                m.place?.let { "${it.name} · ${"%.1f".format(Locale.ROOT, it.lat)}, ${"%.1f".format(Locale.ROOT, it.lon)}" } ?: "Off: type a city, or \"lat, lon\", then Go",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            BasicTextField(
+                city,
+                { city = it },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(GroveTheme.colors.accent),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = {
+                    m.setPlace(city)
+                    city = ""
+                }),
+                modifier = Modifier
+                    .padding(vertical = 8.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(Radius.control))
+                    .border(1.dp, GroveTheme.colors.hairline, RoundedCornerShape(Radius.control))
+                    .padding(12.dp)
+                    .semantics { contentDescription = "City for weather and sun times" },
+            )
+        }
+        if (m.place != null) {
+            SettingsRow("Turn weather off", supporting = "Forget the place and its weather") { m.setPlace("") }
+            SettingsRow("Weather on home", supporting = m.weatherOnHome.label, trailing = SettingsTrailing.Value("Change")) {
+                val all = nixconf.moss.model.WeatherOnHome.entries
+                m.chooseWeatherOnHome(all[(all.indexOf(m.weatherOnHome) + 1) % all.size])
+            }
+            SettingsRow(
+                "Paper follows the sun",
+                supporting = "A touch cooler after sunrise, warmer before sunset, darker at night",
+                trailing = SettingsTrailing.Toggle(m.sunPaper) { m.chooseSunPaper(it) },
+            )
+        }
+        SettingsRow(nixconf.moss.data.WEATHER_CREDIT, supporting = "open-meteo.com · free for non-commercial use", trailing = SettingsTrailing.Chevron) {
+            m.openSystem(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://open-meteo.com/"))
+        }
+
+        Section("Day")
+        SettingsRow(
+            "Calendar",
+            supporting = (if (calendar) "On: today's events in the day sheet (day, cal), the next in the clock line the hour before. " else "Off: tap to allow. ") +
+                "From Google Calendar and Outlook (turn on Sync calendars in Outlook) — read on this phone only",
+            trailing = SettingsTrailing.Chevron,
+        ) { if (calendar) m.openAppDetails() else askCalendar.launch(android.Manifest.permission.READ_CALENDAR) }
+        if (calendar) {
+            val off = remember(tick) { m.prefs.calendarsOff }
+            remember(tick, m.page) { m.calendars() }.forEach { cal ->
+                SettingsRow(cal.name, supporting = cal.account.takeIf { it.isNotEmpty() && it != cal.name }, trailing = SettingsTrailing.Toggle(cal.key !in off) { m.setCalendarOn(cal.key, it); tick++ })
+            }
+        }
+        val diary = remember(tick, m.page) { m.diaryStatus() }
+        SettingsRow(
+            "Diary nudge from Grove",
+            supporting = when {
+                diary == null -> "Grove isn't installed, or is signed with another key: no \"nothing written today\""
+                diary.nudgeAt == null -> "Grove's daily nudge is off, so Moss stays quiet too"
+                else -> "\"nothing written today\" after ${diary.nudgeAt}, until you write"
+            },
+        )
+        var immich by remember { mutableStateOf(m.prefs.immichKey) }
+        var revealImmich by remember { mutableStateOf(false) }
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Text(
+                "Immich API key for \"on this day\" in the morning (Immich → Account settings → API keys, permission memory.read only). Moss keeps the year and the number of photos.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!revealImmich && immich.isNotEmpty()) {
+                Text(
+                    "••••" + immich.takeLast(4) + " · tap to edit",
+                    style = GroveTheme.mono,
+                    modifier = Modifier.padding(vertical = 8.dp).fillMaxWidth().heightIn(min = 48.dp).clickable { revealImmich = true }.padding(vertical = 12.dp),
+                )
+            } else {
+                BasicTextField(
+                    immich,
+                    { immich = it; m.setImmichKey(it) },
+                    singleLine = true,
+                    textStyle = GroveTheme.mono.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(GroveTheme.colors.accent),
+                    modifier = Modifier
+                        .padding(vertical = 8.dp)
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(Radius.control))
+                        .border(1.dp, GroveTheme.colors.hairline, RoundedCornerShape(Radius.control))
+                        .padding(12.dp)
+                        .semantics { contentDescription = "Immich API key" },
+                )
             }
         }
 
@@ -411,7 +522,8 @@ fun HelpScreen(m: HomeModel) {
             "Draw" to "Draw a shape anywhere on home to open its app (a straight line up or down is a swipe). Settings → Gestures records new ones.",
             "Brightness" to "Slide two fingers up or down anywhere on home; flick up for max; two-finger double tap for auto. sun goes to max and back.",
             "Look" to "Hints on the right appear only when something matters. Tap one for every device; long-press for what it's about.",
-            "Devices" to "Tap a hint, or type dev, for every device and its actions.",
+            "Devices" to "Tap a hint, or type dev, for every device and its actions. More than three hints fold into \"+N more\".",
+            "Day" to "Type day (or w) for the day: weather, sun, what's next, the diary. w and sun answer inline as you type. The line above your apps says one thing at a time: tap it to act, swipe it away for today.",
             "Lock" to "Double tap empty space (needs the Moss Lock companion; see Settings).",
             "Settings" to "Long-press empty space, or type moss.",
         ).forEach { (t, d) ->

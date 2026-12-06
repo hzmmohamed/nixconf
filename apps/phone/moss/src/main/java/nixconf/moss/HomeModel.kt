@@ -77,6 +77,46 @@ import nixconf.moss.model.rank
 import nixconf.moss.model.resolve
 import nixconf.moss.model.showClock
 import nixconf.moss.model.templatesOf
+import nixconf.moss.model.CalEvent
+import nixconf.moss.model.CalendarInfo
+import nixconf.moss.model.DayLine
+import nixconf.moss.model.DiaryState
+import nixconf.moss.model.HumanKind
+import nixconf.moss.model.HumanLine
+import nixconf.moss.model.Memory
+import nixconf.moss.model.Place
+import nixconf.moss.model.SunTone
+import nixconf.moss.model.WEATHER_STALE_MS
+import nixconf.moss.model.WEATHER_TTL_MS
+import nixconf.moss.model.Weather
+import nixconf.moss.model.WeatherOnHome
+import nixconf.moss.model.capHints
+import nixconf.moss.model.clockSuffix
+import nixconf.moss.model.dayOf
+import nixconf.moss.model.daySheet
+import nixconf.moss.model.nextEvent
+import nixconf.moss.model.todaysEvents
+import nixconf.moss.model.humanLine
+import nixconf.moss.model.notables
+import nixconf.moss.model.nowWords
+import nixconf.moss.model.parseCoordinates
+import nixconf.moss.model.restUntil
+import nixconf.moss.model.sunLine
+import nixconf.moss.model.sunTimes
+import nixconf.moss.model.sunTone
+import nixconf.moss.model.weatherLine
+import nixconf.moss.data.airUrl
+import nixconf.moss.data.forecastUrl
+import nixconf.moss.data.geocodeUrl
+import nixconf.moss.data.memoriesUrl
+import nixconf.moss.data.parseAir
+import nixconf.moss.data.parseForecast
+import nixconf.moss.data.parseGeocode
+import nixconf.moss.data.parseMemories
+import nixconf.moss.data.readDiary
+import nixconf.moss.data.readNextAlarm
+import nixconf.moss.data.readCalendarRows
+import nixconf.moss.data.readCalendars
 import okhttp3.OkHttpClient
 
 enum class Page { Home, Settings, Gestures, Record, Apps, Help }
@@ -106,6 +146,9 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         CommandEntry("dev", "Devices", CommandSpec.App(context.packageName)),
         CommandEntry("n", "Notifications", CommandSpec.App(context.packageName)),
         CommandEntry("sun", "Brightness: max (again: back)", CommandSpec.App(context.packageName)),
+        CommandEntry("day", "Day: weather, sun, today's events", CommandSpec.App(context.packageName)),
+        CommandEntry("cal", "Calendar: today's events (the day sheet)", CommandSpec.App(context.packageName)),
+        CommandEntry("w", "Weather: now, today, tomorrow", CommandSpec.App(context.packageName)),
     )
 
     private fun url(host: String, service: String) =
@@ -177,6 +220,35 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         private set
     var isHome by mutableStateOf(true)
         private set
+    // ---- ambient (design/moss-ambient, decisions 18–22) ----
+    /** The one muted line above the favourites, or null (silence is the good state). */
+    var human by mutableStateOf<HumanLine?>(null)
+        private set
+    /** The clock line's one suffix (event, sunset, alarm), shown even outside the clock's hours. */
+    var suffix by mutableStateOf<String?>(null)
+        private set
+    /** "19° clear" after the date, when weather on home is "always in the clock" (19B). */
+    var clockWeather by mutableStateOf<String?>(null)
+        private set
+    var sunTone by mutableStateOf(SunTone.DAY)
+        private set
+    var daySheetOpen by mutableStateOf(false)
+        private set
+    var dayLines by mutableStateOf<List<DayLine>>(emptyList())
+        private set
+    var place by mutableStateOf(prefs.place)
+        private set
+    var weatherOnHome by mutableStateOf(prefs.weatherOnHome)
+        private set
+    var sunPaper by mutableStateOf(prefs.sunPaper)
+        private set
+    private var weather: Weather? = loadWeather()
+    private var diary: DiaryState? = null
+    private var events: List<CalEvent> = emptyList()
+    private var alarm: LocalDateTime? = null
+    private var memories: List<Memory> = emptyList()
+    private var ambientJob: Job? = null
+
     /** A target picked for a suggested gesture (Record opens with it). */
     var recordTarget by mutableStateOf<String?>(null)
     private var recognizer = Recognizer(templatesOf(bindings))
@@ -205,7 +277,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         }
         scope.launch {
             repo.snapshot.collect { s ->
-                hintList = hints(s, fleet)
+                hintList = capHints(hints(s, fleet))
                 deviceList = devices(s, fleet)
                 checkedAt = s.routes?.at?.let { DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT).format(java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault())) }
             }
@@ -230,6 +302,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     /** Home became visible: clock, home role, apps if they changed meanwhile, then a status pull. */
     fun onShown() {
         updateClock()
+        refreshAmbient(net = true)
         val wasHome = isHome
         isHome = context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_HOME) ?: true
         // Shortcuts are readable only by the home app: reload them when that changes (review I3).
@@ -249,6 +322,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         query = ""
         searching = false
         sheet = false
+        daySheetOpen = false
         hostMenu = null
         armed = null
     }
@@ -262,7 +336,179 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         } else {
             null
         }
+        recomputeAmbient()
     }
+
+    // ---- ambient: weather, sun, diary, memories, calendar, alarm (design/moss-ambient) ----
+
+    private fun loadWeather(): Weather? {
+        val body = prefs.forecastBody ?: return null
+        val w = parseForecast(body, prefs.weatherAt) ?: return null
+        return w.copy(air = prefs.airBody?.let(::parseAir).orEmpty())
+    }
+
+    /**
+     * Reads what's on the phone (Grove's state, the calendar, the next alarm) and, when [net]
+     * (home just showed), fetches weather if the cache is older than an hour and today's
+     * memories once a day. Never in the background: only from onShown.
+     */
+    fun refreshAmbient(net: Boolean) {
+        ambientJob?.cancel()
+        ambientJob = scope.launch {
+            val now = LocalDateTime.now()
+            withContext(Dispatchers.IO) {
+                diary = runCatching { readDiary(context.contentResolver) }.getOrNull()
+                events = runCatching { todaysEvents(readCalendarRows(context, now), now, prefs.calendarsOff) }.getOrDefault(emptyList())
+                alarm = runCatching { readNextAlarm(context) }.getOrNull()
+            }
+            recomputeAmbient()
+            if (!net) return@launch
+            val p = place
+            val t = System.currentTimeMillis()
+            if (p != null && t - prefs.weatherAt > WEATHER_TTL_MS) {
+                val f = get(http, forecastUrl(p), timeoutSeconds = 6)
+                if (f != null && parseForecast(f, t) != null) {
+                    val a = get(http, airUrl(p), timeoutSeconds = 6)
+                    prefs.forecastBody = f
+                    if (a != null) prefs.airBody = a
+                    prefs.weatherAt = t
+                    weather = loadWeather()
+                }
+            }
+            val key = prefs.immichKey
+            val today = dayOf(now)
+            val cached = prefs.memories
+            if (key.isNotEmpty() && cached?.first != today.toEpochDay()) {
+                anyUrl("immich")?.let { base ->
+                    get(http, memoriesUrl(base, now.toLocalDate()), mapOf("x-api-key" to key), timeoutSeconds = 6)?.let(::parseMemories)?.let {
+                        prefs.memories = today.toEpochDay() to it
+                    }
+                }
+            }
+            memories = prefs.memories?.takeIf { it.first == today.toEpochDay() }?.second.orEmpty()
+            recomputeAmbient()
+        }
+    }
+
+    private fun freshWeather(nowMs: Long) = weather?.takeIf { nowMs - it.fetchedAt <= WEATHER_STALE_MS }
+
+    fun recomputeAmbient() {
+        val now = LocalDateTime.now()
+        val nowMs = System.currentTimeMillis()
+        val p = place
+        val sun = p?.let { sunTimes(now.toLocalDate(), it.lat, it.lon, java.time.ZoneId.systemDefault()) }
+        val w = freshWeather(nowMs)
+        val notes = w?.let { notables(it, now) }.orEmpty()
+        memories = prefs.memories?.takeIf { it.first == dayOf(now).toEpochDay() }?.second.orEmpty()
+        human = humanLine(now, weatherOnHome, notes, diary, memories, prefs.resting, prefs.memoryDone)
+        suffix = clockSuffix(now, nextEvent(events, now), alarm, sun)
+        clockWeather = if (weatherOnHome == WeatherOnHome.CLOCK) w?.let(::nowWords) else null
+        sunTone = if (sunPaper && p != null) sunTone(now, sun) else SunTone.DAY
+        if (daySheetOpen) dayLines = daySheet(now, w, p != null, sun, events, alarm, diary, memories)
+    }
+
+    /** Typed `w` and `sun`: an answer inline above the results (ideas I2, I3); Go still opens the selected row. */
+    fun answerFor(q: String): String? {
+        val now = LocalDateTime.now()
+        return when (q.trim().lowercase(Locale.ROOT)) {
+            "w" -> weatherLine(weather, now, System.currentTimeMillis(), place != null)
+            "sun" -> place?.let { sunLine(sunTimes(now.toLocalDate(), it.lat, it.lon, java.time.ZoneId.systemDefault())) } ?: "sun times: set a city in Moss settings"
+            else -> null
+        }
+    }
+
+    fun openDay() {
+        query = ""
+        searching = false
+        sheet = false
+        daySheetOpen = true
+        recomputeAmbient()
+    }
+
+    fun closeDay() {
+        daySheetOpen = false
+    }
+
+    /** Tap on the human line: it acts, then it's done. */
+    fun tapHuman() {
+        val h = human ?: return
+        when (h.kind) {
+            HumanKind.DIARY -> entries.firstOrNull { it.alias == "d" }?.let(::open)
+            HumanKind.MEMORY -> {
+                prefs.memoryDone = dayOf(LocalDateTime.now())
+                if (launch(context, CommandSpec.App(IMMICH_APP)) != LaunchResult.Ok) entries.firstOrNull { it.alias == "photos" }?.let(::open)
+                recomputeAmbient()
+            }
+            HumanKind.WEATHER -> openDay()
+        }
+    }
+
+    /** Swipe on the human line: "not today" (memories rest a week), with Undo. */
+    fun restHuman() {
+        val h = human ?: return
+        val before = prefs.resting
+        prefs.resting = before + (h.kind to restUntil(h.kind, LocalDateTime.now()))
+        recomputeAmbient()
+        showSnack(if (h.kind == HumanKind.MEMORY) "Not this week" else "Not today", action = "Undo") {
+            prefs.resting = before
+            recomputeAmbient()
+        }
+    }
+
+    /** Settings: a city name (looked up once at Open-Meteo) or "lat, lon"; blank turns weather off. */
+    fun setPlace(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) {
+            prefs.place = null
+            place = null
+            weather = null
+            recomputeAmbient()
+            return
+        }
+        parseCoordinates(t)?.let { (lat, lon) ->
+            return usePlace(Place(String.format(Locale.ROOT, "%.1f, %.1f", lat, lon), lat, lon))
+        }
+        scope.launch {
+            val found = get(http, geocodeUrl(t), timeoutSeconds = 6)?.let(::parseGeocode)
+            if (found == null) showSnack("Couldn't find $t: try \"lat, lon\"", error = true) else usePlace(found)
+        }
+    }
+
+    private fun usePlace(p: Place) {
+        prefs.place = p
+        place = prefs.place
+        weather = null
+        showSnack("Weather and sun for ${p.name}")
+        refreshAmbient(net = true)
+    }
+
+    fun chooseWeatherOnHome(m: WeatherOnHome) {
+        weatherOnHome = m
+        prefs.weatherOnHome = m
+        recomputeAmbient()
+    }
+
+    fun chooseSunPaper(on: Boolean) {
+        sunPaper = on
+        prefs.sunPaper = on
+        recomputeAmbient()
+    }
+
+    fun setImmichKey(k: String) {
+        prefs.immichKey = k
+        prefs.memories = null
+    }
+
+    /** What Grove shares, for Settings: null = Grove absent or signed with another key. */
+    /** The visible calendars (both profiles) for Settings; empty without the permission. */
+    fun calendars(): List<CalendarInfo> = runCatching { readCalendars(context) }.getOrDefault(emptyList())
+
+    fun setCalendarOn(key: String, on: Boolean) {
+        prefs.calendarsOff = if (on) prefs.calendarsOff - key else prefs.calendarsOff + key
+        refreshAmbient(net = false)
+    }
+
+    fun diaryStatus(): DiaryState? = runCatching { readDiary(context.contentResolver) }.getOrNull()
 
     /** Home pressed while home shows: back to the quiet page. */
     fun reset() {
@@ -323,6 +569,10 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
                 }
                 e.alias == "n" -> expandNotifications()
                 e.alias == "sun" -> sun()
+                e.alias == "day" || e.alias == "w" || e.alias == "cal" -> {
+                    openDay()
+                    leaveSearch = false
+                }
                 e.isRemote && repo.snapshot.value.vpnUp == false -> showSnack("Tailnet off: not sent", error = true)
                 else -> when (val r = launch(context, e.spec, resultId = e.id)) {
                     LaunchResult.Ok -> if (e.isRemote) showSnack("Sending: ${e.label}…")
@@ -701,6 +951,9 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
 
     fun openAppDetails() = openSystem(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
 }
+
+/** Immich's Android app: the memory line opens it, else the `photos` page. */
+const val IMMICH_APP = "app.alextran.immich"
 
 /** The process-wide model: the launcher's process outlives its activity (audit F27). */
 object MossState {

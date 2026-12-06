@@ -63,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -73,6 +74,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
@@ -101,6 +104,7 @@ import nixconf.moss.Snack
 import nixconf.moss.model.Entry
 import nixconf.moss.model.GestureFeedback
 import nixconf.moss.model.Hint
+import nixconf.moss.model.HumanLine
 import nixconf.moss.model.Hit
 import nixconf.moss.model.Kind
 import nixconf.moss.model.MediaAction
@@ -134,6 +138,16 @@ data class HomeUi(
     val brightnessText: String = "",
     /** Now playing (15C), null when nothing plays or access is off. */
     val nowPlaying: Track? = null,
+    /** The one muted line above the favourites (design/moss-ambient 18A). */
+    val human: HumanLine? = null,
+    /** The clock line's one suffix (event, sunset, alarm); shows without the clock too. */
+    val suffix: String? = null,
+    /** "19° clear" after the date (19B). */
+    val clockWeather: String? = null,
+    /** The paper's tone by the sun (21A); null = flat paper. */
+    val paper: Color? = null,
+    /** Typed `w` / `sun`: an inline answer above the results. */
+    val answer: String? = null,
 )
 
 /** What home does when touched. */
@@ -166,6 +180,9 @@ data class HomeActions(
     val isFavourite: (String) -> Boolean = { false },
     val onSnackAction: () -> Unit = {},
     val onMedia: (MediaAction) -> Unit = {},
+    val onHuman: () -> Unit = {},
+    val onHumanRest: () -> Unit = {},
+    val onSuffix: () -> Unit = {},
 )
 
 /** The drawer's settle: soft, barely any overshoot. */
@@ -207,7 +224,7 @@ fun HomeScreen(ui: HomeUi, act: HomeActions, modifier: Modifier = Modifier, back
         onBrightnessAuto = act.onBrightnessAuto,
     )
     val showDrawer by remember { derivedStateOf { drawer.value > 0f } }
-    BoxWithConstraints(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    BoxWithConstraints(modifier.fillMaxSize().background(ui.paper ?: MaterialTheme.colorScheme.surface)) {
         val heightPx = constraints.maxHeight.toFloat()
         backdrop()
         GestureCanvas(canvas, ui.plate, act.onPlateShown, Modifier.fillMaxSize(), ui.feedback)
@@ -215,6 +232,7 @@ fun HomeScreen(ui: HomeUi, act: HomeActions, modifier: Modifier = Modifier, back
             TopBand(ui, act)
             if (!ui.isHome) NotHome(act.onBecomeHome)
             Spacer(Modifier.weight(1f))
+            ui.human?.let { HumanLineRow(it, act.onHuman, act.onHumanRest) }
             Favourites(ui, act)
             // 15C: now playing sits where the type box was, under the favourites; only its
             // controls take taps, so swipes still start around it.
@@ -232,6 +250,45 @@ fun HomeScreen(ui: HomeUi, act: HomeActions, modifier: Modifier = Modifier, back
                 SnackLine(it, act.onSnackAction)
             }
         }
+    }
+}
+
+/**
+ * The human line (18A): one muted 14 sp line above the favourites, one thing at a time. Tap
+ * acts; a sideways swipe says "not today". Warning colour only on a severe dust or heat day.
+ */
+@Composable
+private fun HumanLineRow(h: HumanLine, onTap: () -> Unit, onRest: () -> Unit) {
+    val density = LocalDensity.current.density
+    var dx by remember(h) { mutableStateOf(0f) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = Sizes.touch)
+            .padding(horizontal = 24.dp)
+            .offset { IntOffset(dx.roundToInt(), 0) }
+            .graphicsLayer { alpha = 1f - (kotlin.math.abs(dx) / (160f * density)).coerceIn(0f, 0.8f) }
+            .draggable(
+                orientation = Orientation.Horizontal,
+                state = rememberDraggableState { dx += it },
+                onDragStopped = {
+                    if (kotlin.math.abs(dx) > 72 * density) onRest()
+                    dx = 0f
+                },
+            )
+            .clickable(onClickLabel = "Open", onClick = onTap)
+            .semantics {
+                customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction("Not today") { onRest(); true })
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            h.text,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+            color = if (h.warning) GroveTheme.colors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -259,8 +316,20 @@ private fun TopBand(ui: HomeUi, act: HomeActions) {
             ui.clock?.let { (time, date) ->
                 Column(Modifier.clickable(onClickLabel = "Alarms", onClick = act.onClock)) {
                     Text(time, style = MossType.clock)
-                    Text(date, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        listOfNotNull(date, ui.clockWeather).joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
+            }
+            ui.suffix?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.heightIn(min = 32.dp).clickable(onClickLabel = "Day", onClick = act.onSuffix).padding(vertical = 6.dp),
+                )
             }
         }
         Column(horizontalAlignment = Alignment.End) {
@@ -463,6 +532,14 @@ private fun Drawer(ui: HomeUi, act: HomeActions, drawer: Animatable<Float, Anima
                 }
             }
         } else {
+            ui.answer?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+                )
+            }
             // The best hit is selected: keep it in view as the query changes (audit F7).
             LaunchedEffect(ui.hits.firstOrNull()?.entry?.id) { listState.scrollToItem(0) }
             LazyColumn(Modifier.weight(1f).fillMaxWidth().nestedScroll(connection), state = listState, contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)) {

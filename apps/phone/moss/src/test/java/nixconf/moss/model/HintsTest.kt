@@ -100,4 +100,48 @@ class HintsTest {
         assertEquals(Hint(HintKey.AGENTS, "T3", " 3 working · 1 waiting", Tone.WARNING), h(1, 3))
         assertEquals(null, h(0, 0))
     }
+
+    @Test
+    fun waitingAgeAfterTenMinutes() {
+        val h = { mins: Long -> hints(Fx.snap(routes = Fx.routes(waiting = 1).copy(waitingSince = Fx.NOW / 1000 - mins * 60)), Fx.fleet).single { it.key == HintKey.AGENTS }.text }
+        assertEquals(" 1 waiting", h(9))
+        assertEquals(" 1 waiting 40m", h(40))
+        assertEquals(" 1 waiting 2h", h(150))
+        assertEquals(" 1 waiting 1d", h(26 * 60))
+    }
+
+    @Test
+    fun ageIgnoredWhenNothingWaits() {
+        assertEquals("2 working" to Tone.MUTED, agentsLine(2, 0, 40))
+    }
+
+    private fun hint(k: HintKey, t: Tone) = Hint(k, null, k.name, t)
+
+    @Test
+    fun capKeepsThreeAndSaysHowManyMore() {
+        val all = listOf(hint(HintKey.DATA, Tone.MUTED), hint(HintKey.ROUTE, Tone.WARNING), hint(HintKey.AGENTS, Tone.WARNING), hint(HintKey.DOWN, Tone.WARNING), hint(HintKey.SERVER, Tone.MUTED))
+        val c = capHints(all)
+        assertEquals(listOf(HintKey.ROUTE, HintKey.AGENTS, HintKey.DOWN, HintKey.MORE), c.map { it.key })
+        assertEquals("+2 more", c.last().text)
+    }
+
+    @Test
+    fun capShowsErrorsFirstInDisplayOrder() {
+        val all = listOf(hint(HintKey.DATA, Tone.MUTED), hint(HintKey.TAILNET, Tone.ERROR), hint(HintKey.ROUTE, Tone.WARNING), hint(HintKey.BATTERY, Tone.ERROR), hint(HintKey.SYNC, Tone.WARNING))
+        assertEquals(listOf(HintKey.TAILNET, HintKey.ROUTE, HintKey.BATTERY, HintKey.MORE), capHints(all).map { it.key })
+    }
+
+    @Test
+    fun capNeverHidesAnError() {
+        val all = HintKey.entries.take(5).map { hint(it, Tone.ERROR) }
+        assertEquals(all, capHints(all))
+        val mixed = all + hint(HintKey.SYNC, Tone.WARNING)
+        assertEquals(all + Hint(HintKey.MORE, null, "+1 more", Tone.MUTED), capHints(mixed))
+    }
+
+    @Test
+    fun threeOrFewerUntouched() {
+        val all = listOf(hint(HintKey.DATA, Tone.MUTED), hint(HintKey.ROUTE, Tone.WARNING), hint(HintKey.AGENTS, Tone.WARNING))
+        assertEquals(all, capHints(all))
+    }
 }

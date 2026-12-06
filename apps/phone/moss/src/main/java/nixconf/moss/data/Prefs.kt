@@ -74,4 +74,87 @@ class Prefs(context: Context) {
             .putInt("clockTo", v.to.toSecondOfDay())
             .putString("clockDays", v.days.joinToString(",") { it.name })
             .apply()
+
+    // ---- ambient (design/moss-ambient): the place, weather cache, memories, rests ----
+
+    /** The place for weather and sun times, rounded to 0.1°; null until the user types a city. */
+    var place: nixconf.moss.model.Place?
+        get() {
+            val name = p.getString("placeName", null) ?: return null
+            if (!p.contains("placeLat")) return null
+            return nixconf.moss.model.Place(name, p.getFloat("placeLat", 0f).toDouble(), p.getFloat("placeLon", 0f).toDouble())
+        }
+        set(v) {
+            val e = p.edit()
+            if (v == null) {
+                e.remove("placeName").remove("placeLat").remove("placeLon")
+            } else {
+                e.putString("placeName", v.name)
+                    .putFloat("placeLat", nixconf.moss.model.round01(v.lat).toFloat())
+                    .putFloat("placeLon", nixconf.moss.model.round01(v.lon).toFloat())
+            }
+            // A new place: the old weather says nothing about it.
+            e.remove("forecastBody").remove("airBody").remove("weatherAt").apply()
+        }
+
+    var weatherOnHome: nixconf.moss.model.WeatherOnHome
+        get() = nixconf.moss.model.WeatherOnHome.parse(p.getString("weatherOnHome", null))
+        set(v) = p.edit().putString("weatherOnHome", v.name).apply()
+
+    /** Paper follows the sun (decision 21A): on by default once a place is set. */
+    var sunPaper: Boolean
+        get() = p.getBoolean("sunPaper", true)
+        set(v) = p.edit().putBoolean("sunPaper", v).apply()
+
+    /** The cached Open-Meteo answers (raw) and when they were fetched (ms; 0 = never). */
+    var forecastBody: String?
+        get() = p.getString("forecastBody", null)
+        set(v) = p.edit().putString("forecastBody", v).apply()
+    var airBody: String?
+        get() = p.getString("airBody", null)
+        set(v) = p.edit().putString("airBody", v).apply()
+    var weatherAt: Long
+        get() = p.getLong("weatherAt", 0L)
+        set(v) = p.edit().putLong("weatherAt", v).apply()
+
+    /** Immich API key with memory.read only, for "on this day" (counts only). */
+    var immichKey: String
+        get() = p.getString("immichKey", "")!!
+        set(v) = p.edit().putString("immichKey", v.trim()).apply()
+
+    /** Today's memories as "year:count" pairs, and the day they're for (epoch day). */
+    var memories: Pair<Long, List<nixconf.moss.model.Memory>>?
+        get() {
+            if (!p.contains("memoriesDay")) return null
+            val list = p.getString("memories", "")!!.split(',').mapNotNull { pair ->
+                pair.split(':').takeIf { it.size == 2 }?.let { (y, n) -> y.toIntOrNull()?.let { yy -> n.toIntOrNull()?.let { nixconf.moss.model.Memory(yy, it) } } }
+            }
+            return p.getLong("memoriesDay", 0L) to list
+        }
+        set(v) = if (v == null) {
+            p.edit().remove("memoriesDay").remove("memories").apply()
+        } else {
+            p.edit().putLong("memoriesDay", v.first).putString("memories", v.second.joinToString(",") { "${it.year}:${it.photos}" }).apply()
+        }
+
+    /** The day the memory line was tapped (it's done for that day). */
+    var memoryDone: java.time.LocalDate?
+        get() = p.getLong("memoryDone", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }?.let(java.time.LocalDate::ofEpochDay)
+        set(v) = p.edit().putLong("memoryDone", v?.toEpochDay() ?: Long.MIN_VALUE).apply()
+
+    /** Calendars switched off in Settings (CalendarInfo.key); every other visible one counts. */
+    var calendarsOff: Set<String>
+        get() = p.getStringSet("calendarsOff", emptySet())!!.toSet()
+        set(v) = p.edit().putStringSet("calendarsOff", v).apply()
+
+    /** Human-line kinds swiped away ("not today"), until (inclusive) that day. */
+    var resting: Map<nixconf.moss.model.HumanKind, java.time.LocalDate>
+        get() = nixconf.moss.model.HumanKind.entries.mapNotNull { k ->
+            p.getLong("rest_${k.name}", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }?.let { k to java.time.LocalDate.ofEpochDay(it) }
+        }.toMap()
+        set(v) {
+            val e = p.edit()
+            nixconf.moss.model.HumanKind.entries.forEach { k -> v[k]?.let { e.putLong("rest_${k.name}", it.toEpochDay()) } ?: e.remove("rest_${k.name}") }
+            e.apply()
+        }
 }

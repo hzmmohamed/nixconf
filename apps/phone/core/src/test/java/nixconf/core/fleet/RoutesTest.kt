@@ -64,7 +64,15 @@ class RoutesTest {
         assertNull(a.waiting)
         assertNull(a.working)
         assertNull(a.serverMode)
+        assertNull(a.waitingSince)
         assertNull(parseRoutesAnswer("[]"))
+    }
+
+    @Test
+    fun parseRoutesAnswerReadsTheOldestWait() {
+        assertEquals(1700000000L, parseRoutesAnswer("""{"host": "b", "peers": [], "waiting": 1, "waiting_since": 1700000000}""")!!.waitingSince)
+        assertNull(parseRoutesAnswer("""{"host": "b", "peers": [], "waiting_since": "soon"}""")!!.waitingSince)
+        assertNull(parseRoutesAnswer("""{"host": "b", "peers": [], "waiting_since": 0}""")!!.waitingSince)
     }
 
     @Test

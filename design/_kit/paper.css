@@ -151,3 +151,17 @@
 .app .np-card { margin: 0 var(--gutter); padding: var(--space-m) 0 var(--space-s); }
 .app .np-card .np-row { padding: 0 var(--space-xs) 0 var(--space-l); }
 .app .paused .np-title { color: var(--fg-muted); }
+
+/* ambient (NEW, design/moss-ambient): one muted "human line" above the favourites, the day sheet,
+   paper tone by time of day, and the moss patch. Tints are mixes of existing tokens only. */
+.app .human { display: flex; align-items: center; gap: var(--space-s); min-height: var(--touch); padding: 0 var(--space-xl);
+  font: 400 14px/20px var(--font-ui); color: var(--fg-muted); }
+.app .human b { font-weight: 500; color: var(--fg); }
+.app .day-line { display: flex; justify-content: space-between; gap: var(--space-m); padding: 10px var(--gutter);
+  font: 400 14px/20px var(--font-ui); color: var(--fg); border-bottom: var(--hairline-w) solid var(--hairline-soft); }
+.app .day-line span:last-child { color: var(--fg-muted); text-align: end; }
+.app.sun-morning .scr { background: color-mix(in srgb, var(--surface) 96%, var(--info)); }
+.app.sun-low .scr { background: color-mix(in srgb, var(--surface) 91%, var(--warning)); }
+.app.sun-night .scr { background: color-mix(in srgb, var(--surface) 88%, var(--inverse-surface)); }
+.app .moss-patch { position: absolute; inset-inline-end: 0; bottom: 0; width: 220px; height: 260px; pointer-events: none; }
+.app .moss-patch circle { fill: var(--ink-moss); }

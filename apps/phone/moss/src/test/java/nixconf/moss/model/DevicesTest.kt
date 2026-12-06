@@ -13,13 +13,27 @@ class DevicesTest {
     }
 
     @Test
-    fun offByDesignIsFaintOff() {
-        assertEquals(listOf("off" to null), row(Fx.snap(), "fern").states)
+    fun offByDesignSleepsInGardenWords() {
+        assertEquals(listOf("dormant" to null), row(Fx.snap(), "fern").states)
+        assertEquals(listOf("asleep" to null), row(Fx.snap(routes = Fx.routes(peers = listOf("maple"))), "peacelily").states)
+    }
+
+    @Test
+    fun upIsEvergreenOrAwakeButFaultsStayLiteral() {
+        assertEquals(listOf("evergreen" to Tone.MUTED), row(Fx.snap(), "maple").states)
+        assertEquals(listOf("down" to Tone.WARNING), row(Fx.snap(routes = Fx.routes(peers = listOf("peacelily"))), "maple").states)
+    }
+
+    @Test
+    fun waitingAgeInTheSheet() {
+        val since = Fx.NOW / 1000 - 40 * 60
+        val s = Fx.snap(routes = Fx.routes(waiting = 1).copy(waitingSince = since))
+        assertEquals("1 waiting 40m" to Tone.WARNING, row(s, "butternut").states.last())
     }
 
     @Test
     fun peacelilyModelsCold() {
-        assertEquals(listOf("up" to Tone.MUTED, "models cold" to null), row(Fx.snap(models = false), "peacelily").states)
+        assertEquals(listOf("awake" to Tone.MUTED, "models cold" to null), row(Fx.snap(models = false), "peacelily").states)
     }
 
     @Test
