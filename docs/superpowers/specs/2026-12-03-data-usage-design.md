@@ -75,8 +75,10 @@ change course.
 - A collector that slows the machine or loses data silently. Every minute
   says how much of the interface's traffic it attributed ("counted 93%"), and
   the rest shows as **Not traced**.
-- Counting traffic that doesn't use the quota, e.g. office Wi-Fi, LAN copies
-  to maple, loopback, Docker bridges.
+- Counting traffic that doesn't use the quota (office Wi-Fi, LAN copies to
+  maple, loopback, Docker bridges) *toward the quota*. Since round 3
+  (2026-12-06) internet traffic on every network is shown too, tagged by
+  network; LAN, loopback and bridges still count nowhere.
 
 ## Constraints
 
@@ -161,8 +163,9 @@ Every minute it:
    - While `flake.networks.home.gatewayMac` is unset (a TODO for the user in
      `hosts-registry.nix`), wired minutes never count as home. The report
      says so.
-   - Minutes on other connections are stored, tagged with the connection,
-     but they stay out of the quota totals, the bar and the forecast.
+   - Minutes on other connections are stored, tagged with the connection.
+     They stay out of the quota totals and the forecast; the bar number and
+     the report's other views include them (design round 3: 9A, 10A).
 3. **Reads the interface counters** (`/sys/class/net/<dev>/statistics`) for
    the default-route device. This is the minute's ground truth: attributed
    bytes divided by interface bytes gives "counted N%", and the remainder is

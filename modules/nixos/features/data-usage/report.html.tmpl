@@ -35,21 +35,29 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
 .num { text-align: right; } tr.sub td:first-child { padding-left: 28px; color: var(--fgMuted); }
 .tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--hairline);
   border-radius: 6px; padding: 6px 8px; font-size: 12px; display: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 14px; }
+.chips button { font: inherit; font-size: 12px; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--hairline);
+  background: none; color: var(--fg); cursor: pointer; }
+.chips button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.typical { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 16px; margin: 12px 0 16px; }
+.typical .nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.typical .big { font-size: 24px; }
+.typical .card { overflow-x: auto; }
+@media (max-width: 900px) { .typical, .typical .nums { grid-template-columns: 1fr; } }
 @media (max-width: 900px) { main { padding: 16px; } .tiles, .charts { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <main>
   <header><h1 id="h1">Data usage</h1><span class="grow"></span><span class="muted cap" id="meta"></span></header>
+  <nav class="chips" id="chips" aria-label="Network"></nav>
   <section class="tiles" id="tiles"></section>
-  <section class="charts">
-    <div class="card"><div>This cycle</div><div class="cap muted">used so far, and where this pace ends</div><div id="burnup"></div></div>
-    <div class="card"><div>Per day, last 14 days</div><div class="legend cap muted" id="legend"></div><div id="bars"></div></div>
-  </section>
+  <section class="charts" id="charts"></section>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="days">Days</button>
     <button role="tab" data-tab="programs">Programs and services</button>
     <button role="tab" data-tab="threads">Threads</button>
+    <span class="grow"></span><span class="cap muted" id="period" style="align-self:center"></span>
   </nav>
   <section class="panel" id="days"></section>
   <section class="panel" id="programs"></section>
@@ -85,14 +93,20 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
     node.addEventListener("mouseleave", () => tip.style.display = "none");
   };
 
-  // meta + tiles
+  // meta
   const T = D.tiles;
   $("h1").textContent = `Data usage · ${D.host}`;
   document.title = `Data usage · ${D.host}`;
-  $("meta").textContent = `updated ${D.generated}` + (D.counted_pct != null ? ` · counted ${D.counted_pct}% of what the network card saw` : "");
   const tile = (label, big, sub, cls = "") => el("div", {class: "tile"}, el("div", {class: "cap muted"}, label),
     el("div", {class: "big " + cls}, big), sub);
-  const meter = T.budget_gb ? el("div", {class: "meter"}, el("b", {style: `width:${Math.min(100, 100 * T.cycle_gb / T.budget_gb)}%`})) : "";
+  const cap = text => el("div", {class: "cap muted"}, text);
+  const table = (heads, rows) => el("table", {}, el("thead", {}, el("tr", {}, ...heads.map(([h, num]) => el("th", num ? {class: "num"} : {}, h)))),
+    el("tbody", {}, ...rows));
+  const td = (v, num) => el("td", num ? {class: "num"} : {}, v);
+  const mtok = n => n ? (n / 1e6).toFixed(1) + " M" : "—";
+  const splitText = nets => nets.map(n => `${n.label} ${n.gb.toFixed(1)}`).join(" · ");
+
+  // The quota cycle, as words (used by the quota view and the other views' cycle tile).
   let fc, fcSub, fcCls = "";
   if (T.verdict === "unset") { fc = "Not set"; fcSub = "data-usage set reset-day N"; }
   else if (T.verdict === "used_up") { fc = "Used up"; fcSub = `${D.host}'s share is spent`; fcCls = "err"; }
@@ -100,14 +114,9 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
     fcSub = `${T.days_early} days before the reset · keep to ${T.per_working_day_gb?.toFixed(1)} GB a working day`; }
   else { fc = "On track"; fcCls = "ok"; fcSub = T.per_working_day_gb != null ? `about ${T.per_working_day_gb.toFixed(0)} GB a working day left` : ""; }
   if (T.learning && T.verdict !== "unset") fcSub += " · learning your week";
-  $("tiles").append(
-    tile("Today, so far", gb(T.today_gb), el("div", {class: "cap muted"}, `↑${T.up_gb.toFixed(1)} ↓${T.down_gb.toFixed(1)}` + (T.usual_gb != null ? ` · usual ${T.weekday} ${T.usual_gb.toFixed(1)}` : ""))),
-    tile("This cycle", T.budget_gb ? `${T.cycle_gb.toFixed(0)} / ${T.budget_gb.toFixed(0)} GB` : gb(T.cycle_gb), meter),
-    tile("Forecast", fc, el("div", {class: "cap muted"}, fcSub), fcCls),
-    tile("Claude tokens this cycle", (T.tokens / 1e6).toFixed(0) + " M", el("div", {class: "cap muted"}, `all sessions on ${D.host}`)));
+  const meter = () => T.budget_gb ? el("div", {class: "meter"}, el("b", {style: `width:${Math.min(100, 100 * T.cycle_gb / T.budget_gb)}%`})) : "";
 
-  // burn-up
-  (() => {
+  function burnup() {
     const B = D.burnup, W = 480, H = 200, L = 34, BOT = 22;
     const start = new Date(B.start + "T12:00"), end = new Date(B.end + "T12:00");
     const span = Math.max(1, (end - start) / 864e5);
@@ -127,20 +136,19 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
     if (T.runout) svg.append(s("circle", {cx: x(T.runout), cy: y(B.budget_gb), r: 4, fill: "var(--warning)"}),
       s("text", {x: x(T.runout) + 8, y: y(B.budget_gb) + 16, style: "fill:var(--fg)"}, `runs out ${longDay(T.runout)}`));
     svg.append(s("text", {x: L, y: H - 6}, longDay(B.start)), s("text", {x: W - 8, y: H - 6, "text-anchor": "end"}, "reset"));
-    $("burnup").append(svg);
-  })();
+    return svg;
+  }
 
-  // stacked bars
-  (() => {
-    for (const ser of D.series) $("legend").append(el("span", {}, el("span", {class: "sw", style: `background:${COL[ser.key]}`}), ser.label));
-    const W = 740, H = 176, L = 34, BOT = 22, n = D.days.length;
-    const tot = d => D.series.reduce((a, ser) => a + d.gb[ser.key], 0);
-    const top = Math.max(1, ...D.days.map(tot)) * 1.1, bw = (W - L) / n;
+  const tot = d => D.series.reduce((a, ser) => a + d.gb[ser.key], 0);
+  function bars(days) {
+    const W = 740, H = 176, L = 34, BOT = 22, n = days.length;
+    const top = Math.max(1, ...days.map(tot)) * 1.1, bw = (W - L) / n;
     const y = v => (H - BOT - 8) * v / top;
     const svg = s("svg", {width: "100%", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "GB per day by category"});
+    const digits = top < 4.4 ? 1 : 0;  // a quiet network: 0.4, 0.8 … rather than 0, 0, 1
     for (let i = 0; i <= 3; i++) { const v = top / 1.1 * i / 3, yy = H - BOT - y(v);
-      svg.append(s("line", {x1: L, x2: W, y1: yy, y2: yy, stroke: "var(--hairlineSoft)"}), s("text", {x: L - 6, y: yy + 4, "text-anchor": "end"}, v.toFixed(0))); }
-    D.days.forEach((d, i) => {
+      svg.append(s("line", {x1: L, x2: W, y1: yy, y2: yy, stroke: "var(--hairlineSoft)"}), s("text", {x: L - 6, y: yy + 4, "text-anchor": "end"}, v.toFixed(digits))); }
+    days.forEach((d, i) => {
       const x0 = L + i * bw + 6, w = Math.max(bw - 12, 2); let yy = H - BOT;
       const g = s("g");
       for (const ser of D.series) { const h = y(d.gb[ser.key]); if (h < 0.5) continue;
@@ -151,27 +159,95 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
         D.series.map(ser => `${ser.label} ${d.gb[ser.key].toFixed(1)}`).join(" · "));
       svg.append(g, s("text", {x: x0 + w / 2, y: H - 6, "text-anchor": "middle"}, day(d.date)));
     });
-    $("bars").append(svg);
-  })();
-
-  // tabs
-  const table = (heads, rows) => el("table", {}, el("thead", {}, el("tr", {}, ...heads.map(([h, num]) => el("th", num ? {class: "num"} : {}, h)))),
-    el("tbody", {}, ...rows));
-  const td = (v, num) => el("td", num ? {class: "num"} : {}, v);
-  $("days").append(table([["Day"], ["Total", 1], ...D.series.map(ser => [ser.label, 1])],
-    [...D.days].reverse().map(d => el("tr", {}, td(longDay(d.date) + (d.before_tracking ? " · before tracking" : "")), td(gb(tot2(d)), 1),
-      ...D.series.map(ser => td(d.gb[ser.key].toFixed(1), 1))))));
-  function tot2(d) { return D.series.reduce((a, ser) => a + d.gb[ser.key], 0); }
-  $("programs").append(table([["Service, container or app"], ["Program"], ["Quota used", 1], ["of it up", 1]],
-    D.programs.map(p => el("tr", {}, td(p.name), td(p.program), td(gb(p.gb), 1), td((p.tx / 1e9).toFixed(1), 1)))));
-  if (D.tailnet.length) $("programs").append(el("p", {class: "cap muted"}, "Tailnet this cycle (not quota itself): " +
-    D.tailnet.map(t => `${t.peer} ${gb(t.gb)}`).join(" · ")));
-  const rows = [];
-  for (const t of D.threads) {
-    rows.push(el("tr", {}, td(t.title), td(t.project || ""), td(gb(t.gb), 1), td(t.up_gb.toFixed(1), 1), td((t.tokens / 1e6).toFixed(1) + " M", 1)));
-    for (const c of t.children) rows.push(el("tr", {class: "sub"}, td(c.title), td(""), td(gb(c.gb), 1), td(""), td(c.tokens ? (c.tokens / 1e6).toFixed(1) + " M" : "—", 1)));
+    return svg;
   }
-  $("threads").append(table([["Thread"], ["Project"], ["Quota used", 1], ["of it up", 1], ["Claude tokens", 1]], rows));
+  const legend = () => el("div", {class: "legend cap muted"}, ...D.series.map(ser =>
+    el("span", {}, el("span", {class: "sw", style: `background:${COL[ser.key]}`}), ser.label)));
+  const card = (title, sub, ...kids) => el("div", {class: "card"}, el("div", {}, title), cap(sub), ...kids);
+
+  function typical() {
+    const Y = D.typical;
+    if (!Y.enough) return el("p", {class: "cap muted"},
+      `A typical thread: ${Y.threads} thread${Y.threads === 1 ? "" : "s"} with traffic in the last ${Y.days} days; estimates start at 5.`);
+    const num = (label, big, sub) => el("div", {}, cap(label), el("div", {class: "big"}, big), cap(sub));
+    return el("div", {class: "typical"},
+      card("A typical thread", `last ${Y.days} days, every network · ${Y.threads} threads`,
+        el("div", {class: "nums"},
+          num("Per thread", gb(Y.median_gb), `half under, 1 in 10 over ${gb(Y.p90_gb)}`),
+          num("Per hour of work", Y.per_hour_gb != null ? gb(Y.per_hour_gb) : "–", "hours with traffic"),
+          num("Per million Claude tokens", Y.per_mtok_mb != null ? Y.per_mtok_mb.toFixed(0) + " MB" : "–", "the API alone; builds come on top"))),
+      card("By project and kind", "median per thread, and the heaviest part",
+        table([["Project"], ["Threads", 1], ["Median", 1], ["1 in 10 over", 1], ["Mostly"]],
+          Y.kinds.map(k => el("tr", {}, td(k.label), td(k.threads, 1), td(gb(k.median_gb), 1), td(gb(k.p90_gb), 1), td(k.mostly))))));
+  }
+
+  // One network's page (decision 10A): every chart and tab follows the chip.
+  function render(key) {
+    const V = D.views[key] || D.views.all, isQuota = key === "quota", isAll = key === "all";
+    const scopeLabel = (D.scopes.find(x => x.key === key) || D.scopes[0]).label;
+    const periodText = isQuota && T.verdict !== "unset" ? "this cycle" : `last ${V.period.days} days`;
+    $("meta").textContent = `updated ${D.generated}` + (V.counted_pct != null ? ` · counted ${V.counted_pct}% of what the network card saw` : "");
+    $("period").textContent = periodText;
+    const usual = V.usual_gb != null ? ` · usual ${T.weekday} ${V.usual_gb.toFixed(1)}` : "";
+    const quotaNets = D.networks.filter(n => !n.quota);
+    if (isQuota) {
+      $("tiles").replaceChildren(
+        tile("Today on the quota", gb(V.today_gb), cap(`↑${V.up_gb.toFixed(1)} ↓${V.down_gb.toFixed(1)}` + usual)),
+        tile("This cycle", T.budget_gb ? `${T.cycle_gb.toFixed(0)} / ${T.budget_gb.toFixed(0)} GB` : gb(T.cycle_gb), meter()),
+        tile("Forecast", fc, cap(fcSub), fcCls),
+        tile("Claude tokens this cycle", (T.tokens / 1e6).toFixed(0) + " M", cap(`all sessions on ${D.host}`)));
+      $("charts").replaceChildren(
+        card("This cycle", "used so far, and where this pace ends", burnup()),
+        card("Per day, last 14 days", "on the quota, by what used it", legend(), bars(V.days)));
+    } else {
+      const todayNets = isAll && quotaNets.length ? `↑${V.up_gb.toFixed(1)} ↓${V.down_gb.toFixed(1)} · ${quotaNets.length + 1} networks in ${V.period.days} days` : `↑${V.up_gb.toFixed(1)} ↓${V.down_gb.toFixed(1)}`;
+      $("tiles").replaceChildren(
+        tile(isAll ? "Today, so far" : `Today on ${scopeLabel}`, gb(V.today_gb), cap(todayNets + usual)),
+        tile(`Last ${V.period.days} days`, gb(V.period_gb), cap(isAll ? splitText(D.networks) : "not quota")),
+        tile("Quota cycle", T.budget_gb ? `${T.cycle_gb.toFixed(0)} / ${T.budget_gb.toFixed(0)} GB` : fc,
+          el("div", {}, meter(), cap(T.budget_gb ? fc + (fcSub ? " · " + fcSub : "") : fcSub)), T.budget_gb ? "" : fcCls),
+        tile(`Usual ${T.weekday}`, V.usual_gb != null ? gb(V.usual_gb) : "–", cap(isAll ? "every network, last 8 weeks" : `on ${scopeLabel}, last 8 weeks`)));
+      $("charts").replaceChildren(
+        card(`By network, last ${V.period.days} days`, "where the bytes went",
+          table([["Network"], ["GB", 1], ["of it up", 1]],
+            D.networks.map(n => el("tr", {}, td(n.label), td(n.gb.toFixed(1), 1), td(n.up_gb.toFixed(1), 1))))),
+        card("Per day, last 14 days", `${isAll ? "every network" : scopeLabel}, by what used it`, legend(), bars(V.days)));
+    }
+
+    $("days").replaceChildren(table([["Day"], ["Total", 1], ...D.series.map(ser => [ser.label, 1])],
+      [...V.days].reverse().map(d => el("tr", {}, td(longDay(d.date) + (d.before_tracking ? " · before tracking" : "")), td(gb(tot(d)), 1),
+        ...D.series.map(ser => td(d.gb[ser.key].toFixed(1), 1))))));
+
+    const used = isQuota ? "Quota used" : "GB";
+    $("programs").replaceChildren(table([["Service, container or app"], ["Program"], [used, 1], ["of it up", 1]],
+      V.programs.map(p => el("tr", {}, td(p.name), td(p.program), td(gb(p.gb), 1), td((p.tx / 1e9).toFixed(1), 1)))));
+    if (D.tailnet.length) $("programs").append(el("p", {class: "cap muted"}, "Tailnet this cycle (not quota itself): " +
+      D.tailnet.map(t => `${t.peer} ${gb(t.gb)}`).join(" · ")));
+
+    const rows = [];
+    for (const t of V.threads) {
+      rows.push(el("tr", {}, td(t.title), td(t.project || ""), td(gb(t.gb), 1), ...(isAll ? [td(t.quota_gb.toFixed(1), 1)] : []),
+        td(t.up_gb.toFixed(1), 1), td(mtok(t.tokens), 1)));
+      for (const c of t.children) rows.push(el("tr", {class: "sub"}, td(c.title), td(""), td(gb(c.gb), 1), ...(isAll ? [td("")] : []),
+        td(""), td(mtok(c.tokens), 1)));
+    }
+    $("threads").replaceChildren(typical(),
+      table([["Thread"], ["Project"], [isAll ? "Every network" : used, 1], ...(isAll ? [["of it quota", 1]] : []), ["of it up", 1], ["Claude tokens", 1]], rows));
+
+    [...$("chips").children].forEach(b => b.setAttribute("aria-pressed", b.dataset.scope === key));
+  }
+
+  // Chips: every network first; the choice is remembered in this browser.
+  const KEY = "data-usage:network";
+  let saved = null;
+  try { saved = localStorage.getItem(KEY); } catch (e) { /* storage blocked: start on every network */ }
+  for (const sc of D.scopes) {
+    const b = el("button", {"data-scope": sc.key, "aria-pressed": "false"}, sc.label);
+    b.onclick = () => { render(sc.key); try { localStorage.setItem(KEY, sc.key); } catch (e) { /* not remembered */ } };
+    $("chips").append(b);
+  }
+  if (D.scopes.length < 3) $("chips").append(el("span", {class: "cap muted"}, "· other networks appear once they carry traffic"));
+  render(D.views[saved] ? saved : "all");
 
   const tabs = [...document.querySelectorAll(".tabs button")];
   const show = name => { tabs.forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));

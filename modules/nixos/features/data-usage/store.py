@@ -67,6 +67,31 @@ class Consumer:
     image: Optional[str] = None
 
 
+def scope_sql(scope: str, traffic: bool = False, alias: str = ""):
+    """(WHERE fragment, args) for a scope: "all" (every network), "quota", or
+    "net:<connection>" (that connection's non-quota minutes). For the traffic
+    table, scopes other than the quota keep internet bytes only (the quota
+    flag already means public)."""
+    a = f"{alias}." if alias else ""
+    if scope == "quota":
+        return f"{a}quota = 1", ()
+    if scope.startswith("net:"):
+        where, args = f"{a}quota = 0 AND {a}conn = ?", (scope[4:],)
+    else:
+        where, args = "1 = 1", ()
+    if traffic:
+        where += f" AND {a}rclass = 'public'"
+    return where, args
+
+
+def scope_label(scope: str) -> str:
+    if scope == "quota":
+        return "home · quota"
+    if scope.startswith("net:"):
+        return scope[4:] or "no connection"
+    return "Every network"
+
+
 def _local_day(ts: int) -> date:
     return datetime.fromtimestamp(ts).date()
 
@@ -187,18 +212,22 @@ class Store:
                     "ON CONFLICT DO UPDATE SET tx = tx + excluded.tx, rx = rx + excluded.rx")
 
     # ------------------------------------------------------------ reads
-    def daily_quota_gb(self, today: date, days: int):
-        """GB per local day on quota connections (interface counters); days
-        with no tracked minute fall back to the vnstat backfill."""
+    def daily_gb(self, today: date, days: int, scope: str = "quota"):
+        """GB per local day in `scope` (interface counters minus LAN); for the
+        quota and every network, days with no tracked minute fall back to the
+        vnstat backfill."""
         start = today - timedelta(days=days - 1)
         lo = int(datetime.combine(start, datetime.min.time()).timestamp())
+        where, args = scope_sql(scope)
         out = {}
-        for ts, tx, rx in self.db.execute("SELECT ts, tx, rx FROM iface WHERE quota = 1 AND ts >= ?", (lo,)):
+        for ts, tx, rx in self.db.execute(f"SELECT ts, tx, rx FROM iface WHERE {where} AND ts >= ?", (*args, lo)):
             d = _local_day(ts)
             out[d] = out.get(d, 0.0) + (tx + rx) / GB
-        for ts, tx, rx in self.db.execute("SELECT ts, tx, rx FROM lan WHERE quota = 1 AND ts >= ?", (lo,)):
+        for ts, tx, rx in self.db.execute(f"SELECT ts, tx, rx FROM lan WHERE {where} AND ts >= ?", (*args, lo)):
             d = _local_day(ts)
             out[d] = max(out.get(d, 0.0) - (tx + rx) / GB, 0.0)
+        if scope not in ("quota", "all"):
+            return out
         tracked = {_local_day(ts) for (ts,) in self.db.execute("SELECT ts FROM iface WHERE ts >= ?", (lo,))}
         for day, tx, rx in self.db.execute("SELECT day, sum(tx), sum(rx) FROM backfill GROUP BY day"):
             d = date.fromisoformat(day)
@@ -206,12 +235,38 @@ class Store:
                 out[d] = out.get(d, 0.0) + (tx + rx) / GB
         return out
 
+    def daily_quota_gb(self, today: date, days: int):
+        return self.daily_gb(today, days, "quota")
+
+    def split(self, lo, hi, scope: str = "quota"):
+        """(tx, rx) internet bytes in [lo, hi) and `scope`: interface counters minus LAN."""
+        where, args = scope_sql(scope)
+        q = f"SELECT coalesce(sum(tx),0), coalesce(sum(rx),0) FROM {{}} WHERE {where} AND ts >= ? AND ts < ?"
+        tx, rx = self.db.execute(q.format("iface"), (*args, lo, hi)).fetchone()
+        ltx, lrx = self.db.execute(q.format("lan"), (*args, lo, hi)).fetchone()
+        return max(tx - ltx, 0), max(rx - lrx, 0)
+
     def quota_split(self, lo, hi):
         """(tx, rx) quota bytes in [lo, hi): interface counters minus LAN."""
-        q = "SELECT coalesce(sum(tx),0), coalesce(sum(rx),0) FROM {} WHERE quota = 1 AND ts >= ? AND ts < ?"
-        tx, rx = self.db.execute(q.format("iface"), (lo, hi)).fetchone()
-        ltx, lrx = self.db.execute(q.format("lan"), (lo, hi)).fetchone()
-        return max(tx - ltx, 0), max(rx - lrx, 0)
+        return self.split(lo, hi, "quota")
+
+    def networks(self, lo, hi):
+        """Internet bytes per network in [lo, hi), biggest first:
+        [{"scope", "label", "quota", "tx", "rx"}]. Quota minutes are one entry
+        (home Wi-Fi and the home cable alike); the rest by connection name."""
+        acc = {}
+        for table, sign in (("iface", 1), ("lan", -1)):
+            for conn, quota, tx, rx in self.db.execute(
+                    f"SELECT conn, quota, sum(tx), sum(rx) FROM {table} WHERE ts >= ? AND ts < ? GROUP BY 1, 2", (lo, hi)):
+                key = "quota" if quota else f"net:{conn or ''}"
+                a = acc.setdefault(key, [0, 0])
+                a[0] += sign * tx
+                a[1] += sign * rx
+        out = [{"scope": k, "label": scope_label(k), "quota": k == "quota", "tx": max(tx, 0), "rx": max(rx, 0)}
+               for k, (tx, rx) in acc.items()]
+        out = [n for n in out if n["tx"] + n["rx"] > 0]
+        out.sort(key=lambda n: -(n["tx"] + n["rx"]))
+        return out
 
     def backfill_days(self):
         return {date.fromisoformat(d) for (d,) in self.db.execute("SELECT DISTINCT day FROM backfill")}

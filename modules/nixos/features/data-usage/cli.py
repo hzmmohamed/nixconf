@@ -1,9 +1,9 @@
-"""data-usage: this host's quota use, for the bar, the terminal and the report.
+"""data-usage: this host's data use on every network, and its quota, for the bar, the terminal and the report.
 
     data-usage bar                      Waybar JSON (GB today, verdict tooltip)
     data-usage today [--json]           today by category
-    data-usage report [--days N|--cycle] [--json]
-    data-usage threads [--today|--cycle] [--json]
+    data-usage report [--days N|--cycle] [--network all|quota|NAME] [--json]
+    data-usage threads [--today|--cycle] [--network all|quota|NAME] [--json]
     data-usage set reset-day N | quota GB | share PCT
     data-usage topup GB [--date YYYY-MM-DD]
     data-usage refresh                  tokens, T3 threads, report page, warnings
@@ -53,16 +53,6 @@ class Ctx:
         self._store = self._udb = None
         self._daily = {}
 
-    def connection(self):
-        """(name, dev, counts toward the quota) of the current uplink."""
-        fake = self.env.get("DATA_USAGE_CONN")  # tests: "name:dev:0|1"
-        if fake:
-            name, dev, q = fake.rsplit(":", 2)
-            return name, dev, q == "1"
-        import collector
-        name, dev = collector.RealSystem().active_connection()
-        return name, dev, collector.is_quota_minute(name, dev, Path("/run/trusted-networks"))
-
     def no_access(self) -> bool:
         """The store's directory exists but this session can't enter it."""
         d = self.db_path.parent
@@ -89,10 +79,10 @@ class Ctx:
             if db is not None:
                 db.close()
 
-    def daily(self, days=70):
-        if days not in self._daily:  # the bar asks several times per run
-            self._daily[days] = self.store.daily_quota_gb(self.today, days)
-        return self._daily[days]
+    def daily(self, days=70, scope="quota"):
+        if (days, scope) not in self._daily:  # the bar asks several times per run
+            self._daily[days, scope] = self.store.daily_gb(self.today, days, scope)
+        return self._daily[days, scope]
 
     def forecast(self):
         return core.forecast(self.daily(), self.today, self.day_fraction, self.settings)
@@ -107,15 +97,16 @@ def _gb(x):
 def tooltip(ctx: Ctx) -> tuple:
     f = ctx.forecast()
     lo, hi = views.bounds(ctx.today, ctx.today)
-    tx, rx = views.iface_split(ctx.store, lo, hi)
-    lines = [f"<b>Data today   {_gb((tx + rx) / GB)}</b>   ↑{tx / GB:.1f}  ↓{rx / GB:.1f}"]
-    conn, dev, on_quota = ctx.connection()
-    if conn and not on_quota:
-        # Not the home network: nothing here counts, so say so (else "0.0G" looks broken).
-        here = ctx.store.db.execute("SELECT coalesce(sum(tx + rx), 0) FROM iface WHERE quota = 0 AND conn = ? "
-                                    "AND ts >= ? AND ts < ?", (conn, lo, hi)).fetchone()[0]
-        lines += [f"<b>Off quota.</b> On {html.escape(conn)}: traffic here doesn't count.",
-                  f"{_gb(here / GB)} here today.", ""]
+    # Decision 9A: the number is today on every network; the colour and the
+    # verdict below stay about the quota.
+    tx, rx = views.iface_split(ctx.store, lo, hi, "all")
+    lines = [f"<b>Data today   {_gb((tx + rx) / GB)}</b>   every network ↑{tx / GB:.1f}  ↓{rx / GB:.1f}"]
+    nets = ctx.store.networks(lo, hi)
+    if any(not n["quota"] for n in nets):
+        for n in nets:
+            label = html.escape(n["label"][:12])
+            lines.append(f"  {label:<12}{_gb((n['tx'] + n['rx']) / GB):>8}   {'quota' if n['quota'] else 'not quota'}")
+    lines.append("")
     learning = " (learning your week)" if f.learning and f.verdict != "unset" else ""
     if f.verdict == "unset":
         lines += ["No quota cycle yet. Set the reset day:", "  data-usage set reset-day N"]
@@ -126,31 +117,31 @@ def tooltip(ctx: Ctx) -> tuple:
         lines += [f"<b>Over pace.</b> At this rate {ctx.host}'s share",
                   f"runs out <b>{f.runout:%a %-d %b}</b>, {early} days before the reset.{learning}"]
         if f.per_working_day_gb is not None:
-            lines.append(f"To last: up to {f.per_working_day_gb:.1f} GB a working day.")
+            lines.append(f"To last: up to {f.per_working_day_gb:.1f} GB of quota a working day.")
     else:
         left = f.budget_gb - f.used_gb
-        lines += [f"<b>On track.</b> {left:.0f} GB left of {ctx.host}'s {f.budget_gb:.0f},{learning}"]
+        lines += [f"<b>Quota on track.</b> {left:.0f} GB left of {ctx.host}'s {f.budget_gb:.0f},{learning}"]
         if f.per_working_day_gb is not None:
             lines.append(f"about {f.per_working_day_gb:.0f} GB a working day until the reset.")
     if f.verdict != "unset":
         pct = min(f.used_gb / f.budget_gb, 1.0) if f.budget_gb else 0
         filled = round(pct * 22)
         lines += ["", f"Cycle  {f.used_gb:.0f} / {f.budget_gb:.0f} GB  {'━' * filled}{'─' * (22 - filled)} {pct * 100:.0f}%"]
-    daily = ctx.daily(14)
+    daily = ctx.daily(14, "all")
     vals = [daily.get(ctx.today - timedelta(days=13 - i), 0.0) for i in range(14)]
     top = max(vals) or 1
     spark = "".join(SPARK[min(7, int(v / top * 7.999))] for v in vals)
-    quiet = sorted(set(range(7)) - core.working_weekdays(core.weekday_profile(ctx.daily(), ctx.today)))
+    quiet = sorted(set(range(7)) - core.working_weekdays(core.weekday_profile(ctx.daily(70, "all"), ctx.today)))
     quiet_s = f"  {'–'.join(DAY_NAMES[d] for d in quiet)} quiet" if 0 < len(quiet) <= 3 else ""
     if quiet == [4, 5]:
         quiet_s = "  Fri–Sat quiet"
     lines.append(f"14 days {spark}{quiet_s}")
 
-    cats = views.by_category(ctx.store, lo, hi)
-    ths = views.threads(ctx.store, ctx.udb, lo, hi, ctx.today, ctx.today)
+    cats = views.by_category(ctx.store, lo, hi, "all")
+    ths = views.threads(ctx.store, ctx.udb, lo, hi, ctx.today, ctx.today, "all")
     notes = {
         "agents": f"{html.escape(ths[0]['title'][:28])} {ths[0]['gb']:.1f}" if ths else "",
-        "ci": f"{views.ci_jobs(ctx.store, lo, hi)} jobs",
+        "ci": f"{views.ci_jobs(ctx.store, lo, hi, 'all')} jobs",
         "nix": "",
         "desktop": f"{cats['untraced'] / GB:.1f} not traced" if cats["untraced"] else "",
     }
@@ -159,7 +150,7 @@ def tooltip(ctx: Ctx) -> tuple:
         n = cats[c] + (cats["untraced"] if c == "desktop" else 0)
         lines.append(f"  {views.CATEGORY_LABEL[c]:<12}{_gb(n / GB):>8}   {notes[c]}".rstrip())
     lines += ["", "Click: report · right-click: today by thread"]
-    return f.verdict, "\n".join(lines), (tx + rx) / GB, bool(conn and not on_quota)
+    return f.verdict, "\n".join(lines), (tx + rx) / GB
 
 
 def cmd_bar(ctx, args):
@@ -167,12 +158,11 @@ def cmd_bar(ctx, args):
         print(json.dumps({"text": "?", "tooltip": NO_ACCESS, "class": ["noaccess"], "alt": "noaccess"}))
         return 0
     try:
-        verdict, tip, today, off = tooltip(ctx)
+        verdict, tip, today = tooltip(ctx)
     except Exception as e:  # noqa: BLE001 - the bar must always get JSON
         print(json.dumps({"text": "?", "tooltip": f"data-usage: {html.escape(str(e))}", "class": ["error"], "alt": "error"}))
         return 0
-    cls = [verdict] + (["offquota"] if off else [])
-    print(json.dumps({"text": core.fmt_gb(today), "tooltip": tip, "class": cls, "alt": verdict}, ensure_ascii=False))
+    print(json.dumps({"text": core.fmt_gb(today), "tooltip": tip, "class": [verdict], "alt": verdict}, ensure_ascii=False))
     return 0
 
 
@@ -180,17 +170,24 @@ def cmd_bar(ctx, args):
 
 def cmd_today(ctx, args):
     lo, hi = views.bounds(ctx.today, ctx.today)
-    tx, rx = views.iface_split(ctx.store, lo, hi)
-    cats = views.by_category(ctx.store, lo, hi)
+    tx, rx = views.iface_split(ctx.store, lo, hi, "all")
+    qtx, qrx = views.iface_split(ctx.store, lo, hi, "quota")
+    cats = views.by_category(ctx.store, lo, hi, "all")
     f = ctx.forecast()
     data = {"date": ctx.today.isoformat(), "today_gb": (tx + rx) / GB, "up_gb": tx / GB, "down_gb": rx / GB,
+            "quota_gb": (qtx + qrx) / GB,
+            "networks": {n["label"]: (n["tx"] + n["rx"]) / GB for n in ctx.store.networks(lo, hi)},
             "categories": {k: v / GB for k, v in cats.items()}, "tailnet_gb": views.tailnet_bytes(ctx.store, lo, hi) / GB,
             "verdict": f.verdict, "cycle_used_gb": f.used_gb, "budget_gb": f.budget_gb,
             "runout": f.runout.isoformat() if f.runout else None, "per_working_day_gb": f.per_working_day_gb}
     if args.json:
         print(json.dumps(data, indent=2))
         return 0
-    print(f"{ctx.today}  {data['today_gb']:.2f} GB (↑{data['up_gb']:.2f} ↓{data['down_gb']:.2f})  {f.verdict.replace('_', ' ')}")
+    print(f"{ctx.today}  {data['today_gb']:.2f} GB every network (↑{data['up_gb']:.2f} ↓{data['down_gb']:.2f})  "
+          f"quota {data['quota_gb']:.2f} GB, {f.verdict.replace('_', ' ')}")
+    for k, v in data["networks"].items():
+        print(f"  {k:<16}{v:8.2f} GB")
+    print("by what used it:")
     for k, v in data["categories"].items():
         print(f"  {views.CATEGORY_LABEL[k]:<12}{v:8.2f} GB")
     print(f"  tailnet     {data['tailnet_gb']:8.2f} GB (not quota)")
@@ -206,15 +203,20 @@ def _period(ctx, args):
     return ctx.today - timedelta(days=(getattr(args, "days", None) or 14) - 1), ctx.today
 
 
+def _scope(args):
+    n = getattr(args, "network", None) or "all"
+    return n if n in ("all", "quota") else f"net:{n}"
+
+
 def cmd_threads(ctx, args):
     start, end = _period(ctx, args)
     lo, hi = views.bounds(start, end)
-    rows = views.threads(ctx.store, ctx.udb, lo, hi, start, end)
+    rows = views.threads(ctx.store, ctx.udb, lo, hi, start, end, _scope(args))
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
-    print(f"threads {start} … {end}")
-    print(f"{'thread':<44}{'quota':>10}{'tokens':>10}")
+    print(f"threads {start} … {end}, {views.scope_label(_scope(args))}")
+    print(f"{'thread':<44}{'GB':>10}{'tokens':>10}")
     for t in rows:
         print(f"{t['title'][:43]:<44}{t['gb']:>7.2f} GB{t['tokens'] / 1e6:>8.1f} M")
         for c in t["children"]:
@@ -224,7 +226,7 @@ def cmd_threads(ctx, args):
 
 def cmd_report(ctx, args):
     start, end = _period(ctx, args)
-    days = views.per_day_categories(ctx.store, start, end)
+    days = views.per_day_categories(ctx.store, start, end, _scope(args))
     if args.json:
         print(json.dumps([{"date": d.isoformat(), **{k: v / GB for k, v in c.items()}} for d, c in days], indent=2))
         return 0
@@ -291,6 +293,7 @@ def parser():
         g.add_argument("--cycle", action="store_true")
         g.add_argument("--days", type=int)
         p.add_argument("--json", action="store_true")
+        p.add_argument("--network", metavar="all|quota|NAME", help="every network (default), the quota, or one connection")
     p = sub.add_parser("set")
     p.add_argument("key", choices=["reset-day", "quota", "share"])
     p.add_argument("value")
