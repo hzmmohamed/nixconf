@@ -1,8 +1,9 @@
 """`data-usage refresh`: tokens, T3 thread metadata, the report page, warnings.
 
 The page is static (decision 3A/4A in design/data-usage): data embedded as
-JSON, charts drawn by inline script, colours from the desktop palette files
-`data-usage.json` the theme module renders per mode. No server, no CDN.
+JSON, charts drawn by inline script, colours from the system design tokens
+(Linen, design/tokens/system/tokens.css) inlined whole: light, and dark under
+prefers-color-scheme. No server, no CDN, no runtime theme file.
 """
 import json
 import os
@@ -19,11 +20,13 @@ from store import GB
 SERIES = ["agents", "ci", "nix", "desktop", "untraced"]
 SERIES_LABEL = {"agents": "Agents", "ci": "CI and containers", "nix": "Nix", "desktop": "Desktop apps",
                 "untraced": "Not traced"}
-PALETTE_KEYS = ["surface", "surfaceLow", "fg", "fgMuted", "fgFaint", "hairline", "hairlineSoft", "accent",
-                "warning", "error", "success", "series1", "series2", "series3", "series4", "seriesOther"]
 TEMPLATE = Path(__file__).resolve().parent / "report.html.tmpl"
 PERIOD_DAYS = 30  # what the non-quota views look back over
 TYPICAL_DAYS = 60  # what "a typical thread" is learned from
+# The packaged CLI sets DATA_USAGE_TOKENS_CSS to the store copy; from the
+# source tree (the unit tests) it is the checked-in file.
+TOKENS_CSS = Path(os.environ.get("DATA_USAGE_TOKENS_CSS")
+                  or Path(__file__).resolve().parents[4] / "design" / "tokens" / "system" / "tokens.css")
 LEVEL_TEXT = {
     "over_pace": "Data: over pace",
     "80": "Data: 80% of {host}'s share used",
@@ -131,32 +134,11 @@ def scope_view(store, udb, today: date, scope: str, period, daily=None) -> dict:
 
 # ---------------------------------------------------------------- page
 
-def _palette_css(light, dark) -> str:
-    def block(p):
-        return "".join(f"--{k}:{p[k]};" for k in PALETTE_KEYS if k in p)
-    if not light or not dark:
-        return ":root{--surface:Canvas;--surfaceLow:Canvas;--fg:CanvasText;--fgMuted:GrayText;--fgFaint:GrayText;" \
-               "--hairline:GrayText;--hairlineSoft:GrayText;--accent:LinkText;--warning:CanvasText;--error:CanvasText;" \
-               "--success:CanvasText;--series1:LinkText;--series2:VisitedText;--series3:CanvasText;" \
-               "--series4:GrayText;--seriesOther:GrayText}"
-    return (f":root{{{block(light)}}}@media (prefers-color-scheme: dark){{:root{{{block(dark)}}}}}")
-
-
-def render_report(data: dict, light, dark) -> str:
+def render_report(data: dict) -> str:
     page = TEMPLATE.read_text()
     blob = json.dumps(data).replace("<", "\\u003c")  # no </script>, no <!-- inside the script
-    css = "/*palette:start*/" + _palette_css(light, dark) + "/*palette:end*/"
-    if "prefers-color-scheme: dark" not in css:
-        css += "@media (prefers-color-scheme: dark){}"
-    return page.replace("/*__PALETTE__*/", css).replace("__DATA__", blob)
-
-
-def load_palette(mode: str):
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    try:
-        return json.loads((Path(base) / "theme" / mode / "data-usage.json").read_text())
-    except (OSError, ValueError):
-        return None
+    css = "/*tokens:start*/" + TOKENS_CSS.read_text() + "/*tokens:end*/"
+    return page.replace("/*__TOKENS__*/", css).replace("__DATA__", blob)
 
 
 # ---------------------------------------------------------------- warnings
@@ -246,7 +228,7 @@ def refresh(ctx) -> int:
     tmp = out.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # never world-readable, even briefly
     with os.fdopen(fd, "w") as f:
-        f.write(render_report(data, load_palette("light"), load_palette("dark")))
+        f.write(render_report(data))
     tmp.replace(out)
 
     f = ctx.forecast()

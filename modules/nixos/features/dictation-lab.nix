@@ -6,9 +6,9 @@
 # `dictate-lab analyse` (hourly) adds heuristic suspects; `dictate-lab mine`
 # (the dictation feature, on every host with a labUrl) adds the user's edits
 # to dictated agent prompts; `dictate-lab census` prints the counts. The
-# correction game (game.html, plan 4) is served at / with the fleet palette:
-# light, and dark under prefers-color-scheme (the viewer's mode, not this
-# host's).
+# correction game (game.html, plan 4) is served at / with the system design
+# tokens (Linen, design/tokens/system/tokens.css): light, and dark under
+# prefers-color-scheme (the viewer's mode, not this host's).
 #
 # Reach: the tailnet only. The port is not in preferences.trustedNetworks,
 # and the server itself lets in loopback and the user's own untagged
@@ -40,26 +40,10 @@
 
     path = lib.makeBinPath [config.services.tailscale.package pkgs.opus-tools];
 
-    # The game page's colours: CSS custom properties from both palettes.
-    inherit (config.preferences.theme) palette;
-    vars = p:
-      lib.concatStrings (lib.mapAttrsToList (name: key: "--${name}: ${p.${key}}; ") {
-        surface = "surface";
-        surface-container-low = "surfaceContainerLow";
-        surface-container = "surfaceContainer";
-        fg = "fg";
-        fg-muted = "fgMuted";
-        accent = "accent";
-        on-accent = "onAccent";
-        outline-variant = "outlineVariant";
-        error = "error";
-        success = "success";
-        warning = "warning";
-      });
-    labCss = pkgs.writeText "dictation-lab.css" ''
-      :root { ${vars palette.light}--font: "${self.design.type.family.ui}"; }
-      @media (prefers-color-scheme: dark) { :root { ${vars palette.dark}} }
-    '';
+    # The game page's colours: the system design tokens (Linen), served in
+    # place of the page's PALETTE marker; light, and dark under the viewer's
+    # prefers-color-scheme.
+    tokensCss = ../../../design/tokens/system/tokens.css;
     dataDir = "${home}/${cfg.dataDir}";
   in {
     options.preferences.dictation-lab = {
@@ -102,7 +86,7 @@
         systemd.user.services.dictation-lab = {
           Unit.Description = "Dictation training lab: inbox for drafts (tailnet only)";
           Service = {
-            ExecStart = "${lib.getExe lab} serve --data-dir ${dataDir} --port ${toString cfg.port} --page ${./dictation-lab/game.html} --css ${labCss} --vocab ${vocabFile} --prompts ${promptsFile}";
+            ExecStart = "${lib.getExe lab} serve --data-dir ${dataDir} --port ${toString cfg.port} --page ${./dictation-lab/game.html} --css ${tokensCss} --vocab ${vocabFile} --prompts ${promptsFile}";
             Environment = ["PATH=${path}"];
             Restart = "on-failure";
             RestartSec = 10;
@@ -160,6 +144,7 @@
       cp -r ${./dictation-lab} dictation-lab
       export HOME=$TMPDIR
       export DICTATE_TEST_HUNSPELL_DICT=${pkgs.hunspellDicts.en_US}/share/hunspell/en_US
+      export DICTATE_TEST_TOKENS_CSS=${../../../design/tokens/system/tokens.css}
       python3 -m unittest discover -s dictation-lab/tests -v
       touch $out
     '';

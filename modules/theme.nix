@@ -184,12 +184,6 @@
       if isDark
       then slots.crust
       else slots.base;
-    chart =
-      dataPalette.catppuccin.${
-        if isDark
-        then "dark"
-        else "light"
-      };
     p =
       slots
       // rec {
@@ -218,15 +212,6 @@
         onWarning = pole;
         onSuccess = pole;
         onInfo = pole;
-
-        # Chart series (the data-usage report): aliases of dataPalette
-        # .catppuccin's slots 1-4 and `none`; removed in Task 5 of
-        # docs/superpowers/plans/2026-12-06-design-system-linen.md.
-        series1 = builtins.elemAt chart.data 0;
-        series2 = builtins.elemAt chart.data 1;
-        series3 = builtins.elemAt chart.data 2;
-        series4 = builtins.elemAt chart.data 3;
-        seriesOther = chart.none;
 
         # A sway binding mode (resize, …) is active: the hue no other role
         # claims (not the lavender accent, not a status), so pink only ever

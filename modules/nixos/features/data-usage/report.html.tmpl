@@ -6,39 +6,44 @@
 <title>Data usage</title>
 <!-- Written by `data-usage refresh` (layout: design/data-usage, decision 4A). Local only. -->
 <style>
-/*__PALETTE__*/
+/*__TOKENS__*/
+/* Sheets (design system 2B): the page is the ground (--surface); tiles, cards,
+   the table panel and the tooltip are sheets (--surface-container-low) with a
+   hairline and no shadow; meter tracks are --surface-container-high. */
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--surface); color: var(--fg); font: 13px/1.45 "IBM Plex Sans", system-ui, sans-serif;
+body { margin: 0; background: var(--surface); color: var(--fg); font: 13px/1.45 var(--font-ui);
   font-variant-numeric: tabular-nums; }
 main { max-width: 1440px; margin: 0 auto; padding: 24px 40px 48px; }
 header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
 h1 { font-size: 15px; font-weight: 500; margin: 0; }
-.muted { color: var(--fgMuted); } .cap { font-size: 11px; } .grow { flex: 1; }
+.muted { color: var(--fg-muted); } .cap { font-size: 11px; } .grow { flex: 1; }
 .warn { color: var(--warning); } .err { color: var(--error); } .ok { color: var(--success); }
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-.tile, .card { border: 1px solid var(--hairline); border-radius: 8px; padding: 12px 16px; min-width: 0; }
+.tile, .card { background: var(--surface-container-low); border: 1px solid var(--hairline); border-radius: var(--radius-panel);
+  padding: 12px 16px; min-width: 0; }
 .big { font-size: 28px; font-weight: 500; line-height: 1.1; }
-.meter { height: 4px; border-radius: 99px; background: var(--hairlineSoft); overflow: hidden; margin-top: 6px; }
+.meter { height: 4px; border-radius: 99px; background: var(--surface-container-high); overflow: hidden; margin-top: 6px; }
 .meter > b { display: block; height: 100%; background: var(--accent); }
 .charts { display: grid; grid-template-columns: minmax(0, 520px) minmax(0, 1fr); gap: 16px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 8px; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
-svg text { fill: var(--fgMuted); font-size: 11px; }
+svg text { fill: var(--fg-muted); font-size: 11px; }
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--hairline); margin-top: 20px; }
 .tabs button { font: inherit; background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
-  padding: 8px 12px; color: var(--fgMuted); cursor: pointer; }
+  padding: 8px 12px; color: var(--fg-muted); cursor: pointer; }
 .tabs button[aria-selected="true"] { color: var(--fg); border-color: var(--accent); font-weight: 500; }
-.panel { display: none; overflow-x: auto; } .panel.on { display: block; }
+.panel { display: none; overflow-x: auto; background: var(--surface-container-low); border: 1px solid var(--hairline);
+  border-top: 0; border-radius: 0 0 var(--radius-panel) var(--radius-panel); padding: 0 8px 8px; } .panel.on { display: block; }
 table { width: 100%; border-collapse: collapse; margin-top: 4px; }
-th { text-align: left; font-weight: 500; color: var(--fgMuted); font-size: 11px; padding: 4px 8px; border-bottom: 1px solid var(--hairline); }
-td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space: nowrap; }
-.num { text-align: right; } tr.sub td:first-child { padding-left: 28px; color: var(--fgMuted); }
-.tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--hairline);
-  border-radius: 6px; padding: 6px 8px; font-size: 12px; display: none; }
+th { text-align: left; font-weight: 500; color: var(--fg-muted); font-size: 11px; padding: 4px 8px; border-bottom: 1px solid var(--hairline); }
+td { padding: 6px 8px; border-bottom: 1px solid var(--hairline-soft); white-space: nowrap; }
+.num { text-align: right; } tr.sub td:first-child { padding-left: 28px; color: var(--fg-muted); }
+.tip { position: fixed; pointer-events: none; background: var(--surface-container-low); border: 1px solid var(--hairline);
+  border-radius: var(--radius-control); padding: 6px 8px; font-size: 12px; display: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 14px; }
 .chips button { font: inherit; font-size: 12px; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--hairline);
   background: none; color: var(--fg); cursor: pointer; }
-.chips button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.chips button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .typical { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 16px; margin: 12px 0 16px; }
 .typical .nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
 .typical .big { font-size: 24px; }
@@ -85,7 +90,7 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
   const gb = x => x == null ? "–" : (x >= 100 ? x.toFixed(0) : x.toFixed(1)) + " GB";
   const day = iso => new Date(iso + "T12:00").toLocaleDateString("en-GB", {weekday: "short", day: "numeric"});
   const longDay = iso => new Date(iso + "T12:00").toLocaleDateString("en-GB", {weekday: "short", day: "numeric", month: "short"});
-  const COL = {agents: "var(--series1)", ci: "var(--series2)", nix: "var(--series3)", desktop: "var(--series4)", untraced: "var(--seriesOther)"};
+  const COL = {agents: "var(--data-1)", ci: "var(--data-2)", nix: "var(--data-3)", desktop: "var(--data-4)", untraced: "var(--data-none)"};
   const tip = $("tip");
   const hover = (node, text) => {
     node.addEventListener("mousemove", e => { tip.textContent = text; tip.style.display = "block";
@@ -125,12 +130,12 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
     const y = v => H - BOT - v / top * (H - BOT - 8);
     const svg = s("svg", {width: "100%", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Cycle burn-up"});
     for (let i = 0; i <= 3; i++) { const v = top / 1.08 * i / 3;
-      svg.append(s("line", {x1: L, x2: W, y1: y(v), y2: y(v), stroke: "var(--hairlineSoft)"}), s("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, v.toFixed(0))); }
-    if (B.budget_gb) { svg.append(s("line", {x1: L, x2: W - 8, y1: y(B.budget_gb), y2: y(B.budget_gb), stroke: "var(--fgMuted)", "stroke-width": 1.5}),
+      svg.append(s("line", {x1: L, x2: W, y1: y(v), y2: y(v), stroke: "var(--hairline-soft)"}), s("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, v.toFixed(0))); }
+    if (B.budget_gb) { svg.append(s("line", {x1: L, x2: W - 8, y1: y(B.budget_gb), y2: y(B.budget_gb), stroke: "var(--fg-muted)", "stroke-width": 1.5}),
       s("text", {x: W - 10, y: y(B.budget_gb) - 6, "text-anchor": "end"}, `${D.host}'s share ${B.budget_gb.toFixed(0)} GB`)); }
     const line = (pts, attrs) => svg.append(s("polyline", {points: pts.map(p => `${x(p.date)},${y(p.gb)}`).join(" "), fill: "none", "stroke-width": 2, ...attrs}));
-    if (B.forecast.length > 1) line(B.forecast, {stroke: T.verdict === "on_track" ? "var(--fgFaint)" : "var(--warning)", "stroke-dasharray": "5 4"});
-    line(B.actual, {stroke: "var(--series1)"});
+    if (B.forecast.length > 1) line(B.forecast, {stroke: T.verdict === "on_track" ? "var(--fg-faint)" : "var(--warning)", "stroke-dasharray": "5 4"});
+    line(B.actual, {stroke: "var(--data-1)"});
     const last = B.actual[B.actual.length - 1];
     if (last) svg.append(s("text", {x: x(last.date) - 4, y: y(last.gb) - 10, "text-anchor": "end", style: "fill:var(--fg)"}, `today ${last.gb.toFixed(0)}`));
     if (T.runout) svg.append(s("circle", {cx: x(T.runout), cy: y(B.budget_gb), r: 4, fill: "var(--warning)"}),
@@ -147,7 +152,7 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairlineSoft); white-space
     const svg = s("svg", {width: "100%", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "GB per day by category"});
     const digits = top < 4.4 ? 1 : 0;  // a quiet network: 0.4, 0.8 … rather than 0, 0, 1
     for (let i = 0; i <= 3; i++) { const v = top / 1.1 * i / 3, yy = H - BOT - y(v);
-      svg.append(s("line", {x1: L, x2: W, y1: yy, y2: yy, stroke: "var(--hairlineSoft)"}), s("text", {x: L - 6, y: yy + 4, "text-anchor": "end"}, v.toFixed(digits))); }
+      svg.append(s("line", {x1: L, x2: W, y1: yy, y2: yy, stroke: "var(--hairline-soft)"}), s("text", {x: L - 6, y: yy + 4, "text-anchor": "end"}, v.toFixed(digits))); }
     days.forEach((d, i) => {
       const x0 = L + i * bw + 6, w = Math.max(bw - 12, 2); let yy = H - BOT;
       const g = s("g");

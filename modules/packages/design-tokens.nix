@@ -15,8 +15,8 @@
   self,
   ...
 }: let
-  # Colour roles, in file order. The Catppuccin slots, ansi colours and the
-  # temporary series1..4/seriesOther aliases are not tokens.
+  # Colour roles, in file order. The Catppuccin slots and ansi colours are
+  # not tokens.
   order = [
     "surface"
     "surfaceContainerLow"

@@ -5,20 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dictation lab</title>
 <!-- The correction game (training lab, plan 4). Served by `dictate-lab serve`
-     at /, tailnet only; colours come from the fleet palette, put in place of
-     the PALETTE marker below (light, and dark under prefers-color-scheme). -->
+     at /, tailnet only; colours come from the system design tokens (Linen,
+     design/tokens/system/tokens.css), put in place of the PALETTE marker
+     below (light, and dark under prefers-color-scheme). Sheets: the page is
+     the ground (surface); the round's card and the census sit on a sheet
+     (surface-container-low) with a hairline; controls on it are
+     surface-container. -->
 <style>/*PALETTE*/</style>
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--surface); color: var(--fg); }
-  body { font-family: var(--font), system-ui, sans-serif; font-size: 16px; line-height: 1.5; }
+  body { font-family: var(--font-ui); font-size: 16px; line-height: 1.5; }
   main { max-width: 760px; margin: 0 auto; padding: 16px; }
   header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 8px 0 16px; }
   h1 { font-size: 20px; font-weight: 600; margin: 0; }
   .muted { color: var(--fg-muted); }
   .grow { flex: 1; }
   button, select, input {
-    font: inherit; color: inherit; background: var(--surface);
+    font: inherit; color: inherit; background: var(--surface-container);
     border: 1px solid var(--outline-variant); border-radius: 8px;
   }
   button { min-height: 44px; padding: 0 16px; cursor: pointer; }
@@ -30,7 +34,7 @@
   button.tag.work { background: none; border: 1.5px solid var(--fg); }
   button.tag.personal { border-color: transparent; }
   kbd { font-size: 12px; color: var(--fg-muted); margin-left: 6px; }
-  .card { background: var(--surface-container-low); border: 1px solid var(--outline-variant); border-radius: 12px; padding: 16px; }
+  .card, #census { background: var(--surface-container-low); border: 1px solid var(--hairline); border-radius: 12px; padding: 16px; }
   .meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--fg-muted); }
   .sentence { font-size: 19px; margin: 16px 0 8px; overflow-wrap: anywhere; }
   .sentence mark { background: none; color: var(--fg); border-bottom: 3px solid var(--accent); padding: 0 2px; }
@@ -40,7 +44,7 @@
   .suggestion b { font-weight: 600; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
   .row button { flex: 1 1 auto; }
-  .edit input { flex: 1 1 200px; min-height: 44px; padding: 0 12px; background: var(--surface); }
+  .edit input { flex: 1 1 200px; min-height: 44px; padding: 0 12px; }
   .teach-label { font-size: 14px; color: var(--fg-muted); margin-top: 16px; }
   .foot { display: flex; gap: 16px; justify-content: space-between; margin-top: 12px; font-size: 14px; }
   .error { color: var(--error); margin: 12px 0; }

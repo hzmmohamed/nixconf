@@ -1,19 +1,21 @@
+import os
 import re
 import sys
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import cli  # noqa: E402
 import core  # noqa: E402
 import report  # noqa: E402
+import userdb  # noqa: E402
 from store import GB  # noqa: E402
 from test_cli import TODAY, Fixture  # noqa: E402
-
-PALETTE = {k: "#123456" for k in report.PALETTE_KEYS}
 
 
 class ReportData(unittest.TestCase):
@@ -44,21 +46,21 @@ class ReportData(unittest.TestCase):
         self.assertEqual(self.data["views"]["quota"]["threads"][0]["title"], "Data usage accounting")
 
     def test_report_is_self_contained(self):
-        page = report.render_report(self.data, PALETTE, PALETTE)
+        page = report.render_report(self.data)
         self.assertNotRegex(page, r'(src|href)\s*=\s*["\']https?:')
-        outside = re.sub(r"/\*palette:start\*/.*?/\*palette:end\*/", "", page, flags=re.S)
+        outside = re.sub(r"/\*tokens:start\*/.*?/\*tokens:end\*/", "", page, flags=re.S)
         self.assertNotRegex(outside, r"#[0-9a-fA-F]{6}\b")
-        self.assertIn("prefers-color-scheme: dark", page)
+        self.assertIn("prefers-color-scheme:dark", page)
         self.assertIn('"Data usage accounting"', page)
 
     def test_report_escapes_script_close(self):
         self.data["views"]["all"]["threads"][0]["title"] = "</script><b>x"
-        page = report.render_report(self.data, PALETTE, PALETTE)
+        page = report.render_report(self.data)
         self.assertNotIn("</script><b>x", page)
 
     def test_report_escapes_comment_open(self):
         self.data["views"]["all"]["threads"][0]["title"] = "<!--<script"
-        page = report.render_report(self.data, PALETTE, PALETTE)
+        page = report.render_report(self.data)
         self.assertNotIn("<!--<script", page)
 
     def test_views_per_network(self):
@@ -77,9 +79,39 @@ class ReportData(unittest.TestCase):
         self.assertEqual([n["label"] for n in data["networks"]], ["home · quota", "office"])
         self.assertFalse(data["typical"]["enough"])  # two threads are not a pattern
 
-    def test_missing_palette_falls_back(self):
-        page = report.render_report(self.data, None, None)
-        self.assertIn("Canvas", page)
+    def test_report_inlines_linen_tokens(self):
+        page = report.render_report(self.data)
+        self.assertIn("--surface-container-low:#fefbf4", page)  # the sheet, light
+        self.assertIn("--surface-container-low:#201d16", page)  # and dark
+        self.assertNotRegex(page, r"series(\d|Other)")
+
+    def test_template_uses_only_token_names(self):
+        """Every custom property the page reads is one the tokens define."""
+        page = report.render_report(self.data)
+        defined = set(re.findall(r"(--[a-z0-9-]+):", report.TOKENS_CSS.read_text()))
+        used = set(re.findall(r"var\((--[A-Za-z0-9-]+)\)", report.TEMPLATE.read_text()))
+        self.assertTrue(used)
+        self.assertEqual(used - defined, set())
+        for name in ("--data-1", "--data-2", "--data-3", "--data-4", "--data-none", "--surface-container-low"):
+            self.assertIn(f"var({name})", page)
+
+    def test_report_renders_without_theme_file(self):
+        """No data-usage.json (nor any theme directory) anywhere: still a page."""
+        home = Path(self.tmp.name) / "home"
+        home.mkdir()
+        env = {**self.f.env, "HOME": str(home)}
+        ctx = cli.Ctx(env)
+        self.addCleanup(ctx.close)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}), \
+                mock.patch.object(userdb, "scan_transcripts"), mock.patch.object(userdb, "sync_threads"), \
+                mock.patch.object(report, "notify_send", return_value=lambda level, body: True):
+            os.environ.pop("XDG_STATE_HOME", None)
+            code = report.refresh(ctx)
+        self.assertEqual(code, 0)
+        self.assertEqual(list(Path(self.tmp.name).rglob("data-usage.json")), [])
+        page = (ctx.state / "report.html").read_text()
+        self.assertIn("--surface:#efeadd", page)
+        self.assertIn('"Data usage accounting"', page)
 
 
 class Notify(unittest.TestCase):
