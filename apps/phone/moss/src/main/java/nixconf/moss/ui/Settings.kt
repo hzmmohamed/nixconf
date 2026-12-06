@@ -115,6 +115,17 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
             supportingColor = if (termux) Color.Unspecified else GroveTheme.colors.warning,
             trailing = SettingsTrailing.Chevron,
         ) { if (termux) m.openAppDetails() else ask.launch(TERMUX_PERMISSION) }
+        val lock = remember(tick) { m.lockState() }
+        SettingsRow(
+            "Lock on double tap",
+            supporting = when (lock) {
+                nixconf.moss.model.LockState.READY -> "On: double tap the empty middle of home"
+                nixconf.moss.model.LockState.OFF -> "Moss Lock is installed: turn on \"Moss: lock on double tap\" in Accessibility"
+                nixconf.moss.model.LockState.MISSING -> "Needs the Moss Lock companion, installed once over adb (phone-app install moss-lock)"
+            },
+            supportingColor = if (lock == nixconf.moss.model.LockState.READY) Color.Unspecified else GroveTheme.colors.warning,
+            trailing = SettingsTrailing.Chevron,
+        ) { if (lock == nixconf.moss.model.LockState.OFF) m.openSystem(Settings.ACTION_ACCESSIBILITY_SETTINGS) else tick++ }
         SettingsRow("How Moss works", trailing = SettingsTrailing.Chevron) { m.page = Page.Help }
 
         Section("Home")
@@ -337,6 +348,7 @@ fun HelpScreen(m: HomeModel) {
             "Draw" to "Draw a shape in the empty middle to open its app. Settings → Gestures records new ones.",
             "Look" to "Hints on the right appear only when something matters. Tap one for every device; long-press for what it's about.",
             "Devices" to "Swipe down on the bottom half (or type dev) for every device and its actions.",
+            "Lock" to "Double tap the empty middle (needs the Moss Lock companion; see Settings).",
             "Settings" to "Long-press the empty middle, or type moss.",
         ).forEach { (t, d) ->
             SettingsRow(t, supporting = d)

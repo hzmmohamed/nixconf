@@ -108,6 +108,7 @@ data class HomeActions(
     val onSheet: () -> Unit = {},
     val onStroke: (List<Pt>, Float) -> Boolean = { _, _ -> false },
     val onLongPress: () -> Unit = {},
+    val onDoubleTap: () -> Unit = {},
     val onPlateShown: () -> Unit = {},
     val onFavourite: (String) -> Unit = {},
     val onMove: (String, Int) -> Unit = { _, _ -> },
@@ -156,7 +157,7 @@ fun HomeScreen(ui: HomeUi, act: HomeActions, modifier: Modifier = Modifier, back
             } else {
                 GestureCanvas(
                     onStroke = { act.onStroke(it, density) },
-                    onDoubleTap = {},
+                    onDoubleTap = act.onDoubleTap,
                     onLongPress = act.onLongPress,
                     plate = ui.plate,
                     onPlateShown = act.onPlateShown,

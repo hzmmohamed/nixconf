@@ -521,6 +521,43 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         }
     }
 
+    // ---- double tap to lock, through the Moss Lock companion ----
+
+    fun lockState(): nixconf.moss.model.LockState {
+        val installed = listOf(nixconf.moss.model.LOCK_PKG, nixconf.moss.model.LOCK_PKG + ".alpha").filter { pkg ->
+            try {
+                context.packageManager.getPackageInfo(pkg, 0)
+                true
+            } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+                false
+            }
+        }.toSet()
+        val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        return nixconf.moss.model.lockState(nixconf.moss.model.companionFor(installed), enabled)
+    }
+
+    /** Double tap on the empty middle: lock through Moss Lock, or say what's missing. */
+    fun lock() {
+        when (lockState()) {
+            nixconf.moss.model.LockState.READY -> {
+                val installed = listOf(nixconf.moss.model.LOCK_PKG, nixconf.moss.model.LOCK_PKG + ".alpha")
+                val pkg = installed.first { p -> runCatching { context.packageManager.getPackageInfo(p, 0) }.isSuccess }
+                val intent = Intent(nixconf.moss.model.LOCK_ACTION).setPackage(pkg)
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    // Moss Lock accepts the request only from Moss: share who's asking.
+                    val opts = android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true)
+                    context.sendBroadcast(intent, null, opts.toBundle())
+                } else {
+                    context.sendBroadcast(intent)
+                }
+            }
+            nixconf.moss.model.LockState.OFF -> showSnack("Turn on \"Moss: lock on double tap\"", action = "Accessibility") {
+                openSystem(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            }
+            nixconf.moss.model.LockState.MISSING -> showSnack("Double tap locks with Moss Lock installed", action = "How") { page = Page.Settings }
+        }
+    }
+
     fun openAppDetails() = openSystem(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
 }
 

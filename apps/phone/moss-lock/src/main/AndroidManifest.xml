@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Moss Lock: lets Moss's double tap lock the screen. One accessibility service that asks for
+     no events and no window content (it only performs "lock screen"), and one receiver that
+     accepts the request from Moss only (sender identity, Android 14+). No other permission.
+     Kept out of Moss because Play Protect blocks sideloaded apps declaring an accessibility
+     service: install this over adb. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true">
+
+        <!-- Opening "Moss Lock" from a launcher jumps to the accessibility settings. -->
+        <activity
+            android:name=".SetupActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".LockService"
+            android:exported="false"
+            android:label="@string/service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/lock_service" />
+        </service>
+
+        <receiver
+            android:name=".LockReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="nixconf.moss.lock.LOCK" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

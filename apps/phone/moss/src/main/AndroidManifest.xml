@@ -35,6 +35,9 @@
         <package android:name="org.kde.kdeconnect_tp" />
         <package android:name="com.github.catfriend1.syncthingandroid" />
         <package android:name="com.kunzisoft.keepass.free" />
+        <!-- Moss Lock, the double-tap-to-lock companion (apps/phone/moss-lock). -->
+        <package android:name="nixconf.moss.lock" />
+        <package android:name="nixconf.moss.lock.alpha" />
     </queries>
 
     <application

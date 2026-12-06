@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A padlock over Moss's ground line. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#097277" android:strokeWidth="3.5" android:strokeLineCap="round"
+        android:pathData="M44,52L44,44C44,38 48,34 54,34C60,34 64,38 64,44L64,52M40,52L68,52L68,72L40,72Z M34,78L74,78" />
+</vector>
