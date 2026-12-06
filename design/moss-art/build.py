@@ -468,7 +468,7 @@ appendix = (
     'Dark paper has room for deep, strongly saturated colour. Saturated colour also looks lighter than its luminance says '
     '(the Helmholtz–Kohlrausch effect): the contrast numbers hold, but judge ×4 by eye, with the text on.</p></details>'
     '<details><summary>For engineering</summary><p class="rv-notes">Research, sources, the mapping of each piece onto the app\'s model and the '
-    'cost table: <code>docs/plans/2026-12-06-moss-generative-art-research.md</code>. Timings: <code>node design/moss-art/bench.js</code>. '
+    'cost table: <code>docs/plans/2026-12-06-moss-generative-art-research.md</code>. Timings: <code>node design/moss-art/bench.js</code>. Band check over every cut, mode and setting: <code>node design/moss-art/bandcheck.js</code>. '
     'Rebuild this page: <code>python3 design/moss-art/build.py . ~/.claude/skills/ui-mockups/template.html</code>.</p></details>'
     '</section>')
 
