@@ -9,7 +9,9 @@
 /*__TOKENS__*/
 /* Sheets (design system 2B): the page is the ground (--surface); tiles, cards,
    the table panel and the tooltip are sheets (--surface-container-low) with a
-   hairline and no shadow; meter tracks are --surface-container-high. */
+   hairline and no shadow; meter tracks are --surface-container-high. The
+   burn-up's actual line is the system ink (--accent), apart from the
+   --warning forecast; the stacked bars use --data-1..4 / --data-none. */
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--surface); color: var(--fg); font: 13px/1.45 var(--font-ui);
   font-variant-numeric: tabular-nums; }
@@ -135,7 +137,7 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--hairline-soft); white-spac
       s("text", {x: W - 10, y: y(B.budget_gb) - 6, "text-anchor": "end"}, `${D.host}'s share ${B.budget_gb.toFixed(0)} GB`)); }
     const line = (pts, attrs) => svg.append(s("polyline", {points: pts.map(p => `${x(p.date)},${y(p.gb)}`).join(" "), fill: "none", "stroke-width": 2, ...attrs}));
     if (B.forecast.length > 1) line(B.forecast, {stroke: T.verdict === "on_track" ? "var(--fg-faint)" : "var(--warning)", "stroke-dasharray": "5 4"});
-    line(B.actual, {stroke: "var(--data-1)"});
+    line(B.actual, {stroke: "var(--accent)"});
     const last = B.actual[B.actual.length - 1];
     if (last) svg.append(s("text", {x: x(last.date) - 4, y: y(last.gb) - 10, "text-anchor": "end", style: "fill:var(--fg)"}, `today ${last.gb.toFixed(0)}`));
     if (T.runout) svg.append(s("circle", {cx: x(T.runout), cy: y(B.budget_gb), r: 4, fill: "var(--warning)"}),
