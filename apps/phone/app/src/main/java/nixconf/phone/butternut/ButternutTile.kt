@@ -1,5 +1,6 @@
 package nixconf.phone.butternut
 
+import nixconf.core.fleet.RouteClient
 import android.graphics.drawable.Icon
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -37,7 +38,7 @@ class ButternutTile : TileService() {
         show("Checking…", false)
         job?.cancel()
         job = app.scope.launch {
-            val route = RouteClient(app.http).fetch()
+            val route = RouteClient(app.http, ROUTES_URL).fetch()
             val (subtitle, lit) = tileLabel(route)
             show(subtitle, lit)
             RouteNotice.update(this@ButternutTile, route)

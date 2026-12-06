@@ -2,30 +2,11 @@ package nixconf.phone.butternut
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import nixconf.core.fleet.Route
 import org.junit.Test
 
 class ButternutRouteTest {
-    private val body = """
-        {"host": "butternut",
-         "peers": [{"name": "hazel", "route": "lan", "addr": "192.168.100.8", "relay": "fra", "gb_today": 0.3},
-                   {"name": "21081111RG", "route": "internet", "addr": "41.2.3.4", "relay": "fra", "gb_today": 0.9}],
-         "you": {"name": "21081111RG", "route": "internet", "addr": "41.2.3.4", "relay": "fra", "gb_today": 0.9}}
-    """.trimIndent()
-
-    @Test
-    fun parseRoutesPicksYou() {
-        assertEquals(Route("internet", 0.9), parseRoutes(body))
-    }
-
-    @Test
-    fun parseRoutesWithoutYouOrGarbage() {
-        assertNull(parseRoutes("""{"host": "butternut", "peers": [], "you": null}"""))
-        assertNull(parseRoutes("not json"))
-        assertEquals(Route("lan", null), parseRoutes("""{"you": {"route": "lan"}}"""))
-    }
-
     @Test
     fun tileLabels() {
         assertEquals("LAN" to false, tileLabel(Route("lan", 0.3)))
