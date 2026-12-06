@@ -39,7 +39,7 @@
   #
   # Trust is by connection id, not SSID: a declarative profile carries the PSK,
   # so an evil twin without it can't associate. Delete imperative duplicates
-  # of trusted networks (e.g. a `WE_93CBE9` profile next to `home`): they would
+  # of trusted networks (e.g. a `WE_93CBE9` profile next to `meadow`): they would
   # come up untrusted.
   #
   # Debug: `cat /run/trusted-networks/*; doas iptables -S nixos-fw-trusted`.
@@ -159,8 +159,8 @@
         type = lib.types.listOf lib.types.str;
         default = [];
         description = ''
-          NetworkManager connection ids treated as trusted. `home` is always
-          added (wifi-home), cable-link adds its own profiles. The office and
+          NetworkManager connection ids treated as trusted. wifi-home adds
+          the homes (`meadow`, `orchard`), cable-link its own profiles. The office and
           hotspot profiles are deliberately NOT trusted.
         '';
       };
@@ -236,8 +236,6 @@
         (lib.mkIf cfg.everywhere {networking.firewall = ports;})
 
         (lib.mkIf (!cfg.everywhere) {
-          preferences.trustedNetworks.connections = ["home"];
-
           assertions = [
             {
               assertion = !config.networking.nftables.enable;

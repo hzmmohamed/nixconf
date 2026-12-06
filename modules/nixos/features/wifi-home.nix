@@ -4,18 +4,23 @@
   # login, with no user secret agent — needed for headless butternut.
   #
   #   profile  priority  trusted*  secret (sops, env-file format)
-  #   home     30        yes       secrets/shared/wifi.yaml          key wifi_env:
-  #            (metered: the household quota; preferences.wifi.home.metered)
-  #                                  WIFI_HOME_PSK=...
+  #   meadow   30        yes       secrets/shared/wifi.yaml          key wifi_env:
+  #            (home; metered: the household quota data-usage tracks)
+  #                                  WIFI_HOME_PSK=...  (historical name)
   #   orchard  25        yes       secrets/shared/wifi-orchard.yaml  key wifi_orchard_env:
+  #            (the other home; metered, its own quota; its router's SSID is
+  #            literally "home")
   #                                  WIFI_ORCHARD_PSK=...
-  #            (the other home: its router's SSID is literally "home", which
-  #            is why the connection gets its own name; not the quota network)
   #   office   20        no        secrets/shared/wifi-office.yaml   key wifi_office_env:
   #                                  WIFI_OFFICE_SSID=...  WIFI_OFFICE_PSK=...
   #   hotspot  10        no        secrets/shared/wifi-hotspot.yaml  key wifi_hotspot_env:
   #                                  WIFI_HOTSPOT_SSID=...  WIFI_HOTSPOT_PSK=...
   #   (* trusted-networks: LAN service ports open on that connection)
+  #
+  # The two homes are named after plants, never after the real place: the
+  # connection id is shown to every agent session (agent-net, "Network:"
+  # line), so a neighbourhood name would be location data sent to a
+  # commercial model. This is a public repo too.
   #
   # The hotspot is untrusted (friends join it): no LAN service ports, no mDNS.
   # Phone ↔ laptop traffic stays on the tailnet, direct over the hotspot LAN
@@ -83,20 +88,20 @@
       extra;
   in {
     options.preferences.wifi = {
-      home.metered = lib.mkOption {
+      meadow.metered = lib.mkOption {
         type = lib.types.bool;
         default = true;
         description = ''
-          Mark the home profile metered: the household Wi-Fi has a monthly
+          Mark the meadow profile metered: the household Wi-Fi has a monthly
           quota, so `agent-net`, `nx` and apps that honour NetworkManager's
-          metered flag back off at home too.
+          metered flag back off there too.
         '';
       };
 
-      home.ssid = lib.mkOption {
+      meadow.ssid = lib.mkOption {
         type = lib.types.str;
         default = "WE_93CBE9";
-        description = "SSID of the home network (PSK: WIFI_HOME_PSK in secrets/shared/wifi.yaml).";
+        description = "SSID of the meadow network (PSK: WIFI_HOME_PSK in secrets/shared/wifi.yaml).";
       };
 
       orchard = {
@@ -108,8 +113,8 @@
         };
         metered = lib.mkOption {
           type = lib.types.bool;
-          default = false;
-          description = "Mark the orchard profile metered.";
+          default = true;
+          description = "Mark the orchard profile metered (it has its own monthly quota).";
         };
         keyMgmt = keyMgmtOpt;
       };
@@ -131,8 +136,8 @@
     };
 
     config = {
-      # Trusted like home (LAN service ports open; trusted-networks.nix).
-      preferences.trustedNetworks.connections = lib.optional orchard.on "orchard";
+      # Both homes are trusted (LAN service ports open; trusted-networks.nix).
+      preferences.trustedNetworks.connections = ["meadow"] ++ lib.optional orchard.on "orchard";
 
       warnings =
         lib.optional orchard.missing "preferences.wifi.orchard.enable: secrets/shared/wifi-orchard.yaml (key wifi_orchard_env) is missing or not git-added; orchard profile skipped."
@@ -156,12 +161,12 @@
 
         profiles =
           {
-            home = wifiProfile {
-              id = "home";
-              inherit (cfg.home) ssid;
+            meadow = wifiProfile {
+              id = "meadow";
+              inherit (cfg.meadow) ssid;
               psk = "$WIFI_HOME_PSK";
               priority = 30;
-              extra = lib.optionalAttrs cfg.home.metered {
+              extra = lib.optionalAttrs cfg.meadow.metered {
                 connection.metered = 1; # keyfile encoding of "yes"
               };
             };

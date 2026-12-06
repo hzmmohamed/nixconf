@@ -37,14 +37,14 @@ class StoreTest(unittest.TestCase):
 
     def test_upsert_accumulates(self):
         cid = self.s.consumer_id(Consumer(cgroup_id=1, kind="unit", name="x"), boot="b")
-        row = (ts_of(2026, 12, 3), 1, "home", cid, "curl", "public", "", 100, 10)
+        row = (ts_of(2026, 12, 3), 1, "meadow", cid, "curl", "public", "", 100, 10)
         self.s.upsert_traffic([row])
         self.s.upsert_traffic([row])
         self.assertEqual(self.s.db.execute("SELECT tx, rx FROM traffic").fetchall(), [(200, 20)])
 
     def test_iface_accumulates_and_daily(self):
-        self.s.upsert_iface(ts_of(2026, 12, 3, 10), "home", "wlo1", 1, 1_000_000_000, 2_000_000_000)
-        self.s.upsert_iface(ts_of(2026, 12, 3, 10), "home", "wlo1", 1, 0, 1_000_000_000)
+        self.s.upsert_iface(ts_of(2026, 12, 3, 10), "meadow", "wlo1", 1, 1_000_000_000, 2_000_000_000)
+        self.s.upsert_iface(ts_of(2026, 12, 3, 10), "meadow", "wlo1", 1, 0, 1_000_000_000)
         self.s.upsert_iface(ts_of(2026, 12, 3, 11), "office", "wlo1", 0, 5_000_000_000, 0)
         daily = self.s.daily_quota_gb(today=date(2026, 12, 3), days=3)
         self.assertAlmostEqual(daily[date(2026, 12, 3)], 4.0)
@@ -52,7 +52,7 @@ class StoreTest(unittest.TestCase):
     def test_backfill_fills_untracked_days(self):
         self.s.add_backfill("2026-12-01", "wlo1", 1_000_000_000, 9_000_000_000)
         self.s.add_backfill("2026-12-03", "wlo1", 50_000_000_000, 0)  # tracked day wins
-        self.s.upsert_iface(ts_of(2026, 12, 3, 10), "home", "wlo1", 1, 0, 1_000_000_000)
+        self.s.upsert_iface(ts_of(2026, 12, 3, 10), "meadow", "wlo1", 1, 0, 1_000_000_000)
         daily = self.s.daily_quota_gb(today=date(2026, 12, 3), days=5)
         self.assertAlmostEqual(daily[date(2026, 12, 1)], 10.0)
         self.assertAlmostEqual(daily[date(2026, 12, 3)], 1.0)
@@ -68,8 +68,8 @@ class StoreTest(unittest.TestCase):
 
     def test_lan_subtracted_from_quota(self):
         ts = ts_of(2026, 12, 3, 10)
-        self.s.upsert_iface(ts, "home", "wlo1", 1, 1_000_000_000, 4_000_000_000)
-        self.s.upsert_lan(ts, "home", "wlo1", 1, 0, 3_000_000_000)
+        self.s.upsert_iface(ts, "meadow", "wlo1", 1, 1_000_000_000, 4_000_000_000)
+        self.s.upsert_lan(ts, "meadow", "wlo1", 1, 0, 3_000_000_000)
         self.s.upsert_lan(ts, "office", "wlo1", 0, 0, 9_000_000_000)  # not a quota minute: ignored
         self.assertAlmostEqual(self.s.daily_quota_gb(today=date(2026, 12, 3), days=1)[date(2026, 12, 3)], 2.0)
         self.assertEqual(self.s.quota_split(ts - 60, ts + 60), (1_000_000_000, 1_000_000_000))
@@ -96,7 +96,7 @@ class StoreTest(unittest.TestCase):
         db.commit()
         db.close()
         self.s = Store(self.path)
-        self.s.upsert_iface(60, "home", "wlo1", 0, 1, 1)
+        self.s.upsert_iface(60, "meadow", "wlo1", 0, 1, 1)
         self.assertEqual(sorted(self.s.db.execute("SELECT quota, tx, rx FROM iface").fetchall()), [(0, 1, 1), (1, 5, 6)])
 
     def test_rollup_prunes_old_remotes(self):
@@ -108,12 +108,12 @@ class StoreTest(unittest.TestCase):
     def test_rollup(self):
         cid = self.s.consumer_id(Consumer(cgroup_id=1, kind="unit", name="x"), boot="b")
         old = ts_of(2026, 11, 1, 10, 0)
-        self.s.upsert_traffic([(old + 60, 1, "home", cid, "a", "public", "", 5, 1),
-                               (old + 120, 1, "home", cid, "a", "public", "", 7, 2)])
-        self.s.upsert_iface(old + 60, "home", "wlo1", 1, 10, 10)
-        self.s.upsert_iface(old + 120, "home", "wlo1", 1, 10, 10)
+        self.s.upsert_traffic([(old + 60, 1, "meadow", cid, "a", "public", "", 5, 1),
+                               (old + 120, 1, "meadow", cid, "a", "public", "", 7, 2)])
+        self.s.upsert_iface(old + 60, "meadow", "wlo1", 1, 10, 10)
+        self.s.upsert_iface(old + 120, "meadow", "wlo1", 1, 10, 10)
         recent = int(time.time()) // 60 * 60
-        self.s.upsert_traffic([(recent, 1, "home", cid, "a", "public", "", 3, 3)])
+        self.s.upsert_traffic([(recent, 1, "meadow", cid, "a", "public", "", 3, 3)])
         self.s.rollup(now=recent)
         rows = self.s.db.execute("SELECT ts, tx, rx FROM traffic ORDER BY ts").fetchall()
         self.assertEqual(rows, [(old, 12, 3), (recent, 3, 3)])
