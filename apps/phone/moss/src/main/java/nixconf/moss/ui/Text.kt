@@ -19,12 +19,12 @@ object MossType {
     val strong = FontWeight.Medium
 }
 
-/** Hue-fixed status text: muted, warning, error; null = faint (off, unknown). */
+/** Hue-fixed status text: muted, warning, error; null = off or unknown (still a fact: muted, not faint, audit F31). */
 @Composable
 @ReadOnlyComposable
 fun toneColor(t: Tone?): Color = when (t) {
     Tone.MUTED -> MaterialTheme.colorScheme.onSurfaceVariant
     Tone.WARNING -> GroveTheme.colors.warning
     Tone.ERROR -> MaterialTheme.colorScheme.error
-    null -> GroveTheme.colors.fgFaint
+    null -> MaterialTheme.colorScheme.onSurfaceVariant
 }

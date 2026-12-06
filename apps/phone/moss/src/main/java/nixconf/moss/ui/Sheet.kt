@@ -25,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -48,13 +50,15 @@ fun DeviceSheet(
     actions: (String) -> List<CommandEntry> = { emptyList() },
     onAction: (CommandEntry) -> Unit = {},
     onMenuClose: () -> Unit = {},
+    checking: Boolean = false,
 ) {
-    Box(Modifier.fillMaxSize().clickable(onClick = onClose, indication = null, interactionSource = null)) {
+    Box(Modifier.fillMaxSize().clickable(onClickLabel = "Close devices", onClick = onClose, indication = null, interactionSource = null)) {
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .pointerInput(Unit) { detectTapGestures { } } // taps on the sheet itself don't close it
+                .semantics { paneTitle = "Devices" }
                 .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(topStart = Radius.panel, topEnd = Radius.panel))
                 .pointerInput(Unit) {
                     var pulled = 0f
@@ -75,12 +79,14 @@ fun DeviceSheet(
             rows.forEach { r ->
                 Box {
                     Column(
-                        Modifier.fillMaxWidth().clickable { onRow(r) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                        Modifier.fillMaxWidth()
+                            .then(if (actions(r.name).isNotEmpty()) Modifier.clickable(onClickLabel = "Actions") { onRow(r) } else Modifier)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(r.name, style = MaterialTheme.typography.bodyLarge)
-                            Text(" ${r.role}", style = MaterialTheme.typography.bodySmall, color = GroveTheme.colors.fgFaint)
+                            Text(" ${r.role}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         val faint = GroveTheme.colors.fgFaint
                         val styled = r.states.map { (text, tone) -> text to toneColor(tone) }
@@ -98,9 +104,13 @@ fun DeviceSheet(
                 }
             }
             Text(
-                checkedAt?.let { "Checked $it · tap a device for ssh and its pages" } ?: "Not checked yet",
+                when {
+                    checking -> "Checking…"
+                    checkedAt != null -> "Checked $checkedAt · tap a device for ssh and its pages"
+                    else -> "Not checked yet"
+                },
                 style = MaterialTheme.typography.bodySmall,
-                color = GroveTheme.colors.fgFaint,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 16.dp),
             )
             Spacer(Modifier.height(8.dp))

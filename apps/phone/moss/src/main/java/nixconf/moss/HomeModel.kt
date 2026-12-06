@@ -1,12 +1,17 @@
 package nixconf.moss
 
+import android.annotation.SuppressLint
+import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.Process
+import android.provider.AlarmClock
 import android.provider.Settings
-import android.widget.Toast
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,6 +19,10 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import nixconf.core.fleet.BatteryClient
@@ -23,6 +32,8 @@ import nixconf.core.fleet.load
 import nixconf.moss.data.Apps
 import nixconf.moss.data.Prefs
 import nixconf.moss.data.StatusRepo
+import nixconf.moss.data.TermuxResults
+import nixconf.moss.data.Wallpapers
 import nixconf.moss.data.get
 import nixconf.moss.data.parseModelsLoaded
 import nixconf.moss.data.parseSyncBehind
@@ -31,39 +42,57 @@ import nixconf.moss.launch.LaunchResult
 import nixconf.moss.launch.Setup
 import nixconf.moss.launch.launch
 import nixconf.moss.model.AppEntry
+import nixconf.moss.model.Background
 import nixconf.moss.model.Binding
 import nixconf.moss.model.CommandEntry
 import nixconf.moss.model.CommandSpec
 import nixconf.moss.model.DeviceRow
 import nixconf.moss.model.Entry
 import nixconf.moss.model.Frecency
+import nixconf.moss.model.GestureFeedback
 import nixconf.moss.model.Hint
 import nixconf.moss.model.HintKey
 import nixconf.moss.model.Hit
 import nixconf.moss.model.HostEntry
+import nixconf.moss.model.Pt
 import nixconf.moss.model.Recognizer
 import nixconf.moss.model.ShortcutEntry
-import nixconf.moss.model.Pt
 import nixconf.moss.model.commands
 import nixconf.moss.model.devices
+import nixconf.moss.model.fallback
 import nixconf.moss.model.favourites
 import nixconf.moss.model.hints
+import nixconf.moss.model.isRemote
+import nixconf.moss.model.needsConfirm
 import nixconf.moss.model.rank
 import nixconf.moss.model.resolve
 import nixconf.moss.model.showClock
 import nixconf.moss.model.templatesOf
 import okhttp3.OkHttpClient
 
-enum class Page { Home, Settings, Gestures, Record }
+enum class Page { Home, Settings, Gestures, Record, Apps, Help }
 
-/** Moss's state and actions; one per home activity (the launcher is rarely recreated). */
+/** A paper snackbar: one line, at most one action, gone after 5 s (audit F23). */
+data class Snack(val text: String, val action: String? = null, val error: Boolean = false, val onAction: () -> Unit = {})
+
+/**
+ * Moss's state and actions. One per process (MossState), so a theme switch or rotation that
+ * recreates the activity keeps the query, the sheet and the last hints (audit F27).
+ */
 class HomeModel(private val context: Context, private val scope: CoroutineScope) {
     val fleet: Fleet = Fleet.load(context)
     val prefs = Prefs(context)
-    private val apps = Apps(context)
+    private val apps = Apps(context, scope)
     private val http = OkHttpClient()
+    val wallpapers = Wallpapers(context, http)
     private val frecency = Frecency { System.currentTimeMillis() }.apply { fromJson(prefs.frecency) }
     private val ownSettings = CommandEntry("moss", "Moss settings", CommandSpec.App(context.packageName))
+    private val pageCommands = listOf(
+        CommandEntry("apps", "Apps: home and hidden", CommandSpec.App(context.packageName)),
+        CommandEntry("help", "How Moss works", CommandSpec.App(context.packageName)),
+        CommandEntry("dev", "Devices", CommandSpec.App(context.packageName)),
+        CommandEntry("n", "Notifications", CommandSpec.App(context.packageName)),
+    )
 
     private fun url(host: String, service: String) =
         fleet.hosts.firstOrNull { it.name == host }?.services?.firstOrNull { it.name == service }?.url
@@ -84,9 +113,18 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
 
     var page by mutableStateOf(Page.Home)
     var query by mutableStateOf("")
+        private set
     var searching by mutableStateOf(false)
     var sheet by mutableStateOf(false)
+        private set
+    var checking by mutableStateOf(false)
+        private set
     var plate by mutableStateOf<String?>(null)
+    var snack by mutableStateOf<Snack?>(null)
+        private set
+    /** The remote action waiting for its second Go (audit F1). */
+    var armed by mutableStateOf<String?>(null)
+        private set
     var entries by mutableStateOf<List<Entry>>(emptyList())
         private set
     var hintList by mutableStateOf<List<Hint>>(emptyList())
@@ -101,25 +139,39 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         private set
     var hidden by mutableStateOf(prefs.hidden)
         private set
+    var aliases by mutableStateOf(prefs.aliases)
+        private set
     var gestureFeedback by mutableStateOf(prefs.gestureFeedback)
+        private set
+    var background by mutableStateOf(prefs.background)
+        private set
+    var wallpaperVersion by mutableStateOf(0)
         private set
     /** The device sheet row whose actions are open (spec §5.6), if any. */
     var hostMenu by mutableStateOf<String?>(null)
     var clock by mutableStateOf<Pair<String, String>?>(null)
         private set
+    var isHome by mutableStateOf(true)
+        private set
+    /** A target picked for a suggested gesture (Record opens with it). */
+    var recordTarget by mutableStateOf<String?>(null)
     private var recognizer = Recognizer(templatesOf(bindings))
+    private var snackJob: Job? = null
+    private var started = false
 
-    private val byId get() = entries.associateBy { it.id }
-    val favouriteEntries get() = favourites(favouriteIds, byId.keys).mapNotNull { byId[it] }
-    val hits: List<Hit> get() = rank(query, entries.filter { it.id !in hidden }, frecency.scores())
+    val byId by derivedStateOf { entries.associateBy { it.id } }
+    val favouriteEntries by derivedStateOf { favourites(favouriteIds, byId.keys).mapNotNull { byId[it] } }
+    val hits: List<Hit> by derivedStateOf {
+        val h = rank(query, entries.filter { it.id !in hidden }, frecency.scores())
+        if (h.isEmpty() && query.isNotBlank()) listOf(Hit(fallback(query), emptyList())) else h
+    }
 
     fun start() {
+        if (started) return
+        started = true
         apps.start()
         scope.launch {
-            combine(apps.apps, apps.shortcuts) { a, s -> a + s }.collect { list ->
-                entries = list + commands(fleet) + ownSettings +
-                    fleet.hosts.filter { "phone" !in it.roles }.map { HostEntry(it.name, it.roles.firstOrNull().orEmpty()) }
-            }
+            combine(apps.apps, apps.shortcuts) { a, s -> a + s }.collect { list -> rebuild(list) }
         }
         scope.launch {
             repo.snapshot.collect { s ->
@@ -128,21 +180,52 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
                 checkedAt = s.routes?.at?.let { DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT).format(java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault())) }
             }
         }
+        scope.launch {
+            TermuxResults.flow.collect { r ->
+                val label = entries.firstOrNull { it.id == r.id }?.label ?: "Command"
+                showSnack(if (r.ok) "$label: done" else "$label: ${r.problem}", error = !r.ok)
+            }
+        }
     }
 
-    fun stop() = apps.stop()
+    private var lastApps: List<Entry> = emptyList()
 
-    /** Home became visible: clock, then a status pull (at most every 30 s). */
+    private fun rebuild(list: List<Entry> = lastApps) {
+        lastApps = list
+        entries = list.map { e -> if (e is AppEntry) e.copy(alias = aliases[e.id]) else e } +
+            commands(fleet) + ownSettings + pageCommands +
+            fleet.hosts.filter { "phone" !in it.roles }.map { HostEntry(it.name, it.roles.firstOrNull().orEmpty()) }
+    }
+
+    /** Home became visible: clock, home role, apps if they changed meanwhile, then a status pull. */
     fun onShown() {
         updateClock()
+        isHome = context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_HOME) ?: true
+        apps.onShown()
         repo.tick()
         scope.launch { repo.refresh() }
+        if (background == Background.DAILY) {
+            scope.launch(Dispatchers.IO) {
+                if (wallpapers.refreshDaily()) wallpaperVersion++
+            }
+        }
+    }
+
+    /** Home left (Back to another app, screen off): next time it opens quiet (audit F26). */
+    fun onHidden() {
+        apps.onHidden()
+        query = ""
+        searching = false
+        sheet = false
+        hostMenu = null
+        armed = null
     }
 
     fun updateClock() {
         val now = LocalDateTime.now()
         clock = if (showClock(now, prefs.clock)) {
-            DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT).format(now) to
+            // One locale for both, so the digits match (audit F33).
+            DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()).format(now) to
                 DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()).format(now)
         } else {
             null
@@ -151,42 +234,82 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
 
     /** Home pressed while home shows: back to the quiet page. */
     fun reset() {
-        query = ""
-        searching = false
-        sheet = false
+        onHidden()
         page = Page.Home
     }
 
+    fun updateQuery(q: String) {
+        query = q
+        armed = null
+    }
+
+    fun openSheet(host: String? = null) {
+        query = ""
+        searching = false
+        sheet = true
+        hostMenu = host
+        checking = true
+        scope.launch {
+            repo.refresh(force = true)
+            checking = false
+        }
+    }
+
+    fun closeSheet() {
+        sheet = false
+        hostMenu = null
+    }
+
     fun open(e: Entry) {
-        frecency.record(e.id)
-        prefs.frecency = frecency.toJson()
+        if (needsConfirm(e) && armed != e.id) {
+            armed = e.id
+            showSnack("Go again: ${e.label}")
+            return
+        }
+        armed = null
+        if (e.id != "cmd:?web") {
+            frecency.record(e.id)
+            prefs.frecency = frecency.toJson()
+        }
+        var leaveSearch = true
         when (e) {
-            is AppEntry -> runCatching { apps.launch(e) }.onFailure { toast("Can't open ${e.label}") }
-            is ShortcutEntry -> runCatching { apps.launch(e) }.onFailure { toast("Can't open ${e.label}") }
+            is AppEntry -> runCatching { apps.launch(e) }.onFailure { showSnack("Can't open ${e.label}", error = true) }
+            is ShortcutEntry -> runCatching { apps.launch(e) }.onFailure { showSnack("Can't open ${e.label}", error = true) }
             is HostEntry -> {
-                query = ""
-                searching = false
-                sheet = true
-                hostMenu = e.name
+                openSheet(e.name)
+                leaveSearch = false
             }
-            is CommandEntry -> if (e === ownSettings || (e.spec as? CommandSpec.App)?.pkg == context.packageName) {
-                page = Page.Settings
-            } else {
-                when (val r = launch(context, e.spec)) {
-                    LaunchResult.Ok -> if ((e.spec as? CommandSpec.Termux)?.background == true) toast("Sent: ${e.label}")
-                    is LaunchResult.Missing -> toast("${appName(r.pkg) ?: e.label} is not installed")
+            is CommandEntry -> when {
+                e === ownSettings -> page = Page.Settings
+                e.alias == "apps" -> page = Page.Apps
+                e.alias == "help" -> page = Page.Help
+                e.alias == "dev" -> {
+                    openSheet()
+                    leaveSearch = false
+                }
+                e.alias == "n" -> expandNotifications()
+                e.isRemote && repo.snapshot.value.vpnUp == false -> showSnack("Tailnet off: not sent", error = true)
+                else -> when (val r = launch(context, e.spec, resultId = e.id)) {
+                    LaunchResult.Ok -> if (e.isRemote) showSnack("Sending: ${e.label}…")
+                    is LaunchResult.Missing -> showSnack("${appName(r.pkg) ?: e.label} is not installed", error = true)
                     is LaunchResult.NeedsSetup -> {
-                        toast(if (r.what == Setup.TERMUX_PERMISSION) "Allow Moss to run commands in Termux" else "Couldn't start Termux: open it once, then try again")
-                        page = Page.Settings
+                        showSnack(
+                            if (r.what == Setup.TERMUX_PERMISSION) "Allow Moss to run commands in Termux" else "Couldn't start Termux: open it once, then try again",
+                            action = "Settings",
+                            error = true,
+                        ) { page = Page.Settings }
                     }
                 }
             }
         }
-        if (e !is HostEntry && !(e is CommandEntry && page != Page.Home)) {
+        if (leaveSearch) {
             query = ""
             searching = false
         }
     }
+
+    /** Tap on a hint: the device sheet (audit F6). */
+    fun tapHint() = openSheet()
 
     /** Long-press on a hint: what it's about (spec §5.3). */
     fun openHint(h: Hint) {
@@ -194,16 +317,19 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
             HintKey.AGENTS -> (url("butternut", "t3") ?: anyUrl("t3"))?.let { launch(context, CommandSpec.Url(it)) }
             HintKey.SYNC -> launch(context, CommandSpec.App("com.github.catfriend1.syncthingandroid"))
             HintKey.TAILNET -> launch(context, CommandSpec.App("com.tailscale.ipn"))
-            else -> sheet = true
+            else -> openSheet()
         }
     }
+
+    /** Tap on the clock: alarms (audit F35). */
+    fun openClock() = openSystem(AlarmClock.ACTION_SHOW_ALARMS)
 
     /** A drawn stroke; true when it matched and opened something (the canvas ticks). */
     fun onStroke(points: List<Pt>, density: Float): Boolean {
         val m = recognizer.recognise(points, density) ?: return false
         val b = bindings.firstOrNull { it.gestureName == m.name } ?: return false
         val target = resolve(b, byId) ?: run {
-            toast("That gesture's app is gone")
+            showSnack("That gesture's app is gone", action = "Gestures") { page = Page.Gestures }
             return false
         }
         if (gestureFeedback.showsName) plate = target.label
@@ -211,37 +337,114 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         return true
     }
 
-    fun setFeedback(f: nixconf.moss.model.GestureFeedback) {
+    fun setFeedback(f: GestureFeedback) {
         gestureFeedback = f
         prefs.gestureFeedback = f
     }
 
-    fun toggleFavourite(id: String) {
-        val next = nixconf.moss.model.toggleFavourite(favouriteIds, id, byId.keys)
-        if (next == null) {
-            toast("Home holds six: remove one first")
-            return
+    fun chooseBackground(b: Background) {
+        background = b
+        prefs.background = b
+        if (b == Background.DAILY) {
+            scope.launch(Dispatchers.IO) {
+                val ok = wallpapers.refreshDaily(force = true)
+                if (ok) wallpaperVersion++ else showSnack("No open-licence picture today: paper for now")
+            }
         }
-        favouriteIds = next
-        prefs.favourites = next
     }
 
-    fun moveFavouriteUp(id: String) {
+    /** A picked photo, tone-mapped into the paper band and kept. */
+    fun setOwnImage(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            if (wallpapers.importOwn(uri)) {
+                wallpaperVersion++
+                background = Background.OWN
+                prefs.background = Background.OWN
+            } else {
+                showSnack("Couldn't read that image", error = true)
+            }
+        }
+    }
+
+    fun matchSystemWallpaper() {
+        scope.launch(Dispatchers.IO) {
+            showSnack(if (wallpapers.matchSystemWallpaper()) "System wallpaper set to paper" else "Couldn't set the wallpaper", error = false)
+        }
+    }
+
+    // ---- home and hidden (design/moss decision 6B + 6C) ----
+
+    val isFull get() = favourites(favouriteIds, byId.keys).size >= 6
+
+    fun toggleFavourite(id: String) {
+        val wasOn = id in favouriteIds
+        val before = favouriteIds
+        val next = nixconf.moss.model.toggleFavourite(favouriteIds, id, byId.keys)
+        if (next == null) {
+            showSnack("Home holds six: remove one first", action = "Apps") { page = Page.Apps }
+            return
+        }
+        setFavourites(next)
+        if (wasOn) showSnack("Removed from home", action = "Undo") { setFavourites(before) }
+    }
+
+    /** Puts [id] on home in place of [old] (a full home's "Replace…"). */
+    fun replaceFavourite(old: String, id: String) {
+        val before = favouriteIds
+        setFavourites(favouriteIds.map { if (it == old) id else it })
+        showSnack("Replaced ${byId[old]?.label ?: "it"}", action = "Undo") { setFavourites(before) }
+    }
+
+    private fun setFavourites(list: List<String>) {
+        favouriteIds = list
+        prefs.favourites = list
+    }
+
+    fun moveFavourite(id: String, by: Int) {
         val i = favouriteIds.indexOf(id)
-        if (i <= 0) return
-        favouriteIds = favouriteIds.toMutableList().apply { add(i - 1, removeAt(i)) }
-        prefs.favourites = favouriteIds
+        val j = i + by
+        if (i < 0 || j < 0 || j >= favouriteIds.size) return
+        setFavourites(favouriteIds.toMutableList().apply { add(j, removeAt(i)) })
     }
 
     fun hide(id: String) {
+        val beforeHidden = hidden
+        val beforeFav = favouriteIds
         hidden = hidden + id
         prefs.hidden = hidden
-        if (id in favouriteIds) toggleFavourite(id)
+        if (id in favouriteIds) setFavourites(favouriteIds - id)
+        showSnack("Hidden: ${byId[id]?.label ?: "app"}", action = "Undo") {
+            hidden = beforeHidden
+            prefs.hidden = hidden
+            setFavourites(beforeFav)
+        }
     }
 
     fun unhide(id: String) {
         hidden = hidden - id
         prefs.hidden = hidden
+    }
+
+    fun setAlias(id: String, alias: String?) {
+        aliases = if (alias.isNullOrBlank()) aliases - id else aliases + (id to alias.trim().lowercase(Locale.ROOT))
+        prefs.aliases = aliases
+        rebuild()
+    }
+
+    /** System app info for an app (audit F9). */
+    fun appInfo(e: Entry) {
+        val pkg = (e as? AppEntry)?.pkg ?: (e as? ShortcutEntry)?.pkg ?: return
+        val cls = (e as? AppEntry)?.id?.substringAfter('/')
+        try {
+            if (cls != null) {
+                context.getSystemService(LauncherApps::class.java)
+                    .startAppDetailsActivity(android.content.ComponentName(pkg, cls), Process.myUserHandle(), null, null)
+            } else {
+                openSystem(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+            }
+        } catch (ex: Exception) {
+            openSystem(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+        }
     }
 
     fun actionsFor(host: String) = nixconf.moss.model.hostActions(fleet, host)
@@ -262,22 +465,64 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     }
 
     fun removeBinding(name: String) {
+        val before = bindings
         bindings = bindings.filter { it.gestureName != name }
         prefs.bindings = bindings
         recognizer = Recognizer(templatesOf(bindings))
+        showSnack("Gesture removed", action = "Undo") {
+            bindings = before
+            prefs.bindings = before
+            recognizer = Recognizer(templatesOf(before))
+        }
     }
 
+    /** The binding a new shape would collide with, if any (audit F28). */
+    fun clashWith(sample: List<Pt>, density: Float): Entry? =
+        recognizer.recognise(sample, density)?.let { m -> bindings.firstOrNull { it.gestureName == m.name } }?.let { byId[it.targetId] }
+
     fun entryFor(id: String): Entry? = byId[id]
+
+    fun showSnack(text: String, action: String? = null, error: Boolean = false, onAction: () -> Unit = {}) {
+        snackJob?.cancel()
+        snack = Snack(text, action, error, onAction)
+        snackJob = scope.launch {
+            delay(5_000)
+            snack = null
+        }
+    }
+
+    fun dismissSnack() {
+        snackJob?.cancel()
+        snack = null
+    }
+
+    @SuppressLint("WrongConstant")
+    private fun expandNotifications() {
+        try {
+            val sb = context.getSystemService("statusbar")
+            sb?.javaClass?.getMethod("expandNotificationsPanel")?.invoke(sb)
+        } catch (e: Exception) {
+            showSnack("Can't open notifications from here", error = true)
+        }
+    }
 
     fun openSystem(action: String, data: Uri? = null) {
         try {
             context.startActivity(Intent(action, data).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: ActivityNotFoundException) {
-            toast("Not available on this phone")
+            showSnack("Not available on this phone", error = true)
         }
     }
 
     fun openAppDetails() = openSystem(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+}
 
-    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+/** The process-wide model: the launcher's process outlives its activity (audit F27). */
+object MossState {
+    @Volatile
+    private var model: HomeModel? = null
+
+    fun get(context: Context): HomeModel = model ?: synchronized(this) {
+        model ?: HomeModel(context.applicationContext, MainScope()).also { model = it }
+    }
 }

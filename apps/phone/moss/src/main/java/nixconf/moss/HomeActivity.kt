@@ -1,28 +1,45 @@
 package nixconf.moss
 
+import android.app.role.RoleManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import nixconf.moss.model.AppEntry
+import nixconf.moss.model.Entry
 import nixconf.moss.model.msToNextMinute
+import nixconf.moss.ui.AliasDialog
+import nixconf.moss.ui.AppsScreen
+import nixconf.moss.ui.Backdrop
 import nixconf.moss.ui.DeviceSheet
 import nixconf.moss.ui.GesturesScreen
+import nixconf.moss.ui.HelpScreen
 import nixconf.moss.ui.HomeActions
 import nixconf.moss.ui.HomeScreen
 import nixconf.moss.ui.HomeUi
 import nixconf.moss.ui.MossTheme
 import nixconf.moss.ui.RecordScreen
+import nixconf.moss.ui.ReplaceDialog
 import nixconf.moss.ui.SettingsScreen
 
 /** The home screen. Back on home does nothing (it is the bottom of every task). */
@@ -34,7 +51,7 @@ class HomeActivity : ComponentActivity() {
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
-        model = HomeModel(applicationContext, lifecycleScope).also { it.start() }
+        model = MossState.get(this).also { it.start() }
         // While home is visible, the clock and the hints' staleness move on each minute.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -53,73 +70,122 @@ class HomeActivity : ComponentActivity() {
         model.onShown()
     }
 
+    override fun onStop() {
+        super.onStop()
+        // Leaving for another app: open quiet next time, but keep a settings page (the user may
+        // be coming back from system settings). A theme switch also stops: keep everything then.
+        if (!isChangingConfigurations) {
+            val page = model.page
+            model.onHidden()
+            model.page = page
+        }
+    }
+
     /** Home pressed while Moss shows: back to the quiet page. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.hasCategory(Intent.CATEGORY_HOME)) model.reset()
     }
-
-    override fun onDestroy() {
-        model.stop()
-        super.onDestroy()
-    }
 }
 
-@androidx.compose.runtime.Composable
+@Composable
 private fun Root(m: HomeModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val role = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { m.onShown() }
+    val becomeHome = {
+        val rm = context.getSystemService(RoleManager::class.java)
+        if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME)) {
+            role.launch(rm.createRequestRoleIntent(RoleManager.ROLE_HOME))
+        } else {
+            m.openSystem(Settings.ACTION_HOME_SETTINGS)
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(m::setOwnImage) }
+    val pickImage = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    var aliasFor by remember { mutableStateOf<AppEntry?>(null) }
+    var replaceWith by remember { mutableStateOf<Entry?>(null) }
+
     when (m.page) {
-        Page.Settings -> SettingsScreen(m)
+        Page.Settings -> SettingsScreen(m, becomeHome, pickImage)
         Page.Gestures -> GesturesScreen(m)
         Page.Record -> RecordScreen(m)
+        Page.Apps -> AppsScreen(m)
+        Page.Help -> HelpScreen(m)
         Page.Home -> Box {
-            BackHandler {
+            BackHandler(enabled = m.sheet || m.searching || m.query.isNotEmpty()) {
                 when {
-                    m.sheet -> {
-                        m.sheet = false
-                        m.hostMenu = null
-                    }
-                    m.searching -> {
-                        m.query = ""
+                    m.sheet -> m.closeSheet()
+                    else -> {
+                        m.updateQuery("")
                         m.searching = false
                     }
                 }
             }
             HomeScreen(
-                HomeUi(m.clock, m.hintList, m.favouriteEntries, m.query, m.searching, if (m.searching) m.hits else emptyList(), m.plate, m.gestureFeedback),
+                HomeUi(
+                    clock = m.clock,
+                    hints = m.hintList,
+                    favourites = m.favouriteEntries,
+                    query = m.query,
+                    searching = m.searching,
+                    hits = if (m.searching) m.hits else emptyList(),
+                    plate = m.plate,
+                    feedback = m.gestureFeedback,
+                    armed = m.armed,
+                    snack = m.snack,
+                    isHome = m.isHome,
+                    full = m.isFull,
+                ),
                 HomeActions(
-                    onQuery = { m.query = it },
+                    onQuery = m::updateQuery,
                     onSearch = { m.searching = it },
                     onOpen = m::open,
+                    onHintTap = m::tapHint,
                     onHint = m::openHint,
-                    onSheet = { m.sheet = true },
+                    onClock = m::openClock,
+                    onSheet = { m.openSheet() },
                     onStroke = m::onStroke,
                     onLongPress = { m.page = Page.Settings },
                     onPlateShown = { m.plate = null },
                     onFavourite = m::toggleFavourite,
-                    onMoveUp = m::moveFavouriteUp,
+                    onMove = m::moveFavourite,
                     onHide = m::hide,
+                    onInfo = m::appInfo,
+                    onAlias = { e -> aliasFor = e as? AppEntry },
+                    onReplace = { e -> replaceWith = e },
+                    onManage = { m.page = Page.Apps },
+                    onBecomeHome = becomeHome,
                     isFavourite = { it in m.favouriteIds },
+                    onSnackAction = {
+                        val s = m.snack
+                        m.dismissSnack()
+                        s?.onAction?.invoke()
+                    },
                 ),
+                backdrop = { Backdrop(m.background, m.wallpapers.dailyFile, m.wallpapers.ownFile, m.wallpaperVersion) },
             )
             if (m.sheet) {
                 DeviceSheet(
                     m.deviceList,
                     m.checkedAt,
                     onRow = { m.hostMenu = it.name },
-                    onClose = {
-                        m.sheet = false
-                        m.hostMenu = null
-                    },
+                    onClose = m::closeSheet,
                     menuFor = m.hostMenu,
                     actions = m::actionsFor,
                     onAction = {
-                        m.hostMenu = null
-                        m.sheet = false
+                        m.closeSheet()
                         m.open(it)
                     },
                     onMenuClose = { m.hostMenu = null },
+                    checking = m.checking,
                 )
             }
         }
+    }
+    aliasFor?.let { e ->
+        AliasDialog(e, m.aliases[e.id], onSave = { m.setAlias(e.id, it); aliasFor = null }, onDismiss = { aliasFor = null })
+    }
+    replaceWith?.let { e ->
+        ReplaceDialog(e, m.favouriteEntries, onPick = { old -> m.replaceFavourite(old.id, e.id); replaceWith = null }, onDismiss = { replaceWith = null })
     }
 }

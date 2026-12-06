@@ -39,7 +39,7 @@ private fun installed(context: Context, pkg: String) = try {
 }
 
 /** Opens what a command names; never throws for a missing app or permission. */
-fun launch(context: Context, spec: CommandSpec): LaunchResult = when (spec) {
+fun launch(context: Context, spec: CommandSpec, resultId: String? = null): LaunchResult = when (spec) {
     is CommandSpec.Termux -> {
         if (!installed(context, TERMUX)) {
             LaunchResult.Missing(TERMUX)
@@ -53,6 +53,16 @@ fun launch(context: Context, spec: CommandSpec): LaunchResult = when (spec) {
                 .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", r.arguments.toTypedArray())
                 .putExtra("com.termux.RUN_COMMAND_BACKGROUND", r.background)
                 .putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", r.sessionAction)
+            if (r.background && resultId != null) {
+                // Termux fills in the exit code and stderr (it needs a mutable PendingIntent).
+                val back = Intent(context, nixconf.moss.data.TermuxResultReceiver::class.java)
+                    .putExtra(nixconf.moss.data.TermuxResultReceiver.EXTRA_ID, resultId)
+                val pi = android.app.PendingIntent.getBroadcast(
+                    context, resultId.hashCode(), back,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE,
+                )
+                intent.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pi)
+            }
             try {
                 context.startForegroundService(intent)
                 LaunchResult.Ok

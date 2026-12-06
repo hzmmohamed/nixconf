@@ -31,6 +31,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -71,7 +74,10 @@ fun GestureCanvas(
     val lastTap = remember { longArrayOf(0L) }
 
     Box(
-        modifier.pointerInput(Unit) {
+        modifier.semantics {
+            contentDescription = "Gesture area: draw a shape to open its app"
+            onLongClick(label = "Moss settings") { longPressCb(); true }
+        }.pointerInput(Unit) {
             kotlinx.coroutines.coroutineScope {
                 awaitEachGesture {
                     val down = awaitFirstDown()
@@ -88,6 +94,7 @@ fun GestureCanvas(
                         if (event == null) {
                             // Held still past the long-press timeout: settings.
                             longPressed = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             longPressCb()
                             continue
                         }
@@ -102,7 +109,10 @@ fun GestureCanvas(
                     val stroke = points.map { Pt(it.x, it.y) }
                     val length = stroke.zipWithNext().sumOf { (a, b) -> Math.hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble()) }
                     if (length >= MIN_STROKE_DP * density) {
-                        if (strokeCb(stroke) && !feedback.showsName) haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                        // Without a visible trail, touch is the only feedback: a tick on a match, a
+                        // buzz on a miss (audit F10).
+                        val hit = strokeCb(stroke)
+                        if (!feedback.showsName) haptics.performHapticFeedback(if (hit) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
                     } else if (!longPressed) {
                         val now = down.uptimeMillis
                         if (now - lastTap[0] < view.doubleTapTimeoutMillis) {

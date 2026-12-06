@@ -34,6 +34,14 @@ class Prefs(context: Context) {
         get() = nixconf.moss.model.GestureFeedback.parse(p.getString("gestureFeedback", null))
         set(v) = p.edit().putString("gestureFeedback", v.name).apply()
 
+    var aliases: Map<String, String>
+        get() = p.getString("aliases", null)?.lines()?.mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }?.toMap() ?: emptyMap()
+        set(v) = p.edit().putString("aliases", v.entries.joinToString("\n") { "${it.key}\t${it.value}" }).apply()
+
+    var background: nixconf.moss.model.Background
+        get() = nixconf.moss.model.Background.parse(p.getString("background", null))
+        set(v) = p.edit().putString("background", v.name).apply()
+
     var syncthingKey: String
         get() = p.getString("syncthingKey", "")!!
         set(v) = p.edit().putString("syncthingKey", v.trim()).apply()
