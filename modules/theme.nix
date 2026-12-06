@@ -184,6 +184,12 @@
       if isDark
       then slots.crust
       else slots.base;
+    chart =
+      dataPalette.catppuccin.${
+        if isDark
+        then "dark"
+        else "light"
+      };
     p =
       slots
       // rec {
@@ -213,26 +219,14 @@
         onSuccess = pole;
         onInfo = pole;
 
-        # Chart series (the data-usage report): a categorical set validated
-        # for colour-blind separation of adjacent stacked bars in both modes
-        # (dataviz validator); the Catppuccin ANSI pastels fail it.
-        series1 =
-          if isDark
-          then "#338ced"
-          else "#257de0"; # blue
-        series2 =
-          if isDark
-          then "#e76624"
-          else "#f47230"; # orange
-        series3 =
-          if isDark
-          then "#00a888"
-          else "#00b894"; # aqua
-        series4 =
-          if isDark
-          then "#d28e05"
-          else "#f2a600"; # yellow
-        seriesOther = slots.overlay0;
+        # Chart series (the data-usage report): aliases of dataPalette
+        # .catppuccin's slots 1-4 and `none`; removed in Task 5 of
+        # docs/superpowers/plans/2026-12-06-design-system-linen.md.
+        series1 = builtins.elemAt chart.data 0;
+        series2 = builtins.elemAt chart.data 1;
+        series3 = builtins.elemAt chart.data 2;
+        series4 = builtins.elemAt chart.data 3;
+        seriesOther = chart.none;
 
         # A sway binding mode (resize, …) is active: the hue no other role
         # claims (not the lavender accent, not a status), so pink only ever
@@ -306,6 +300,59 @@
       # Mocha's pastels pass everywhere; only the hairline needs a step up.
       roles.outline = catppuccinMocha.overlay1; # 3.6:1 (overlay0 is 2.8:1)
     };
+  };
+
+  # --- Chart palette (spec §5.3) --------------------------------------------
+  # One categorical set of 7 marks for every chart, in fixed order (never
+  # cycled; an 8th series folds into "other"), plus `none` (the "other" /
+  # untraced bucket, a neutral mark) and `unknown` (no data, a neutral fill).
+  # Checked by checks.design-contrast (packages/design-data-check.py): marks
+  # and `none` >= 3:1 on surface and surfaceContainerLow; adjacent slots,
+  # 7/1 included, >= 0.08 apart in OKLab in full colour and under simulated
+  # deuteranopia and protanopia; slot 1 >= 30 degrees in hue from every ink.
+  # Started from attn's seven (light) and the Mocha pastels (dark), rotated
+  # to start at orange (blue sits 14 degrees from attn's iris ink); only the
+  # pairs that still failed were stepped in OKLCH lightness: light orange
+  # +0.04 and green -0.08, dark peach -0.05 and yellow -0.07. The marks are
+  # the same on Linen and Catppuccin; `none`/`unknown` follow each paper.
+  chartMarks = {
+    light = [
+      "#d05e20" # orange (attn #c2510b, L +0.04)
+      "#236316" # green (attn #2f7d1f, L -0.08)
+      "#b03c90" # magenta
+      "#94620f" # yellow
+      "#0f7a80" # teal
+      "#c23848" # red
+      catppuccin.blue # attn #1e66f5, the same value
+    ];
+    dark = [
+      "#e9a378" # orange (Mocha peach, L -0.05)
+      catppuccinMocha.green
+      catppuccinMocha.pink
+      "#e2cb99" # yellow (Mocha yellow, L -0.07)
+      catppuccinMocha.teal
+      catppuccinMocha.red
+      catppuccinMocha.blue
+    ];
+  };
+  dataPalette = {
+    catppuccin = {
+      light = {
+        data = chartMarks.light;
+        none = catppuccin.overlay2; # overlay0 is 2.3:1
+        unknown = catppuccin.surface2;
+      };
+      dark = {
+        data = chartMarks.dark;
+        none = catppuccinMocha.overlay0;
+        unknown = catppuccinMocha.surface1;
+      };
+    };
+    linen = lib.genAttrs ["light" "dark"] (mode: {
+      data = chartMarks.${mode};
+      none = linen.${mode}.fgFaint;
+      unknown = linen.${mode}.surfaceContainerHighest;
+    });
   };
 
   # --- Linen: the apps' paper ------------------------------------------------
@@ -469,6 +516,6 @@
   palettes.linen = lib.genAttrs ["light" "dark"] mkLinen;
 in {
   flake = {
-    inherit theme themeNoHash catppuccin catppuccinMocha fonts palettes inks withInk color;
+    inherit theme themeNoHash catppuccin catppuccinMocha fonts palettes inks withInk dataPalette color;
   };
 }

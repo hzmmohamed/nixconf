@@ -148,6 +148,36 @@ Builder picks the values with the `dataviz` skill's validator, starting
 from attn's seven and data-usage's four; attn's rule "hue says what,
 shape says how" is unchanged.
 
+Chosen (2026-12-06; `theme.nix` `dataPalette`, checked by
+`checks.design-contrast` through `modules/packages/design-data-check.py`:
+marks and `none` ≥ 3:1 on surface and surfaceContainerLow, slots i/i+1 and
+7/1 ≥ 0.08 apart in OKLab in full colour and under deuteranopia and
+protanopia (Machado 2009, severity 1), `none`/`unknown` neutral and apart,
+slot 1 ≥ 30° in hue from every ink). attn's seven rotated to start at
+orange (blue, attn's first, is 14° from the Iris ink); the pairs that still
+failed were stepped in OKLCH lightness only. The marks are the same on
+Linen and Catppuccin.
+
+| slot | hue | light | dark |
+|---|---|---|---|
+| 1 | orange | `#d05e20` (attn `#c2510b`, L +0.04) | `#e9a378` (Mocha peach, L −0.05) |
+| 2 | green | `#236316` (attn `#2f7d1f`, L −0.08) | `#a6e3a1` (Mocha green) |
+| 3 | magenta | `#b03c90` | `#f5c2e7` (Mocha pink) |
+| 4 | yellow | `#94620f` | `#e2cb99` (Mocha yellow, L −0.07) |
+| 5 | teal | `#0f7a80` | `#94e2d5` (Mocha teal) |
+| 6 | red | `#c23848` | `#f38ba8` (Mocha red) |
+| 7 | blue | `#1e66f5` | `#89b4fa` (Mocha blue) |
+| none, Linen | | `#7e7a71` (fgFaint) | `#8d8980` (fgFaint) |
+| unknown, Linen | | `#d9d2c2` (Highest) | `#49463e` (Highest) |
+| none, Catppuccin | | `#7c7f93` (overlay2) | `#6c7086` (overlay0) |
+| unknown, Catppuccin | | `#acb0be` (surface2) | `#45475a` (surface1) |
+
+Slot 1's hue distance to the inks: light 45° vs grove 140° (95°), pollen
+99° (54°), prune 338° (67°), attn 276° (129°), kb 215° (171°); dark 52° vs
+grove 143° (91°), pollen 98° (46°), prune 338° (74°), attn 276° (137°), kb
+215° (163°). `none` is the "other" bucket (a neutral mark), `unknown` the
+no-data fill.
+
 ### 5.4 Source and generation
 
 - `modules/theme.nix`: `palettes.linen.{light,dark}` with the same role
@@ -212,7 +242,7 @@ hand-over. Each step leaves every app working.
 
 - Linen `surfaceContainerHighest`, `tint5/16`, `hairlineStrong`, status
   re-steps, ANSI roles (copy Catppuccin's; unused by apps).
-- The seven chart colours (§5.3).
+- The seven chart colours (§5.3). *Chosen, §5.3.*
 - Generator shape and file locations for `tokens.css` / `tokens.json`.
 
 ## 8. Open

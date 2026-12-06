@@ -7,7 +7,9 @@
 # system.md (extra/theme-palette.py CONTRACT) holds for the static Catppuccin
 # palettes and for wallpaper palettes generated (matugen + the same generator
 # the hosts run) from both bundled default wallpapers, in light and dark; and
-# no themed module hardcodes a hex colour (modules/theme.nix is the one place).
+# no themed module hardcodes a hex colour (modules/theme.nix is the one place);
+# the chart palette (dataPalette) keeps its contrast, colour-blind separation
+# and slot-1 hue rules on both papers (packages/design-data-check.py).
 #
 # phone-profile: butternut's phone profile (dictation-server, phone.profile)
 # has exactly the shape the app parses (data classes of apps/phone/…/
@@ -63,6 +65,19 @@
       ++ lib.mapAttrsToList (app: ink:
         linenJson "ink-${app}" (mode: self.withInk self.palettes.linen.${mode} ink.${mode}))
       self.inks;
+    # The chart palette (theme.nix dataPalette) per paper, light and dark in
+    # one file each: the surfaces it sits on, and the marks with every app's
+    # ink (slot 1 keeps its hue away from them).
+    dataChecker = ./packages/design-data-check.py;
+    modes = ["light" "dark"];
+    dataSurfaces = name:
+      pkgs.writeText "data-surfaces-${name}.json" (builtins.toJSON (lib.genAttrs modes (mode: {
+        inherit (self.palettes.${name}.${mode}) surface surfaceContainerLow;
+      })));
+    dataMarks = name:
+      pkgs.writeText "data-marks-${name}.json" (builtins.toJSON (lib.genAttrs modes (mode:
+        self.dataPalette.${name}.${mode}
+        // {inks = lib.unique (lib.mapAttrsToList (_: ink: ink.${mode}.accent) self.inks);})));
     # Themed modules: every .nix file that may read the palette
     # (wrappedPrograms/noctalia/noctalia.nix is the dead v4 config).
     nixOnly = name:
@@ -190,6 +205,10 @@
             python3 ${generator} --check ${paletteJson "light"} --check ${paletteJson "dark"} || fail=1
             echo "== Linen (modules/theme.nix), as-is and with each app's ink"
             python3 ${generator} ${lib.concatMapStringsSep " " (f: "--check ${f}") linenChecks} || fail=1
+            ${lib.concatMapStrings (paper: ''
+              echo "== chart palette on ${paper} (modules/theme.nix dataPalette)"
+              python3 ${dataChecker} ${dataSurfaces paper} ${dataMarks paper} || fail=1
+            '') ["catppuccin" "linen"]}
 
             mkdir -p empty
             for which in light dark; do
