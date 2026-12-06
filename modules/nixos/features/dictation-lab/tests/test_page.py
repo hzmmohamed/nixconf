@@ -27,13 +27,18 @@ class Page(unittest.TestCase):
 
     def test_uses_the_routes(self):
         for route in ("/api/round", "/api/answer", "/api/clip/", "/api/tier", "/api/delete", "/api/census",
-                      "/api/stats"):
+                      "/api/stats", "/api/review"):
             self.assertIn(route, self.html)
 
     def test_shortcuts_and_copy(self):
-        for text in ("It's right", "Skip", "Learn the word", "Make a rule", "Just this once",
-                     "Nothing to check right now", "Next round"):
+        for text in ("It's right", "Skip", "Hint Whisper", "as a hint", "Always replace", "Only this time",
+                     "Fix only", "Other fixes…", "Untick any that should stay", "and \" + (", "Closed for you",
+                     "Review them", "Nothing to check right now", "Next round"):
             self.assertIn(text, self.html)
+
+    def test_hint_wording(self):
+        """Decision 1B: a vocabulary word is a Whisper hint, not something "learnt"."""
+        self.assertNotIn("Learn the word", self.html)
 
 
 if __name__ == "__main__":

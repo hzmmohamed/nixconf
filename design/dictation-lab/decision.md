@@ -47,6 +47,11 @@ it has been taught.
   text. Either store the prompt text (or its word list) in the draft meta from
   now on, or keep a sha → prompt map in the lab. The empty prompt's sha
   identifies the old desktop drafts that had no hints at all.
+  **Resolved (implementation):** both. Desktop drafts store the prompt text
+  in their meta from now on; the lab maps sha → words for the prompts the
+  fleet sends (`serve --prompts`, from the module), `<data>/prompts.json`
+  for older ones, and the empty prompt. Pollen is unchanged: its sha matches
+  the fleet prompt. "Since" is the first draft whose prompt held the word.
 
 ## Tokens
 
