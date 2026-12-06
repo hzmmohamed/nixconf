@@ -65,7 +65,7 @@ decisions.
 | Links carry properties, before the phone work (§5.3, §5.11; decided) | **keep**, made precise | A property write's `object` names its *subject*: an object or a link (§3). The cost argument for "before" weakens under D1 (§2.6) |
 | Bootstrap property `valid`, an interval string (§5.11) | **keep** | Data: the writer checks its grammar, K3's queries read it, the fold stores it |
 | End vs retract (§5.11) | **keep** | A convention for the tray and CLI, not a rule |
-| Relations marked one-at-a-time; "the projection flags overlapping intervals" (§5.11) | **reshape**: a K3 query, nothing before K2 | A flag the view must honour makes the fold parse intervals, against the bullet above it in §5.11. Cardinality over time is one check in K3's `conflicts` query |
+| Relations marked one-at-a-time; "the projection flags overlapping intervals" (§5.11) | **reshape**: a K3 query, nothing before it | A flag the view must honour makes the fold parse intervals, against the bullet above it in §5.11. Cardinality over time is one check in K3's `conflicts` query |
 | Transaction time is the log: `asOf` by HLC, `history` (§5.11) | **keep** (K3) | No data |
 | "As known at heads H" (§5.11) | **cut** until something asks | The only reader of `parents`; agents get no history; "as written by T" serves the owner |
 | Extraction: "interval closures as derived, private writes with provenance" (§5.11) | **reshape** | Not expressible: `PropertySet` has no provenance, and a register write would replace the owner's interval. A model never writes into a register the owner writes; it proposes derived links or ordinary objects, and the owner's confirmation is an ordinary write. Sub-project 4's to shape; the core adds nothing |
@@ -125,12 +125,21 @@ A single `(id, subject, predicate, value)` statement, with qualifiers,
 would unify property values and links (Datomic's datoms, Wikidata's
 statements, whose unit is claim plus qualifiers plus references plus
 rank). It would buy provenance and qualifiers on property values, and one
-set algebra. It costs the proven fold: R4 to R27, 38 vectors, two privacy
-re-reviews' worth of rules; and it moves a judgement into the fold that
-does not belong there, since whether two live statements on one predicate
-are a conflict depends on the predicate's cardinality, which is schema.
-The research round reached the same verdict for the same reason (its
-option d). No.
+set algebra. It costs the proven fold: the rulings R4 to R27 with their
+re-reviews, and all 38 vectors; and it moves a judgement into the fold
+that does not belong there, since whether two live statements on one
+predicate are a conflict depends on the predicate's cardinality, which is
+schema. The research round reached the same verdict (its option d). No.
+
+What each choice costs:
+
+| Choice | The fold | The vectors | A second implementation |
+|---|---|---|---|
+| Link properties by the subject rule (§3) | one sentence in FORMAT §4.4, one in §4.6; a few dozen lines | all regenerate (links gain a field); three new | the same rule again |
+| Links as objects, full | §4.3 and §4.5 merge; new rules for incomplete links and rewritten ends; every link rule in §4.6 restated | every link vector rewritten | a larger port and a second privacy review of new rules |
+| One id space | one kind and one target fewer; one or two rules more | every link vector rewritten | about the same size as now |
+| One statement primitive | rewritten whole | all rewritten | a port of a fold not yet proven |
+| Cutting `ref` (§2.4) | R14, R20 and the recursion over values go | one named vector retired | less to port |
 
 What the exercise does show is where the built model overlaps itself:
 
@@ -138,7 +147,7 @@ What the exercise does show is where the built model overlaps itself:
 
 - **`ref` values next to links.** A ref-valued property is an edge with
   no id, no provenance and no level of its own, merged as a register;
-  a link is an edge with all four, merged as a set. The fold carries two
+  a link is an edge with all three, merged as a set. The fold carries two
   rulings and a vector only to keep refs from leaking (R14, R20,
   `sibling-private-ref`), the graph projection would have to treat refs
   as edges or leave them invisible to traversal, and no Bootstrap
@@ -272,14 +281,13 @@ in-process". Three things make that worse than its line count:
 | d | A Rust (or Zig) core, wasm for TS, JNI for Kotlin | what CRDT libraries do | discards K0's fold and the house style; needs the NDK and a third toolchain in a build that has neither |
 | e | A thin phone that syncs a projection | no fold on the phone | the phone's own captures would not appear in its own graph until a desktop folds them, or the phone overlays them, which is a second fold again. Fails "sort the tray on the phone, offline" |
 
-Prior art is one-sided. Automerge was JavaScript, grew a Rust port, and
-consolidated on the Rust core in 2.0 so that "the core CRDT logic is
-identical across all platforms"
+Prior art is one-sided. Automerge was pure JavaScript and was rewritten
+in Rust with per-platform wrappers for 2.0, so that "the core CRDT logic
+is identical across all platforms"
 ([Automerge 2.0, 2023-01](https://automerge.org/blog/automerge-2/)).
-Matrix replaced per-client encryption code with one Rust implementation
-after "each client SDK ended up implementing its own independent state
-machine and glue for E2EE, leading to a needlessly large attack & bug
-surface"
+Matrix moved its clients onto one Rust implementation because "each
+client SDK ended up implementing its own independent state machine and
+glue for E2EE, leading to a needlessly large attack & bug surface"
 ([matrix.org, 2022-05-16](https://matrix.org/blog/2022/05/16/independent-public-audit-of-vodozemac-a-native-rust-reference-implementation-of-matrix-end-to-end-encryption/)).
 Mozilla built UniFFI for "consolidating business logic in a single Rust
 library while targeting multiple platforms"
@@ -365,7 +373,8 @@ test` can run the vectors through the real engine on butternut) or
 through [Zipline](https://github.com/cashapp/zipline)'s binding
 (Apache-2.0, Cash App's; built around Kotlin/JS, its plain QuickJS class
 from memory). All ship prebuilt; the build needs no NDK. The engine sits
-behind a three-call Kotlin interface, so the choice is the gate's.
+behind one small Kotlin interface (load the bundle, call it, close it),
+so the choice is the gate's.
 
 Jetpack's JavaScriptEngine (the WebView's engine in a sandboxed process,
 [stable 1.1.1](https://developer.android.com/jetpack/androidx/releases/javascriptengine))
@@ -424,9 +433,9 @@ One rule joins them: **a sealed value is private, always.** It is one
 more private-wins input, so it can only narrow. Consequences:
 
 - *Private at write time* is something the writer can compute: the level
-  the register would have after the write, by the fold it already runs.
-  Policy (in the core, not the fold): seal iff that level is private,
-  except the two meta properties the fold reads.
+  the register would have if the value were written in the clear, by the
+  fold it already runs. Policy (in the core, not the fold): seal iff
+  that level is private, except the two meta properties the fold reads.
 - *Shareable, later made private*: the old plaintext stays under the
   segment key in history. It was shareable when written. New writes
   seal; a `reseal` command rewrites the current value.
@@ -492,7 +501,7 @@ before any Kotlin exists (K2b).
 ### 5.5 The phone's gate (local policy, no format)
 
 Grove already does the essential move: it seals to a public key whose
-private half the Keystore releases only after authentication, "so
+private half the Keystore will use only after authentication, "so
 recording never depends on unlock". For kb:
 
 | Secret on the phone | Kept under |
@@ -527,14 +536,15 @@ files, the vault's copy being the one to remember. It is a rare,
 deliberate, owner-run procedure, like the diary's purge: the store port
 never deletes and a device's S3 policy cannot, so the destroying is done
 with the owner's own role. It needs nothing beyond K2 in the format.
-Finer grain (a key per object, in a keyring that can
-forget) would only make it cheaper, and fits behind `key` without a
-format change. What this does not cover: values written unsealed. Erasing
-those means rewriting the log (snapshots), as before.
+Finer grain (a key per object, in a keyring that can forget) would only
+make it cheaper, and fits behind `key` without a format change. What
+this does not cover: values written unsealed. Erasing those means
+rewriting the log (snapshots), as before.
 
-Queryable history raises the stakes of leaving "why" texts unsealed, and
-they are written unsealed today. That is the argument for K2a soon, and
-for D4.
+**When.** Queryable history raises the stakes of leaving "why" texts
+unsealed, and they are written unsealed today. So the format part lands
+first, in K2a, before any phone work, and soon; the gate itself is the
+last step of K2d. That is also the argument for D4.
 
 ### 5.7 Rejected
 
