@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -28,7 +29,8 @@ data class Peer(val name: String, val route: String)
 /**
  * A whole /routes answer. [verdict] (the quota verdict: on_track, over_pace, used_up, unset)
  * comes only to the registry's phones, with [you]; [waiting] (agent sessions waiting for the
- * user), [working] (sessions working) and [serverMode] to every tailnet peer (features/phone-status.nix). Null = absent.
+ * user), [working] (sessions working), [waitingSince] (unix seconds of the oldest wait) and
+ * [serverMode] to every tailnet peer (features/phone-status.nix). Null = absent.
  */
 data class RoutesAnswer(
     val host: String,
@@ -38,6 +40,7 @@ data class RoutesAnswer(
     val waiting: Int?,
     val working: Int?,
     val serverMode: Boolean?,
+    val waitingSince: Long? = null,
 )
 
 internal val fleetJson = Json { ignoreUnknownKeys = true }
@@ -70,6 +73,7 @@ fun parseRoutesAnswer(body: String): RoutesAnswer? {
         waiting = (root["waiting"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull,
         working = (root["working"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull,
         serverMode = (root["server_mode"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull,
+        waitingSince = (root["waiting_since"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIf { it > 0 },
     )
 }
 

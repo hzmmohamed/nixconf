@@ -7,7 +7,11 @@ data class DeviceRow(val name: String, val role: String, val states: List<Pair<S
 
 private val ROLE = mapOf("phone" to "this phone", "desktop" to "desk", "server" to "server", "cloud" to "cloud")
 
-/** Every host of the registry, fine ones too (spec §5.6). */
+/**
+ * Every host of the registry, fine ones too (spec §5.6), in garden words (idea F4): an always-on
+ * host that's up is "evergreen", another "awake"; one off by design "asleep" (a cloud box
+ * "dormant"). Faults stay literal: "down", "tailnet off", "on battery", "unreachable".
+ */
 fun devices(s: Snapshot, fleet: Fleet): List<DeviceRow> {
     val r = s.freshRoutes
     val host = routesHost(s, fleet)
@@ -34,18 +38,20 @@ fun devices(s: Snapshot, fleet: Fleet): List<DeviceRow> {
                     states += if (it.onAc) "on AC" to Tone.MUTED else (it.percent?.let { p -> "on battery $p%" } ?: "on battery") to Tone.ERROR
                 }
                 r?.working?.takeIf { it > 0 }?.let { states += "$it working" to Tone.MUTED }
-                r?.waiting?.takeIf { it > 0 }?.let { states += "$it waiting" to Tone.WARNING }
+                r?.waiting?.takeIf { it > 0 }?.let { n ->
+                    states += listOfNotNull("$n waiting", waitAge(r.waitingSince, s.now)?.let(::ageWord)).joinToString(" ") to Tone.WARNING
+                }
                 if (r?.serverMode == true) states += "server mode" to Tone.MUTED
             }
             online == null -> {}
             h.tailnetName in online -> {
-                states += "up" to Tone.MUTED
+                states += (if (h.alwaysOn) "evergreen" else "awake") to Tone.MUTED
                 if (h.services.any { it.name == "llama" } || "gpu" in h.roles) {
                     if (s.fresh(s.modelsLoaded) == false) states += "models cold" to null
                 }
             }
             h.alwaysOn -> states += "down" to Tone.WARNING
-            else -> states += "off" to null
+            else -> states += (if ("cloud" in h.roles) "dormant" else "asleep") to null
         }
         if (states.isEmpty()) states += "unknown" to null
         DeviceRow(h.name, h.roles.firstNotNullOfOrNull { ROLE[it] } ?: h.roles.firstOrNull().orEmpty(), states)
