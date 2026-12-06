@@ -151,7 +151,10 @@ per-app "hide" in long-press, reversible from settings.
 
 Shown only when they matter; text only, hue-fixed: muted = informative,
 `warning` = costs or needs you, `error` = failure. Order is fixed (a hint
-appearing never reorders the others). Refreshed on home show (§4 A). A failed
+appearing never reorders the others). **At most three** (amended by
+`design/moss-ambient` decision 22): when more apply, every error shows, then
+warnings, then muted ones up to three, still in this order, and a last muted
+line `+N more` opens the device sheet, where everything is. Refreshed on home show (§4 A). A failed
 fetch keeps the last value for 10 minutes, then drops the hint (no "error" for
 "phone off the tailnet").
 
@@ -161,7 +164,7 @@ fetch keeps the last value for 10 minutes, then drops the hint (no "error" for
 | 2 | `tailnet off` | the Tailscale VPN is down | error | Android `ConnectivityManager` VPN transport + Tailscale package as owner |
 | 3 | `butternut relay` / `butternut net` | butternut reaches the phone over a costly path | warning | `/routes` `you.route` (`relay` / `internet`); LAN and idle show nothing |
 | 4 | `butternut on battery 64%` | butternut is off AC | error | `:7655/battery` |
-| 5 | `2 waiting` | agents on butternut wait for the user's input | warning | §6.2 (new) |
+| 5 | `T3 3 working · 1 waiting 40m` | agents on butternut work or wait for the user's input (the oldest wait's age after 10 min) | warning while any wait | §6.2, `waiting_since` |
 | 6 | `maple down` | an **always-on** host is missing from the tailnet | warning | `/routes` peers + registry flag (§6.4) |
 | 7 | `sync behind` | Syncthing-Fork reports out-of-sync folders | warning | Syncthing-Fork REST on `127.0.0.1:8384` (API key pasted once in settings) |
 | 8 | `server mode` | butternut runs headless/server mode | muted | §6.3 (new field) |
@@ -309,3 +312,26 @@ From the user's notes after a day of use, the UX audit
   installable from a file, Moss Lock is installed once over adb.
 - **Reliability**: tailnet state shown first; "butternut unreachable" when `/routes`
   fails with the tailnet up; one process-wide model survives theme switches.
+
+## 12. Round 4: ambient (2026-12-06, decisions 18–22)
+
+Picks in `design/moss-ambient/decision.md` (ideas: `docs/plans/2026-12-06-moss-ambient-ideas.md`).
+- **Human line** above the favourites: one muted line, one thing at a time, by priority
+  (severe dust or heat, the evening "nothing written today", the morning "on this day",
+  other weather news; tomorrow's from 18:00). Tap acts; a sideways swipe rests it for the
+  day (memories a week). Warning colour only on a severe day.
+- **Weather** (setting: only when notable · always in the clock · only when asked): the phone
+  asks Open-Meteo (forecast, air quality for dust/PM10) itself, with the city typed in
+  Settings rounded to 0.1°, on home show when the cache is over an hour old, never in the
+  background; off until a city is set; credited in the day sheet and Settings. The city
+  never enters the repo.
+- **Paper follows the sun**, computed on the phone, inside the legibility band.
+- **Clock line suffix** (shown even outside the clock's hours): the next calendar event
+  within 60 min (opt-in READ_CALENDAR), sunset in the hour before, the next alarm after 22:00.
+- **Typed** `w` and `sun` answer inline above the results; `day` (and `w`'s Go) opens the
+  day sheet: text only, one screen.
+- **Device sheet** in garden words (evergreen, awake, asleep, dormant); faults stay literal.
+- **Grove** offers `written_today` and the nudge time through a signature-protected provider
+  (`DiaryStateProvider`); Moss never reads its notification. **Immich** memories with a
+  read-only key (`memory.read`), counts only.
+
