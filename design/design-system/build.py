@@ -512,6 +512,10 @@ def build():
           ["Single source of truth", "Consistency"],
           ["<b>Gives up:</b> attn and kb take a build step that fetches the tokens instead of owning a CSS file."]),
     ])
+    # Round 1 answers (2026-12-06): 1A, 2B, 4A (the owner likes Grove's type as it is), 5 apps first.
+    for n, pick in ((1, "A"), (2, "B"), (4, "A"), (5, "later")):
+        decide = decide.replace(f'data-q="{n}" data-status="open"', f'data-q="{n}" data-status="decided"')
+        decide = decide.replace(f'name="q{n}" value="{pick}"', f'name="q{n}" value="{pick}" checked')
     decide = (f'<section class="rv-view" id="decide"><p class="rv-lede">One design system for Grove, Pollen, Prune, attn and kb: '
               f'six decisions on paper, ink and type. The gap list is in docs/plans/2026-12-06-design-system-audit.md.</p>{decide}'
               f'<details><summary>Already decided (0)</summary><ul class="rv-notes"></ul></details>'
@@ -592,7 +596,7 @@ def build():
            '<a href="#3A" class="rec">3A Per app</a><a href="#3B">3B One green</a><a href="#3C">3C As today</a>'
            '<a href="#4A" class="rec">4A Sans</a><a href="#4B">4B Serif</a><a href="#appendix">Appendix</a>')
     body = (f'</style>\n</head>\n<body>\n<header class="rv-top"><div class="rv-wrap"><div class="rv-title"><h1>Design system</h1>'
-            f'<span>Round 1 · 6 decisions open · design system: modules/theme.nix, attn DESIGN.md, Grove design system</span></div>'
+            f'<span>Round 1 · 2 decisions open (3, 6) · decided: 1A, 2B, 4A, 5 apps first · design system: modules/theme.nix, attn DESIGN.md, Grove design system</span></div>'
             f'<nav class="rv-nav">{nav}</nav></div></header>\n<main class="rv-wrap">\n{decide}\n{compare}\n{views}\n{appendix}\n</main>\n')
     page = head + "/* kit:start */\n" + kit + "\n/* kit:end */" + style_tail + body + script
     (HERE / "design-system.html").write_text(page, encoding="utf8")
