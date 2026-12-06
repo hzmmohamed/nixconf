@@ -8,8 +8,8 @@ K1 built, made while one implementation and one device exist. Read for it: the d
 plans; kb at main (925af00): `spec/FORMAT.md`, the K0 and K1 rulings, the
 setup guide, and the model, fold, segment, keys, store, replica and cli
 packages; `apps/phone/` (Pollen, Grove). "Decided" is the user's;
-"proposed" is this revision's and waits for the user; §8 states the
-decisions once. This is not the K2 implementation plan: that follows the
+"proposed" is this revision's; §8 states the decisions once. The user
+took D1–D5 as recommended on 2026-12-06. This is not the K2 implementation plan: that follows the
 decisions.
 
 ## 0. Outcome
@@ -48,7 +48,7 @@ decisions.
    vault-signed epoch manifest K1 deferred, desktop-side and tested
    before the phone exists.
 
-**Decisions for the user** (options and reasons in §8):
+**Decisions** (options and reasons in §8; user, 2026-12-06: all as recommended):
 
 | | Decision | Recommended |
 |---|---|---|
@@ -638,6 +638,8 @@ opens sealed values and the agent's cannot; the phone's index of private
 text sits behind the gate.
 
 ## 8. Decisions
+
+All five taken as recommended by the user on 2026-12-06.
 
 **D1. What runs the fold on the phone.**
 (a) The TS core in an embedded engine, Kotlin shell: §4. (b) A Kotlin

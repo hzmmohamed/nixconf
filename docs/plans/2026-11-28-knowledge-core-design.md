@@ -9,9 +9,9 @@ in `2026-11-28-knowledge-system-research.md`. "User said" marks the user's
 decisions; everything unmarked is Claude's proposal, listed again in §10.
 A critical pass before K2 (`2026-12-06-knowledge-core-k2-revision.md`)
 changed §5.3, §5.5, §5.11, §6, §7 and §9, and left five decisions with
-the user: what depends on them is marked "**Proposed (D1…D5)**" below,
-and until they are made the unmarked text next to each marker stays the
-plan.
+the user. The user took all five as recommended (2026-12-06); what
+depends on them is marked "**Decided (D1…D5)**" below and replaces the
+older text next to each marker.
 
 ## 1. Intent
 
@@ -166,7 +166,7 @@ later (destroy per-object keys = content unreadable everywhere, backups
 included) without changing the log; the user left erasure to decide as
 they go.
 
-**Proposed (D2): sealed values**, the form of that indirection. K1 did
+**Decided (D2): sealed values**, the form of that indirection. K1 did
 not build it because a value's level is the fold's and can change after
 the write (K1-D4). The answer keeps two things apart: *sealed* is the
 writer's static choice, made from the level the value would have at
@@ -199,7 +199,7 @@ Everything, schema included, is objects, properties and links:
   object, a link or a type.
 - `Aliased {from, to}`: a type, property or relation renamed or merged.
 
-**Proposed (D3): three cuts, while no event can contain them** (the CLI
+**Decided (D3): three cuts, while no event can contain them** (the CLI
 writes only `ObjectCreated` and `PropertySet` with text and url values).
 Object refs leave the value kinds: a reference between objects is a
 link, which has an id, a provenance and a level, where a ref-valued
@@ -297,9 +297,9 @@ alias rules while closing privacy holes found in review (record:
 
 **For K2a (2026-12-06; K2 revision §3).** One revision of FORMAT.md §4
 and one regeneration of the vectors carry: the subject rule for link
-properties (§5.3, decided); **proposed (D2)**: a register with a sealed
+properties (§5.3, decided); **decided (D2)**: a register with a sealed
 live sibling is private and no override lifts it, so sharing a sealed
-value is a rewrite in the clear, which needs the key; **proposed (D3)**:
+value is a rewrite in the clear, which needs the key; **decided (D3)**:
 the three cuts of §5.3. Objects, links, properties and overrides are one
 rule under two spellings (a write may cover earlier writes of its group;
 what is not covered is live: `observed` on removes, `supersedes` on
@@ -356,7 +356,7 @@ primitive, was weighed and rejected (K2 revision §2).
   it held up to revocation only if that unlock is also broken. Text, metadata and
   thumbnails live on the phone; full media stays on desktops/server and
   is fetched on demand (sub-project 4 defines media).
-  **Proposed (D2, D5)**: what the unlock gates is the epoch's private
+  **Decided (D2, D5)**: what the unlock gates is the epoch's private
   identity (§5.2, §6), held under a Keystore key that requires
   authentication; the segment identity, the remote's credentials and the
   event cache sit under one that does not, so the locked phone syncs and
@@ -373,7 +373,7 @@ primitive, was weighed and rejected (K2 revision §2).
   aliases, unknown kinds), and a generator both test runners consume.
   Event schemas are written once in Effect Schema; JSON Schema is
   generated from it and Kotlin types from that.
-- **Proposed (D1): one core, two shells**, in place of the bullet above.
+- **Decided (D1): one core, two shells**, in place of the bullet above.
   A Kotlin fold is a second copy of everything that carries meaning
   (decoding, ids, the fold, the levels, the writer, then K3's queries
   and each later sub-project's logic), and the vectors pin only part of
@@ -400,7 +400,7 @@ heads it reflects.
   codemix/graph's; live queries emitting changes as events fold in.
 - **Search** (desktops, server, phone): SQLite with FTS5 under
   SQLCipher, rebuilt from the log; holds both shareable and private text
-  for the owner's queries. With sealed values (proposed, D2) the fold's
+  for the owner's queries. With sealed values (decided, D2) the fold's
   view carries them sealed, the same on every replica, locked or not;
   the owner's API opens them on the way out, and on the phone the index
   of private text sits behind the second unlock.
@@ -415,7 +415,7 @@ heads it reflects.
 ### 5.8 API for later sub-projects
 
 An Effect RPC group (as routelab's `EventSyncRpcs`) served by
-kb-replica, mirrored in Pollen in-process (proposed, D1: not mirrored;
+kb-replica, mirrored in Pollen in-process (decided, D1: not mirrored;
 the same core answers in both):
 
 - **Commands**: create object, set/clear property, link/unlink, define
@@ -439,10 +439,10 @@ the same core answers in both):
 - Golden: canonical encoding, ids, signatures, segment frames (shared
   with attn's `spec/` where the format is the same).
 - Crypto: no plaintext test, as attn's, scanning every file a replica
-  writes for seeded marker strings. With sealed values (proposed, D2):
+  writes for seeded marker strings. With sealed values (decided, D2):
   a sealed marker is absent even from a segment opened with the segment
   key alone.
-- Engine (proposed, D1): the bundled core runs the vectors under
+- Engine (decided, D1): the bundled core runs the vectors under
   QuickJS in kb's own tests and through the phone's engine in
   `phone-app test`; the Kotlin shell is tested against the segment and
   key vectors and a store written by the TS replica, and the reverse.
@@ -451,7 +451,7 @@ the same core answers in both):
 
 - Own private repository (like attn): `packages/` for schema, fold,
   log, transport, projections, replica service, conformance `spec/`;
-  the Kotlin replica as a library Pollen consumes. (Proposed, D1: what
+  the Kotlin replica as a library Pollen consumes. (Decided, D1: what
   Pollen consumes is the core as a bundle, a flake output of the kb
   repo handed to Gradle by `phone-app` as the sherpa AAR is; the Kotlin
   shell is a Gradle module in `apps/phone/`.)
@@ -578,7 +578,7 @@ replicas before the phone exists (K2b):
   epoch is current and which segment is quarantined decide what enters
   the fold, so they are decided by the same code on every replica
   (§5.6, D1).
-- **Proposed (D2): two keys per epoch.** *Segment* opens segments, as
+- **Decided (D2): two keys per epoch.** *Segment* opens segments, as
   now; *private* opens sealed values (§5.2). Each is wrapped separately,
   so a replica can be given the segment tier alone: it serves the
   shareable view and cannot open a sealed field even if its host is
@@ -598,13 +598,13 @@ replicas before the phone exists (K2b):
   2026-12-06, K2 revision §7):
   - **K2a**, the format revision, TS only: link properties and `valid`
     (§5.11, decided); sealed values and the private key on the one
-    desktop (proposed, D2); the three cuts (proposed, D3); a segment per
+    desktop (decided, D2); the three cuts (decided, D3); a segment per
     command batch. One revision of FORMAT.md, one regeneration of the
     vectors.
   - **K2b**, a second device, desktop-side: epoch manifest, wraps per
     device, enrolment by proxy; revocation, a new epoch, quarantine
     (§6). Tested with in-process replicas.
-  - **K2c** (proposed, D1): the core pulled out as a library and a
+  - **K2c** (decided, D1): the core pulled out as a library and a
     bundle, the vectors run under QuickJS. Otherwise: the Kotlin fold
     passing the conformance suite, written after K2a.
   - **K2d**, the phone shell: the engine and a measured gate (D1); the
@@ -634,7 +634,7 @@ carrier of the enrolment bundle (a QR code or a file).
   field keys; decided as it comes up (user said). The key indirection
   in §5.2 keeps both open. Queryable history (§5.11) raises the stakes:
   a deleted "why" stays reachable "as written by T" unless field keys
-  are destroyed. With sealed values (proposed, D2) the unit that can be
+  are destroyed. With sealed values (decided, D2) the unit that can be
   destroyed is an epoch's private key: seal fresh copies of what is kept
   under a new epoch, then destroy the old private identity wherever it
   is wrapped. A rare, owner-run purge that asks nothing more of the
@@ -688,25 +688,20 @@ segments by sequence number; per-batch sealing and S3 polling (~10 s);
 K1 on agent hosts waits for attn's P0; per-field key indirection; add-wins sets for objects and links;
 multi-value registers with surfaced conflicts; private-wins sensitivity;
 alias-on-read schema changes; unknown kinds kept and skipped; kb-replica
-as its own system user; dual TS/Kotlin fold held by a conformance suite;
+as its own system user; dual TS/Kotlin fold held by a conformance suite (superseded by D1);
 search in SQLCipher; no compaction in v1; own private repo.
 
-Awaiting the user (K2 revision, 2026-12-06; options and reasons in its
-§8), each with Claude's recommendation:
-- **D1**, what runs the fold on the phone: the TS core in an embedded
-  engine with a Kotlin shell, behind a measured gate (recommended), or
-  the Kotlin fold held by the vectors (the plan until decided).
-- **D2**, how private fields get their own seal: sealed values under a
-  per-epoch private key (recommended); or gating the whole epoch key,
-  with no format change; or hiding in the UI only.
-- **D3**, trimming the K0 format: cut `ref` values, the `type` target
-  and the link-only `inherit` (recommended), or keep them.
-- **D4**, the existing K1 log: start a fresh one after K2a if it holds
-  trial data only (recommended), or keep it with its earlier "why" texts
-  unsealed.
-- **D5**, the phone's second factor: a biometric-bound key with no
-  screen-lock fallback (recommended); or biometrics or the screen lock;
-  or an app passphrase.
+Decided by the user (2026-12-06, K2 revision §8, all as recommended):
+- **D1**: the TS core runs on the phone in an embedded engine with a
+  Kotlin shell, behind a measured gate; the Kotlin fold is the fallback
+  only if the gate fails.
+- **D2**: private fields are sealed values under a per-epoch private
+  key, landing in K2a.
+- **D3**: cut `ref` values, the `type` target and the link-only
+  `inherit`.
+- **D4**: start a fresh log after K2a and re-add what matters.
+- **D5**: the phone's second factor is a biometric-bound key with no
+  screen-lock fallback.
 
 Claude's calls added by the K2 revision (not yet reviewed): links stay
 links, and no statement primitive; the subject rule for link properties;
