@@ -2,9 +2,9 @@
 
 2026-12-06. A critical pass over how K2 is proposed to happen
 (`2026-11-28-knowledge-core-design.md` §5.3, §5.11, §6, §7, §9, §10, as
-amended in e5c01b21 from `2026-12-06-temporal-knowledge-graph-research.md`)
-and over what K0 and K1 built, made while one implementation and one
-device exist. Read for it: the design, both research rounds and both
+amended earlier the same day from
+`2026-12-06-temporal-knowledge-graph-research.md`) and over what K0 and
+K1 built, made while one implementation and one device exist. Read for it: the design, both research rounds and both
 plans; kb at main (925af00): `spec/FORMAT.md`, the K0 and K1 rulings, the
 setup guide, and the model, fold, segment, keys, store, replica and cli
 packages; `apps/phone/` (Pollen, Grove). "Decided" is the user's;
