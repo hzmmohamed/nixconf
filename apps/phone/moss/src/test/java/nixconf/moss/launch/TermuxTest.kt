@@ -13,4 +13,11 @@ class TermuxTest {
         assertEquals(false, r.background)
         assertEquals("0", r.sessionAction)
     }
+
+    @Test
+    fun backgroundRequest() {
+        val r = termuxRequest(CommandSpec.Termux(listOf("ssh", "butternut", "caffeine off"), "caffeine off", background = true))
+        assertEquals(true, r.background)
+        assertEquals(listOf("butternut", "caffeine off"), r.arguments)
+    }
 }

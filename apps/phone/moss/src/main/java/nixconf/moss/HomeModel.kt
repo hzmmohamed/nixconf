@@ -171,7 +171,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
                 page = Page.Settings
             } else {
                 when (val r = launch(context, e.spec)) {
-                    LaunchResult.Ok -> {}
+                    LaunchResult.Ok -> if ((e.spec as? CommandSpec.Termux)?.background == true) toast("Sent: ${e.label}")
                     is LaunchResult.Missing -> toast("${appName(r.pkg) ?: e.label} is not installed")
                     is LaunchResult.NeedsSetup -> {
                         toast(if (r.what == Setup.TERMUX_PERMISSION) "Allow Moss to run commands in Termux" else "Couldn't start Termux: open it once, then try again")

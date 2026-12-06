@@ -19,8 +19,8 @@ data class TermuxRequest(val path: String, val arguments: List<String>, val back
 fun termuxRequest(spec: CommandSpec.Termux) = TermuxRequest(
     path = "/data/data/com.termux/files/usr/bin/${spec.args.first()}",
     arguments = spec.args.drop(1),
-    background = false,
-    sessionAction = "0", // a new session, Termux brought to the front
+    background = spec.background,
+    sessionAction = "0", // a new session, Termux brought to the front (ignored in the background)
 )
 
 enum class Setup { TERMUX_PERMISSION, TERMUX_START }

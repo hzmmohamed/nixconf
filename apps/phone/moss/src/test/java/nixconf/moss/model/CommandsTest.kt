@@ -14,6 +14,7 @@ class CommandsTest {
         hosts = listOf(
             FleetHost("butternut", "butternut", alwaysOn = true),
             FleetHost("maple", "maple", alwaysOn = true),
+            FleetHost("fern", "fern", roles = listOf("cloud")),
             FleetHost(
                 "peacelily", "peacelily",
                 services = listOfNotNull(
@@ -33,7 +34,7 @@ class CommandsTest {
         val c = byAlias()["ssh b"]!!
         assertEquals(CommandSpec.Termux(listOf("ssh", "-p", "7654", "butternut"), "ssh butternut"), c.spec)
         assertEquals("ssh butternut", c.label)
-        assertEquals(listOf("ssh b", "ssh m", "ssh p"), commands(fleet()).map { it.alias }.filter { it.startsWith("ssh") })
+        assertEquals(listOf("ssh b", "ssh f", "ssh m", "ssh p"), commands(fleet()).map { it.alias }.filter { it.startsWith("ssh") })
     }
 
     @Test
@@ -55,12 +56,42 @@ class CommandsTest {
         assertEquals(CommandSpec.Shortcut("nixconf.grove", "record"), c["d"]!!.spec)
         assertEquals(CommandSpec.App("com.kunzisoft.keepass.free"), c["kp"]!!.spec)
         assertEquals(CommandSpec.ShareText("org.kde.kdeconnect_tp"), c["ph"]!!.spec)
-        assertEquals(CommandSpec.App("org.kde.kdeconnect_tp"), c["play"]!!.spec)
     }
 
     @Test
     fun aliasesUnique() {
         val aliases = commands(fleet()).map { it.alias }
         assertEquals(aliases.distinct(), aliases)
+    }
+
+    private fun remote(cmd: String) = CommandSpec.Termux(
+        listOf("ssh", "-p", "7654", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "butternut", cmd),
+        cmd, background = true,
+    )
+
+    @Test
+    fun remoteActionsRunOnButternutInTheBackground() {
+        val c = byAlias()
+        assertEquals(remote("caffeine on 1h"), c["caffeine b"]!!.spec)
+        assertEquals(remote("caffeine off"), c["caffeine off"]!!.spec)
+        assertEquals(remote("server-mode toggle"), c["server b"]!!.spec)
+        assertEquals(remote("cloud-box up"), c["fern up"]!!.spec)
+        assertEquals(remote("cloud-box down"), c["fern down"]!!.spec)
+        val play = c["play"]!!.spec as CommandSpec.Termux
+        assertEquals(true, play.background)
+        assertEquals("DBUS_SESSION_BUS_ADDRESS=unix:path=\$XDG_RUNTIME_DIR/bus playerctl play-pause", play.args.last())
+    }
+
+    @Test
+    fun noFernNoFernCommands() {
+        val f = fleet().copy(hosts = fleet().hosts.filter { it.name != "fern" })
+        assertNull(byAlias(f)["fern up"])
+    }
+
+    @Test
+    fun noButternutNoRemoteActions() {
+        val f = fleet().copy(hosts = fleet().hosts.filter { it.name != "butternut" })
+        assertNull(byAlias(f)["caffeine b"])
+        assertNull(byAlias(f)["play"])
     }
 }

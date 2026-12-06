@@ -2,8 +2,11 @@ package nixconf.moss.model
 
 /** How a command launches (spec §5.4); Launch.kt turns it into an intent. */
 sealed interface CommandSpec {
-    /** A Termux session running [args] (args[0] is the program under $PREFIX/bin). */
-    data class Termux(val args: List<String>, val label: String) : CommandSpec
+    /**
+     * Termux running [args] (args[0] is the program under $PREFIX/bin): a new session in front,
+     * or with [background] no terminal at all (remote actions over ssh).
+     */
+    data class Termux(val args: List<String>, val label: String, val background: Boolean = false) : CommandSpec
 
     data class Url(val url: String) : CommandSpec
 
@@ -43,7 +46,7 @@ fun commands(fleet: nixconf.core.fleet.Fleet): List<CommandEntry> {
     out += CommandEntry("d", "Grove: record", CommandSpec.Shortcut(GROVE, "record"))
     out += CommandEntry("kp", "KeePassDX", CommandSpec.App(KEEPASSDX))
     out += CommandEntry("ph", "Clipboard to butternut", CommandSpec.ShareText(KDE_CONNECT))
-    out += CommandEntry("play", "Play/pause on butternut", CommandSpec.App(KDE_CONNECT))
+    out += remoteActions(fleet)
     return out
 }
 
@@ -59,5 +62,36 @@ fun hostActions(fleet: nixconf.core.fleet.Fleet, host: String): List<CommandEntr
     val pages = h.services.filter { it.name !in NOT_PAGES }.mapNotNull { s ->
         all.firstOrNull { (it.spec as? CommandSpec.Url)?.url == s.url } ?: CommandEntry("${host}:${s.name}", s.name, CommandSpec.Url(s.url))
     }
-    return ssh + pages
+    val remote = if (h.services.any { it.name == "routes" }) all.filter { c ->
+        (c.spec as? CommandSpec.Termux)?.let { it.background && h.tailnetName in it.args } == true
+    } else emptyList()
+    return ssh + remote + pages
+}
+
+/**
+ * Actions run on butternut over ssh, in the background (no terminal): caffeine, server mode,
+ * play/pause, and fern's `cloud-box up|down`. ssh's own key auth is the access control; BatchMode
+ * fails fast instead of prompting. Only when the fleet has the host (and fern for fern's).
+ */
+private fun remoteActions(fleet: nixconf.core.fleet.Fleet): List<CommandEntry> {
+    val b = fleet.hosts.firstOrNull { h -> h.services.any { it.name == "routes" } } ?: fleet.hosts.firstOrNull { it.name == "butternut" } ?: return emptyList()
+    fun on(alias: String, label: String, cmd: String) = CommandEntry(
+        alias, label,
+        CommandSpec.Termux(
+            listOf("ssh", "-p", fleet.sshPort.toString(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", b.tailnetName, cmd),
+            cmd, background = true,
+        ),
+    )
+    val out = mutableListOf(
+        on("caffeine b", "Caffeine on ${b.name}, 1 h", "caffeine on 1h"),
+        on("caffeine off", "Caffeine off on ${b.name}", "caffeine off"),
+        on("server b", "Server mode on ${b.name}: toggle", "server-mode toggle"),
+        // playerctl needs the session bus, which a non-interactive ssh login doesn't export.
+        on("play", "Play/pause on ${b.name}", "DBUS_SESSION_BUS_ADDRESS=unix:path=\$XDG_RUNTIME_DIR/bus playerctl play-pause"),
+    )
+    if (fleet.hosts.any { it.name == "fern" }) {
+        out += on("fern up", "Start fern (cloud agent host)", "cloud-box up")
+        out += on("fern down", "Stop fern", "cloud-box down")
+    }
+    return out
 }

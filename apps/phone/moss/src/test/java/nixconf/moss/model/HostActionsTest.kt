@@ -26,7 +26,10 @@ class HostActionsTest {
 
     @Test
     fun machineEndpointsAreNotPages() {
-        assertEquals(listOf("ssh butternut"), hostActions(fleet, "butternut").map { it.label })
+        assertEquals(
+            listOf("ssh butternut", "Caffeine on butternut, 1 h", "Caffeine off on butternut", "Server mode on butternut: toggle", "Play/pause on butternut"),
+            hostActions(fleet, "butternut").map { it.label },
+        )
     }
 
     @Test
