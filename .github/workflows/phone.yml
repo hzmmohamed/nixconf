@@ -133,6 +133,41 @@ jobs:
             grove-*.apk
             grove-version
 
+      # The real Moss (nixconf.moss), from main only, signed with Moss's own
+      # release key (apps/phone/moss/tools/moss-signing-keys.sh). Never built
+      # unsigned or with a throwaway key: phones would refuse the next update.
+      - name: Moss release key (from secrets)
+        id: moss-key
+        if: github.ref == 'refs/heads/main'
+        env:
+          KEYSTORE: ${{ secrets.MOSS_RELEASE_KEYSTORE }}
+          PROPERTIES: ${{ secrets.MOSS_RELEASE_PROPERTIES }}
+        run: |
+          if [ -n "$KEYSTORE" ] && [ -n "$PROPERTIES" ]; then
+            mkdir -p ~/.config/phone-app
+            printf '%s' "$KEYSTORE" | base64 -d > ~/.config/phone-app/moss-release.jks
+            printf '%s\n' "$PROPERTIES" > ~/.config/phone-app/moss-signing.properties
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::no MOSS_RELEASE_KEYSTORE secret: no Moss release (run apps/phone/moss/tools/moss-signing-keys.sh)"
+          fi
+      - name: Build Moss (release)
+        if: steps.moss-key.outputs.present == 'true'
+        run: |
+          nix run .#phone-app -- build --release moss
+          base=$(sed -n 's/.*versionName = "\([0-9.]*\)" + .*/\1/p' apps/phone/moss/build.gradle.kts)
+          count=$(git rev-list --count HEAD -- apps/phone/moss apps/phone/core)
+          version="$base$count-$(git rev-parse --short HEAD)"
+          mv apps/phone/moss/build/outputs/apk/release/moss-release.apk "moss-$version.apk"
+          echo "$version" > moss-version
+      - if: steps.moss-key.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: moss-release-apk
+          path: |
+            moss-*.apk
+            moss-version
+
   prerelease:
     if: github.event_name == 'push'
     needs: test-and-build
@@ -255,5 +290,54 @@ jobs:
             --notes "Grove (nixconf.grove) $version, built from main at $GITHUB_SHA. Updates an installed Grove in place."
           gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease | not) | .tagName' |
             grep '^grove-v' | tail -n +6 | while read -r old; do
+              gh release delete "$old" --cleanup-tag --yes
+            done
+
+  # A GitHub release per Moss build from main: tag moss-v<version>, asset
+  # moss-<version>.apk. Not marked latest (Grove's releases keep /releases/latest);
+  # the newest Moss is the top moss-v* release. The last 5 are kept.
+  moss-release:
+    if: github.ref == 'refs/heads/main'
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: moss-release
+      cancel-in-progress: true
+    permissions:
+      contents: write
+    steps:
+      - name: Still main's head, and a release was built?
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has moved on to ${head::7}: leaving the release to that run"
+          elif ! gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name' | grep -qx moss-release-apk; then
+            echo "::notice::no Moss release built (no release key yet)"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.head.outputs.go == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: moss-release-apk
+      - name: Publish
+        if: steps.head.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(cat moss-version)
+          tag="moss-v$version"
+          gh release view "$tag" >/dev/null 2>&1 && { echo "$tag exists"; exit 0; }
+          gh release create "$tag" "moss-$version.apk" \
+            --latest=false --target "$GITHUB_SHA" \
+            --title "Moss $version" \
+            --notes "Moss (nixconf.moss) $version, built from main at $GITHUB_SHA. Updates an installed Moss in place."
+          gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease | not) | .tagName' |
+            grep '^moss-v' | tail -n +6 | while read -r old; do
               gh release delete "$old" --cleanup-tag --yes
             done
