@@ -42,6 +42,21 @@
   # of trusted networks (e.g. a `WE_93CBE9` profile next to `meadow`): they would
   # come up untrusted.
   #
+  # Zones: a middle ground for one feature's ports. `zones.<name>` opens only
+  # its own ports on its own `connections` (e.g. KDE Connect on the office
+  # Wi-Fi and the phone hotspot, where sshd and Syncthing stay closed), on
+  # top of everywhere the trusted ports are open. A zone with `runtime =
+  # true` also takes networks the user allows on the spot:
+  #
+  #   systemctl start trusted-networks-grant@<zone>:allow:<connection uuid>
+  #   systemctl start trusted-networks-grant@<zone>:revoke:<connection uuid>
+  #
+  # (polkit: the primary user, own password for allow, none for revoke).
+  # Grants are by NM connection UUID, WPA-protected Wi-Fi only (an open
+  # network or a wired one can be anybody's), and persist in
+  # /var/lib/trusted-networks/<zone>/<uuid>. Live state per interface:
+  # /run/trusted-zones/<zone>/<iface>.
+  #
   # Debug: `cat /run/trusted-networks/*; doas iptables -S nixos-fw-trusted`.
   flake.nixosModules.trusted-networks = {
     config,
@@ -63,12 +78,24 @@
     });
 
     rangeStr = r: "${toString r.from}:${toString r.to}";
-    rules = lib.unique (
-      map (p: "-p tcp --dport ${toString p}") cfg.allowedTCPPorts
-      ++ map (r: "-p tcp --dport ${rangeStr r}") cfg.allowedTCPPortRanges
-      ++ map (p: "-p udp --dport ${toString p}") cfg.allowedUDPPorts
-      ++ map (r: "-p udp --dport ${rangeStr r}") cfg.allowedUDPPortRanges
-    );
+    rulesOf = c:
+      lib.unique (
+        map (p: "-p tcp --dport ${toString p}") c.allowedTCPPorts
+        ++ map (r: "-p tcp --dport ${rangeStr r}") c.allowedTCPPortRanges
+        ++ map (p: "-p udp --dport ${toString p}") c.allowedUDPPorts
+        ++ map (r: "-p udp --dport ${rangeStr r}") c.allowedUDPPortRanges
+      );
+    rules = rulesOf cfg;
+
+    zonesDir = "/run/trusted-zones";
+    grantsDir = "/var/lib/trusted-networks";
+    inherit (cfg) zones;
+    runtimeZones = lib.attrNames (lib.filterAttrs (_: z: z.runtime) zones);
+    # A trusted interface gets every zone's ports too.
+    allRules = lib.unique (rules ++ lib.concatMap rulesOf (lib.attrValues zones));
+    words = l: lib.concatMapStringsSep " " lib.escapeShellArg l;
+    portKeys = ["allowedTCPPorts" "allowedUDPPorts" "allowedTCPPortRanges" "allowedUDPPortRanges"];
+    mergePorts = cs: lib.genAttrs portKeys (k: lib.concatMap (c: c.${k}) cs);
 
     apply = pkgs.writeShellApplication {
       name = "trusted-networks-apply";
@@ -84,8 +111,16 @@
             [ -e "$f" ] || continue
             iface=''${f##*/}
             : "$iface"
-            ${lib.concatMapStringsSep "\n" (r: ''"$cmd" -w -A ${chain} -i "$iface" ${r} -j ACCEPT'') rules}
+            ${lib.concatMapStringsSep "\n" (r: ''"$cmd" -w -A ${chain} -i "$iface" ${r} -j ACCEPT'') allRules}
           done
+          ${lib.concatStrings (lib.mapAttrsToList (name: z: ''
+            for f in ${zonesDir}/${name}/*; do
+              [ -e "$f" ] || continue
+              iface=''${f##*/}
+              ${lib.concatMapStringsSep "\n" (r: ''"$cmd" -w -A ${chain} -i "$iface" ${r} -j ACCEPT'') (rulesOf z)}
+            done
+          '')
+          zones)}
         done
       '';
     };
@@ -142,8 +177,69 @@
         down | pre-down) ${pkgs.coreutils}/bin/rm -f ${stateDir}/"$iface" ;;
         *) exit 0 ;;
       esac
+      ${lib.concatStrings (lib.mapAttrsToList (name: z: ''
+          ${pkgs.coreutils}/bin/mkdir -p ${zonesDir}/${name}
+          case "$action" in
+            up | reapply | dhcp4-change)
+              case " ${words z.connections} " in
+                *" $CONNECTION_ID "*) echo "$CONNECTION_ID" > ${zonesDir}/${name}/"$iface" ;;
+                *)
+                  if ${lib.boolToString z.runtime} && [ -n "''${CONNECTION_UUID:-}" ] && [ -e ${grantsDir}/${name}/"$CONNECTION_UUID" ]; then
+                    echo "$CONNECTION_ID (allowed here)" > ${zonesDir}/${name}/"$iface"
+                  else
+                    ${pkgs.coreutils}/bin/rm -f ${zonesDir}/${name}/"$iface"
+                  fi
+                  ;;
+              esac
+              ;;
+            *) ${pkgs.coreutils}/bin/rm -f ${zonesDir}/${name}/"$iface" ;;
+          esac
+        '')
+        zones)}
       ${lib.getExe apply}
     '';
+
+    # Root half of a runtime grant (trusted-networks-grant@<zone>:<op>:<uuid>).
+    # Re-checks everything the user-side command checked: polkit only lets
+    # the user start the unit, this decides what it may do.
+    grant = pkgs.writeShellApplication {
+      name = "trusted-networks-grant";
+      runtimeInputs = [config.networking.networkmanager.package pkgs.coreutils pkgs.util-linux];
+      text = ''
+        IFS=: read -r zone op uuid <<<"$1"
+        fail() { logger -t trusted-networks "grant $1 refused: $2"; echo "$2" >&2; exit 1; }
+        runtime_zones=" ${words runtimeZones} "
+        case "$runtime_zones" in *" $zone "*) ;; *) fail "$1" "zone '$zone' takes no runtime grants" ;; esac
+        case "$op" in allow | revoke) ;; *) fail "$1" "unknown operation '$op'" ;; esac
+        [[ $uuid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "$1" "not a connection UUID"
+        grant=${grantsDir}/$zone/$uuid
+        mkdir -p ${grantsDir}/"$zone"
+
+        if [ "$op" = allow ]; then
+          id=$(nmcli -g connection.id connection show uuid "$uuid" 2>/dev/null) || fail "$1" "no such connection"
+          [ "$(nmcli -g connection.type connection show uuid "$uuid")" = 802-11-wireless ] \
+            || fail "$1" "only Wi-Fi connections can be allowed (a wired profile matches any network)"
+          case "$(nmcli -g 802-11-wireless-security.key-mgmt connection show uuid "$uuid")" in
+            wpa-psk | sae | wpa-eap | wpa-eap-suite-b-192) ;;
+            *) fail "$1" "'$id' is not WPA-protected: anyone could pose as it" ;;
+          esac
+          printf '%s\n' "$id" >"$grant"
+          logger -t trusted-networks "zone $zone: allowed '$id' ($uuid)"
+        else
+          id=$(cat "$grant" 2>/dev/null || echo "$uuid")
+          ${pkgs.coreutils}/bin/rm -f "$grant"
+          logger -t trusted-networks "zone $zone: revoked '$id' ($uuid)"
+        fi
+
+        # Apply to the interfaces the connection is up on right now: replay
+        # the dispatcher for them (it decides from the grant file).
+        devs=$(nmcli -g GENERAL.DEVICES connection show uuid "$uuid" 2>/dev/null || true)
+        for dev in ''${devs//,/ }; do
+          CONNECTION_ID=$(nmcli -g connection.id connection show uuid "$uuid") CONNECTION_UUID=$uuid \
+            ${dispatcher} "$dev" reapply
+        done
+      '';
+    };
   in {
     options.preferences.trustedNetworks = {
       everywhere = lib.mkOption {
@@ -161,7 +257,8 @@
         description = ''
           NetworkManager connection ids treated as trusted. wifi-home adds
           the homes (`meadow`, `orchard`), cable-link its own profiles. The office and
-          hotspot profiles are deliberately NOT trusted.
+          hotspot profiles are deliberately NOT trusted (`zones` opens single
+          features there, e.g. KDE Connect).
         '';
       };
 
@@ -209,6 +306,45 @@
         description = "Gateways behind which `gatewayConnections` count as trusted.";
       };
 
+      zones = lib.mkOption {
+        default = {};
+        description = ''
+          Per-feature middle ground: each zone opens only its own ports, on
+          its own `connections` (and runtime grants), besides everywhere the
+          trusted ports are open.
+        '';
+        type = lib.types.attrsOf (lib.types.submodule {
+          options = {
+            connections = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [];
+              description = "NetworkManager connection ids on which this zone's ports are open.";
+            };
+            runtime = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = "Let the primary user allow more Wi-Fi networks at runtime (trusted-networks-grant@).";
+            };
+            allowedTCPPorts = lib.mkOption {
+              type = portType;
+              default = [];
+            };
+            allowedUDPPorts = lib.mkOption {
+              type = portType;
+              default = [];
+            };
+            allowedTCPPortRanges = lib.mkOption {
+              type = rangeType;
+              default = [];
+            };
+            allowedUDPPortRanges = lib.mkOption {
+              type = rangeType;
+              default = [];
+            };
+          };
+        });
+      };
+
       allowedTCPPorts = lib.mkOption {
         type = portType;
         default = [];
@@ -228,9 +364,8 @@
     };
 
     config = let
-      ports = {
-        inherit (cfg) allowedTCPPorts allowedUDPPorts allowedTCPPortRanges allowedUDPPortRanges;
-      };
+      # Servers (`everywhere`) and static interfaces: the zones' ports too.
+      ports = mergePorts ([cfg] ++ lib.attrValues zones);
     in
       lib.mkMerge [
         (lib.mkIf cfg.everywhere {networking.firewall = ports;})
@@ -255,7 +390,31 @@
           '';
 
           # Exists from boot, so readers (the bar's watcher) can inotify it.
-          systemd.tmpfiles.rules = ["d ${stateDir} 0755 root root -"];
+          systemd.tmpfiles.rules =
+            ["d ${stateDir} 0755 root root -"]
+            ++ lib.mapAttrsToList (name: _: "d ${zonesDir}/${name} 0755 root root -") zones
+            ++ map (name: "d ${grantsDir}/${name} 0755 root root -") runtimeZones;
+
+          systemd.services."trusted-networks-grant@" = lib.mkIf (runtimeZones != []) {
+            description = "trusted-networks: runtime grant %i";
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${lib.getExe grant} %i";
+            };
+          };
+
+          # The primary user may start grant units: allowing a network asks
+          # for their own password, revoking needs nothing.
+          security.polkit.extraConfig = lib.mkIf (runtimeZones != []) ''
+            polkit.addRule(function(action, subject) {
+              if (action.id != "org.freedesktop.systemd1.manage-units" ||
+                  subject.user != "${config.preferences.user.name}" ||
+                  action.lookup("verb") != "start") return polkit.Result.NOT_HANDLED;
+              var m = /^trusted-networks-grant@([a-z0-9-]+):(allow|revoke):[0-9a-f-]{36}\.service$/.exec(action.lookup("unit") || "");
+              if (!m) return polkit.Result.NOT_HANDLED;
+              return m[2] == "allow" ? polkit.Result.AUTH_SELF_KEEP : polkit.Result.YES;
+            });
+          '';
 
           networking.networkmanager.dispatcherScripts = lib.mkIf config.networking.networkmanager.enable [
             {
