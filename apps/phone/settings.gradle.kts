@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "nixconf-phone"
-include(":app", ":core", ":grove", ":prune")
+include(":app", ":core", ":grove", ":prune", ":moss")

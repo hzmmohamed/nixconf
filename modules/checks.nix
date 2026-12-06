@@ -69,6 +69,14 @@
         (phoneMain + "/assets/licenses/IBM-Plex-OFL.txt")
       ]);
     };
+    mossMain = ../apps/phone/moss/src/main;
+    mossDesigned = lib.fileset.toSource {
+      root = mossMain;
+      fileset = lib.fileset.unions (map lib.fileset.maybeMissing [
+        (mossMain + "/res/values/palette.xml")
+        (mossMain + "/res/values-night/palette.xml")
+      ]);
+    };
     # butternut serves the phone profile (dictation-server, phone.enable).
     phoneProfile = self.nixosConfigurations.butternut.config.preferences.dictation-server.phone.profile;
 
@@ -210,7 +218,7 @@
           '';
 
         phone-design = let
-          inherit (self'.packages.phone-design) render roles;
+          inherit (self'.packages.phone-design) render roles moss;
         in
           pkgs.runCommand "phone-design-check" {
             nativeBuildInputs = [pkgs.python3 pkgs.diffutils];
@@ -219,9 +227,16 @@
             fail=0
             echo "== ink contrast"
             python3 ${./packages/phone-design.py} check ${roles} || fail=1
+            echo "== Moss's ink contrast"
+            python3 ${./packages/phone-design.py} check ${moss} || fail=1
             echo "== checked-in files vs a fresh render"
             cd ${render}
-            for f in $(find . -type f | sort); do
+            for f in $(find moss -type f | sort); do
+              if ! cmp -s "$f" "${mossDesigned}/''${f#moss/}"; then
+                echo "differs or missing: apps/phone/moss/src/main/''${f#moss/}"; fail=1
+              fi
+            done
+            for f in $(find . -path ./moss -prune -o -type f -print | sort); do
               if ! cmp -s "$f" "${phoneDesigned}/$f"; then
                 echo "differs or missing: apps/phone/core/src/main/''${f#./}"; fail=1
               fi

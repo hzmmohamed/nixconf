@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Moss's window theme, as Grove's: paper from :core's generated palette.xml behind the
+     first Compose frame. values-night/themes.xml: the dark variant. -->
+<resources>
+    <style name="Theme.Moss" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper_surface</item>
+        <item name="android:colorAccent">@color/paper_accent</item>
+    </style>
+</resources>
