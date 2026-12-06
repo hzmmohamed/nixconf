@@ -53,6 +53,16 @@ class Ctx:
         self._store = self._udb = None
         self._daily = {}
 
+    def connection(self):
+        """(name, dev, counts toward the quota) of the current uplink."""
+        fake = self.env.get("DATA_USAGE_CONN")  # tests: "name:dev:0|1"
+        if fake:
+            name, dev, q = fake.rsplit(":", 2)
+            return name, dev, q == "1"
+        import collector
+        name, dev = collector.RealSystem().active_connection()
+        return name, dev, collector.is_quota_minute(name, dev, Path("/run/trusted-networks"))
+
     def no_access(self) -> bool:
         """The store's directory exists but this session can't enter it."""
         d = self.db_path.parent
@@ -99,6 +109,13 @@ def tooltip(ctx: Ctx) -> tuple:
     lo, hi = views.bounds(ctx.today, ctx.today)
     tx, rx = views.iface_split(ctx.store, lo, hi)
     lines = [f"<b>Data today   {_gb((tx + rx) / GB)}</b>   ↑{tx / GB:.1f}  ↓{rx / GB:.1f}"]
+    conn, dev, on_quota = ctx.connection()
+    if conn and not on_quota:
+        # Not the home network: nothing here counts, so say so (else "0.0G" looks broken).
+        here = ctx.store.db.execute("SELECT coalesce(sum(tx + rx), 0) FROM iface WHERE quota = 0 AND conn = ? "
+                                    "AND ts >= ? AND ts < ?", (conn, lo, hi)).fetchone()[0]
+        lines += [f"<b>Off quota.</b> On {html.escape(conn)}: traffic here doesn't count.",
+                  f"{_gb(here / GB)} here today.", ""]
     learning = " (learning your week)" if f.learning and f.verdict != "unset" else ""
     if f.verdict == "unset":
         lines += ["No quota cycle yet. Set the reset day:", "  data-usage set reset-day N"]
@@ -142,7 +159,7 @@ def tooltip(ctx: Ctx) -> tuple:
         n = cats[c] + (cats["untraced"] if c == "desktop" else 0)
         lines.append(f"  {views.CATEGORY_LABEL[c]:<12}{_gb(n / GB):>8}   {notes[c]}".rstrip())
     lines += ["", "Click: report · right-click: today by thread"]
-    return f.verdict, "\n".join(lines), (tx + rx) / GB
+    return f.verdict, "\n".join(lines), (tx + rx) / GB, bool(conn and not on_quota)
 
 
 def cmd_bar(ctx, args):
@@ -150,11 +167,12 @@ def cmd_bar(ctx, args):
         print(json.dumps({"text": "?", "tooltip": NO_ACCESS, "class": ["noaccess"], "alt": "noaccess"}))
         return 0
     try:
-        verdict, tip, today = tooltip(ctx)
+        verdict, tip, today, off = tooltip(ctx)
     except Exception as e:  # noqa: BLE001 - the bar must always get JSON
         print(json.dumps({"text": "?", "tooltip": f"data-usage: {html.escape(str(e))}", "class": ["error"], "alt": "error"}))
         return 0
-    print(json.dumps({"text": core.fmt_gb(today), "tooltip": tip, "class": [verdict], "alt": verdict}, ensure_ascii=False))
+    cls = [verdict] + (["offquota"] if off else [])
+    print(json.dumps({"text": core.fmt_gb(today), "tooltip": tip, "class": cls, "alt": verdict}, ensure_ascii=False))
     return 0
 
 
