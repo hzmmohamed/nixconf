@@ -368,8 +368,12 @@ class GameApi(unittest.TestCase):
         self.assertEqual(status, 200)
         cards = json.loads(body)["cards"]
         self.assertEqual([c["id"] for c in cards], [self.sid])
-        self.assertEqual(self.post("/api/answer", {"suspect": self.sid, "answer": "accept"}),
-                         (200, json.dumps({"ok": True}).encode()))
+        status, body = self.post("/api/answer", {"suspect": self.sid, "answer": "accept"})
+        self.assertEqual((status, json.loads(body)), (200, {"ok": True, "answered": [self.sid], "closed": []}))
+        self.assertEqual([c["id"] for c in json.loads(self.req("GET", f"/api/review?ids={self.sid}")[1])["cards"]],
+                         [self.sid])
+        for bad in ("", "?ids=", "?ids=nothex", "?ids=" + ",".join(["0" * 12] * 201)):
+            self.assertEqual(self.req("GET", "/api/review" + bad)[0], 400, bad)
         self.assertEqual(json.loads(self.req("GET", "/api/round?n=5")[1])["cards"], [])
         self.assertEqual(self.req("GET", "/api/round?n=0")[0], 400)
         self.assertEqual(self.req("GET", "/api/round?n=x")[0], 400)
