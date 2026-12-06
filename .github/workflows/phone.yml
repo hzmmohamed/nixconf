@@ -17,6 +17,10 @@ on:
   push:
     paths:
       - apps/phone/**
+      # Prose and the host-side tools (signing keys, diary recovery, icon
+      # fetch) are not part of the Gradle build.
+      - "!apps/phone/**/*.md"
+      - "!apps/phone/*/tools/**"
       - modules/packages/phone-app.*
       - flake.lock
       - .github/workflows/phone.yml
@@ -199,7 +203,7 @@ jobs:
           - app: moss-lock
             title: Moss Lock α
             apk: moss-lock-alpha.apk
-            installs: next to Moss Lock (install over adb: Play Protect blocks it from a file)
+            installs: "next to Moss Lock (install over adb: Play Protect blocks it from a file)"
     # Per-sha test runs finish in any order: without this, an older commit's run
     # finishing last would replace the branch's pre-release with an older APK.
     # One pre-release job per app and branch at a time (a newer one cancels an
