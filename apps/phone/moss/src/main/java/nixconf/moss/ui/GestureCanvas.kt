@@ -27,7 +27,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -35,6 +37,7 @@ import kotlinx.coroutines.launch
 import nixconf.core.ui.GroveTheme
 import nixconf.core.ui.Radius
 import nixconf.moss.model.MIN_STROKE_DP
+import nixconf.moss.model.GestureFeedback
 import nixconf.moss.model.Pt
 import nixconf.moss.model.longPressLeft
 
@@ -46,16 +49,19 @@ import nixconf.moss.model.longPressLeft
  */
 @Composable
 fun GestureCanvas(
-    onStroke: (List<Pt>) -> Unit,
+    onStroke: (List<Pt>) -> Boolean,
     onDoubleTap: () -> Unit,
     onLongPress: () -> Unit,
     plate: String?,
     onPlateShown: () -> Unit,
     modifier: Modifier = Modifier,
+    feedback: GestureFeedback = GestureFeedback.INK,
 ) {
+    val haptics = LocalHapticFeedback.current
     val points = remember { mutableStateListOf<Offset>() }
     val alpha = remember { Animatable(1f) }
     val ink = GroveTheme.colors.accent
+    val faint = GroveTheme.colors.hairlineStrong
     val density = LocalDensity.current.density
     val strokeCb by rememberUpdatedState(onStroke)
     val doubleTapCb by rememberUpdatedState(onDoubleTap)
@@ -96,7 +102,7 @@ fun GestureCanvas(
                     val stroke = points.map { Pt(it.x, it.y) }
                     val length = stroke.zipWithNext().sumOf { (a, b) -> Math.hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble()) }
                     if (length >= MIN_STROKE_DP * density) {
-                        strokeCb(stroke)
+                        if (strokeCb(stroke) && !feedback.showsName) haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                     } else if (!longPressed) {
                         val now = down.uptimeMillis
                         if (now - lastTap[0] < view.doubleTapTimeoutMillis) {
@@ -115,12 +121,13 @@ fun GestureCanvas(
         },
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            if (points.size > 1) {
+            if (points.size > 1 && feedback.drawsTrail) {
                 val path = Path().apply {
                     moveTo(points[0].x, points[0].y)
                     points.drop(1).forEach { lineTo(it.x, it.y) }
                 }
-                drawPath(path, ink.copy(alpha = alpha.value), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                val (color, width) = if (feedback == GestureFeedback.FAINT) faint to 2.dp else ink to 6.dp
+                drawPath(path, color.copy(alpha = alpha.value), style = Stroke(width.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
         if (plate != null) {

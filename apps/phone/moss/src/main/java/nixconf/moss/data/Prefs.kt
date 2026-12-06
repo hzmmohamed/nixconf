@@ -30,6 +30,10 @@ class Prefs(context: Context) {
         get() = bindingsFromJson(p.getString("bindings", "[]")!!)
         set(v) = p.edit().putString("bindings", bindingsToJson(v)).apply()
 
+    var gestureFeedback: nixconf.moss.model.GestureFeedback
+        get() = nixconf.moss.model.GestureFeedback.parse(p.getString("gestureFeedback", null))
+        set(v) = p.edit().putString("gestureFeedback", v.name).apply()
+
     var syncthingKey: String
         get() = p.getString("syncthingKey", "")!!
         set(v) = p.edit().putString("syncthingKey", v.trim()).apply()

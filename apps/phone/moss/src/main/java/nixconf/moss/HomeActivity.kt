@@ -85,7 +85,7 @@ private fun Root(m: HomeModel) {
                 }
             }
             HomeScreen(
-                HomeUi(m.clock, m.hintList, m.favouriteEntries, m.query, m.searching, if (m.searching) m.hits else emptyList(), m.plate),
+                HomeUi(m.clock, m.hintList, m.favouriteEntries, m.query, m.searching, if (m.searching) m.hits else emptyList(), m.plate, m.gestureFeedback),
                 HomeActions(
                     onQuery = { m.query = it },
                     onSearch = { m.searching = it },

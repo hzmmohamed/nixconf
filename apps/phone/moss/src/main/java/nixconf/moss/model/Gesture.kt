@@ -82,3 +82,18 @@ class Recognizer(templates: List<Template>) {
         return if (score >= MATCH_THRESHOLD) Match(name, score) else null
     }
 }
+
+/**
+ * How visible drawing a gesture is. [HIDDEN] (default): nothing on screen, a haptic tick when
+ * it matches. [FAINT]: a thin hairline trail. [INK]: the teal trail and the matched name.
+ */
+enum class GestureFeedback(val drawsTrail: Boolean, val showsName: Boolean, val label: String) {
+    HIDDEN(false, false, "Invisible (a tick when it matches)"),
+    FAINT(true, false, "Faint trail"),
+    INK(true, true, "Ink trail and name"),
+    ;
+
+    companion object {
+        fun parse(stored: String?): GestureFeedback = entries.firstOrNull { it.name == stored } ?: HIDDEN
+    }
+}

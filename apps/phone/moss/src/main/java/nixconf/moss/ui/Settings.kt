@@ -85,6 +85,10 @@ fun SettingsScreen(m: HomeModel) {
 
         Section("Gestures")
         SettingsRow("Gestures", supporting = "${m.bindings.size} drawn shapes", trailing = SettingsTrailing.Chevron) { m.page = Page.Gestures }
+        SettingsRow("While drawing", supporting = m.gestureFeedback.label + " · tap to change") {
+            val all = nixconf.moss.model.GestureFeedback.entries
+            m.setFeedback(all[(all.indexOf(m.gestureFeedback) + 1) % all.size])
+        }
 
         Section("Day clock")
         val clock = m.prefs.clock
@@ -200,7 +204,7 @@ fun RecordScreen(m: HomeModel) {
                 modifier = Modifier.padding(16.dp),
             )
             GestureCanvas(
-                onStroke = { samples.add(it) },
+                onStroke = { samples.add(it); true },
                 onDoubleTap = {},
                 onLongPress = {},
                 plate = null,

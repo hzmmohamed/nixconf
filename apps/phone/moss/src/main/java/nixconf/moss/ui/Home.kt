@@ -58,6 +58,7 @@ import nixconf.moss.model.Entry
 import nixconf.moss.model.Hint
 import nixconf.moss.model.Hit
 import nixconf.moss.model.Kind
+import nixconf.moss.model.GestureFeedback
 import nixconf.moss.model.Pt
 import nixconf.moss.model.showFavourites
 
@@ -70,6 +71,7 @@ data class HomeUi(
     val searching: Boolean,
     val hits: List<Hit>,
     val plate: String?,
+    val feedback: GestureFeedback = GestureFeedback.HIDDEN,
 )
 
 /** What home does when touched. */
@@ -79,7 +81,7 @@ data class HomeActions(
     val onOpen: (Entry) -> Unit = {},
     val onHint: (Hint) -> Unit = {},
     val onSheet: () -> Unit = {},
-    val onStroke: (List<Pt>, Float) -> Unit = { _, _ -> },
+    val onStroke: (List<Pt>, Float) -> Boolean = { _, _ -> false },
     val onDoubleTap: () -> Unit = {},
     val onLongPress: () -> Unit = {},
     val onPlateShown: () -> Unit = {},
@@ -118,6 +120,7 @@ fun HomeScreen(ui: HomeUi, act: HomeActions, modifier: Modifier = Modifier) {
             } else {
                 GestureCanvas(
                     onStroke = { act.onStroke(it, density) },
+                    feedback = ui.feedback,
                     onDoubleTap = act.onDoubleTap,
                     onLongPress = act.onLongPress,
                     plate = ui.plate,

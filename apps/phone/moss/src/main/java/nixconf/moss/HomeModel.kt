@@ -101,6 +101,8 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         private set
     var hidden by mutableStateOf(prefs.hidden)
         private set
+    var gestureFeedback by mutableStateOf(prefs.gestureFeedback)
+        private set
     /** The device sheet row whose actions are open (spec §5.6), if any. */
     var hostMenu by mutableStateOf<String?>(null)
     var clock by mutableStateOf<Pair<String, String>?>(null)
@@ -196,15 +198,22 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         }
     }
 
-    fun onStroke(points: List<Pt>, density: Float) {
-        val m = recognizer.recognise(points, density) ?: return
-        val b = bindings.firstOrNull { it.gestureName == m.name } ?: return
+    /** A drawn stroke; true when it matched and opened something (the canvas ticks). */
+    fun onStroke(points: List<Pt>, density: Float): Boolean {
+        val m = recognizer.recognise(points, density) ?: return false
+        val b = bindings.firstOrNull { it.gestureName == m.name } ?: return false
         val target = resolve(b, byId) ?: run {
             toast("That gesture's app is gone")
-            return
+            return false
         }
-        plate = target.label
+        if (gestureFeedback.showsName) plate = target.label
         open(target)
+        return true
+    }
+
+    fun setFeedback(f: nixconf.moss.model.GestureFeedback) {
+        gestureFeedback = f
+        prefs.gestureFeedback = f
     }
 
     fun toggleFavourite(id: String) {
