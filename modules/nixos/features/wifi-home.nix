@@ -7,6 +7,10 @@
   #   home     30        yes       secrets/shared/wifi.yaml          key wifi_env:
   #            (metered: the household quota; preferences.wifi.home.metered)
   #                                  WIFI_HOME_PSK=...
+  #   orchard  25        yes       secrets/shared/wifi-orchard.yaml  key wifi_orchard_env:
+  #                                  WIFI_ORCHARD_PSK=...
+  #            (the other home: its router's SSID is literally "home", which
+  #            is why the connection gets its own name; not the quota network)
   #   office   20        no        secrets/shared/wifi-office.yaml   key wifi_office_env:
   #                                  WIFI_OFFICE_SSID=...  WIFI_OFFICE_PSK=...
   #   hotspot  10        no        secrets/shared/wifi-hotspot.yaml  key wifi_hotspot_env:
@@ -19,8 +23,8 @@
   # WPA2 and WPA2/WPA3-transition hotspots; a WPA3-only one needs `sae`.
   #
   # NM picks the highest-priority VISIBLE known network, so at home/office the
-  # phone's mobile data is never used just because the hotspot is on. office
-  # and hotspot are opt-in per host (`preferences.wifi.<p>.enable`) and also
+  # phone's mobile data is never used just because the hotspot is on. orchard,
+  # office and hotspot are opt-in per host (`preferences.wifi.<p>.enable`) and also
   # need their secret file: enabled without it → a warning, profile skipped
   # (eval keeps passing). Create with `sops secrets/shared/wifi-hotspot.yaml`,
   # then `git add` it.
@@ -42,6 +46,7 @@
       on = c.enable && present;
       missing = c.enable && !present;
     };
+    orchard = optional "orchard" (secretsDir + "/wifi-orchard.yaml");
     office = optional "office" (secretsDir + "/wifi-office.yaml");
     hotspot = optional "hotspot" (secretsDir + "/wifi-hotspot.yaml");
 
@@ -94,6 +99,21 @@
         description = "SSID of the home network (PSK: WIFI_HOME_PSK in secrets/shared/wifi.yaml).";
       };
 
+      orchard = {
+        enable = lib.mkEnableOption "the `orchard` Wi-Fi profile, the other home (secrets/shared/wifi-orchard.yaml)";
+        ssid = lib.mkOption {
+          type = lib.types.str;
+          default = "home";
+          description = "SSID of the orchard network (PSK: WIFI_ORCHARD_PSK in secrets/shared/wifi-orchard.yaml).";
+        };
+        metered = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Mark the orchard profile metered.";
+        };
+        keyMgmt = keyMgmtOpt;
+      };
+
       office = {
         enable = lib.mkEnableOption "the office Wi-Fi profile (secrets/shared/wifi-office.yaml)";
         keyMgmt = keyMgmtOpt;
@@ -111,20 +131,26 @@
     };
 
     config = {
+      # Trusted like home (LAN service ports open; trusted-networks.nix).
+      preferences.trustedNetworks.connections = lib.optional orchard.on "orchard";
+
       warnings =
-        lib.optional office.missing "preferences.wifi.office.enable: secrets/shared/wifi-office.yaml (key wifi_office_env) is missing or not git-added; office profile skipped."
+        lib.optional orchard.missing "preferences.wifi.orchard.enable: secrets/shared/wifi-orchard.yaml (key wifi_orchard_env) is missing or not git-added; orchard profile skipped."
+        ++ lib.optional office.missing "preferences.wifi.office.enable: secrets/shared/wifi-office.yaml (key wifi_office_env) is missing or not git-added; office profile skipped."
         ++ lib.optional hotspot.missing "preferences.wifi.hotspot.enable: secrets/shared/wifi-hotspot.yaml (key wifi_hotspot_env) is missing or not git-added; hotspot profile skipped.";
 
       sops.secrets =
         {
           "wifi_env".sopsFile = secretsDir + "/wifi.yaml";
         }
+        // lib.optionalAttrs orchard.on {"wifi_orchard_env".sopsFile = orchard.file;}
         // lib.optionalAttrs office.on {"wifi_office_env".sopsFile = office.file;}
         // lib.optionalAttrs hotspot.on {"wifi_hotspot_env".sopsFile = hotspot.file;};
 
       networking.networkmanager.ensureProfiles = {
         environmentFiles =
           [config.sops.secrets."wifi_env".path]
+          ++ lib.optional orchard.on config.sops.secrets."wifi_orchard_env".path
           ++ lib.optional office.on config.sops.secrets."wifi_office_env".path
           ++ lib.optional hotspot.on config.sops.secrets."wifi_hotspot_env".path;
 
@@ -136,6 +162,17 @@
               psk = "$WIFI_HOME_PSK";
               priority = 30;
               extra = lib.optionalAttrs cfg.home.metered {
+                connection.metered = 1; # keyfile encoding of "yes"
+              };
+            };
+          }
+          // lib.optionalAttrs orchard.on {
+            orchard = wifiProfile {
+              id = "orchard";
+              inherit (cfg.orchard) ssid keyMgmt;
+              psk = "$WIFI_ORCHARD_PSK";
+              priority = 25;
+              extra = lib.optionalAttrs cfg.orchard.metered {
                 connection.metered = 1; # keyfile encoding of "yes"
               };
             };

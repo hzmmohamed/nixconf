@@ -10,6 +10,7 @@
     # hotspot autoconnects (untrusted, metered): headless at a café,
     # butternut's agents need it.
     preferences.wifi = {
+      orchard.enable = true;
       hotspot.enable = true;
       office.enable = true;
     };
