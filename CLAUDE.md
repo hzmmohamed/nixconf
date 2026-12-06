@@ -153,7 +153,10 @@ features. Large hosts split concerns into extra files under `hosts/<host>/`
 - **Tests aren't in `just check`**: it only evaluates. Python tests (e.g.
   `modules/nixos/features/agent-env/tests/`) run at build time, so after
   touching a directory with `tests/`, run them (`python3 -m unittest
-  discover -s <dir>/tests`).
+  discover -s <dir>/tests`). NixOS VM tests (`checks.*` with a `driver`:
+  `t3code-*`, `immich-vm`) don't run in CI either (an hour or more on a
+  runner): after touching what they cover, run them on butternut
+  (`nix build -L .#checks.x86_64-linux.<name>`).
 - **Long builds**: NVIDIA kernel modules, CUDA (llama.cpp), etc. Prefer eval.
 - **Tools in agent shells**: whether the dev shell is loaded depends on how
   the agent was started (VSCodium + direnv: yes; T3/OpenCode threads: not

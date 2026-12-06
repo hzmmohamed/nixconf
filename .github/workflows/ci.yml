@@ -1,8 +1,10 @@
 name: ci
 
 # The repo's golden checks (justfile: fmt-check, lint, eval-all) plus the
-# flake's cheap checks, on every PR and every push to main. Eval only: no host
-# toplevel is ever built (NVIDIA/CUDA closures, ~14 GB runner disk).
+# flake's cheap checks, on PRs and pushes to main that touch something Nix
+# reads (the `paths` list below; a docs- or design-only change runs nothing).
+# Eval only: no host toplevel is ever built (NVIDIA/CUDA closures, ~14 GB
+# runner disk), and no NixOS VM test runs here (see the checks job).
 #
 # The private attn input (flake.nix) needs the ATTN_DEPLOY_KEY secret, a
 # read-only deploy key on hzmmohamed/attn (setup: docs/plans/2026-11-17-
@@ -11,8 +13,28 @@ name: ci
 # is reported as skipped and everything else still runs.
 on:
   pull_request:
+    paths: &nix-inputs
+      - "**"
+      # Nothing Nix reads: docs, design pages, prose, the infra IaC, the phone
+      # workflow.
+      - "!docs/**"
+      - "!design/**"
+      - "!infra/**"
+      - "!**/*.md"
+      - "!LICENSE"
+      - "!.github/workflows/phone.yml"
+      # The phone apps run in phone.yml; only these parts of them feed the
+      # flake (checks.nix: phone-design, phone-fleet, phone-profile;
+      # packages/diary-brain.nix).
+      - "!apps/phone/**"
+      - apps/phone/core/src/main/**
+      - apps/phone/moss/src/main/**
+      - apps/phone/app/src/main/java/nixconf/phone/profile/Profile.kt
+      - apps/phone/grove/tools/diary_recover.py
+      - apps/phone/grove/src/test/resources/diary/**
   push:
     branches: [main]
+    paths: *nix-inputs
   workflow_dispatch:
 
 permissions:
@@ -94,9 +116,12 @@ jobs:
         run: nix shell --inputs-from . nixpkgs#statix -c statix check modules || echo "::warning title=statix::advisory warnings, see the log"
 
   # Every flake check except the per-host evals (the eval matrix does those),
-  # treefmt (lint) and VM tests that build whole systems (immich-vm). Includes
-  # the Python unittest suites (agent-env, dictation, dictation-lab), which run
-  # inside their check derivations.
+  # treefmt (lint) and the NixOS VM tests (any check with a `driver`:
+  # immich-vm, t3code-*). VM tests boot whole systems, take an hour or more on
+  # a runner and are run by hand on butternut when their area changes:
+  #   nix build -L .#checks.x86_64-linux.<name>
+  # Includes the Python unittest suites (agent-env, dictation, dictation-lab),
+  # which run inside their check derivations.
   checks:
     runs-on: ubuntu-latest
     steps:
@@ -108,12 +133,17 @@ jobs:
         run: |
           set -uo pipefail
           stub=(${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"})
-          names=$(nix eval --json "${stub[@]}" .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]')
+          # VM tests (they have a `driver`) are left out. A check that fails to
+          # evaluate stays in, so the loop below reports it.
+          # shellcheck disable=SC2016 # ${n} is Nix, not shell
+          names=$(nix eval --json "${stub[@]}" .#checks.x86_64-linux --apply '
+            cs: builtins.filter (n: let r = builtins.tryEval (cs.${n} ? driver); in !(r.success && r.value))
+              (builtins.attrNames cs)' | jq -r '.[]')
           declare -A drv=() status=()
           fail=0
           for c in $names; do
             case $c in
-              *-eval | treefmt | immich-vm) continue ;;
+              *-eval | treefmt) continue ;;
             esac
             if d=$(nix eval --raw "${stub[@]}" ".#checks.x86_64-linux.$c.drvPath" 2>err); then
               drv[$c]=$d
@@ -149,7 +179,7 @@ jobs:
             echo "|---|---|"
             for c in $(printf '%s\n' "${!status[@]}" | sort); do echo "| \`$c\` | ${status[$c]} |"; done
             echo
-            echo "Not run here: \`<host>-eval\` (eval job), \`treefmt\` (lint job), \`immich-vm\` (VM test; run it on butternut)."
+            echo "Not run here: \`<host>-eval\` (eval job), \`treefmt\` (lint job), NixOS VM tests (run by hand on butternut)."
           } >> "$GITHUB_STEP_SUMMARY"
           exit $fail
 
