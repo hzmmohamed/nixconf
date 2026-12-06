@@ -40,7 +40,10 @@ import nixconf.moss.model.msToNextMinute
 import nixconf.moss.ui.AliasDialog
 import nixconf.moss.ui.AppsScreen
 import nixconf.moss.ui.Backdrop
+import nixconf.moss.ui.DaySheet
 import nixconf.moss.ui.DeviceSheet
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import nixconf.moss.ui.GesturesScreen
 import nixconf.moss.ui.HelpScreen
 import nixconf.moss.ui.HomeActions
@@ -103,6 +106,20 @@ class HomeActivity : ComponentActivity() {
     }
 }
 
+/** The paper by the sun (21A): the surface mixed with an existing role, never a new colour. */
+@Composable
+private fun sunPaper(tone: nixconf.moss.model.SunTone): androidx.compose.ui.graphics.Color? {
+    val cs = androidx.compose.material3.MaterialTheme.colorScheme
+    val dark = cs.surface.luminance() < 0.5f
+    val (tint, t) = nixconf.moss.model.sunTint(tone, dark) ?: return null
+    val with = when (tint) {
+        nixconf.moss.model.Tint.INFO -> nixconf.core.ui.GroveTheme.colors.info
+        nixconf.moss.model.Tint.WARNING -> nixconf.core.ui.GroveTheme.colors.warning
+        nixconf.moss.model.Tint.INVERSE -> cs.inverseSurface
+    }
+    return androidx.compose.ui.graphics.Color(nixconf.moss.model.mixRgb(cs.surface.toArgb(), with.toArgb(), t))
+}
+
 @Composable
 private fun Root(m: HomeModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -151,9 +168,10 @@ private fun Root(m: HomeModel) {
     when (m.page) {
         Page.Settings, Page.Gestures, Page.Record, Page.Apps, Page.Help -> Unit
         Page.Home -> Box {
-            BackHandler(enabled = m.sheet || m.searching || m.query.isNotEmpty()) {
+            BackHandler(enabled = m.sheet || m.daySheetOpen || m.searching || m.query.isNotEmpty()) {
                 when {
                     m.sheet -> m.closeSheet()
+                    m.daySheetOpen -> m.closeDay()
                     else -> {
                         m.updateQuery("")
                         m.searching = false
@@ -179,6 +197,11 @@ private fun Root(m: HomeModel) {
                     isHome = m.isHome,
                     full = m.isFull,
                     nowPlaying = m.media.track,
+                    human = m.human,
+                    suffix = m.suffix,
+                    clockWeather = m.clockWeather,
+                    paper = sunPaper(m.sunTone),
+                    answer = if (m.searching) m.answerFor(m.query) else null,
                 ),
                 HomeActions(
                     onQuery = m::updateQuery,
@@ -211,9 +234,15 @@ private fun Root(m: HomeModel) {
                     isFavourite = { it in m.favouriteIds },
                     onSnackAction = snackAction,
                     onMedia = m.media::act,
+                    onHuman = m::tapHuman,
+                    onHumanRest = m::restHuman,
+                    onSuffix = m::openDay,
                 ),
                 backdrop = { Backdrop(m.background, m.wallpapers.dailyFile, m.wallpapers.ownFile, m.wallpaperVersion) },
             )
+            if (m.daySheetOpen) {
+                DaySheet(m.dayLines, if (m.place != null) nixconf.moss.data.WEATHER_CREDIT else null, onClose = m::closeDay)
+            }
             if (m.sheet) {
                 DeviceSheet(
                     m.deviceList,

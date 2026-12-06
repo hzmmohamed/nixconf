@@ -8,7 +8,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Hints: butternut's /routes and battery, peacelily's llama-swap, Syncthing-Fork on localhost. -->
+    <!-- Hints: butternut's /routes and battery, peacelily's llama-swap, Syncthing-Fork on localhost.
+         Ambient (design/moss-ambient): Open-Meteo (weather, air quality, the city lookup) and
+         Immich's memories, only when home shows. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Hint "tailnet off": whether a VPN network (Tailscale) is up. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -22,6 +24,14 @@
     <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <!-- Swipe down on home and the `n` command open the notification shade. Normal permission. -->
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+    <!-- Clock line (design/moss-ambient 22): the next event in the hour before it. Opt-in: asked
+         for only from Settings → Day; titles and times stay on the phone. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- "nothing written today": Grove's own state through its signature-protected provider
+         (DiaryStateProvider), never its notification. Granted only when Moss and Grove share a
+         signing key (Moss α and Grove α share the alpha key). -->
+    <uses-permission android:name="nixconf.grove.permission.DIARY_STATE" />
+    <uses-permission android:name="nixconf.grove.alpha.permission.DIARY_STATE" />
 
     <!-- Search lists every launchable activity; the apps the commands open by package. -->
     <queries>
@@ -44,6 +54,10 @@
         <!-- Moss Lock, the double-tap-to-lock companion (apps/phone/moss-lock). -->
         <package android:name="nixconf.moss.lock" />
         <package android:name="nixconf.moss.lock.alpha" />
+        <!-- Grove's day state (the human line) and Immich's app (the memory line opens it). -->
+        <package android:name="nixconf.grove" />
+        <package android:name="nixconf.grove.alpha" />
+        <package android:name="app.alextran.immich" />
     </queries>
 
     <application

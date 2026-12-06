@@ -4,7 +4,7 @@ import java.util.Locale
 
 /**
  * What search can show (decision 13A), each a switch in Settings. Moss's own words (help, apps,
- * dev, n, sun, moss) belong to none of them: they always work.
+ * dev, n, sun, w, day, moss) belong to none of them: they always work.
  */
 enum class SearchKind(val label: String, val explain: String) {
     APPS("Apps", "Installed apps. Always on."),
@@ -25,7 +25,7 @@ enum class SearchKind(val label: String, val explain: String) {
 }
 
 /** Moss's own words: pages and actions inside Moss, never switched off. */
-val MOSS_WORDS = setOf("moss", "apps", "help", "dev", "n", "sun")
+val MOSS_WORDS = setOf("moss", "apps", "help", "dev", "n", "sun", "w", "day")
 
 /** The kind an entry is switched by, or null for Moss's own words. */
 fun kindOf(e: Entry): SearchKind? = when (e) {
