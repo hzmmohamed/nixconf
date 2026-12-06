@@ -324,8 +324,8 @@ any difference. Who reads what:
 | consumer | palette |
 |---|---|
 | desktop (Sway, kitty, gtk, waybar, …) | `palettes.catppuccin` or the wallpaper palette, via `preferences.theme.palette` and `preferences.theme.files` |
-| Grove, `apps/phone/core`, Pollen | Catppuccin pastel paper (`phone-design`); Prune adds its plum ink |
-| data-usage report, dictation lab page | `design/tokens/system/tokens.css`, inlined (fixed Linen, `inks.system`; charts use `--data-1…4`, `--data-none`) |
+| Grove, `apps/phone/core` | Catppuccin pastel paper (`phone-design`); Prune adds its plum ink. Pollen reads no `paper_*` colour (its own `NixconfTheme`); its gold ink is in `inks.pollen` for a later theme pass, no consumer yet |
+| data-usage report, dictation lab page | `design/tokens/system/tokens.css`, inlined (fixed Linen, `inks.system`; stacked bars use `--data-1`, `-2`, `-3`, `-7` and `--data-none`) |
 | attn (private repo), kb | vendor `design/tokens/<target>/tokens.css` by copy; attn: `docs/plans/2026-12-06-attn-linen-handover.md` |
 
 ### `scripts/` — deployment automation
@@ -374,7 +374,7 @@ any difference. Who reads what:
   NixOS modules read colours from `config.preferences.theme.palette.{light,dark}`
   (wrapped programs may use the flake-level attrs). Never hardcode hex values.
   Apps and the repo's web pages take `palettes.linen` plus `inks.<app>` through
-  the generated tokens (see "Design tokens" below), not the desktop palette.
+  the generated tokens (see "Design tokens" above), not the desktop palette.
 
 - **Feature modules are independent.** A feature module should not import another
   feature module (except `desktop` which aggregates shared desktop basics). Hosts

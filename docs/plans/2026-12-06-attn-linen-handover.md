@@ -153,6 +153,8 @@ colour, change the numbers, not the tokens:
   file. Their uses (`lib/runs.ts:17`, `lib/colour.ts:16,46`,
   `components/Legend.tsx:17`, `components/Strip.tsx:97`) need no change.
 
+`--data-none` is only guaranteed apart from the page's neutrals and readable on ground and sheet; under colour-vision deficiency it can sit close to slots 3, 5 and 6, so a chart that shows `none` beside those should separate them by position or a gap, not by colour alone.
+
 ## 6. Verify in attn's PR
 
 - Search `packages/` and `design/` for `--surface-low`, `--surface-high`,

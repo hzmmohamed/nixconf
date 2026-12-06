@@ -41,8 +41,8 @@ Goals
   green ink `#297816` / `#a6e3a1`, type, layout. A paper is chosen per
   app; Linen is the default for new ones.
 - *(amended)* Prune shares Grove's phone palette file, so it keeps the
-  pastel paper and only gains its own plum ink. *My call, not the
-  owner's; listed under Open.*
+  pastel paper and only gains its own plum ink. *(as built: confirmed by the owner,
+  2026-12-06)*
 
 Non-goals (each is a later round)
 - The desktop (Sway, terminal, GTK, Qt) stays on Catppuccin.
@@ -132,7 +132,8 @@ Each is text grade: ≥ 4.5:1 on ground, sheet and control, both modes;
 
 *(amended)* Grove's ink does not move. Prune's plum sits on the pastel
 phone surfaces, so it is stepped for those (start from the values above;
-the contract decides the final ones).
+the contract decides the final ones). *(as built: the plan values passed on
+the pastel surfaces unstepped; only `onAccent` differs, the Catppuccin pole.)*
 
 Rule for a new app: hue ≥ 40° from error (≈ 20°) and warning (≈ 50°) and
 ≥ 30° from every existing ink; lightness stepped until the contract
@@ -148,6 +149,14 @@ no slot within 30° of any app ink at similar lightness is used as slot 1.
 Builder picks the values with the `dataviz` skill's validator, starting
 from attn's seven and data-usage's four; attn's rule "hue says what,
 shape says how" is unchanged.
+
+*(as built)* The checker never compares `--data-none` with the seven marks
+(it is a neutral): `--data-none` is only guaranteed apart from the page's
+neutrals and readable on ground and sheet; under colour-vision deficiency it
+can sit close to slots 3, 5 and 6, so a chart that shows `none` beside those
+should separate them by position or a gap, not by colour alone. The
+data-usage stacked bars use slots 1, 2, 3 and 7: any two series can touch in
+a stack, and those four separate pairwise under colour-vision deficiency.
 
 Chosen (2026-12-06; `theme.nix` `dataPalette`, checked by
 `checks.design-contrast` through `modules/packages/design-data-check.py`:
@@ -213,11 +222,11 @@ no-data fill.
 | Grove *(amended)* | nothing: core `palette.xml` stays byte-identical |
 | Prune *(amended)* | its own plum ink, through a per-module override of the accent colours; paper unchanged |
 | Pollen | nothing now; ink recorded for its theme pass |
-| data-usage report, dictation lab page | read generated tokens instead of typed values; sheets layering |
+| data-usage report, dictation lab page | read generated tokens instead of typed values; sheets layering. *(as built: the stacked bars use slots 1, 2, 3 and 7, because any two series can touch in a stack and those four separate pairwise under colour-vision deficiency)* |
 | attn (other repo) | hand-over: `tokens.css`, the name map, and the list of rules that assume the old order; done as attn's own PR. *(as built: `docs/plans/2026-12-06-attn-linen-handover.md`)* |
 | kb | starts from the generated tokens |
 | desktop, `design/_kit/kit.css` | unchanged |
-| docs | `2026-11-29-grove-design-system.md` §1.1 and §2, attn `DESIGN.md` §1 and §2: point to this document for paper, layers and inks |
+| docs | `2026-11-29-grove-design-system.md` §1.1 and §2, attn `DESIGN.md` §1 and §2: point to this document for paper, layers and inks. *(as built: Grove keeps its paper, so the Grove document only gained a status line (Grove keeps its palette by decision 7A; Prune's ink is plum); attn's `DESIGN.md` §1/§2 pointers are in the hand-over `docs/plans/2026-12-06-attn-linen-handover.md`)* |
 
 Known from the repo:
 - `palette.xml` lives once in `apps/phone/core`; Grove and Prune both read
