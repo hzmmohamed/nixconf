@@ -162,6 +162,10 @@ private fun Root(m: HomeModel) {
                     query = m.query,
                     searching = m.searching,
                     hits = if (m.searching) m.hits else emptyList(),
+                    drawerApps = m.drawerApps,
+                    searchHint = if (m.searchKinds.size <= 1) "Search apps" else "Search apps and more",
+                    brightness = m.brightnessShown,
+                    brightnessText = m.brightnessText,
                     plate = m.plate,
                     feedback = m.gestureFeedback,
                     armed = m.armed,
@@ -171,12 +175,20 @@ private fun Root(m: HomeModel) {
                 ),
                 HomeActions(
                     onQuery = m::updateQuery,
-                    onSearch = { m.searching = it },
+                    onSearch = {
+                        if (!it) m.updateQuery("")
+                        m.searching = it
+                    },
                     onOpen = m::open,
                     onHintTap = m::tapHint,
                     onHint = m::openHint,
                     onClock = m::openClock,
-                    onSheet = { m.openSheet() },
+                    onSwipeDown = m::swipeDown,
+                    onDrawerOpened = m::onDrawerOpened,
+                    onBrightnessBegin = m::brightnessBegin,
+                    onBrightness = m::brightnessTo,
+                    onBrightnessEnd = m::brightnessEnd,
+                    onBrightnessAuto = m::brightnessAuto,
                     onStroke = m::onStroke,
                     onLongPress = { m.page = Page.Settings },
                     onDoubleTap = m::lock,

@@ -1190,6 +1190,15 @@ PR's CI run, the branch's pre-release `moss-alpha-<branch>` holds "Moss α".
   gesture (twice), then pick what it opens.
 - [ ] **Look at it**: home against `design/moss/moss.html` (1D, 2B, 3A, 4A);
   report what's off in the thread.
+- [ ] **Drawer and swipes** (`design/moss-drawer/`): swipe up for the A–Z
+  drawer, down for notifications; check the drawer follows the finger and
+  that drawn shapes still match. If swipe down does nothing on HyperOS, say so.
+- [ ] **Brightness from home**: long-press empty space → "Brightness from
+  home" → allow "Modify system settings". Then slide two fingers on home;
+  check max really is the panel's max (HyperOS ranges differ).
+- [ ] **Search shows** (optional): Settings → Search shows: switch on
+  Commands (ssh b, t3…) if you miss them; try KeePass search (`kp gmail`) and
+  Files (add a Syncthing folder), keep what's useful.
 - [ ] Optional, finicky: the Second Space trick for full-screen gestures with
   a third-party launcher (turn on Second Space, choose Gestures there, switch
   back); recents swipe still needs Fluid Navigation Gestures. Not designed for.

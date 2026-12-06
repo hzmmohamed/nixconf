@@ -13,6 +13,3 @@ fun toggleFavourite(stored: List<String>, id: String, installed: Set<String>, ma
     if (id in stored) return stored - id
     return if (stored.count { it in installed } >= max) null else stored + id
 }
-
-/** Favourites stay on home while nothing is typed, searching or not (spec §5.1). */
-fun showFavourites(searching: Boolean, query: String): Boolean = !searching || query.isBlank()

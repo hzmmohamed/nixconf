@@ -72,6 +72,7 @@ import nixconf.moss.model.GestureFeedback
 import nixconf.moss.model.Kind
 import nixconf.moss.model.Pt
 import nixconf.moss.model.Recognizer
+import nixconf.moss.model.SearchKind
 import nixconf.moss.model.Template
 import nixconf.moss.model.kindLabel
 import nixconf.moss.model.normalise
@@ -96,6 +97,7 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
         termux = granted
         if (!granted) m.openAppDetails()
     }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(m::addFolder) }
     Screen(topBar = { TopBar("Moss", nav = NavIcon.Back, navLabel = "Back", onNav = { m.page = Page.Home }) }) {
         tick.let {}
         Section("Setup")
@@ -126,10 +128,43 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
             supportingColor = if (lock == nixconf.moss.model.LockState.READY) Color.Unspecified else GroveTheme.colors.warning,
             trailing = SettingsTrailing.Chevron,
         ) { if (lock == nixconf.moss.model.LockState.OFF) m.openSystem(Settings.ACTION_ACCESSIBILITY_SETTINGS) else tick++ }
+        // Re-read when Settings shows again (the user comes back from the system page).
+        val bright = remember(tick, m.page) { m.brightness.canWrite() }
+        SettingsRow(
+            "Brightness from home",
+            supporting = if (bright) "Allowed: slide two fingers up or down on home" else "Not allowed yet: tap, then allow \"Modify system settings\"",
+            supportingColor = if (bright) Color.Unspecified else GroveTheme.colors.warning,
+            trailing = SettingsTrailing.Chevron,
+        ) {
+            m.openSystem(Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+            tick++
+        }
         SettingsRow("How Moss works", trailing = SettingsTrailing.Chevron) { m.page = Page.Help }
 
         Section("Home")
         SettingsRow("Apps on home and hidden", supporting = "${m.favouriteEntries.size} of 6 on home · ${m.hidden.size} hidden", trailing = SettingsTrailing.Chevron) { m.page = Page.Apps }
+
+        Section("Search shows")
+        Text(
+            "The A–Z list is always apps. These choose what typing finds too. help, apps, dev, n, sun and moss always work.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        SearchKind.entries.forEach { k ->
+            val on = k in m.searchKinds
+            SettingsRow(
+                k.label,
+                supporting = k.explain,
+                trailing = if (k == SearchKind.APPS) SettingsTrailing.Value("Always") else SettingsTrailing.Toggle(on) { m.setSearchKind(k, it) },
+            )
+        }
+        if (SearchKind.FILES in m.searchKinds) {
+            m.fileFolders.forEach { f ->
+                SettingsRow(m.folderName(f), supporting = "Searched by file name · tap to remove") { m.removeFolder(f) }
+            }
+            SettingsRow("Add a folder", supporting = "Android's folder picker: Moss reads only what you pick", trailing = SettingsTrailing.Chevron) { folder.launch(null) }
+        }
 
         Section("Gestures")
         SettingsRow("Gestures", supporting = "${m.bindings.size} drawn shapes", trailing = SettingsTrailing.Chevron) { m.page = Page.Gestures }
@@ -343,13 +378,16 @@ fun HelpScreen(m: HomeModel) {
     BackHandler { m.page = Page.Home }
     Screen(topBar = { TopBar("How Moss works", nav = NavIcon.Back, navLabel = "Back", onNav = { m.page = Page.Home }) }) {
         listOf(
-            "Type" to "Tap the box or swipe up. Go opens the bottom row. Aliases like ssh b, t3, kp, apps, dev win first.",
-            "Keep" to "Long-press a result: add to home, alias, app info, hide. Long-press a home app to move or remove it.",
-            "Draw" to "Draw a shape in the empty middle to open its app. Settings → Gestures records new ones.",
+            "Apps" to "Swipe up anywhere: every app A to Z, search on top. Type to filter; Go opens the top row. Scroll to hide the keyboard; swipe down or Back to close.",
+            "Search" to "Settings → Search shows adds shortcuts, devices, commands (ssh b, t3, kp…), remote actions, kp <words> for KeePassDX and file names.",
+            "Keep" to "Long-press an app's name: add to home, alias, app info, hide. Long-press a home app to move or remove it.",
+            "Notifications" to "Swipe down anywhere on home.",
+            "Draw" to "Draw a shape anywhere on home to open its app (a straight line up or down is a swipe). Settings → Gestures records new ones.",
+            "Brightness" to "Slide two fingers up or down anywhere on home; flick up for max; two-finger double tap for auto. sun goes to max and back.",
             "Look" to "Hints on the right appear only when something matters. Tap one for every device; long-press for what it's about.",
-            "Devices" to "Swipe down on the bottom half (or type dev) for every device and its actions.",
-            "Lock" to "Double tap the empty middle (needs the Moss Lock companion; see Settings).",
-            "Settings" to "Long-press the empty middle, or type moss.",
+            "Devices" to "Tap a hint, or type dev, for every device and its actions.",
+            "Lock" to "Double tap empty space (needs the Moss Lock companion; see Settings).",
+            "Settings" to "Long-press empty space, or type moss.",
         ).forEach { (t, d) ->
             SettingsRow(t, supporting = d)
         }
@@ -444,6 +482,7 @@ fun RecordScreen(m: HomeModel) {
                 modifier = Modifier.padding(16.dp),
             )
             GestureCanvas(
+                act = CanvasActions(
                 onStroke = { stroke ->
                     if (samples.isEmpty()) {
                         val clash = m.clashWith(stroke, density)
@@ -462,8 +501,17 @@ fun RecordScreen(m: HomeModel) {
                     }
                     true
                 },
+                // A straight line up or down is a swipe on home: it can't be a shape (design/moss-drawer).
+                onSwipe = { note = "A straight line up or down is a swipe on home. Draw a shape that turns." },
+                onPeek = {},
+                onPeekCancel = {},
                 onDoubleTap = {},
                 onLongPress = {},
+                onBrightnessBegin = { null },
+                onBrightness = {},
+                onBrightnessEnd = {},
+                onBrightnessAuto = {},
+                ),
                 plate = null,
                 onPlateShown = {},
                 feedback = GestureFeedback.INK,
