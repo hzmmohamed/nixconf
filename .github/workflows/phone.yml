@@ -53,7 +53,7 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('apps/phone/**/*.gradle.kts', 'apps/phone/gradle/libs.versions.toml') }}
           restore-keys: gradle-
-      - name: JVM tests and lint (app, core, grove, prune, moss)
+      - name: JVM tests and lint (app, core, grove, prune, moss, moss-lock)
         run: nix run .#phone-app -- test
       # One artifact, a folder per module (app/, core/, grove/).
       - if: always()
@@ -80,7 +80,7 @@ jobs:
           else
             echo "::warning::no POLLEN_ALPHA_KEYSTORE secret: signed with this run's debug key (updates need an uninstall of Pollen α / Grove α)"
           fi
-      - name: Build Pollen α, Grove α, Prune α and Moss α
+      - name: Build Pollen α, Grove α, Prune α, Moss α and Moss Lock α
         run: nix run .#phone-app -- build --alpha all
       - uses: actions/upload-artifact@v4
         with:
@@ -98,6 +98,10 @@ jobs:
         with:
           name: moss-alpha-apk
           path: apps/phone/moss/build/outputs/apk/alpha/moss-alpha.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moss-lock-alpha-apk
+          path: apps/phone/moss-lock/build/outputs/apk/alpha/moss-lock-alpha.apk
       # The real Grove (nixconf.grove), from main only, signed with Grove's own
       # release key (apps/phone/grove/tools/grove-signing-keys.sh). Never built
       # unsigned or with a throwaway key: phones would refuse the next update.
@@ -191,6 +195,10 @@ jobs:
             title: Moss α
             apk: moss-alpha.apk
             installs: next to Moss
+          - app: moss-lock
+            title: Moss Lock α
+            apk: moss-lock-alpha.apk
+            installs: next to Moss Lock (install over adb: Play Protect blocks it from a file)
     # Per-sha test runs finish in any order: without this, an older commit's run
     # finishing last would replace the branch's pre-release with an older APK.
     # One pre-release job per app and branch at a time (a newer one cancels an
