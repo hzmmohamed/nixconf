@@ -5,7 +5,7 @@ open apps, hosts and commands (`ssh b`, `t3`, `d`, `kp`, `ph`, …), draw a
 shape to open a favourite, and read quiet hints about the fleet that appear
 only when something matters (today's GB, tailnet off, butternut's route or
 power, agents waiting, an always-on host down, sync behind, server mode).
-Pull down from the top for every device.
+Pull down from the top, tap a hint, swipe down on the bottom half or type `dev` for every device. `apps` manages home and hidden apps; `help` explains the rest. Backgrounds (grain, contours, Wikimedia's picture of the day, own image) are opt-in in Settings.
 
 - Design: `docs/superpowers/specs/2026-12-06-moss-launcher-design.md`,
   mockups and picks in `design/moss/`.

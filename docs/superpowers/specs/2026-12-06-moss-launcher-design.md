@@ -34,7 +34,7 @@ Goals
 - Quick actions as typed commands (§5.4), including one-tap SSH in Termux.
 
 Non-goals
-- Widgets, icons, wallpapers, app drawer grid, folders, themes.
+- Widgets, icons, app drawer grid, folders, themes. (Wallpapers: amended in round 3, §11.)
 - A notification centre or replacing HyperOS's notification shade.
 - Background polling, foreground services, or work that runs while home is hidden.
 - Remote control of hosts that needs new privileged endpoints (`caffeine b`,
@@ -279,3 +279,28 @@ to lock instead of a double stroke (§5.5); "down" only for always-on hosts,
 "models cold" in the sheet only (§5.3); agents-waiting from butternut only in v1
 (§6.2); `ph` goes through KDE Connect's picker in v1 (§5.4); service URLs in the
 registry, not read from host configs (§6.4).
+
+## 11. Round 3 amendments (2026-12-06, agent while the user was away)
+
+From the user's notes after a day of use, the UX audit
+(`docs/plans/2026-12-06-moss-ux-audit.md`) and the wallpaper research
+(`docs/plans/2026-12-06-moss-wallpapers-research.md`); picks in
+`design/moss/decision.md` round 3.
+- **Apps screen** (`apps`, Settings, "Manage apps…"): home's six with Up / Down /
+  Remove; everything A–Z with a Home / Hidden chip. Long-press menus: Move up/down,
+  Remove, Add / Replace on home…, Alias…, App info, Hide; Undo snackbars.
+- **Gestures invisible by default**: no trail or name; haptic tick on a match, buzz
+  on a miss. Settings → While drawing: Invisible / Faint trail / Ink trail and name.
+- **T3 line**: hint "T3 3 working · 1 waiting" from agent-status counts
+  (`phone-status`, `/routes` `working`), warning while anything waits.
+- **Backgrounds** (off by default): Paper · Grain · Contours · Picture of the day
+  (Wikimedia featured, PD/CC0/CC BY/BY-SA, credited in Settings) · Own image (photo
+  picker). Pictures stored greyscale and tinted into the paper band at draw time:
+  opaque, no scrim. "Match the system wallpaper" sets flat paper (SET_WALLPAPER).
+- **Remote actions** report Termux's real result; never sent while the tailnet is
+  off; `server b`, `fern up|down` need a second Go; they never win search on their
+  label or a fragment.
+- **Navigation**: tap a hint for devices, tap the clock for alarms, swipe down on the
+  bottom half for devices; commands `dev`, `n` (notifications), `apps`, `help`.
+- **Reliability**: tailnet state shown first; "butternut unreachable" when `/routes`
+  fails with the tailnet up; one process-wide model survives theme switches.
