@@ -14,7 +14,7 @@ private val busy = listOf(
     Hint(HintKey.DATA, null, "2.4G today", Tone.MUTED),
     Hint(HintKey.ROUTE, "butternut", " relay", Tone.WARNING),
     Hint(HintKey.BATTERY, "butternut", " on battery 64%", Tone.ERROR),
-    Hint(HintKey.WAITING, "2", " waiting", Tone.WARNING),
+    Hint(HintKey.AGENTS, "T3", " 3 working · 2 waiting", Tone.WARNING),
 )
 
 @Preview(widthDp = 390, heightDp = 844, name = "1D during set hours")

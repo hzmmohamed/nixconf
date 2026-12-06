@@ -19,7 +19,7 @@ class RoutesTest {
                    {"name": "21081111RG", "route": "internet", "addr": "41.2.3.4", "relay": "fra"}],
          "you": {"name": "21081111RG", "route": "internet", "addr": "41.2.3.4", "relay": "fra", "gb_today": 0.9,
                  "verdict": "over_pace"},
-         "waiting": 2, "server_mode": false}
+         "waiting": 2, "working": 3, "server_mode": false}
     """.trimIndent()
 
     private lateinit var server: MockWebServer
@@ -52,6 +52,7 @@ class RoutesTest {
         assertEquals(Route("internet", 0.9), a.you)
         assertEquals("over_pace", a.verdict)
         assertEquals(2, a.waiting)
+        assertEquals(3, a.working)
         assertEquals(false, a.serverMode)
     }
 
@@ -61,6 +62,7 @@ class RoutesTest {
         assertNull(a.you)
         assertNull(a.verdict)
         assertNull(a.waiting)
+        assertNull(a.working)
         assertNull(a.serverMode)
         assertNull(parseRoutesAnswer("[]"))
     }

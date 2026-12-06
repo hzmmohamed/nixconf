@@ -66,7 +66,7 @@ def read_extras(status_dir) -> dict:
     d = Path(status_dir)
     if not d.is_dir():
         return {}
-    waiting, server, verdict, seen = 0, False, None, False
+    waiting, working, server, verdict, seen = 0, 0, False, None, False
     for f in sorted(d.glob("*.json")):
         try:
             if not f.is_file() or time.time() - f.stat().st_mtime > MAX_AGE:
@@ -76,16 +76,18 @@ def read_extras(status_dir) -> dict:
             continue
         if not isinstance(data, dict):
             continue
-        w = data.get("waiting", 0)
-        if isinstance(w, int) and not isinstance(w, bool) and w >= 0:
-            waiting += w
+        def count(key):
+            v = data.get(key, 0)
+            return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+        waiting += count("waiting")
+        working += count("working")
         server = server or data.get("server_mode") is True
         if data.get("verdict") in VERDICTS:
             verdict = data["verdict"]
         seen = True
     if not seen:
         return {}
-    out = {"waiting": waiting, "server_mode": server}
+    out = {"waiting": waiting, "working": working, "server_mode": server}
     if verdict:
         out["verdict"] = verdict
     return out
@@ -96,7 +98,7 @@ def routes_body(status: dict, today_bytes: dict, requester, figure_clients=froze
     allowlisted client (the phones in the hosts registry), only about itself
     (`you`). Never for butternut itself, the LAN, containers or other tailnet
     hosts (agent hosts). `extras` (read_extras): counts any tailnet peer may
-    see, agents waiting and server mode, no titles."""
+    see, agents working and waiting and server mode, no titles."""
     if requester and requester.lower().startswith("::ffff:"):  # dual-stack socket, IPv4 client
         requester = requester[7:]
     figures = bool(requester) and requester in figure_clients and not _own(status, requester)
@@ -116,6 +118,7 @@ def routes_body(status: dict, today_bytes: dict, requester, figure_clients=froze
     body = {"host": (status.get("Self") or {}).get("HostName") or "", "peers": peers, "you": you}
     if extras:
         body["waiting"] = extras.get("waiting", 0)
+        body["working"] = extras.get("working", 0)
         body["server_mode"] = bool(extras.get("server_mode"))
     return body
 

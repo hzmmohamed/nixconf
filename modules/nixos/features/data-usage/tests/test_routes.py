@@ -161,7 +161,7 @@ class PhoneExtras(unittest.TestCase):
         self.write("b.json", '{"waiting": "lots"}')
         self.write("c.json", '{"waiting": 2}')
         self.write("notes.txt", '{"waiting": 9}')
-        self.assertEqual(routes.read_extras(self.dir), {"waiting": 2, "server_mode": False})
+        self.assertEqual(routes.read_extras(self.dir), {"waiting": 2, "working": 0, "server_mode": False})
 
 
 class PhoneExtrasAge(unittest.TestCase):
@@ -177,3 +177,16 @@ class PhoneExtrasAge(unittest.TestCase):
             self.assertEqual(routes.read_extras(d), {})
             os.utime(f, None)
             self.assertEqual(routes.read_extras(d)["waiting"], 4)
+
+
+class PhoneExtrasWorking(unittest.TestCase):
+    def test_working_summed_and_passed_on(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.json").write_text('{"waiting": 1, "working": 2}')
+            (Path(d) / "b.json").write_text('{"working": 1, "working_bad": "x"}')
+            e = routes.read_extras(d)
+            self.assertEqual(e["working"], 3)
+            body = routes.routes_body(STATUS, {}, requester="100.64.0.8", extras=e)
+            self.assertEqual(body["working"], 3)
+            self.assertEqual(body["waiting"], 1)

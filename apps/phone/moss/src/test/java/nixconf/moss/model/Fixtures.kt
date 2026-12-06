@@ -27,9 +27,10 @@ object Fx {
         gb: Double? = 2.4,
         verdict: String? = "on_track",
         waiting: Int? = 0,
+        working: Int? = 0,
         server: Boolean? = false,
         peers: List<String> = listOf("maple", "peacelily", "wildflower"),
-    ) = RoutesAnswer("butternut", peers.map { Peer(it, "lan") }, Route(route, gb), verdict, waiting, server)
+    ) = RoutesAnswer("butternut", peers.map { Peer(it, "lan") }, Route(route, gb), verdict, waiting, working, server)
 
     fun snap(
         routes: RoutesAnswer? = routes(),

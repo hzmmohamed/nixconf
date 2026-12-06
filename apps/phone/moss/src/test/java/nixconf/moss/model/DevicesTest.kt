@@ -24,9 +24,9 @@ class DevicesTest {
 
     @Test
     fun butternutStates() {
-        val s = Fx.snap(routes = Fx.routes(route = "relay", waiting = 2), battery = BatteryState(false, 64))
+        val s = Fx.snap(routes = Fx.routes(route = "relay", waiting = 2, working = 1), battery = BatteryState(false, 64))
         assertEquals(
-            listOf("relay" to Tone.WARNING, "on battery 64%" to Tone.ERROR, "2 waiting" to Tone.WARNING),
+            listOf("relay" to Tone.WARNING, "on battery 64%" to Tone.ERROR, "1 working" to Tone.MUTED, "2 waiting" to Tone.WARNING),
             row(s, "butternut").states,
         )
         assertEquals(listOf("LAN" to Tone.MUTED, "on AC" to Tone.MUTED), row(Fx.snap(), "butternut").states)

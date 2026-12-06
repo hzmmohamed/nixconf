@@ -18,11 +18,11 @@ class HintsTest {
     fun busyFixtureInDisplayOrder() {
         val s = Fx.snap(routes = Fx.routes(route = "relay", waiting = 2), battery = BatteryState(false, 64))
         val h = hints(s, Fx.fleet)
-        assertEquals(listOf(HintKey.DATA, HintKey.ROUTE, HintKey.BATTERY, HintKey.WAITING), h.map { it.key })
+        assertEquals(listOf(HintKey.DATA, HintKey.ROUTE, HintKey.BATTERY, HintKey.AGENTS), h.map { it.key })
         assertEquals(listOf(Tone.MUTED, Tone.WARNING, Tone.ERROR, Tone.WARNING), h.map { it.tone })
         assertEquals(Hint(HintKey.ROUTE, "butternut", " relay", Tone.WARNING), h[1])
         assertEquals(Hint(HintKey.BATTERY, "butternut", " on battery 64%", Tone.ERROR), h[2])
-        assertEquals(Hint(HintKey.WAITING, "2", " waiting", Tone.WARNING), h[3])
+        assertEquals(Hint(HintKey.AGENTS, "T3", " 2 waiting", Tone.WARNING), h[3])
     }
 
     @Test
@@ -91,5 +91,13 @@ class HintsTest {
     @Test
     fun dataFormatsOneDecimal() {
         assertEquals("12.0G today", hints(Fx.snap(routes = Fx.routes(gb = 12.0)), Fx.fleet).first().text)
+    }
+
+    @Test
+    fun t3SummaryLine() {
+        val h = { w: Int, k: Int -> hints(Fx.snap(routes = Fx.routes(waiting = w, working = k)), Fx.fleet).singleOrNull { it.key == HintKey.AGENTS } }
+        assertEquals(Hint(HintKey.AGENTS, "T3", " 3 working", Tone.MUTED), h(0, 3))
+        assertEquals(Hint(HintKey.AGENTS, "T3", " 3 working · 1 waiting", Tone.WARNING), h(1, 3))
+        assertEquals(null, h(0, 0))
     }
 }

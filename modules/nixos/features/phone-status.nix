@@ -1,9 +1,11 @@
 # phone-status: the counts the phone launcher (Moss) shows as hints, for
 # data-usage's GET /routes to pass on (routes.py read_extras):
 #
-#   /run/phone-status/status.json  {"waiting": n, "server_mode": bool, "verdict": "…"}
+#   /run/phone-status/status.json  {"waiting": n, "working": n, "server_mode": bool, "verdict": "…"}
 #     waiting      agent sessions waiting for the user's input, over every
-#                  user's agent-status files (agent-common hooks); counts only
+#                  user's agent-status files (agent-common hooks; T3's threads
+#                  run through them); counts only
+#     working      agent sessions working now (Moss's one-line T3 summary)
 #     server_mode  the primary user's server-mode.service is active
 #     verdict      the quota verdict of `data-usage today` (on_track,
 #                  over_pace, used_up, unset), run as the primary user (their
@@ -27,10 +29,14 @@
       text = ''
         out=/run/phone-status
         waiting=0
+        working=0
         for dir in /run/user/*/agent-status; do
           [ -d "$dir" ] || continue
-          n=$(find "$dir" -maxdepth 1 -type f ! -name '*.tmp' -exec head -n1 {} \; 2>/dev/null | grep -cx input || true)
+          states=$(find "$dir" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.start' -mmin -720 -exec head -n1 {} \; 2>/dev/null || true)
+          n=$(grep -cx input <<<"$states" || true)
+          w=$(grep -cx working <<<"$states" || true)
           waiting=$((waiting + ''${n:-0}))
+          working=$((working + ''${w:-0}))
         done
         server=false
         if systemctl --machine=${lib.escapeShellArg user}@.host --user is-active --quiet server-mode.service 2>/dev/null; then
@@ -42,8 +48,8 @@
             data-usage today --json 2>/dev/null | jq -r '.verdict // empty' 2>/dev/null || true)
         fi
         tmp=$(mktemp "$out/.status.XXXXXX")
-        jq -cn --argjson w "$waiting" --argjson s "$server" --arg v "$verdict" \
-          '{waiting: $w, server_mode: $s} + (if $v == "" then {} else {verdict: $v} end)' >"$tmp"
+        jq -cn --argjson w "$waiting" --argjson k "$working" --argjson s "$server" --arg v "$verdict" \
+          '{waiting: $w, working: $k, server_mode: $s} + (if $v == "" then {} else {verdict: $v} end)' >"$tmp"
         ${
           if config.users.groups ? data-usage
           then ''

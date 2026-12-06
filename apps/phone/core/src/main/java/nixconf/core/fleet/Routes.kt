@@ -28,7 +28,7 @@ data class Peer(val name: String, val route: String)
 /**
  * A whole /routes answer. [verdict] (the quota verdict: on_track, over_pace, used_up, unset)
  * comes only to the registry's phones, with [you]; [waiting] (agent sessions waiting for the
- * user) and [serverMode] to every tailnet peer (features/phone-status.nix). Null = absent.
+ * user), [working] (sessions working) and [serverMode] to every tailnet peer (features/phone-status.nix). Null = absent.
  */
 data class RoutesAnswer(
     val host: String,
@@ -36,6 +36,7 @@ data class RoutesAnswer(
     val you: Route?,
     val verdict: String?,
     val waiting: Int?,
+    val working: Int?,
     val serverMode: Boolean?,
 )
 
@@ -67,6 +68,7 @@ fun parseRoutesAnswer(body: String): RoutesAnswer? {
         you = you,
         verdict = youObj?.get("verdict").str(),
         waiting = (root["waiting"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull,
+        working = (root["working"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull,
         serverMode = (root["server_mode"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull,
     )
 }

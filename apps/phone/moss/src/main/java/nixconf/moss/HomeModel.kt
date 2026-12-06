@@ -189,7 +189,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     /** Long-press on a hint: what it's about (spec §5.3). */
     fun openHint(h: Hint) {
         when (h.key) {
-            HintKey.WAITING -> (url("butternut", "t3") ?: anyUrl("t3"))?.let { launch(context, CommandSpec.Url(it)) }
+            HintKey.AGENTS -> (url("butternut", "t3") ?: anyUrl("t3"))?.let { launch(context, CommandSpec.Url(it)) }
             HintKey.SYNC -> launch(context, CommandSpec.App("com.github.catfriend1.syncthingandroid"))
             HintKey.TAILNET -> launch(context, CommandSpec.App("com.tailscale.ipn"))
             else -> sheet = true

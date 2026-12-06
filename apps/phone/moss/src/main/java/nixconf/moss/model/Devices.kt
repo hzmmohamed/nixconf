@@ -33,6 +33,7 @@ fun devices(s: Snapshot, fleet: Fleet): List<DeviceRow> {
                 s.fresh(s.battery)?.let {
                     states += if (it.onAc) "on AC" to Tone.MUTED else (it.percent?.let { p -> "on battery $p%" } ?: "on battery") to Tone.ERROR
                 }
+                r?.working?.takeIf { it > 0 }?.let { states += "$it working" to Tone.MUTED }
                 r?.waiting?.takeIf { it > 0 }?.let { states += "$it waiting" to Tone.WARNING }
                 if (r?.serverMode == true) states += "server mode" to Tone.MUTED
             }
