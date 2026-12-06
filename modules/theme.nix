@@ -320,6 +320,9 @@
       catppuccinMocha.blue
     ];
   };
+  # The checker (design-data-check.py) never compares `none` with the seven
+  # marks (it is a neutral): under colour-vision deficiency it can sit close to
+  # slots 3, 5 and 6, so separate them by position or a gap, not by colour.
   dataPalette = {
     catppuccin = {
       light = {
@@ -389,14 +392,16 @@
     };
   };
   inks = rec {
+    # Grove: the phone paper's `success` / onSuccess (the same source
+    # phone-design.nix reads), so the two cannot drift.
     grove = {
       light = {
-        accent = "#297816"; # Leaf
-        onAccent = catppuccin.base;
+        accent = palettes.catppuccin.light.success; # Leaf
+        onAccent = palettes.catppuccin.light.onSuccess;
       };
       dark = {
-        accent = catppuccinMocha.green;
-        onAccent = catppuccinMocha.crust;
+        accent = palettes.catppuccin.dark.success;
+        onAccent = palettes.catppuccin.dark.onSuccess;
       };
     };
     pollen = linenInk "#796905" "#dac559"; # Pollen gold
@@ -408,11 +413,11 @@
         # paper's pole, as Grove's, not Linen's sheet and ground.
         pastel = {
           light = {
-            accent = "#9a4485";
+            inherit (prune.light) accent;
             onAccent = catppuccin.base;
           };
           dark = {
-            accent = "#efabdb";
+            inherit (prune.dark) accent;
             onAccent = catppuccinMocha.crust;
           };
         };

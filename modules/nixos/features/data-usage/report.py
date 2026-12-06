@@ -24,9 +24,33 @@ TEMPLATE = Path(__file__).resolve().parent / "report.html.tmpl"
 PERIOD_DAYS = 30  # what the non-quota views look back over
 TYPICAL_DAYS = 60  # what "a typical thread" is learned from
 # The packaged CLI sets DATA_USAGE_TOKENS_CSS to the store copy; from the
-# source tree (the unit tests) it is the checked-in file.
-TOKENS_CSS = Path(os.environ.get("DATA_USAGE_TOKENS_CSS")
-                  or Path(__file__).resolve().parents[4] / "design" / "tokens" / "system" / "tokens.css")
+# source tree (the unit tests) it is the checked-in file. Resolved lazily: a
+# shallow install path must not break the import.
+TOKENS_REL = Path("design") / "tokens" / "system" / "tokens.css"
+
+
+def tokens_css_path() -> Path | None:
+    env = os.environ.get("DATA_USAGE_TOKENS_CSS")
+    if env:
+        return Path(env)
+    here = Path(__file__).resolve()
+    if len(here.parents) > 4:
+        return here.parents[4] / TOKENS_REL
+    return None  # shallow install path, no source tree to look in
+
+
+def read_tokens_css() -> str:
+    path = tokens_css_path()
+    try:
+        if path is None:
+            raise FileNotFoundError(TOKENS_REL)
+        return path.read_text()
+    except OSError as e:
+        raise RuntimeError(
+            f"design tokens not found: set DATA_USAGE_TOKENS_CSS to tokens.css "
+            f"(expected at {path or TOKENS_REL}, i.e. {TOKENS_REL} in the repo)") from e
+
+
 LEVEL_TEXT = {
     "over_pace": "Data: over pace",
     "80": "Data: 80% of {host}'s share used",
@@ -137,7 +161,7 @@ def scope_view(store, udb, today: date, scope: str, period, daily=None) -> dict:
 def render_report(data: dict) -> str:
     page = TEMPLATE.read_text()
     blob = json.dumps(data).replace("<", "\\u003c")  # no </script>, no <!-- inside the script
-    css = "/*tokens:start*/" + TOKENS_CSS.read_text() + "/*tokens:end*/"
+    css = "/*tokens:start*/" + read_tokens_css() + "/*tokens:end*/"
     return page.replace("/*__TOKENS__*/", css).replace("__DATA__", blob)
 
 

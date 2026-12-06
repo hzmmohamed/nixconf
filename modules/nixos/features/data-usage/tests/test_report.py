@@ -1,3 +1,5 @@
+import importlib.util
+import json
 import os
 import re
 import sys
@@ -16,6 +18,54 @@ import report  # noqa: E402
 import userdb  # noqa: E402
 from store import GB  # noqa: E402
 from test_cli import TODAY, Fixture  # noqa: E402
+
+
+_DDC_SPEC = importlib.util.spec_from_file_location(
+    "design_data_check", Path(__file__).resolve().parents[4] / "packages" / "design-data-check.py")
+ddc = importlib.util.module_from_spec(_DDC_SPEC)
+_DDC_SPEC.loader.exec_module(ddc)
+TOKENS_JSON = Path(__file__).resolve().parents[5] / "design" / "tokens" / "system" / "tokens.json"
+BAR_MIN_DELTA_E = 0.06  # pairwise, as-is and under deuteranopia / protanopia
+
+
+class BarSlots(unittest.TestCase):
+    def test_stacked_bar_slots_separate_pairwise(self):
+        """Empty series are skipped, so any two stacked categories can touch:
+        every pair of the slots the bars use must stay apart, also under
+        colour-vision deficiency."""
+        tmpl = report.TEMPLATE.read_text()
+        col = re.search(r"const COL = \{(.*?)\};", tmpl, re.S).group(1)
+        slots = sorted({int(n) for n in re.findall(r"var\(--data-(\d+)\)", col)})
+        self.assertEqual(len(slots), 4)
+        tokens = json.loads(TOKENS_JSON.read_text())
+        for mode in ("light", "dark"):
+            marks = tokens["data"][mode]
+            for i, a in enumerate(slots):
+                for b in slots[i + 1:]:
+                    for name, matrix in ddc.VISIONS:
+                        d = ddc.delta_e(ddc.simulate(marks[a - 1], matrix), ddc.simulate(marks[b - 1], matrix))
+                        self.assertGreaterEqual(
+                            d, BAR_MIN_DELTA_E, f"{mode} slots {a}/{b} under {name}: dE {d:.3f}")
+
+
+class TokensLookup(unittest.TestCase):
+    def test_env_wins_and_missing_file_is_a_clear_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            css = Path(d) / "tokens.css"
+            css.write_text(":root{--x:1}")
+            with mock.patch.dict(os.environ, {"DATA_USAGE_TOKENS_CSS": str(css)}):
+                self.assertEqual(report.read_tokens_css(), ":root{--x:1}")
+            with mock.patch.dict(os.environ, {"DATA_USAGE_TOKENS_CSS": str(Path(d) / "nope.css")}):
+                with self.assertRaisesRegex(RuntimeError, "DATA_USAGE_TOKENS_CSS.*nope.css"):
+                    report.read_tokens_css()
+
+    def test_shallow_path_does_not_raise_until_read(self):
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("DATA_USAGE_TOKENS_CSS", None)
+            with mock.patch.object(report, "__file__", "/a/report.py"):
+                self.assertIsNone(report.tokens_css_path())
+                with self.assertRaisesRegex(RuntimeError, "DATA_USAGE_TOKENS_CSS"):
+                    report.read_tokens_css()
 
 
 class ReportData(unittest.TestCase):
@@ -88,11 +138,11 @@ class ReportData(unittest.TestCase):
     def test_template_uses_only_token_names(self):
         """Every custom property the page reads is one the tokens define."""
         page = report.render_report(self.data)
-        defined = set(re.findall(r"(--[a-z0-9-]+):", report.TOKENS_CSS.read_text()))
+        defined = set(re.findall(r"(--[a-z0-9-]+):", report.read_tokens_css()))
         used = set(re.findall(r"var\((--[A-Za-z0-9-]+)\)", report.TEMPLATE.read_text()))
         self.assertTrue(used)
         self.assertEqual(used - defined, set())
-        for name in ("--data-1", "--data-2", "--data-3", "--data-4", "--data-none", "--surface-container-low"):
+        for name in ("--data-1", "--data-2", "--data-3", "--data-7", "--data-none", "--surface-container-low"):
             self.assertIn(f"var({name})", page)
 
     def test_burnup_keeps_series_and_status_apart(self):
