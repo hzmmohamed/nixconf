@@ -59,14 +59,15 @@ MAX_AGE = 300  # s: the exporter runs every minute
 def read_extras(status_dir) -> dict:
     """The phone-status files (features/phone-status.nix writes status.json
     every minute as root): agents waiting summed, server mode if any file has
-    it on, the quota verdict from whichever file carries one. Unreadable,
+    it on, the quota verdict from whichever file carries one, the oldest wait
+    (`waiting_since`, unix seconds) over all of them. Unreadable,
     malformed or stale (older than MAX_AGE: the exporter stopped) files are
     skipped; no directory gives {}."""
     from pathlib import Path
     d = Path(status_dir)
     if not d.is_dir():
         return {}
-    waiting, working, server, verdict, seen = 0, 0, False, None, False
+    waiting, working, server, verdict, since, seen = 0, 0, False, None, None, False
     for f in sorted(d.glob("*.json")):
         try:
             if not f.is_file() or time.time() - f.stat().st_mtime > MAX_AGE:
@@ -84,12 +85,17 @@ def read_extras(status_dir) -> dict:
         server = server or data.get("server_mode") is True
         if data.get("verdict") in VERDICTS:
             verdict = data["verdict"]
+        s = data.get("waiting_since")
+        if isinstance(s, int) and not isinstance(s, bool) and s > 0 and count("waiting") > 0:
+            since = s if since is None else min(since, s)
         seen = True
     if not seen:
         return {}
     out = {"waiting": waiting, "working": working, "server_mode": server}
     if verdict:
         out["verdict"] = verdict
+    if since is not None:
+        out["waiting_since"] = since
     return out
 
 
@@ -98,7 +104,8 @@ def routes_body(status: dict, today_bytes: dict, requester, figure_clients=froze
     allowlisted client (the phones in the hosts registry), only about itself
     (`you`). Never for butternut itself, the LAN, containers or other tailnet
     hosts (agent hosts). `extras` (read_extras): counts any tailnet peer may
-    see, agents working and waiting and server mode, no titles."""
+    see, agents working and waiting (and since when the oldest has waited) and
+    server mode, no titles."""
     if requester and requester.lower().startswith("::ffff:"):  # dual-stack socket, IPv4 client
         requester = requester[7:]
     figures = bool(requester) and requester in figure_clients and not _own(status, requester)
@@ -120,6 +127,8 @@ def routes_body(status: dict, today_bytes: dict, requester, figure_clients=froze
         body["waiting"] = extras.get("waiting", 0)
         body["working"] = extras.get("working", 0)
         body["server_mode"] = bool(extras.get("server_mode"))
+        if extras.get("waiting_since"):
+            body["waiting_since"] = extras["waiting_since"]
     return body
 
 

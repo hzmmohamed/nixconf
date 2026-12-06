@@ -1,10 +1,13 @@
 # phone-status: the counts the phone launcher (Moss) shows as hints, for
 # data-usage's GET /routes to pass on (routes.py read_extras):
 #
-#   /run/phone-status/status.json  {"waiting": n, "working": n, "server_mode": bool, "verdict": "…"}
+#   /run/phone-status/status.json  {"waiting": n, "waiting_since": t, "working": n, "server_mode": bool, "verdict": "…"}
 #     waiting      agent sessions waiting for the user's input, over every
 #                  user's agent-status files (agent-common hooks; T3's threads
 #                  run through them); counts only
+#     waiting_since  unix time the oldest of them started waiting (its status
+#                  file's mtime: agent-status rewrites only on a state change),
+#                  for Moss's "T3 1 waiting 40m"; absent while nothing waits
 #     working      agent sessions working now (Moss's one-line T3 summary)
 #     server_mode  the primary user's server-mode.service is active
 #     verdict      the quota verdict of `data-usage today` (on_track,
@@ -30,6 +33,7 @@
         out=/run/phone-status
         waiting=0
         working=0
+        since=""
         for dir in /run/user/*/agent-status; do
           [ -d "$dir" ] || continue
           # A session waiting for you stays counted however long it waits; "working" older
@@ -40,7 +44,14 @@
           w=$(grep -cx working <<<"$fresh" || true)
           waiting=$((waiting + ''${n:-0}))
           working=$((working + ''${w:-0}))
+          while IFS= read -r -d "" f; do
+            [ "$(head -n1 "$f" 2>/dev/null || true)" = input ] || continue
+            m=$(stat -c %Y "$f" 2>/dev/null || true)
+            [ -n "$m" ] || continue
+            if [ -z "$since" ] || [ "$m" -lt "$since" ]; then since=$m; fi
+          done < <(find "$dir" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.start' -print0 2>/dev/null || true)
         done
+        [ "$waiting" -gt 0 ] || since=""
         server=false
         if systemctl --machine=${lib.escapeShellArg user}@.host --user is-active --quiet server-mode.service 2>/dev/null; then
           server=true
@@ -51,8 +62,9 @@
             data-usage today --json 2>/dev/null | jq -r '.verdict // empty' 2>/dev/null || true)
         fi
         tmp=$(mktemp "$out/.status.XXXXXX")
-        jq -cn --argjson w "$waiting" --argjson k "$working" --argjson s "$server" --arg v "$verdict" \
-          '{waiting: $w, working: $k, server_mode: $s} + (if $v == "" then {} else {verdict: $v} end)' >"$tmp"
+        jq -cn --argjson w "$waiting" --argjson k "$working" --argjson s "$server" --arg v "$verdict" --arg t "$since" \
+          '{waiting: $w, working: $k, server_mode: $s} + (if $v == "" then {} else {verdict: $v} end)
+            + (if $t == "" then {} else {waiting_since: ($t | tonumber)} end)' >"$tmp"
         ${
           if config.users.groups ? data-usage
           then ''

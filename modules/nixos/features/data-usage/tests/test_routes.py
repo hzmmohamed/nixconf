@@ -190,3 +190,27 @@ class PhoneExtrasWorking(unittest.TestCase):
             body = routes.routes_body(STATUS, {}, requester="100.64.0.8", extras=e)
             self.assertEqual(body["working"], 3)
             self.assertEqual(body["waiting"], 1)
+
+
+class PhoneExtrasWaitingSince(unittest.TestCase):
+    """Moss's "T3 1 waiting 40m": the oldest wait over every file, only while something waits."""
+
+    def test_oldest_wait_passed_on(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.json").write_text('{"waiting": 1, "waiting_since": 1700000600}')
+            (Path(d) / "b.json").write_text('{"waiting": 2, "waiting_since": 1700000000}')
+            (Path(d) / "c.json").write_text('{"waiting": 0, "waiting_since": 1600000000}')
+            (Path(d) / "d.json").write_text('{"waiting": 1, "waiting_since": "soon"}')
+            e = routes.read_extras(d)
+            self.assertEqual(e["waiting_since"], 1700000000)
+            body = routes.routes_body(STATUS, {}, requester="100.64.0.8", extras=e)
+            self.assertEqual(body["waiting_since"], 1700000000)
+
+    def test_absent_when_nothing_waits(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.json").write_text('{"waiting": 0, "working": 1}')
+            e = routes.read_extras(d)
+            self.assertNotIn("waiting_since", e)
+            self.assertNotIn("waiting_since", routes.routes_body(STATUS, {}, requester="100.64.0.8", extras=e))
