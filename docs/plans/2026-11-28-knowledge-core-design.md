@@ -46,6 +46,9 @@ enrichment, 5 questions, inboxes, reflections, chat. The core must make
   duplication or delay of events yields the same graph.
 - An API surface that sub-projects 2–5 build on: commands, queries, live
   subscriptions, and a shareable-only view for agents.
+- **History is queryable** both ways: by when a fact was written (the
+  log) and by when it was true in the world (an optional validity on
+  links). Added 2026-12-06; see §5.11.
 
 **Non-goals (here)**
 - Capture UI, tray, inboxes, chat, fetchers, enrichment, vocabulary
@@ -165,6 +168,9 @@ Everything, schema included, is objects, properties and links:
 - `ObjectCreated {object, type}` · `ObjectRemoved {object, observed: [create ids]}`
 - `PropertySet {object, property, value, sensitivity?}` · `PropertyCleared {object, property}`
 - `LinkAdded {link, from, relation, to}` · `LinkRemoved {link, observed: [add ids]}`
+- **Links carry properties** (from K2, §5.11): `PropertySet`/`PropertyCleared`
+  may target a link as well as an object, under the same register and
+  sensitivity rules. The first use is the Bootstrap property `valid`.
 - `SensitivitySet {target, property?, level}`: on a property value, an
   object, a link or a type.
 - `Aliased {from, to}`: a type, property or relation renamed or merged.
@@ -360,6 +366,39 @@ kb-replica, mirrored in Pollen in-process:
   sops for its keys, socket, firewall) land in nixconf when the service
   exists; hosts opt in.
 
+### 5.11 Time: written-at and valid-when (2026-12-06)
+
+From `2026-12-06-temporal-knowledge-graph-research.md` (Graphiti and
+alternatives). Graphiti's ideas, none of its code; no engine adopted.
+
+- **Transaction time is the log.** "As written by T" is the fold over
+  events with `hlc ≤ T`; "as known at heads H" is the fold over H's
+  causal past. No new data; defined in `spec/FORMAT.md` §4, served as
+  `asOf`/`history` queries in K3.
+- **Valid time is data on a statement.** Bootstrap property `valid` on a
+  link: an EDTF interval string (year/month/day precision, open ends,
+  approximate). The fold stores it under the ordinary register rule and
+  never interprets it; "true on date D" is a query-layer filter, so the
+  Kotlin fold stays as simple as the TS one. Facts with more than two
+  parties are ordinary objects with their own `valid`.
+- **End vs retract.** Closing a link's `valid` means "it ended";
+  `LinkRemoved` means "this record was wrong". The tray and CLI offer
+  both.
+- **Overlap is stored, not merged.** "One value at a time" is a global
+  invariant no CRDT keeps offline. Relation definitions may be marked
+  one-at-a-time; the projection flags overlapping intervals there as
+  conflicts for the tray. No automatic truncation.
+- **Privacy.** Levels are always evaluated over all events, never as of
+  a past T. The agent surface answers "now" and valid-time filters only,
+  no transaction-time history.
+- **Extraction** (sub-projects 4/5, not the core): a local model may
+  propose facts and interval closures as derived, private writes with
+  provenance; Graphiti's contradiction prompt and date arithmetic are
+  the reference.
+- **Timing (user, 2026-12-06): before K2.** Link properties change the
+  fold and the conformance vectors, cheapest while only the TS fold
+  exists. The query part lands in K3.
+
 ## 6. Keys, enrolment, revocation
 
 Builds on attn §6 (device signing keys generated on the device: Keystore
@@ -411,10 +450,12 @@ to a **shared epoch key**, not to per-device keys.
   log and transport; N replicas converge in one process.
 - **K1**: file log (attn segments), encryption, signatures, S3
   transport, kb-replica on one desktop; no-plaintext test.
-- **K2**: Kotlin fold passing the conformance suite; Pollen replica
-  syncing with the desktop.
-- **K3**: search projection, RPC API, shareable view; ready for
-  sub-projects 2 and 3.
+- **K2**: first, link properties and the `valid` Bootstrap property in
+  the TS fold and vectors (§5.11); then the Kotlin fold passing the
+  conformance suite; Pollen replica syncing with the desktop.
+- **K3**: search projection, RPC API (with `asOf`/`history` for the
+  owner and valid-time filters), shareable view; ready for sub-projects
+  2 and 3.
 
 ## 8. Left to the builder
 
@@ -427,7 +468,13 @@ tests; segment size limits; RPC transport details on the Unix socket.
 
 - **Erasure**: keep forever vs real erasure by destroying per-object
   field keys; decided as it comes up (user said). The key indirection
-  in §5.2 keeps both open.
+  in §5.2 keeps both open. Queryable history (§5.11) raises the stakes:
+  a deleted "why" stays reachable "as written by T" unless field keys
+  are destroyed.
+- **Time details** (§5.11, Claude's proposals, not yet reviewed): EDTF
+  vs plain ISO dates; overlap flagged only on one-at-a-time relations;
+  no history queries for agents in v1; whether property values (not
+  only links) need backdating; several provenance sources per link.
 - **Name** of the project and repo.
 - **Vectors at rest** (sub-project 5).
 - **LAN sync** between phone and desktop without S3.
@@ -449,7 +496,8 @@ throughout, layered memory/disk; types grow by use; field sensitivity
 the phone; sub-project order; erasure left open; private fields on the
 phone behind a second unlock; visibility per type (starting types
 shareable, new types private), owner links follow their ends, derived
-links private until confirmed.
+links private until confirmed; validity on links (link properties) lands
+before K2 (2026-12-06).
 
 Claude's calls (not yet reviewed by the user): attn's frame log reused;
 shared epoch keys wrapped per replica and to the vault; vault-signed
