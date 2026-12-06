@@ -415,7 +415,23 @@
       };
     };
     pollen = linenInk "#796905" "#dac559"; # Pollen gold
-    prune = linenInk "#9a4485" "#efabdb"; # Plum
+    prune =
+      linenInk "#9a4485" "#efabdb" # Plum
+      // {
+        # On the phone's pastel paper (Prune keeps Catppuccin): the same plum
+        # (it passes the phone contract unstepped); onAccent is the pastel
+        # paper's pole, as Grove's, not Linen's sheet and ground.
+        pastel = {
+          light = {
+            accent = "#9a4485";
+            onAccent = catppuccin.base;
+          };
+          dark = {
+            accent = "#efabdb";
+            onAccent = catppuccinMocha.crust;
+          };
+        };
+      };
     attn = linenInk "#5259c8" "#b4c0fe"; # Iris
     kb = linenInk "#057488" "#85d2e5"; # Juniper
     system = attn;

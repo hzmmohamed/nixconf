@@ -1,11 +1,15 @@
-# phone-design: Grove's (and Moss's ink) design resources, rendered from the repo's palette and
-# fonts into apps/phone/core/src/main/ (docs/plans/2026-11-29-grove-design-
+# phone-design: the phone apps' design resources, rendered from the repo's
+# palette and fonts into apps/phone/ (docs/plans/2026-11-29-grove-design-
 # system.md §6), so Gradle and CI stay Nix-free:
 #
 #   res/values{,-night}/palette.xml   one <color name="paper_…"> per role (§2)
 #   res/font/plex_*.ttf               IBM Plex Sans Arabic 400/500/600, Plex Mono 400
 #   assets/licenses/IBM-Plex-OFL.txt  the fonts' licence, shipped in the APK
-#   apps/phone/moss/src/main/res/values{,-night}/palette.xml   Moss's ink only
+#
+# all under core/src/main/, plus moss/src/main/res/values{,-night}/
+# palette.xml (Moss's ink only) and prune/src/main/res/values{,-night}/
+# palette_ink.xml: Prune's own ink (inks.prune.pastel) overriding core's
+# paper_accent and paper_on_accent, on the same Catppuccin paper.
 #
 #   nix run .#phone-design    (re)writes those files in the current checkout
 #
@@ -72,6 +76,11 @@ in {
       inherit order;
       light = roles "light";
       dark = roles "dark";
+      # Modules with their own ink on this paper (an app module's resources
+      # override core's of the same name).
+      inks.prune = {
+        inherit (self.inks.prune.pastel) light dark;
+      };
     });
     mossJson = pkgs.writeText "phone-design-moss.json" (builtins.toJSON {
       order = mossOrder;
@@ -93,14 +102,16 @@ in {
       pkgs.runCommand "phone-design-render" {
         nativeBuildInputs = [pkgs.python3];
       } ''
-        python3 ${./phone-design.py} render ${rolesJson} $out/res
-        python3 ${./phone-design.py} render ${mossJson} $out/moss/res
-        mkdir -p $out/res/font $out/assets/licenses
+        core=$out/core/src/main
+        python3 ${./phone-design.py} render ${rolesJson} $core/res
+        python3 ${./phone-design.py} render ${mossJson} $out/moss/src/main/res
+        python3 ${./phone-design.py} render-ink ${rolesJson} prune $out/prune/src/main/res
+        mkdir -p $core/res/font $core/assets/licenses
         ${lib.concatStrings (lib.mapAttrsToList (res: file: ''
-            cp ${plex}/${file}.ttf $out/res/font/${res}.ttf
+            cp ${plex}/${file}.ttf $core/res/font/${res}.ttf
           '')
           fonts)}
-        cp ${licence} $out/assets/licenses/IBM-Plex-OFL.txt
+        cp ${licence} $core/assets/licenses/IBM-Plex-OFL.txt
       '';
   in {
     packages.phone-design = pkgs.writeShellApplication {
@@ -113,19 +124,15 @@ in {
       };
       text = ''
         root=$(git rev-parse --show-toplevel)
-        main="$root/apps/phone/core/src/main"
+        phone="$root/apps/phone"
         cd ${render}
-        find moss -type f | while read -r f; do
-          install -Dm644 "$f" "$root/apps/phone/moss/src/main/''${f#moss/}"
-          echo "wrote apps/phone/moss/src/main/''${f#moss/}"
-        done
-        find . -path ./moss -prune -o -type f -print | while read -r f; do
-          install -Dm644 "$f" "$main/$f"
-          echo "wrote apps/phone/core/src/main/''${f#./}"
+        find . -type f | while read -r f; do
+          install -Dm644 "$f" "$phone/$f"
+          echo "wrote apps/phone/''${f#./}"
         done
         # Fonts dropped from the list above.
-        for f in "$main"/res/font/*.ttf; do
-          [ -e "$f" ] && [ ! -e "res/font/$(basename "$f")" ] && rm -v "$f"
+        for f in "$phone"/core/src/main/res/font/*.ttf; do
+          [ -e "$f" ] && [ ! -e "core/src/main/res/font/$(basename "$f")" ] && rm -v "$f"
         done
         true
       '';

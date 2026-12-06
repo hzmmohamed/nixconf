@@ -93,14 +93,16 @@
       };
     # What phone-design writes, as checked in (only those paths: Kotlin edits
     # don't rebuild the check).
-    phoneMain = ../apps/phone/core/src/main;
+    phoneRoot = ../apps/phone;
     phoneDesigned = lib.fileset.toSource {
-      root = phoneMain;
+      root = phoneRoot;
       fileset = lib.fileset.unions (map lib.fileset.maybeMissing [
-        (phoneMain + "/res/values/palette.xml")
-        (phoneMain + "/res/values-night/palette.xml")
-        (phoneMain + "/res/font")
-        (phoneMain + "/assets/licenses/IBM-Plex-OFL.txt")
+        (phoneRoot + "/core/src/main/res/values/palette.xml")
+        (phoneRoot + "/core/src/main/res/values-night/palette.xml")
+        (phoneRoot + "/core/src/main/res/font")
+        (phoneRoot + "/core/src/main/assets/licenses/IBM-Plex-OFL.txt")
+        (phoneRoot + "/prune/src/main/res/values/palette_ink.xml")
+        (phoneRoot + "/prune/src/main/res/values-night/palette_ink.xml")
       ]);
     };
     mossMain = ../apps/phone/moss/src/main;
@@ -279,17 +281,17 @@
             echo "== checked-in files vs a fresh render"
             cd ${render}
             for f in $(find moss -type f | sort); do
-              if ! cmp -s "$f" "${mossDesigned}/''${f#moss/}"; then
-                echo "differs or missing: apps/phone/moss/src/main/''${f#moss/}"; fail=1
+              if ! cmp -s "$f" "${mossDesigned}/''${f#moss/src/main/}"; then
+                echo "differs or missing: apps/phone/$f"; fail=1
               fi
             done
             for f in $(find . -path ./moss -prune -o -type f -print | sort); do
               if ! cmp -s "$f" "${phoneDesigned}/$f"; then
-                echo "differs or missing: apps/phone/core/src/main/''${f#./}"; fail=1
+                echo "differs or missing: apps/phone/''${f#./}"; fail=1
               fi
             done
-            for f in $(cd ${phoneDesigned} && find res/font -type f 2>/dev/null); do
-              [ -e "$f" ] || { echo "not generated: apps/phone/core/src/main/$f"; fail=1; }
+            for f in $(cd ${phoneDesigned} && find core/src/main/res/font -type f 2>/dev/null); do
+              [ -e "$f" ] || { echo "not generated: apps/phone/$f"; fail=1; }
             done
             [ "$fail" = 0 ] || { echo "regenerate: nix run .#phone-design"; exit 1; }
             touch $out

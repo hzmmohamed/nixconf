@@ -118,6 +118,7 @@ generator, not this table, is authoritative if they differ by a step.
 | Grove *(amended)* | Leaf, on its pastel paper | `#297816` (as today) | `#a6e3a1` (as today) |
 | Pollen | Pollen gold | `#796905` | `#dac559` |
 | Prune | Plum | `#9a4485` | `#efabdb` |
+| Prune *(on the phone's pastel paper)* | Plum, not stepped | `#9a4485`, onAccent `#eff1f5` | `#efabdb`, onAccent `#11111b` |
 | attn | Iris | `#5259c8` | `#b4c0fe` |
 | kb | Juniper | `#057488` | `#85d2e5` |
 
