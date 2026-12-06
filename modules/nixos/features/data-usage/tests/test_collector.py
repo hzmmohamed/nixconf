@@ -20,7 +20,7 @@ class FakeSystem:
         self.paths = {}        # cgroup id -> path
         self.procs = {}        # pid -> dict(cmdline, environ, cwd, ppid, cgroup)
         self.docker = {}       # container id -> {name, image, labels}
-        self.conn = ("home", "wlo1")
+        self.conn = ("meadow", "wlo1")
         self.iface = (0, 0)
         self.peers = {}
         self.subnets = ["192.168.100.0/24"]
@@ -132,11 +132,12 @@ class Label(unittest.TestCase):
     def test_quota_minute(self):
         with tempfile.TemporaryDirectory() as t:
             td = Path(t)
-            self.assertTrue(collector.is_quota_minute("home", "wlo1", td))
+            self.assertTrue(collector.is_quota_minute("meadow", "wlo1", td))
             self.assertFalse(collector.is_quota_minute("lan", "eno2", td))
             (td / "eno2").write_text("lan via 192.168.100.1")
             self.assertTrue(collector.is_quota_minute("lan", "eno2", td))
             self.assertFalse(collector.is_quota_minute("office", "wlo1", td))
+            self.assertFalse(collector.is_quota_minute("orchard", "wlo1", td))
             self.assertFalse(collector.is_quota_minute(None, None, td))
 
 
@@ -162,7 +163,7 @@ class Flush(unittest.TestCase):
         self.sys.paths[10] = T3
         self.sys.add(100, 10, ["claude", "--resume=s1"], {"T3CODE_THREAD_ID": "t1"})
         self.c.flush([Sample(10, 100, "claude", "tx", "160.79.104.10", 500)], now=120)
-        self.assertEqual(self.rows(), [("thread", "claude", "t1", "claude", "public", "", 1, "home", 500, 0)])
+        self.assertEqual(self.rows(), [("thread", "claude", "t1", "claude", "public", "", 1, "meadow", 500, 0)])
 
     def test_local_traffic_dropped(self):
         self.sys.paths[10] = "/system.slice/syncthing.service"
@@ -173,11 +174,11 @@ class Flush(unittest.TestCase):
         self.sys.paths[11] = "/system.slice/sshd.service"
         self.sys.peers = {"100.88.1.2": "phone"}
         self.c.flush([Sample(11, 1, "sshd", "tx", "100.88.1.2", 700)], now=120)
-        self.assertEqual(self.rows(), [("unit", "sshd", None, "sshd", "tailnet", "phone", 0, "home", 700, 0)])
+        self.assertEqual(self.rows(), [("unit", "sshd", None, "sshd", "tailnet", "phone", 0, "meadow", 700, 0)])
 
     def test_vanished_cgroup_keeps_bytes(self):
         self.c.flush([Sample(999, 5, "curl", "rx", "1.1.1.1", 42)], now=120)
-        self.assertEqual(self.rows(), [("unknown", "cgroup 999", None, "curl", "public", "", 1, "home", 0, 42)])
+        self.assertEqual(self.rows(), [("unknown", "cgroup 999", None, "curl", "public", "", 1, "meadow", 0, 42)])
 
     def test_label_cached_after_cgroup_vanishes(self):
         self.sys.paths[12] = "/system.slice/docker-" + "b" * 64 + ".scope"
@@ -217,7 +218,7 @@ class Flush(unittest.TestCase):
                       Sample(10, 1, "nix-serve", "tx", "10.42.0.2", 500),  # cable: another device, not wlo1
                       Sample(10, 1, "x", "rx", "127.0.0.1", 99)], now=120)
         self.assertEqual(self.store.db.execute("SELECT ts, conn, dev, quota, tx, rx FROM lan").fetchall(),
-                         [(120, "home", "wlo1", 1, round(3000 * collector.LAN_OVERHEAD), 0)])
+                         [(120, "meadow", "wlo1", 1, round(3000 * collector.LAN_OVERHEAD), 0)])
         self.assertEqual(self.rows(), [])
 
     def test_onlink_global_ipv6_is_lan(self):
@@ -292,14 +293,14 @@ class Sampler(unittest.TestCase):
         s.sample(now=60)
         self.sys.iface = (1500, 9000)
         s.sample(now=120)
-        self.assertEqual(self.iface(), [(120, "home", "wlo1", 1, 500, 4000)])
+        self.assertEqual(self.iface(), [(120, "meadow", "wlo1", 1, 500, 4000)])
 
     def test_restart_keeps_baseline(self):
         self.sys.iface = (100, 100)
         collector.IfaceSampler(self.store, self.sys, self.trusted, boot="b").sample(now=60)
         self.sys.iface = (300, 500)
         collector.IfaceSampler(self.store, self.sys, self.trusted, boot="b").sample(now=600)
-        self.assertEqual(self.iface(), [(600, "home", "wlo1", 1, 200, 400)])
+        self.assertEqual(self.iface(), [(600, "meadow", "wlo1", 1, 200, 400)])
 
     def test_new_boot_rebaselines(self):
         self.sys.iface = (100, 100)
@@ -332,7 +333,7 @@ class SamplerThread(unittest.TestCase):
             th.join(10)
             st = Store(path)
             self.addCleanup(st.close)
-            self.assertEqual(st.db.execute("SELECT conn, dev, tx, rx FROM iface").fetchall(), [("home", "wlo1", 200, 600)])
+            self.assertEqual(st.db.execute("SELECT conn, dev, tx, rx FROM iface").fetchall(), [("meadow", "wlo1", 200, 600)])
 
 
 class RealSystemPaths(unittest.TestCase):

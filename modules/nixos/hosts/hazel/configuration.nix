@@ -153,6 +153,7 @@
 
     # Wi-Fi profiles beyond home (secrets: see features/wifi-home.nix).
     preferences.wifi = {
+      orchard.enable = true;
       hotspot.enable = true;
       office.enable = true;
     };

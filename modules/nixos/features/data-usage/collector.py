@@ -110,9 +110,11 @@ def nix_client_pid(cmdline: list) -> Optional[int]:
 
 
 def is_quota_minute(conn: Optional[str], dev: Optional[str], trusted_dir: Path) -> bool:
-    """The home Wi-Fi, or wired `lan` behind the home router (trusted-networks
-    leaves /run/trusted-networks/<dev> only after its gateway IP+MAC check)."""
-    if conn == "home":
+    """The household quota: the `meadow` Wi-Fi (wifi-home), or wired `lan`
+    behind its router (trusted-networks leaves /run/trusted-networks/<dev> only
+    after its gateway IP+MAC check). `orchard` has a quota of its own, not
+    this one."""
+    if conn == "meadow":
         return True
     return conn == "lan" and bool(dev) and (Path(trusted_dir) / dev).exists()
 
