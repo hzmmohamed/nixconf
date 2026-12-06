@@ -7,15 +7,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenerativeTest {
-    // The paper palettes (core/src/main/res/values{,-night}/palette.xml): ground, mark, accent, info, warning.
-    private val light = Ink(0xffeff1f5.toInt(), 0xffe6e9ef.toInt(), 0xff297816.toInt(), 0xff135cea.toInt(), 0xffaf4816.toInt())
-    private val dark = Ink(0xff181825.toInt(), 0xff303042.toInt(), 0xffa6e3a1.toInt(), 0xff89b4fa.toInt(), 0xfffab387.toInt(), DARK_CHROMA)
+    // The paper palettes (core/src/main/res/values{,-night}/palette.xml): ground, mark, accent, info, warning, error.
+    private val light = Ink(0xffeff1f5.toInt(), 0xffe6e9ef.toInt(), 0xff297816.toInt(), 0xff135cea.toInt(), 0xffaf4816.toInt(), 0xffce0436.toInt())
+    private val dark = Ink(0xff181825.toInt(), 0xff303042.toInt(), 0xffa6e3a1.toInt(), 0xff89b4fa.toInt(), 0xfffab387.toInt(), 0xfff38ba8.toInt(), DARK_CHROMA)
     private val arts = Background.entries.filter { it.generative }
 
     private fun y(c: Int) = lum(lin(c))
 
     @Test
-    fun sixArts() = assertEquals(6, arts.size)
+    fun thirteenArts() = assertEquals(13, arts.size)
 
     @Test
     fun everyPixelStaysInTheLegibilityBand() {
@@ -25,7 +25,7 @@ class GenerativeTest {
             val lo = minOf(y(ink.ground), y(ink.mark))
             val hi = maxOf(y(ink.ground), y(ink.mark))
             for (art in arts) {
-                val px = renderArt(art, 180, 400, ink, seed = 20261206, unit = 0.5f)
+                val px = renderArt(art, 180, 400, ink, day = 20793, unit = 0.5f)
                 assertEquals(180 * 400, px.size)
                 val worstDark = px.minOf { y(it) }
                 val worstLight = px.maxOf { y(it) }
@@ -39,12 +39,24 @@ class GenerativeTest {
     @Test
     fun sameSeedSamePicture() {
         for (art in arts) {
-            val a = renderArt(art, 90, 200, light, seed = 1, unit = 0.5f)
-            val b = renderArt(art, 90, 200, light, seed = 1, unit = 0.5f)
-            val c = renderArt(art, 90, 200, light, seed = 2, unit = 0.5f)
+            val a = renderArt(art, 90, 200, light, day = 20793, unit = 0.5f)
+            val b = renderArt(art, 90, 200, light, day = 20793, unit = 0.5f)
+            val c = renderArt(art, 90, 200, light, day = 20794, unit = 0.5f)
             assertTrue("$art deterministic", a.contentEquals(b))
-            assertFalse("$art changes with the seed", a.contentEquals(c))
+            assertFalse("$art changes from one day to the next", a.contentEquals(c))
         }
+    }
+
+    @Test
+    fun lichenKeepsYesterday() {
+        // Lichen grows: everything inked on the 6th is still inked on the 7th, on the same rock.
+        val w = 120
+        val h = 260
+        val flat = light.copy(chroma = 0f)
+        val bare = renderArt(Background.LICHEN, w, h, flat, day = 20788, unit = 0.5f) // 1 Dec: nearly bare rock
+        val later = renderArt(Background.LICHEN, w, h, flat, day = 20798, unit = 0.5f) // 11 Dec
+        val inked = { px: IntArray -> px.count { y(it) < y(light.ground) - 0.01f } }
+        assertTrue("grows over the month", inked(later) > inked(bare))
     }
 
     /** Not a check: MOSS_RENDER_DIR=/some/dir writes full-size PNGs of every art, light and dark, to look at. */
@@ -55,7 +67,9 @@ class GenerativeTest {
         for ((name, ink) in listOf("light" to light, "dark" to dark)) for (art in arts) {
             val w = 1080
             val h = 2400
-            val px = renderArt(art, w, h, ink, seed = 20261206, unit = 2.75f)
+            val t0 = System.nanoTime()
+            val px = renderArt(art, w, h, ink, day = 20793, unit = 2.75f)
+            println("render $art $name: ${(System.nanoTime() - t0) / 1_000_000} ms")
             File(dir, "${art.name.lowercase()}-$name.png").writeBytes(png(px, w, h))
         }
     }

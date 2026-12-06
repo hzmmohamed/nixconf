@@ -201,6 +201,13 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
                     Background.RIDGES -> "Stacked ridgelines under a low sun · new each day"
                     Background.HALFTONE -> "A rotated dot screen swelling across the page · new each day"
                     Background.TERRACES -> "Terraced noise like a riso topo map · new each day"
+                    Background.SILT -> "Strands of grain, thread at one end, smoke at the other · new each day"
+                    Background.SILT_DYED -> "The same strands, each dyed its own colour · new each day"
+                    Background.ATTRACTOR -> "Dust counted on a strange attractor · new each day"
+                    Background.AURA -> "A grainy mesh gradient in four hues · new each day"
+                    Background.AFTERGLOW -> "A sun sinking into haze made of grain · new each day"
+                    Background.LICHEN -> "Colonies grow a ring a day, on a new rock each month"
+                    Background.SUMINAGASHI -> "Floating-ink rings from one stone, dragged by two strokes · new each day"
                     Background.DAILY -> m.wallpapers.dailyCredit?.let { "Wikimedia's featured picture · $it" } ?: "Wikimedia's featured picture, open licences only, printed faintly"
                     Background.OWN -> "A photo you pick, printed faintly"
                 },

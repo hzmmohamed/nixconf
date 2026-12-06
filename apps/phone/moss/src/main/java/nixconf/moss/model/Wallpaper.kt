@@ -20,6 +20,13 @@ enum class Background(val label: String) {
     RIDGES("Ridgelines"),
     HALFTONE("Halftone"),
     TERRACES("Terraces"),
+    SILT("Silt"),
+    SILT_DYED("Dyed silt"),
+    ATTRACTOR("Attractor"),
+    AURA("Aura"),
+    AFTERGLOW("Afterglow"),
+    LICHEN("Lichen"),
+    SUMINAGASHI("Suminagashi"),
     DAILY("Picture of the day"),
     OWN("Own image"),
     ;
