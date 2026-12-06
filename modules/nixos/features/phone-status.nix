@@ -10,7 +10,9 @@
 #                  settings); routes.py hands it only to the registry's phones
 #
 # Root timer every minute (reads /run/user/*, as idle-stop does). Counts and
-# one word, no titles or projects: nothing an agent or the LAN may not see.
+# one word, no titles or projects. The file is root:data-usage 0640: the
+# verdict is usage data, so other local accounts (agents) can't read it; the
+# routes unit reads it through its data-usage supplementary group.
 {...}: {
   flake.nixosModules.phone-status = {
     config,
@@ -42,7 +44,14 @@
         tmp=$(mktemp "$out/.status.XXXXXX")
         jq -cn --argjson w "$waiting" --argjson s "$server" --arg v "$verdict" \
           '{waiting: $w, server_mode: $s} + (if $v == "" then {} else {verdict: $v} end)' >"$tmp"
-        chmod 0644 "$tmp"
+        ${
+          if config.users.groups ? data-usage
+          then ''
+            chgrp data-usage "$tmp"
+            chmod 0640 "$tmp"
+          ''
+          else ''chmod 0600 "$tmp"''
+        }
         mv -f "$tmp" "$out/status.json"
       '';
     };
@@ -54,6 +63,7 @@
       serviceConfig = {
         Type = "oneshot";
         ExecStart = lib.getExe export;
+        TimeoutStartSec = "30s"; # a hung data-usage must not stop the timer; routes.py ignores a stale file
       };
     };
     systemd.timers.phone-status = {

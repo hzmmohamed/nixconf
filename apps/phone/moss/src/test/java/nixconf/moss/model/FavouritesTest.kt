@@ -11,3 +11,30 @@ class FavouritesTest {
         assertEquals(many.take(6), favourites(many, many.toSet()))
     }
 }
+
+class FavouriteToggleTest {
+    @Test
+    fun addingPrunesGhostsBeforeTheCap() {
+        val stored = listOf("app:1", "app:2", "app:3", "app:4", "app:5", "app:gone")
+        val installed = setOf("app:1", "app:2", "app:3", "app:4", "app:5", "app:new")
+        assertEquals(stored.take(5) + "app:new", toggleFavourite(stored, "app:new", installed))
+    }
+
+    @Test
+    fun removing() {
+        assertEquals(listOf("app:2"), toggleFavourite(listOf("app:1", "app:2"), "app:1", setOf("app:1", "app:2")))
+    }
+
+    @Test
+    fun fullStaysFull() {
+        val six = (1..6).map { "app:$it" }
+        assertEquals(null, toggleFavourite(six, "app:7", six.toSet() + "app:7"))
+    }
+
+    @Test
+    fun favouritesShowOnAnEmptyQueryToo() {
+        assertEquals(true, showFavourites(searching = false, query = ""))
+        assertEquals(true, showFavourites(searching = true, query = "  "))
+        assertEquals(false, showFavourites(searching = true, query = "yt"))
+    }
+}

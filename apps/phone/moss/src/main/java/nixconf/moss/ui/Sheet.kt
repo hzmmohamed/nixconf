@@ -2,6 +2,7 @@ package nixconf.moss.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import nixconf.core.ui.GroveTheme
 import nixconf.core.ui.Radius
+import nixconf.moss.model.CommandEntry
 import nixconf.moss.model.DeviceRow
 
 /**
@@ -37,13 +39,22 @@ import nixconf.moss.model.DeviceRow
  * row for its actions; drag down or tap above it to close.
  */
 @Composable
-fun DeviceSheet(rows: List<DeviceRow>, checkedAt: String?, onRow: (DeviceRow) -> Unit, onClose: () -> Unit) {
+fun DeviceSheet(
+    rows: List<DeviceRow>,
+    checkedAt: String?,
+    onRow: (DeviceRow) -> Unit,
+    onClose: () -> Unit,
+    menuFor: String? = null,
+    actions: (String) -> List<CommandEntry> = { emptyList() },
+    onAction: (CommandEntry) -> Unit = {},
+    onMenuClose: () -> Unit = {},
+) {
     Box(Modifier.fillMaxSize().clickable(onClick = onClose, indication = null, interactionSource = null)) {
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .clickable(enabled = false) {}
+                .pointerInput(Unit) { detectTapGestures { } } // taps on the sheet itself don't close it
                 .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(topStart = Radius.panel, topEnd = Radius.panel))
                 .pointerInput(Unit) {
                     var pulled = 0f
@@ -62,25 +73,28 @@ fun DeviceSheet(rows: List<DeviceRow>, checkedAt: String?, onRow: (DeviceRow) ->
                 modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 6.dp),
             )
             rows.forEach { r ->
-                Column(
-                    Modifier.fillMaxWidth().clickable { onRow(r) }.padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(r.name, style = MaterialTheme.typography.bodyLarge)
-                        Text(" ${r.role}", style = MaterialTheme.typography.bodySmall, color = GroveTheme.colors.fgFaint)
+                Box {
+                    Column(
+                        Modifier.fillMaxWidth().clickable { onRow(r) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(r.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(" ${r.role}", style = MaterialTheme.typography.bodySmall, color = GroveTheme.colors.fgFaint)
+                        }
+                        val faint = GroveTheme.colors.fgFaint
+                        val styled = r.states.map { (text, tone) -> text to toneColor(tone) }
+                        Text(
+                            buildAnnotatedString {
+                                styled.forEachIndexed { i, (text, color) ->
+                                    if (i > 0) withStyle(SpanStyle(color = faint)) { append(" · ") }
+                                    withStyle(SpanStyle(color = color)) { append(text) }
+                                }
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
-                    val faint = GroveTheme.colors.fgFaint
-                    val styled = r.states.map { (text, tone) -> text to toneColor(tone) }
-                    Text(
-                        buildAnnotatedString {
-                            styled.forEachIndexed { i, (text, color) ->
-                                if (i > 0) withStyle(SpanStyle(color = faint)) { append(" · ") }
-                                withStyle(SpanStyle(color = color)) { append(text) }
-                            }
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    PaperMenu(menuFor == r.name, onMenuClose, actions(r.name).map { a -> a.label to { onAction(a) } })
                 }
             }
             Text(

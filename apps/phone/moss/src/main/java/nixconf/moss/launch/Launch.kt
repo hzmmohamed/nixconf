@@ -23,7 +23,7 @@ fun termuxRequest(spec: CommandSpec.Termux) = TermuxRequest(
     sessionAction = "0", // a new session, Termux brought to the front
 )
 
-enum class Setup { TERMUX_PERMISSION, TERMUX_EXTERNAL_APPS }
+enum class Setup { TERMUX_PERMISSION, TERMUX_START }
 
 sealed interface LaunchResult {
     data object Ok : LaunchResult
@@ -59,7 +59,9 @@ fun launch(context: Context, spec: CommandSpec): LaunchResult = when (spec) {
             } catch (e: SecurityException) {
                 LaunchResult.NeedsSetup(Setup.TERMUX_PERMISSION)
             } catch (e: IllegalStateException) {
-                LaunchResult.NeedsSetup(Setup.TERMUX_EXTERNAL_APPS)
+                // Background-start limits. With allow-external-apps off Termux starts and shows its
+                // own error; Settings' Termux row says how to turn it on.
+                LaunchResult.NeedsSetup(Setup.TERMUX_START)
             }
         }
     }

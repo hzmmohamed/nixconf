@@ -99,13 +99,17 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         private set
     var bindings by mutableStateOf(prefs.bindings)
         private set
+    var hidden by mutableStateOf(prefs.hidden)
+        private set
+    /** The device sheet row whose actions are open (spec §5.6), if any. */
+    var hostMenu by mutableStateOf<String?>(null)
     var clock by mutableStateOf<Pair<String, String>?>(null)
         private set
     private var recognizer = Recognizer(templatesOf(bindings))
 
     private val byId get() = entries.associateBy { it.id }
     val favouriteEntries get() = favourites(favouriteIds, byId.keys).mapNotNull { byId[it] }
-    val hits: List<Hit> get() = rank(query, entries.filter { it.id !in prefs.hidden }, frecency.scores())
+    val hits: List<Hit> get() = rank(query, entries.filter { it.id !in hidden }, frecency.scores())
 
     fun start() {
         apps.start()
@@ -158,17 +162,19 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
             is AppEntry -> runCatching { apps.launch(e) }.onFailure { toast("Can't open ${e.label}") }
             is ShortcutEntry -> runCatching { apps.launch(e) }.onFailure { toast("Can't open ${e.label}") }
             is HostEntry -> {
+                query = ""
                 searching = false
                 sheet = true
+                hostMenu = e.name
             }
             is CommandEntry -> if (e === ownSettings || (e.spec as? CommandSpec.App)?.pkg == context.packageName) {
                 page = Page.Settings
             } else {
                 when (val r = launch(context, e.spec)) {
                     LaunchResult.Ok -> {}
-                    is LaunchResult.Missing -> toast("${r.pkg.ifEmpty { e.label }} is not installed")
+                    is LaunchResult.Missing -> toast("${appName(r.pkg) ?: e.label} is not installed")
                     is LaunchResult.NeedsSetup -> {
-                        toast(if (r.what == Setup.TERMUX_PERMISSION) "Allow Moss to run commands in Termux" else "Termux: set allow-external-apps")
+                        toast(if (r.what == Setup.TERMUX_PERMISSION) "Allow Moss to run commands in Termux" else "Couldn't start Termux: open it once, then try again")
                         page = Page.Settings
                     }
                 }
@@ -206,8 +212,13 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     }
 
     fun toggleFavourite(id: String) {
-        favouriteIds = if (id in favouriteIds) favouriteIds - id else (favouriteIds + id).take(6)
-        prefs.favourites = favouriteIds
+        val next = nixconf.moss.model.toggleFavourite(favouriteIds, id, byId.keys)
+        if (next == null) {
+            toast("Home holds six: remove one first")
+            return
+        }
+        favouriteIds = next
+        prefs.favourites = next
     }
 
     fun moveFavouriteUp(id: String) {
@@ -218,12 +229,25 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     }
 
     fun hide(id: String) {
-        prefs.hidden = prefs.hidden + id
+        hidden = hidden + id
+        prefs.hidden = hidden
         if (id in favouriteIds) toggleFavourite(id)
     }
 
     fun unhide(id: String) {
-        prefs.hidden = prefs.hidden - id
+        hidden = hidden - id
+        prefs.hidden = hidden
+    }
+
+    fun actionsFor(host: String) = nixconf.moss.model.hostActions(fleet, host)
+
+    private fun appName(pkg: String): String? = when (pkg) {
+        "" -> null
+        nixconf.moss.launch.TERMUX -> "Termux"
+        "org.kde.kdeconnect_tp" -> "KDE Connect"
+        "com.kunzisoft.keepass.free" -> "KeePassDX"
+        "nixconf.grove" -> "Grove"
+        else -> pkg
     }
 
     fun saveBinding(b: Binding) {

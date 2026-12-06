@@ -53,20 +53,24 @@ def _own(status: dict, requester) -> bool:
 
 
 VERDICTS = {"unset", "on_track", "over_pace", "used_up"}
+MAX_AGE = 300  # s: the exporter runs every minute
 
 
 def read_extras(status_dir) -> dict:
-    """The phone-status files (features/phone-status.nix: one `<user>.json` per
-    user, written by that user's exporter): agents waiting summed, server mode
-    if any user has it on, the quota verdict from whichever file carries one.
-    Unreadable or malformed files are skipped; no directory gives {}."""
+    """The phone-status files (features/phone-status.nix writes status.json
+    every minute as root): agents waiting summed, server mode if any file has
+    it on, the quota verdict from whichever file carries one. Unreadable,
+    malformed or stale (older than MAX_AGE: the exporter stopped) files are
+    skipped; no directory gives {}."""
     from pathlib import Path
     d = Path(status_dir)
     if not d.is_dir():
         return {}
-    waiting, server, verdict = 0, False, None
+    waiting, server, verdict, seen = 0, False, None, False
     for f in sorted(d.glob("*.json")):
         try:
+            if not f.is_file() or time.time() - f.stat().st_mtime > MAX_AGE:
+                continue
             data = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
@@ -78,6 +82,9 @@ def read_extras(status_dir) -> dict:
         server = server or data.get("server_mode") is True
         if data.get("verdict") in VERDICTS:
             verdict = data["verdict"]
+        seen = True
+    if not seen:
+        return {}
     out = {"waiting": waiting, "server_mode": server}
     if verdict:
         out["verdict"] = verdict

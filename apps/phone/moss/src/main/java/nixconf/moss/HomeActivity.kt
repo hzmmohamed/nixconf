@@ -10,7 +10,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import nixconf.moss.model.msToNextMinute
 import nixconf.moss.ui.DeviceSheet
 import nixconf.moss.ui.GesturesScreen
 import nixconf.moss.ui.HomeActions
@@ -30,6 +35,16 @@ class HomeActivity : ComponentActivity() {
         val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
         model = HomeModel(applicationContext, lifecycleScope).also { it.start() }
+        // While home is visible, the clock and the hints' staleness move on each minute.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    delay(msToNextMinute(System.currentTimeMillis()))
+                    model.updateClock()
+                    model.repo.tick()
+                }
+            }
+        }
         setContent { MossTheme { Root(model) } }
     }
 
@@ -59,7 +74,10 @@ private fun Root(m: HomeModel) {
         Page.Home -> Box {
             BackHandler {
                 when {
-                    m.sheet -> m.sheet = false
+                    m.sheet -> {
+                        m.sheet = false
+                        m.hostMenu = null
+                    }
                     m.searching -> {
                         m.query = ""
                         m.searching = false
@@ -84,7 +102,25 @@ private fun Root(m: HomeModel) {
                     isFavourite = { it in m.favouriteIds },
                 ),
             )
-            if (m.sheet) DeviceSheet(m.deviceList, m.checkedAt, onRow = { m.sheet = false }, onClose = { m.sheet = false })
+            if (m.sheet) {
+                DeviceSheet(
+                    m.deviceList,
+                    m.checkedAt,
+                    onRow = { m.hostMenu = it.name },
+                    onClose = {
+                        m.sheet = false
+                        m.hostMenu = null
+                    },
+                    menuFor = m.hostMenu,
+                    actions = m::actionsFor,
+                    onAction = {
+                        m.hostMenu = null
+                        m.sheet = false
+                        m.open(it)
+                    },
+                    onMenuClose = { m.hostMenu = null },
+                )
+            }
         }
     }
 }

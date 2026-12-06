@@ -162,3 +162,18 @@ class PhoneExtras(unittest.TestCase):
         self.write("c.json", '{"waiting": 2}')
         self.write("notes.txt", '{"waiting": 9}')
         self.assertEqual(routes.read_extras(self.dir), {"waiting": 2, "server_mode": False})
+
+
+class PhoneExtrasAge(unittest.TestCase):
+    def test_stale_status_ignored(self):
+        import os
+        import tempfile
+        import time as t
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "status.json"
+            f.write_text('{"waiting": 4, "server_mode": true}')
+            old = t.time() - 600
+            os.utime(f, (old, old))
+            self.assertEqual(routes.read_extras(d), {})
+            os.utime(f, None)
+            self.assertEqual(routes.read_extras(d)["waiting"], 4)

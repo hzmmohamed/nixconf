@@ -46,3 +46,18 @@ fun commands(fleet: nixconf.core.fleet.Fleet): List<CommandEntry> {
     out += CommandEntry("play", "Play/pause on butternut", CommandSpec.App(KDE_CONNECT))
     return out
 }
+
+/** Services that are machine endpoints, not pages to open. */
+private val NOT_PAGES = setOf("routes", "battery", "llama")
+
+/** A device sheet row's actions (spec §5.6): its ssh, then its web pages. */
+fun hostActions(fleet: nixconf.core.fleet.Fleet, host: String): List<CommandEntry> {
+    val h = fleet.hosts.firstOrNull { it.name == host } ?: return emptyList()
+    if ("phone" in h.roles) return emptyList()
+    val all = commands(fleet)
+    val ssh = all.filter { (it.spec as? CommandSpec.Termux)?.args?.lastOrNull() == h.tailnetName }
+    val pages = h.services.filter { it.name !in NOT_PAGES }.mapNotNull { s ->
+        all.firstOrNull { (it.spec as? CommandSpec.Url)?.url == s.url } ?: CommandEntry("${host}:${s.name}", s.name, CommandSpec.Url(s.url))
+    }
+    return ssh + pages
+}

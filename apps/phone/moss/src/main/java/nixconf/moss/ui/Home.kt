@@ -59,6 +59,7 @@ import nixconf.moss.model.Hint
 import nixconf.moss.model.Hit
 import nixconf.moss.model.Kind
 import nixconf.moss.model.Pt
+import nixconf.moss.model.showFavourites
 
 /** Everything home draws; previews build it from fixtures. */
 data class HomeUi(
@@ -108,8 +109,12 @@ fun HomeScreen(ui: HomeUi, act: HomeActions, modifier: Modifier = Modifier) {
                     onDragEnd = { if (pulled > 48 * density) act.onSheet() },
                 )
             })
-            if (ui.searching) {
+            if (!showFavourites(ui.searching, ui.query)) {
                 Results(ui.hits, act, Modifier.weight(1f))
+            } else if (ui.searching) {
+                Spacer(Modifier.weight(1f))
+                Favourites(ui.favourites, act, Modifier)
+                Spacer(Modifier.height(8.dp))
             } else {
                 GestureCanvas(
                     onStroke = { act.onStroke(it, density) },

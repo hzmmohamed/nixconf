@@ -15,7 +15,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -34,6 +36,7 @@ import nixconf.core.ui.GroveTheme
 import nixconf.core.ui.Radius
 import nixconf.moss.model.MIN_STROKE_DP
 import nixconf.moss.model.Pt
+import nixconf.moss.model.longPressLeft
 
 /**
  * The empty middle of home (4A): one stroke draws an ink trail (6 dp, round) that fades in
@@ -53,6 +56,9 @@ fun GestureCanvas(
     val alpha = remember { Animatable(1f) }
     val ink = GroveTheme.colors.accent
     val density = LocalDensity.current.density
+    val strokeCb by rememberUpdatedState(onStroke)
+    val doubleTapCb by rememberUpdatedState(onDoubleTap)
+    val longPressCb by rememberUpdatedState(onLongPress)
     val view = LocalViewConfiguration.current
     val fade = GroveTheme.motion.slow
     val lastTap = remember { longArrayOf(0L) }
@@ -68,12 +74,14 @@ fun GestureCanvas(
                     var moved = false
                     var longPressed = false
                     while (true) {
-                        val wait = if (moved || longPressed) Long.MAX_VALUE else view.longPressTimeoutMillis
+                        // The window runs from the first touch: moves under the slop don't restart it.
+                        val left = longPressLeft(down.uptimeMillis, currentEvent.changes.firstOrNull()?.uptimeMillis ?: down.uptimeMillis, view.longPressTimeoutMillis)
+                        val wait = if (moved || longPressed) Long.MAX_VALUE else left.coerceAtLeast(1L)
                         val event = withTimeoutOrNull(wait) { awaitPointerEvent() }
                         if (event == null) {
                             // Held still past the long-press timeout: settings.
                             longPressed = true
-                            onLongPress()
+                            longPressCb()
                             continue
                         }
                         val c = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -87,12 +95,12 @@ fun GestureCanvas(
                     val stroke = points.map { Pt(it.x, it.y) }
                     val length = stroke.zipWithNext().sumOf { (a, b) -> Math.hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble()) }
                     if (length >= MIN_STROKE_DP * density) {
-                        onStroke(stroke)
+                        strokeCb(stroke)
                     } else if (!longPressed) {
                         val now = down.uptimeMillis
                         if (now - lastTap[0] < view.doubleTapTimeoutMillis) {
                             lastTap[0] = 0L
-                            onDoubleTap()
+                            doubleTapCb()
                         } else {
                             lastTap[0] = now
                         }
