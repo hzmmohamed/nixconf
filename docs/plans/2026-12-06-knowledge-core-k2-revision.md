@@ -392,6 +392,11 @@ third.
   need it anyway), then a JIT engine. If all fail, the Kotlin fold: the
   spec, the vectors, K2a and K2b are exactly what that port needs, so
   only the gate step is lost.
+- **What the probe did not cover.** Decoding and the fold ran; the
+  writer did not. Its planning is pure only after K2c pulls it out from
+  under the Effect services (clock, randomness and hashing become the
+  host's), so that half is an assumption until K2c's tests run under
+  `qjs`.
 - **Private text in the engine.** With §5 the core never needs a private
   value's plaintext to fold; it sees it only while planning a write the
   owner has just typed. Unsealing for display happens in the shell.
@@ -591,7 +596,8 @@ by a later one. K2a and K2b are TypeScript only.
   with the segment key alone.
 - **K2b, a second device, desktop-side.** Epoch manifest, wraps per
   device, enrolment by proxy; then revocation, a new epoch, quarantine.
-  *Test*: in-process replicas: a device joins without ever holding the
+  Its decisions are written as pure functions over verified records, so
+  K2c only has to move them. *Test*: in-process replicas: a device joins without ever holding the
   vault key; a rotation reaches every remaining device; a revoked device
   reads nothing written after, and its late segments are quarantined
   alike everywhere. Then a second real data directory.
