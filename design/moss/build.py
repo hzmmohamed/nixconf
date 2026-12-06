@@ -9,7 +9,7 @@ tpl = pathlib.Path(sys.argv[2]).read_text()
 kit = (root / "design/_kit/paper.css").read_text()
 
 head, rest = tpl.split("<body>", 1)
-head = head.replace("FEATURE — design review, round 1", "Moss launcher — design review, round 1")
+head = head.replace("FEATURE — design review, round 2", "Moss launcher — design review, round 2")
 head = re.sub(r"(/\* kit:start[\s\S]*?\*/)[\s\S]*?(/\* kit:end \*/)", lambda m: m.group(1) + "\n" + kit + "\n" + m.group(2), head)
 head = head.replace("/* review:end */", ".rv-frame[data-w=\"390\"] { max-width: 390px; }\n/* review:end */")
 script = re.search(r"<script>[\s\S]*</script>", rest).group(0)
@@ -109,6 +109,16 @@ def v1C():
             + '<div style="flex:1"></div>' + favs() + '<div style="height:24px"></div>'
             '<div class="t-body-s faint" style="text-align:center;padding-bottom:44px">swipe up to type</div>')
     return [("rest", "At rest", frame(body, key=True)), ("typing", "Typing", typing())]
+
+
+def v1D():
+    clock = ('<div class="rv-diff" style="position:absolute;left:24px;top:48px">'
+             '<div class="t-headline">09:41</div><div class="t-body-m muted">Sun 6 Dec</div></div>')
+    day = frame('<div style="position:relative">' + clock + stack(BUSY, align="end").replace(' class="rv-diff"', "") + '</div>'
+                + '<div style="flex:1"></div>' + favs() + '<div style="height:24px"></div>' + prompt_rest(), key=True)
+    eve = frame(stack(BUSY, align="end").replace(' class="rv-diff"', "") + '<div style="flex:1"></div>' + favs()
+                + '<div style="height:24px"></div>' + prompt_rest())
+    return [("day", "During set hours", day), ("evening", "Outside them", eve)]
 
 
 def home_with(hint_block):
@@ -221,6 +231,7 @@ VARIANTS = [
     ("1A", "Quiet page", "1", "hints, favourites and the type box; tap or swipe up to type", "4 days", v1A),
     ("1B", "Prompt", "1", "home opens with the keyboard up, like Super+Space", "3 days", v1B),
     ("1C", "Clock page", "1", "a big clock with hints under it; swipe up to type", "4 days", v1C),
+    ("1D", "Quiet page + day clock", "1", "1A with 2B's hints; a small clock top-left during set hours only", "4½ days", v1D),
     ("2A", "Stack", "2", "one hint per line, top start, read like a list", "½ day", v2A),
     ("2B", "Edge stack", "2", "one per line against the end edge, like the desktop bar", "½ day", v2B),
     ("2C", "One line", "2", "hints as one sentence joined by dots", "½ day", v2C),
@@ -232,7 +243,8 @@ VARIANTS = [
     ("5B", "Green ink", "5", "Grove's green: one ink across the phone apps", "—", lambda: v5("ink-moss")),
     ("5C", "No ink", "5", "everything in text colour; status hues only", "—", lambda: v5("ink-none")),
 ]
-REC = {"1A", "2B", "3A", "4A", "5A"}
+REC = {"1D", "2B", "3A", "4A", "5A"}
+PICKED = {"2": "B", "3": "A", "4": "A", "5": "A"}
 
 NOTES = {
     "1A": '<details><summary>Notes (3)</summary><ul class="rv-notes"><li>Home press shows this page; the keyboard opens on a tap on the type box or a swipe up from the middle.</li><li>The middle of the screen stays free for gestures.</li><li>"All fine": only today\'s GB is left; nothing else asks for attention.</li></ul></details>',
@@ -258,13 +270,15 @@ nav = '<a href="#decide">Decide</a><a href="#compare">Compare</a>' + "".join(
 
 
 def q(n, title, opts, why, details):
+    st = "decided" if str(n) in PICKED else "open"
     o = ""
     for vid, label, cost in opts:
         rec = vid in REC
-        o += (f'<label{" class=\"rec\"" if rec else ""}><input type="radio" name="q{n}" value="{vid[-1]}">'
+        chk = " checked" if PICKED.get(str(n)) == vid[-1] else ""
+        o += (f'<label{" class=\"rec\"" if rec else ""}><input type="radio" name="q{n}" value="{vid[-1]}"{chk}>'
               f'<span><b>{vid}</b> {label} <small>· {cost}</small></span>'
               + ('<span class="rv-tag">Recommended</span>' if rec else "") + "</label>")
-    return (f'<article class="rv-q" data-q="{n}" data-status="open"><h3><b>{n}</b>{title}</h3>'
+    return (f'<article class="rv-q" data-q="{n}" data-status="{st}"><h3><b>{n}</b>{title}</h3>'
             f'<div class="rv-opts">{o}</div><p class="rv-why" data-why>{why}</p>'
             f'<details><summary>What it gives up, and why not the others</summary><ul class="rv-notes">{details}</ul></details></article>\n')
 
@@ -272,13 +286,13 @@ def q(n, title, opts, why, details):
 P = lambda t: f'<span class="rv-principle">{t}</span>'
 decide = (
     '<section class="rv-view" id="decide">\n<p class="rv-lede">Moss: a home screen for the Xiaomi. Typing opens apps, hosts and commands; '
-    'drawn gestures open favourites; device status shows only when it matters. All figures are made up.</p>\n'
-    + q(1, "What does home show when you press the home button?",
-        [("1A", "Quiet page", "4 d"), ("1B", "Prompt", "3 d"), ("1C", "Clock page", "4 d")],
-        "<b>Why 1A:</b> typing is one tap away, and the empty middle is where gestures are drawn. " + P("Fitts's law") + P("One focal point per screen"),
-        "<li><b>1A gives up:</b> one tap before typing, compared with 1B.</li>"
-        "<li><b>Not 1B:</b> the keyboard covers half the screen, so gestures need a swipe away first.</li>"
-        "<li><b>Not 1C:</b> the big clock repeats the status bar and pushes the hints down.</li>")
+    'drawn gestures open favourites; device status shows only when it matters. All figures are made up. Round 2: picked 2B, 3A, 4A and 5A teal; home gets a day clock to confirm.</p>\n'
+    + q(1, "Confirm: 1A plus a small clock, shown only during set hours?",
+        [("1D", "Yes, day clock", "4½ d"), ("1A", "No, no clock", "4 d")],
+        "<b>Why 1D:</b> time at a glance when the day is busy; the hint stack moved right, so the clock costs no gesture room. " + P("Progressive disclosure"),
+        "<li><b>1D gives up:</b> the status bar already shows the time; this repeats it during set hours.</li>"
+        "<li>Hours are a setting (default 9 to 17 on workdays; you set which days).</li>"
+        "<li><b>Earlier options:</b> 1B Prompt (keyboard covers gestures) and 1C Clock page (big clock all day) are folded.</li>")
     + q(2, "Where do the hints sit?",
         [("2A", "Stack", "½ d"), ("2B", "Edge stack", "½ d"), ("2C", "One line", "½ d")],
         "<b>Why 2B:</b> status lives on the right edge, as on your desktop bar, apart from the names you read. " + P("Consistency (Jakob's law)") + P("Proximity"),
@@ -315,11 +329,11 @@ def matrix(cols, rows):
 
 compare = ('<section class="rv-view" id="compare">\n'
            '<h2>1 · Home</h2><div class="rv-strip" data-strip="1"></div>'
-           + matrix(["1A", "1B", "1C"], [
-               ["Taps to start typing", ("1", ""), ("0", "best"), ("1 swipe", "")],
-               ["Room to draw gestures", ("Whole middle", "best"), ("None until dismissed", "worst"), ("Lower half", "")],
-               ["Hints visible", ("Top, always", "best"), ("Top, always", "best"), ("Below clock", "")],
-               ["Cost", ("4 days", ""), ("3 days", "best"), ("4 days", "")]])
+           + matrix(["1A", "1B", "1C", "1D"], [
+               ["Taps to start typing", ("1", ""), ("0", "best"), ("1 swipe", ""), ("1", "")],
+               ["Room to draw gestures", ("Whole middle", "best"), ("None until dismissed", "worst"), ("Lower half", ""), ("Whole middle", "best")],
+               ["Clock on home", ("No", ""), ("No", ""), ("Big, always", "worst"), ("Small, set hours", "best")],
+               ["Cost", ("4 days", ""), ("3 days", "best"), ("4 days", ""), ("4½ days", "")]])
            + '<h2>2 · Hints</h2><div class="rv-strip" data-strip="2"></div>'
            + matrix(["2A", "2B", "2C"], [
                ["Apart from app names", ("No, same edge", "worst"), ("Yes, end edge", "best"), ("Partly", "")],
@@ -365,7 +379,7 @@ appendix = ('<section class="rv-view" id="appendix">\n'
             "</section>\n")
 
 top = ('<header class="rv-top"><div class="rv-wrap"><div class="rv-title"><h1>Moss launcher</h1>'
-       '<span>Round 1 · 5 decisions open · design system: design/_kit/paper.css</span></div>'
+       '<span>Round 2 · 1 decision open · design system: design/_kit/paper.css</span></div>'
        f'<nav class="rv-nav">{nav}</nav></div></header>\n')
 
 page = head + "<body>\n" + top + '<main class="rv-wrap">\n' + decide + compare + views + appendix + "</main>\n" + script + "\n</body>\n</html>\n"
