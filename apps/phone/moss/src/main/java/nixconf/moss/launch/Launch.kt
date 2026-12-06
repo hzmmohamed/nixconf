@@ -86,6 +86,10 @@ fun launch(context: Context, spec: CommandSpec, resultId: String? = null): Launc
         val intent = Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(spec.pkg).putExtra(Intent.EXTRA_TEXT, text)
         if (!installed(context, spec.pkg)) LaunchResult.Missing(spec.pkg) else start(context, intent, spec.pkg)
     }
+    is CommandSpec.SendText -> {
+        val intent = Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(spec.pkg).putExtra(Intent.EXTRA_TEXT, spec.text)
+        if (!installed(context, spec.pkg)) LaunchResult.Missing(spec.pkg) else start(context, intent, spec.pkg)
+    }
     is CommandSpec.Shortcut -> try {
         context.getSystemService(LauncherApps::class.java)
             .startShortcut(spec.pkg, spec.id, null, null, Process.myUserHandle())

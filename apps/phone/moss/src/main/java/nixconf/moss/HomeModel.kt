@@ -31,6 +31,8 @@ import nixconf.core.fleet.Fleet
 import nixconf.core.fleet.RouteClient
 import nixconf.core.fleet.load
 import nixconf.moss.data.Apps
+import nixconf.moss.data.Brightness
+import nixconf.moss.data.Files
 import nixconf.moss.data.Prefs
 import nixconf.moss.data.StatusRepo
 import nixconf.moss.data.TermuxResults
@@ -49,6 +51,11 @@ import nixconf.moss.model.CommandEntry
 import nixconf.moss.model.CommandSpec
 import nixconf.moss.model.DeviceRow
 import nixconf.moss.model.Entry
+import nixconf.moss.model.FileEntry
+import nixconf.moss.model.SearchKind
+import nixconf.moss.model.drawerList
+import nixconf.moss.model.keepassSearch
+import nixconf.moss.model.searchable
 import nixconf.moss.model.Frecency
 import nixconf.moss.model.GestureFeedback
 import nixconf.moss.model.Hint
@@ -85,6 +92,8 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     val prefs = Prefs(context)
     private val apps = Apps(context, scope)
     private val http = OkHttpClient()
+    private val files = Files(context)
+    val brightness = Brightness(context, prefs)
     val wallpapers = Wallpapers(context, http)
     private val frecency = Frecency { System.currentTimeMillis() }.apply { fromJson(prefs.frecency) }
     private val ownSettings = CommandEntry("moss", "Moss settings", CommandSpec.App(context.packageName))
@@ -93,6 +102,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         CommandEntry("help", "How Moss works", CommandSpec.App(context.packageName)),
         CommandEntry("dev", "Devices", CommandSpec.App(context.packageName)),
         CommandEntry("n", "Notifications", CommandSpec.App(context.packageName)),
+        CommandEntry("sun", "Brightness: max (again: back)", CommandSpec.App(context.packageName)),
     )
 
     private fun url(host: String, service: String) =
@@ -146,6 +156,16 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         private set
     var background by mutableStateOf(prefs.background)
         private set
+    var searchKinds by mutableStateOf(prefs.searchKinds)
+        private set
+    var fileFolders by mutableStateOf(prefs.fileFolders)
+        private set
+    private var fileEntries by mutableStateOf<List<FileEntry>>(emptyList())
+    /** The brightness level while a two-finger slide (or `sun`) shows it, else null. */
+    var brightnessShown by mutableStateOf<Float?>(null)
+        private set
+    var brightnessText by mutableStateOf("")
+        private set
     var wallpaperVersion by mutableStateOf(0)
         private set
     /** The device sheet row whose actions are open (spec §5.6), if any. */
@@ -161,11 +181,15 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     private var started = false
 
     val byId by derivedStateOf { entries.associateBy { it.id } }
+    /** The drawer's A–Z list (design/moss-drawer 10A). */
+    val drawerApps by derivedStateOf { drawerList(entries, hidden) }
     val favouriteEntries by derivedStateOf { favourites(favouriteIds, byId.keys).mapNotNull { byId[it] } }
     private var frecencyVersion by mutableStateOf(0)
     val hits: List<Hit> by derivedStateOf {
         frecencyVersion.let {} // frecency isn't snapshot state: track its changes (review M7)
-        val h = rank(query, entries.filter { it.id !in hidden }, frecency.scores())
+        val pool = searchable(entries.filter { it.id !in hidden } + fileEntries, searchKinds)
+        val kp = if (SearchKind.KEEPASS in searchKinds) keepassSearch(query) else null
+        val h = listOfNotNull(kp?.let { Hit(it, emptyList()) }) + rank(query, pool, frecency.scores())
         if (h.isEmpty() && query.isNotBlank()) listOf(Hit(fallback(query), emptyList())) else h
     }
 
@@ -281,6 +305,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         when (e) {
             is AppEntry -> runCatching { apps.launch(e) }.onFailure { showSnack("Can't open ${e.label}", error = true) }
             is ShortcutEntry -> runCatching { apps.launch(e) }.onFailure { showSnack("Can't open ${e.label}", error = true) }
+            is FileEntry -> openFile(e)
             is HostEntry -> {
                 openSheet(e.name)
                 leaveSearch = false
@@ -294,6 +319,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
                     leaveSearch = false
                 }
                 e.alias == "n" -> expandNotifications()
+                e.alias == "sun" -> sun()
                 e.isRemote && repo.snapshot.value.vpnUp == false -> showSnack("Tailnet off: not sent", error = true)
                 else -> when (val r = launch(context, e.spec, resultId = e.id)) {
                     LaunchResult.Ok -> if (e.isRemote) showSnack("Sending: ${e.label}…")
@@ -312,6 +338,118 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
             query = ""
             searching = false
         }
+    }
+
+    // ---- drawer, swipes, brightness, search kinds (design/moss-drawer) ----
+
+    /** Swipe down on home: the notification shade. */
+    fun swipeDown() = expandNotifications()
+
+    /** The drawer opened: re-walk picked folders when file search is on and the index is old. */
+    fun onDrawerOpened() {
+        if (SearchKind.FILES !in searchKinds || fileFolders.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (!files.stale(now)) return
+        scope.launch { fileEntries = files.index(fileFolders.map(Uri::parse), now) }
+    }
+
+    fun setSearchKind(k: SearchKind, on: Boolean) {
+        if (k == SearchKind.APPS) return
+        searchKinds = if (on) searchKinds + k else searchKinds - k
+        prefs.searchKinds = searchKinds
+        if (k == SearchKind.FILES && !on) fileEntries = emptyList()
+    }
+
+    fun addFolder(uri: Uri) {
+        runCatching { files.keep(uri) }.onFailure {
+            showSnack("Couldn't keep access to that folder", error = true)
+            return
+        }
+        if (uri.toString() in fileFolders) return
+        fileFolders = fileFolders + uri.toString()
+        prefs.fileFolders = fileFolders
+        scope.launch { fileEntries = files.index(fileFolders.map(Uri::parse), System.currentTimeMillis()) }
+    }
+
+    fun removeFolder(uri: String) {
+        files.release(Uri.parse(uri))
+        fileFolders = fileFolders - uri
+        prefs.fileFolders = fileFolders
+        scope.launch { fileEntries = files.index(fileFolders.map(Uri::parse), System.currentTimeMillis()) }
+    }
+
+    fun folderName(uri: String) = files.folderName(Uri.parse(uri))
+
+    private fun openFile(e: FileEntry) {
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(e.uri), e.mime ?: "*/*")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+        } catch (ex: ActivityNotFoundException) {
+            showSnack("No app opens ${e.label}", error = true)
+        } catch (ex: SecurityException) {
+            showSnack("Moss lost access to that folder", action = "Settings", error = true) { page = Page.Settings }
+        }
+    }
+
+    private var brightnessJob: Job? = null
+    /** The level before `sun` went to max, for the second `sun`. */
+    private var beforeSun: Float? = null
+
+    private fun askBrightness() = showSnack("Allow Moss to change brightness", action = "Allow", error = true) {
+        openSystem(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
+    }
+
+    /** Two fingers went down: the level they start from, or null (no permission: Moss asks). */
+    fun brightnessBegin(): Float? {
+        if (!brightness.canWrite()) {
+            askBrightness()
+            return null
+        }
+        brightnessJob?.cancel()
+        return brightness.level().also { showBrightness(it, nixconf.moss.model.brightnessLabel(it)) }
+    }
+
+    fun brightnessTo(level: Float) {
+        if (brightness.set(level)) showBrightness(level, nixconf.moss.model.brightnessLabel(level))
+    }
+
+    /** Fingers lifted: the rail fades shortly after. */
+    fun brightnessEnd() {
+        brightnessJob?.cancel()
+        brightnessJob = scope.launch {
+            delay(700)
+            brightnessShown = null
+        }
+    }
+
+    /** Two-finger double tap: auto-brightness back on. */
+    fun brightnessAuto() {
+        if (!brightness.canWrite()) return askBrightness()
+        if (brightness.auto()) {
+            showBrightness(brightness.level(), "Brightness auto")
+            brightnessEnd()
+        }
+    }
+
+    /** `sun`: max; again (while at max) back to where it was. */
+    private fun sun() {
+        if (!brightness.canWrite()) return askBrightness()
+        val now = brightness.level()
+        val target = beforeSun?.takeIf { now >= 0.995f } ?: 1f
+        beforeSun = if (target >= 1f) now else null
+        brightnessTo(target)
+        brightnessEnd()
+    }
+
+    /** Settings: the system slider is at full; take its value as the top. */
+    fun learnBrightnessTop() {
+        if (brightness.learn()) showSnack("Brightness top: ${brightness.max}") else showSnack("Couldn't read the brightness", error = true)
+    }
+
+    private fun showBrightness(level: Float, text: String) {
+        brightnessShown = level
+        brightnessText = text
     }
 
     /** Tap on a hint: the device sheet (audit F6). */

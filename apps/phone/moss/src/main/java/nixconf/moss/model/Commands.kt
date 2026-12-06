@@ -17,6 +17,9 @@ sealed interface CommandSpec {
 
     data class App(val pkg: String) : CommandSpec
 
+    /** [text] shared to [pkg] (KeePassDX searches its entries for shared text). */
+    data class SendText(val pkg: String, val text: String) : CommandSpec
+
     /** The default browser's web search (ACTION_WEB_SEARCH). */
     data class WebSearch(val query: String) : CommandSpec
 }
@@ -31,16 +34,27 @@ fun needsConfirm(e: Entry): Boolean = e is CommandEntry && e.alias in setOf("ser
 fun kindLabel(e: Entry): String = when {
     e.isRemote -> "runs on " + ((e as CommandEntry).spec as CommandSpec.Termux).args.let { a -> a[a.size - 2] }
     e is ShortcutEntry && e.appLabel.isNotEmpty() -> e.appLabel
+    e is FileEntry -> e.folder
     else -> when (e.kind) {
         Kind.APP -> "app"
         Kind.COMMAND -> "command"
         Kind.HOST -> "device"
         Kind.SHORTCUT -> "shortcut"
+        Kind.FILE -> "file"
     }
 }
 
 /** The Go target when nothing matches (audit F16). */
 fun fallback(query: String) = CommandEntry("?web", "Search the web for \"${query.trim()}\"", CommandSpec.WebSearch(query.trim()))
+
+/**
+ * `kp <words>` (decision 14B): KeePassDX searching for the words. Moss only hands them over (a
+ * text share to KeePassDX's exported "share to search" activity); it never opens the vault.
+ */
+fun keepassSearch(query: String): CommandEntry? {
+    val words = Regex("^kp\\s+(.+)$").find(query.trim())?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return CommandEntry("?kp", "KeePassDX: search \u201c$words\u201d", CommandSpec.SendText(KEEPASSDX, words))
+}
 
 const val GROVE = "nixconf.grove"
 const val KDE_CONNECT = "org.kde.kdeconnect_tp"

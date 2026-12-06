@@ -8,7 +8,7 @@ sealed interface Entry {
     val kind: Kind
 }
 
-enum class Kind { APP, COMMAND, HOST, SHORTCUT }
+enum class Kind { APP, COMMAND, HOST, SHORTCUT, FILE }
 
 /** A launchable activity; id `app:<pkg>/<activity>`; [alias] is the user's own (long-press → Alias…). */
 data class AppEntry(override val id: String, override val label: String, val pkg: String, override val alias: String? = null) : Entry {
@@ -34,6 +34,13 @@ data class ShortcutEntry(val pkg: String, val shortcutId: String, override val l
     override val id get() = "sc:$pkg/$shortcutId"
     override val alias: String? get() = null
     override val kind get() = Kind.SHORTCUT
+}
+
+/** A file in a folder the user picked (decision 14B); id `file:<document uri>`; [folder] is where it sits. */
+data class FileEntry(val uri: String, override val label: String, val folder: String, val mime: String?) : Entry {
+    override val id get() = "file:$uri"
+    override val alias: String? get() = null
+    override val kind get() = Kind.FILE
 }
 
 /** A search hit; [matched] are ranges of [Entry.label] to draw in ink. */

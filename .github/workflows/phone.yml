@@ -160,7 +160,8 @@ jobs:
         run: |
           nix run .#phone-app -- build --release moss
           base=$(sed -n 's/.*versionName = "\([0-9.]*\)" + .*/\1/p' apps/phone/moss/build.gradle.kts)
-          count=$(git rev-list --count HEAD -- apps/phone/moss apps/phone/core)
+          # +40, as in phone-app.sh's version_args (the versionCode offset).
+          count=$(($(git rev-list --count HEAD -- apps/phone/moss apps/phone/core) + 40))
           version="$base$count-$(git rev-parse --short HEAD)"
           mv apps/phone/moss/build/outputs/apk/release/moss-release.apk "moss-$version.apk"
           echo "$version" > moss-version

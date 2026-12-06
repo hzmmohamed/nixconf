@@ -42,6 +42,20 @@ class Prefs(context: Context) {
         get() = nixconf.moss.model.Background.parse(p.getString("background", null))
         set(v) = p.edit().putString("background", v.name).apply()
 
+    var searchKinds: Set<nixconf.moss.model.SearchKind>
+        get() = nixconf.moss.model.SearchKind.parse(p.getStringSet("searchKinds", null))
+        set(v) = p.edit().putStringSet("searchKinds", v.map { it.name }.toSet()).apply()
+
+    /** Folder trees picked for file search (content:// tree URIs). */
+    var fileFolders: List<String>
+        get() = p.getString("fileFolders", null)?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
+        set(v) = p.edit().putString("fileFolders", v.joinToString("\n")).apply()
+
+    /** The brightness setting's top, learned from the system slider; 0 = not learned. */
+    var brightnessMax: Int
+        get() = p.getInt("brightnessMax", 0)
+        set(v) = p.edit().putInt("brightnessMax", v).apply()
+
     var syncthingKey: String
         get() = p.getString("syncthingKey", "")!!
         set(v) = p.edit().putString("syncthingKey", v.trim()).apply()

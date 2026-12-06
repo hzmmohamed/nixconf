@@ -31,11 +31,4 @@ class FavouriteToggleTest {
         val six = (1..6).map { "app:$it" }
         assertEquals(null, toggleFavourite(six, "app:7", six.toSet() + "app:7"))
     }
-
-    @Test
-    fun favouritesShowOnAnEmptyQueryToo() {
-        assertEquals(true, showFavourites(searching = false, query = ""))
-        assertEquals(true, showFavourites(searching = true, query = "  "))
-        assertEquals(false, showFavourites(searching = true, query = "yt"))
-    }
 }

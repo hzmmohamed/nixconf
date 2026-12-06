@@ -129,7 +129,9 @@ version_args() {
   [ -z "$(git -C "$root" status --porcelain)" ] || name=$name-dirty
   grove_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/grove apps/phone/core)
   prune_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/prune apps/phone/core)
-  moss_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/moss apps/phone/core)
+  # +40: Moss's first alphas came from its unsquashed branch (count 40 there), and Android
+  # refuses a lower versionCode ("package seems invalid" on HyperOS); keep in step with CI.
+  moss_code=$(($(git -C "$root" rev-list --count HEAD -- apps/phone/moss apps/phone/core) + 40))
   lock_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/moss-lock)
   echo "-PversionCode=$code" "-PversionName=$name" \
     "-PgroveVersionCode=$grove_code" "-PgroveVersionName=$grove_code-$name" \
