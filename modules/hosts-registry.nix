@@ -47,6 +47,13 @@ in {
   #   builderKey   public half of this host's ROOT builder key (generated at activation
   #                in /root/.ssh/nix-builder_ed25519 when the host is in a `builderFor`;
   #                the switch prints it). null = not authorized yet: no offloading
+  #   alwaysOn     the host is meant to be up at all times: the phone launcher (Moss)
+  #                says "<host> down" when it is missing from the tailnet (default false;
+  #                hosts that power off by design, laptops and cloud boxes stay false)
+  #   services     what the phone links to (apps/phone/core/src/main/assets/fleet.json,
+  #                `nix run .#phone-fleet`): [{ name; port; scheme ? "http"; path ? "/"; }],
+  #                URL = <scheme>://<tailnetName>.<domain>[:port]<path> (443 omitted for https).
+  #                Documentation for the phone only: the services' own modules own the ports.
   flake.tailnet.domain = "tail1a9f7c.ts.net";
 
   # The home LAN (WE router). A wired DHCP connection (cable-link `lan`) is
@@ -75,6 +82,22 @@ in {
       syncthingId = "MRJSBVI-MRVAT7V-WHLSZBC-5LX6KFD-VGCYP4E-W265N3K-B5URBIH-RPUTWQK";
       roles = ["desktop" "agent-host" "cache" "builder"];
       tags = [];
+      alwaysOn = true;
+      services = [
+        # features/data-usage.nix routesPort; features/battery-notify.nix serve.port
+        {
+          name = "routes";
+          port = 8193;
+          path = "/routes";
+        }
+        {
+          name = "battery";
+          port = 7655;
+          path = "/battery";
+        }
+        # TODO(user): butternut's T3 is not served on the tailnet yet; add a `t3`
+        # entry once it is (Moss then opens it from the "waiting" hint).
+      ];
       # Home build server: hazel offloads its builds here (nix.buildMachines),
       # and `deploy butternut` from hazel builds on butternut itself.
       builderFor = ["hazel"];
@@ -111,6 +134,7 @@ in {
       syncthingId = "H7H47TV-XI7EQDB-U4RAQWU-BYMDKVT-6HNATQP-EDELRE7-35GLDGH-BKAUBAW";
       roles = ["server" "relay"];
       tags = ["tag:server"];
+      alwaysOn = true;
     };
 
     peacelily = {
@@ -123,6 +147,33 @@ in {
       syncthingId = null;
       roles = ["server" "agent-host" "gpu" "photos"]; # agent-host: T3 environment (hosts/peacelily/agents.nix); photos: Immich (features/immich.nix)
       tags = ["tag:server" "tag:gpu"];
+      # Not alwaysOn: idle-stop (preferences.idleStop) powers it off by design.
+      # Ports: hosts/peacelily/configuration.nix (tailscale serve), ai-server.nix, monitoring.nix.
+      services = [
+        {
+          name = "t3";
+          port = 443;
+          scheme = "https";
+        }
+        {
+          name = "immich";
+          port = 8444;
+          scheme = "https";
+        }
+        {
+          name = "librechat";
+          port = 3080;
+        }
+        {
+          name = "grafana";
+          port = 3000;
+        }
+        {
+          name = "llama";
+          port = 9292;
+          path = "/running";
+        }
+      ];
       # Home, mains, unmetered: `deploy peacelily` from a travelling butternut
       # sends derivations only, and peacelily substitutes (CUDA cache
       # included) over its own link (llama.cpp, Immich ML). DEPLOY_BUILD_ON=local overrides.

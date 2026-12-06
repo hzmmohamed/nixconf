@@ -14,6 +14,8 @@
 # profile/Profile.kt, walked by dictation/phone-profile-check.py) and the
 # values it relies on (version, servers, four hashed Parakeet files).
 #
+# phone-fleet: apps/phone/core/src/main/assets/fleet.json is a fresh render of
+# the hosts registry (modules/packages/phone-fleet.nix).
 # phone-design: Grove's generated resources (modules/packages/phone-design.nix:
 # palette.xml light/dark, the Plex fonts, their licence) are checked in exactly
 # as a fresh render writes them, and the ink keeps its contrast contract.
@@ -228,6 +230,17 @@
               [ -e "$f" ] || { echo "not generated: apps/phone/core/src/main/$f"; fail=1; }
             done
             [ "$fail" = 0 ] || { echo "regenerate: nix run .#phone-design"; exit 1; }
+            touch $out
+          '';
+
+        phone-fleet = let
+          inherit (self'.packages.phone-fleet) render;
+        in
+          pkgs.runCommand "phone-fleet-check" {nativeBuildInputs = [pkgs.diffutils];} ''
+            if ! cmp -s ${render}/assets/fleet.json ${../apps/phone/core/src/main/assets/fleet.json}; then
+              diff ${render}/assets/fleet.json ${../apps/phone/core/src/main/assets/fleet.json} || true
+              echo "regenerate: nix run .#phone-fleet"; exit 1
+            fi
             touch $out
           '';
 
