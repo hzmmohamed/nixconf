@@ -43,3 +43,29 @@ gesture trail.
   is the default home app (see the design doc); how to live with that is being
   decided with the user.
 - Agents-waiting hint and the quota verdict need small additions on the hosts.
+
+## Round 3 (2026-12-06, picked by the agent while the user was away, not yet confirmed)
+
+Inputs: the user's notes after a day of use, `docs/plans/2026-12-06-moss-ux-audit.md`
+(Fable audit, 37 findings) and `docs/plans/2026-12-06-moss-wallpapers-research.md`.
+No mockup page this round: each pick follows the audit's or the research's
+recommendation and is described well enough there; change any by saying so.
+
+6. **6B Apps screen + 6C menu fixes** for adding/hiding on home. One "Apps"
+   screen (Settings, typed `apps`, "Manage apps…" in long-press menus): on-home
+   section with Move up/down, every entry A–Z below, a Home / Hidden chip that
+   sets what a tap does. Menus gain Move down, App info, Alias…, Replace on
+   home… when full, and Undo for Hide/Remove.
+   - *Rejected:* 6A edit mode on home (drags fight typing and drawing).
+7. **7A Invisible gestures** by default: no trail, no name, a haptic tick on a
+   match and a reject tick on a miss. Settings → While drawing: Invisible /
+   Faint trail / Ink trail and name.
+8. **8A One T3 line**: "T3 3 working · 1 waiting" from the agent-status files on
+   butternut (counts only), warning while anything waits.
+   - *Rejected:* querying T3's own API (needs the server user's auth per project).
+9. **9A Background drawn by Moss, off by default**: Paper (default) · Grain ·
+   Contours (procedural, inside the legibility band) · Picture of the day
+   (Wikimedia featured, PD/CC0/CC BY/BY-SA only, credited) · Own image (photo
+   picker). Pictures are tone-mapped into the paper band: opaque, no scrim.
+   - *Rejected:* system wallpaper behind a transparent window (arbitrary image
+     under text needs a scrim); bundled art (unviewed picks, APK size) for now.
