@@ -29,3 +29,20 @@ private fun HomeDay() = MossTheme {
 private fun HomeQuiet() = MossTheme {
     HomeScreen(HomeUi(null, busy.take(1), favs, "", false, emptyList(), null), HomeActions())
 }
+
+// 15C with made-up tracks: an English one playing, an Arabic one paused (direction per string).
+private val playing = nixconf.moss.model.Track("s1", "com.example.player", "Player", "Blinding Lights", "The Weeknd", nixconf.moss.model.Playback.PLAYING, 0, 76_000, 1f, 200_000)
+private val pausedAr = playing.copy(id = "s2", title = "تملي معاك", artist = "عمرو دياب", playback = nixconf.moss.model.Playback.PAUSED, position = 142_000)
+
+@Preview(widthDp = 390, heightDp = 844, name = "15C playing")
+@Preview(widthDp = 390, heightDp = 844, uiMode = Configuration.UI_MODE_NIGHT_YES, name = "15C dark")
+@Composable
+private fun HomePlaying() = MossTheme {
+    HomeScreen(HomeUi("09:41" to "Sun 6 Dec", busy.take(1), favs, "", false, emptyList(), null, nowPlaying = playing), HomeActions())
+}
+
+@Preview(widthDp = 390, heightDp = 844, name = "15C paused, Arabic title")
+@Composable
+private fun HomePausedArabic() = MossTheme {
+    HomeScreen(HomeUi(null, emptyList(), favs, "", false, emptyList(), null, nowPlaying = pausedAr), HomeActions())
+}

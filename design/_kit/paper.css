@@ -136,3 +136,18 @@
 .app .gest .ghost { stroke: var(--hairline-strong); stroke-width: 3; stroke-dasharray: 2 8; }
 .app .toast { display: inline-flex; gap: var(--space-s); align-items: center; padding: 10px var(--space-l); border-radius: var(--radius-control);
   background: var(--inverse-surface); color: var(--on-inverse-surface); font: 500 14px/20px var(--font-ui); }
+
+/* now playing (NEW, design/moss-media): a player's MediaSession on home. Text first, glyphs in
+   currentColor, progress as a 2 px ink rule on a hairline track; art (16B) is a 40 px square tile. */
+.app .np-row { display: flex; align-items: center; gap: var(--space-m); min-height: var(--touch); padding: 0 var(--space-s) 0 var(--space-xl); }
+.app .np-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.app .np-title { font: 500 16px/22px var(--font-ui); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app .np-sub { font: 400 13px/18px var(--font-ui); color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app .np-btn { flex: none; width: var(--touch); height: var(--touch); display: grid; place-items: center; color: var(--fg); }
+.app .np-btn svg { width: var(--icon); height: var(--icon); fill: currentColor; }
+.app .np-track { height: 2px; background: var(--hairline-soft); margin: 0 var(--space-xl); }
+.app .np-track i { display: block; height: 2px; background: var(--ink); }
+.app .np-art { flex: none; width: 40px; height: 40px; border-radius: 4px; overflow: hidden; }
+.app .np-card { margin: 0 var(--gutter); padding: var(--space-m) 0 var(--space-s); }
+.app .np-card .np-row { padding: 0 var(--space-xs) 0 var(--space-l); }
+.app .paused .np-title { color: var(--fg-muted); }

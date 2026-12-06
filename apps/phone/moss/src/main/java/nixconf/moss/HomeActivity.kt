@@ -77,6 +77,12 @@ class HomeActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         model.onShown()
+        model.media.resume()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        model.media.pause()
     }
 
     override fun onStop() {
@@ -172,6 +178,7 @@ private fun Root(m: HomeModel) {
                     snack = m.snack,
                     isHome = m.isHome,
                     full = m.isFull,
+                    nowPlaying = m.media.track,
                 ),
                 HomeActions(
                     onQuery = m::updateQuery,
@@ -203,6 +210,7 @@ private fun Root(m: HomeModel) {
                     onBecomeHome = becomeHome,
                     isFavourite = { it in m.favouriteIds },
                     onSnackAction = snackAction,
+                    onMedia = m.media::act,
                 ),
                 backdrop = { Backdrop(m.background, m.wallpapers.dailyFile, m.wallpapers.ownFile, m.wallpaperVersion) },
             )

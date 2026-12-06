@@ -103,9 +103,11 @@ import nixconf.moss.model.GestureFeedback
 import nixconf.moss.model.Hint
 import nixconf.moss.model.Hit
 import nixconf.moss.model.Kind
+import nixconf.moss.model.MediaAction
 import nixconf.moss.model.Pt
 import nixconf.moss.model.Swipe
 import nixconf.moss.model.Tone
+import nixconf.moss.model.Track
 import nixconf.moss.model.kindLabel
 import nixconf.moss.model.sectionOf
 
@@ -130,6 +132,8 @@ data class HomeUi(
     /** The brightness level while it shows (two-finger slide, `sun`), else null. */
     val brightness: Float? = null,
     val brightnessText: String = "",
+    /** Now playing (15C), null when nothing plays or access is off. */
+    val nowPlaying: Track? = null,
 )
 
 /** What home does when touched. */
@@ -161,6 +165,7 @@ data class HomeActions(
     val onBecomeHome: () -> Unit = {},
     val isFavourite: (String) -> Boolean = { false },
     val onSnackAction: () -> Unit = {},
+    val onMedia: (MediaAction) -> Unit = {},
 )
 
 /** The drawer's settle: soft, barely any overshoot. */
@@ -211,8 +216,14 @@ fun HomeScreen(ui: HomeUi, act: HomeActions, modifier: Modifier = Modifier, back
             if (!ui.isHome) NotHome(act.onBecomeHome)
             Spacer(Modifier.weight(1f))
             Favourites(ui, act)
+            // 15C: now playing sits where the type box was, under the favourites; only its
+            // controls take taps, so swipes still start around it.
+            ui.nowPlaying?.let {
+                Spacer(Modifier.height(16.dp))
+                NowPlayingStrip(it, act.onMedia)
+            }
             // Thumb room: the bottom strip takes swipes, as the type box no longer sits there.
-            Spacer(Modifier.height(72.dp))
+            Spacer(Modifier.height(if (ui.nowPlaying != null) 40.dp else 72.dp))
         }
         BrightnessRail(ui.brightness, ui.brightnessText)
         if (showDrawer || ui.searching) Drawer(ui, act, drawer, heightPx)
