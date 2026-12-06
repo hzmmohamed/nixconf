@@ -95,6 +95,13 @@ in {
           port = 7655;
           path = "/battery";
         }
+        # features/dictation-lab.nix preferences.dictation-lab.port: the
+        # correction game at /, tailnet only (the server admits the user's own
+        # devices via `tailscale whois`).
+        {
+          name = "lab";
+          port = 8181;
+        }
         # TODO(user): butternut's T3 is not served on the tailnet yet; add a `t3`
         # entry once it is (Moss then opens it from the "waiting" hint).
       ];

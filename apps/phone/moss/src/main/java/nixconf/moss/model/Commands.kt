@@ -81,6 +81,7 @@ fun commands(fleet: nixconf.core.fleet.Fleet): List<CommandEntry> {
     link("photos", "Photos (Immich)", "immich")
     link("chat", "LibreChat", "librechat")
     link("graf", "Grafana", "grafana")
+    link("lab", "Dictation lab", "lab")
     out += CommandEntry("d", "Grove: record", CommandSpec.Shortcut(GROVE, "record"))
     out += CommandEntry("kp", "KeePassDX", CommandSpec.App(KEEPASSDX))
     out += CommandEntry("ph", "Clipboard to butternut", CommandSpec.ShareText(KDE_CONNECT))
