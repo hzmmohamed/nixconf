@@ -36,10 +36,10 @@ config. Hosts compose both.
 | File | Exports | Purpose |
 |------|---------|---------|
 | `user.nix` | `flake.user` | Username and home path. Change it here, it cascades everywhere. |
-| `theme.nix` | `flake.palettes`, `flake.fonts`, `flake.color`, `flake.theme`, `flake.catppuccin`, `flake.catppuccinMocha` | Palettes (Catppuccin Latte/Mocha `{light,dark}` consumed via `preferences.theme.palette`; legacy Gruvbox `theme` for the niri wrappers) and fonts. |
+| `theme.nix` | `flake.palettes`, `flake.inks`, `flake.withInk`, `flake.dataPalette`, `flake.fonts`, `flake.color`, `flake.theme`, `flake.catppuccin`, `flake.catppuccinMocha` | Palettes (`palettes.catppuccin`: Latte/Mocha `{light,dark}` consumed by the desktop via `preferences.theme.palette`; `palettes.linen`: the apps' and web pages' paper, same role keys, Sheets layering) and fonts; `inks.<app>.{light,dark}` (`{accent; onAccent;}` for grove, pollen, prune (+ `prune.pastel` for the phone), attn, kb, system); `withInk palette ink` (a palette with one app's ink); `dataPalette.{linen,catppuccin}.{light,dark}` (`{data = [7]; none; unknown;}`); legacy Gruvbox `theme` for the niri wrappers. |
 | `flake-parts.nix` | systems (x86_64-linux), options | Declares mergeable flake options (`wrapperModules`, `diskoConfigurations`). |
 | `devshell.nix` | `perSystem.devShells.default`, treefmt | devenv shell (`nix develop --impure`) with nix tooling, sops, age, just, claude-code; alejandra + deadnix git hooks. |
-| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile`, `phone-design`, `phone-fleet` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); palette contrast contract; butternut's phone profile against the app's `Profile.kt`; Grove's generated palette/fonts (and Moss's ink) equal a fresh `phone-design` render and the inks keep their contrast; `fleet.json` equals a fresh `phone-fleet` render of the hosts registry. |
+| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile`, `phone-design`, `phone-fleet`, `design-tokens` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); `design-contrast`: the contrast contract for Catppuccin and Linen, each ink on ground, sheet and control, and the chart palette (`packages/design-data-check.py`: contrast and colour-blind separation); butternut's phone profile against the app's `Profile.kt`; `phone-design`: the phone's generated files (core's palette/fonts, Moss's ink, Prune's ink file) equal a fresh render and the inks keep their contrast; `phone-fleet`: `fleet.json` equals a fresh render of the hosts registry; `design-tokens`: `design/tokens/**` equals a fresh render. |
 | `checks/immich-vm.nix` | `perSystem.checks.immich-vm`, `immich-peacelily-config` | NixOS VM test of the `immich` feature (Immich 3.x up on 26.05's Postgres/VectorChord, loopback only, settings read back over the API, no serve unit without Tailscale, survives a restart; builds Immich, run on butternut); eval check of peacelily's wiring (443, externalDomain, serve unit, CUDA onnxruntime in the ML closure, NVIDIA devices, `photos` role, butternut's pilot gone). |
 | `checks/tailscale-serve-ports.nix` | `perSystem.checks.tailscale-serve-ports` | Eval-only: on every host, the services published with `tailscale serve` (T3 Code, OpenCode, Immich, diary-brain) use distinct HTTPS ports. A second `--https=N` silently replaces the first. Add new publishers to its `servePorts`. |
 | `dictation-models.nix` | `flake.dictationModels` | `pkgs -> { parakeet; parakeetArchive; whisperSmall; sileroVadOnnx; }`: dictation model pins shared by the laptops and the phone profile (`dictation.nix` still carries identical copies until it is rewired). |
@@ -292,18 +292,41 @@ Pollen's release APK to `/var/lib/phone-profile/app/` and writes `app.json`,
 which Pollen's in-app update reads (Grove has none yet). The release key lives in
 `~/.config/phone-app/` (never in git).
 
-Grove's look (`docs/plans/2026-11-29-grove-design-system.md`) comes from the repo:
+Grove's look (`docs/plans/2026-11-29-grove-design-system.md`; Grove keeps the Catppuccin pastel paper, decision 7A) comes from the repo:
 `nix run .#phone-design` (`modules/packages/phone-design.{nix,py}`) renders
 `core/src/main/res/values{,-night}/palette.xml` (`paper_*` roles from
 `palettes.catppuccin`, Grove's green ink) and copies IBM Plex Sans Arabic/Mono
 from nixpkgs into `core/src/main/res/font/`; the files are checked in (Gradle
 stays Nix-free) and `checks.phone-design` keeps them equal to a fresh render.
+The same package also renders Prune's own plum ink as
+`prune/src/main/res/values{,-night}/palette_ink.xml` (`paper_accent`,
+`paper_on_accent` override core's; from `inks.prune.pastel`).
 `:core`'s `GroveTheme` reads them; Material Symbols icons are vendored by
 `core/tools/material-symbols.py`. The component kit of the spec's §5 lives next
 to it in `nixconf.core.ui` (`Screen`, `TopBar`, the buttons, chips, `MoodScale`,
 `WeekStrip`, `EntryRow`, `PlayerBar`, `Banner`, `SettingsRow`, …), token-only and
 free of diary types so Pollen can adopt it; Grove's dates, times and durations go
 through `grove/ui/GroveFormat.kt` (Latin digits everywhere).
+
+### Design tokens: Linen for apps and web pages
+
+`docs/superpowers/specs/2026-12-06-design-system-design.md` is the source for
+paper, layers (Sheets: `surface` is the page ground, `surfaceContainerLow` the
+brightest sheet) and inks. `nix run .#design-tokens` (`just tokens`,
+`modules/packages/design-tokens.{nix,py}`) renders
+`design/tokens/{system,attn,kb}/tokens.{css,json}` from `palettes.linen`,
+`inks.<target>` and `dataPalette.linen`: kebab-case custom properties
+(`--surface-container-low`), light and dark under `prefers-color-scheme` and
+`[data-theme]`, plus `--data-1…7`, `--data-none`, `--data-unknown`. The files
+are checked in and generated: never edit them; `checks.design-tokens` fails on
+any difference. Who reads what:
+
+| consumer | palette |
+|---|---|
+| desktop (Sway, kitty, gtk, waybar, …) | `palettes.catppuccin` or the wallpaper palette, via `preferences.theme.palette` and `preferences.theme.files` |
+| Grove, `apps/phone/core`, Pollen | Catppuccin pastel paper (`phone-design`); Prune adds its plum ink |
+| data-usage report, dictation lab page | `design/tokens/system/tokens.css`, inlined (fixed Linen, `inks.system`; charts use `--data-1…4`, `--data-none`) |
+| attn (private repo), kb | vendor `design/tokens/<target>/tokens.css` by copy; attn: `docs/plans/2026-12-06-attn-linen-handover.md` |
 
 ### `scripts/` — deployment automation
 
@@ -350,6 +373,8 @@ through `grove/ui/GroveFormat.kt` (Latin digits everywhere).
 - **Themes live in one place.** `modules/theme.nix` defines the palettes;
   NixOS modules read colours from `config.preferences.theme.palette.{light,dark}`
   (wrapped programs may use the flake-level attrs). Never hardcode hex values.
+  Apps and the repo's web pages take `palettes.linen` plus `inks.<app>` through
+  the generated tokens (see "Design tokens" below), not the desktop palette.
 
 - **Feature modules are independent.** A feature module should not import another
   feature module (except `desktop` which aggregates shared desktop basics). Hosts

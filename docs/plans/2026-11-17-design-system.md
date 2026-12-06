@@ -5,6 +5,12 @@ Status: **implemented in the working tree, not yet switched**. Extends
 this document owns the *look*: colour roles with a contrast contract, the
 token scales, the signature, and the audit that motivated them.
 
+*2026-12-06:* the apps and the repo's web pages now use Linen paper with
+per-app inks (`docs/superpowers/specs/2026-12-06-design-system-design.md`;
+generated tokens in `design/tokens/`). This document covers the desktop only:
+the Catppuccin or wallpaper palette, `preferences.theme.*` and the contrast
+contract, which Linen also meets.
+
 Scope: Sway on butternut (external monitor, Catppuccin source) and hazel
 (14" panel, `theme.source = "wallpaper"`); maple/peacelily are headless and
 untouched. Taste constraints: tiling, calm, legible; **no blur, no

@@ -4,6 +4,8 @@ Status: agreed (round 1 of `design/grove/grove.html`, picks in
 `design/grove/decision.md`). Not implemented yet; plan:
 `2026-11-29-grove-ui-plan.md`.
 
+Grove keeps this palette by decision 7A of the 2026-12-06 round (`2026-12-06-design-system-linen`); Prune's ink is plum.
+
 Grove's phone edition of the desktop's "one ink on paper" system
 (`2026-11-17-design-system.md`), as proposed in the UI/UX audit
 (`2026-11-29-pollen-ui-ux-audit.md` §4) and settled by the mockups. The

@@ -186,16 +186,22 @@ no-data fill.
   `dataPalette.{linen,catppuccin}`.
 - `checks.design-contrast` covers Linen, every ink on its three
   surfaces, and the chart marks.
-- A generator (extend `phone-design`, or a sibling `design-tokens`
-  package; builder's call) renders, per app:
-  - Android `values{,-night}/palette.xml` (existing names
-    `paper_*`), from Linen plus the app's ink;
+- *(as built)* A sibling package, `design-tokens` (`nix run .#design-tokens`,
+  `just tokens`; `modules/packages/design-tokens.{nix,py}`), renders per
+  target (`system`, `attn`, `kb`) into `design/tokens/<target>/`:
   - `tokens.css`: custom properties named in kebab case of the role keys
     (`--surface-container-low`), light and dark under
-    `prefers-color-scheme` and `[data-theme]`, plus `--data-1…7`;
+    `prefers-color-scheme` and `[data-theme]`, plus `--data-1…7`,
+    `--data-none`, `--data-unknown`;
   - `tokens.json` with the same content.
-- Generated files are checked in; a flake check fails when they differ
-  from a fresh render.
+- *(as built; supersedes "Android `values{,-night}/palette.xml` from Linen
+  plus the app's ink")* The phone palette stays pastel (decision 7A). Only
+  Prune's ink is generated, by the existing `phone-design`:
+  `apps/phone/prune/src/main/res/values{,-night}/palette_ink.xml`, from
+  `inks.prune.pastel`.
+- Generated files are checked in; `checks.design-tokens` (and
+  `checks.phone-design` for the phone files) fails when they differ from a
+  fresh render.
 - attn and kb vendor `tokens.css` by copy, with the source commit in the
   header. attn's own names (`--surface-low`, `--s-3`) are mapped in
   attn, in its PR.
@@ -208,7 +214,7 @@ no-data fill.
 | Prune *(amended)* | its own plum ink, through a per-module override of the accent colours; paper unchanged |
 | Pollen | nothing now; ink recorded for its theme pass |
 | data-usage report, dictation lab page | read generated tokens instead of typed values; sheets layering |
-| attn (other repo) | hand-over: `tokens.css`, the name map, and the list of rules that assume the old order; done as attn's own PR |
+| attn (other repo) | hand-over: `tokens.css`, the name map, and the list of rules that assume the old order; done as attn's own PR. *(as built: `docs/plans/2026-12-06-attn-linen-handover.md`)* |
 | kb | starts from the generated tokens |
 | desktop, `design/_kit/kit.css` | unchanged |
 | docs | `2026-11-29-grove-design-system.md` §1.1 and §2, attn `DESIGN.md` §1 and §2: point to this document for paper, layers and inks |
@@ -224,7 +230,8 @@ Known from the repo:
   report at runtime through `preferences.theme.files."data-usage.json"`,
   the lab at build time), so they follow a wallpaper palette on hazel.
   After this change they are fixed Linen: that `theme.files` entry and
-  the `series1..4` roles in `mkPalette` go. *My call.*
+  the `series1..4` roles in `mkPalette` go. *My call.* *(as built: both gone;
+the pages inline `design/tokens/system/tokens.css`.)*
 - attn's source is only a private flake input; read it from the input's
   store path for the hand-over, build nothing.
 
@@ -241,10 +248,13 @@ hand-over. Each step leaves every app working.
 
 ## 7. Left to the builder
 
-- Linen `surfaceContainerHighest`, `tint5/16`, `hairlineStrong`, status
-  re-steps, ANSI roles (copy Catppuccin's; unused by apps).
-- The seven chart colours (§5.3). *Chosen, §5.3.*
-- Generator shape and file locations for `tokens.css` / `tokens.json`.
+- *(as built)* Linen `surfaceContainerHighest` (one step past High, §5.1),
+  `tint5/16` and `hairlineStrong` (derived mixes in `theme.nix`), status
+  re-steps (none needed), ANSI roles (copied from Catppuccin; unused by
+  apps): all in `palettes.linen`, `modules/theme.nix`.
+- The seven chart colours (§5.3). *Chosen, §5.3; `dataPalette`.*
+- Generator shape and file locations: the `design-tokens` package;
+  `design/tokens/{system,attn,kb}/tokens.{css,json}` (§5.4).
 
 ## 8. Open
 
