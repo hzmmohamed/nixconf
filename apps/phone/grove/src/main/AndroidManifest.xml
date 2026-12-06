@@ -29,6 +29,13 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <!-- Moss reads "written today?" and the nudge time (DiaryStateProvider), nothing else; only an
+         app signed with Grove's own key gets this. Named after the application id, so Grove and
+         Grove α each define their own. -->
+    <permission
+        android:name="${applicationId}.permission.DIARY_STATE"
+        android:protectionLevel="signature" />
+
     <!-- Excluded from backup/transfer on every API level - see res/xml/data_extraction_rules.xml
          and res/xml/backup_rules.xml (BackupRulesTest). -->
     <application
@@ -150,5 +157,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Grove's day state for Moss's home (design/moss-ambient 22): one row, written_today and
+             nudge_at, for same-key apps only. Read-only; no entry content. -->
+        <provider
+            android:name=".DiaryStateProvider"
+            android:authorities="${applicationId}.state"
+            android:exported="true"
+            android:readPermission="${applicationId}.permission.DIARY_STATE"
+            android:writePermission="${applicationId}.permission.DIARY_STATE" />
     </application>
 </manifest>
