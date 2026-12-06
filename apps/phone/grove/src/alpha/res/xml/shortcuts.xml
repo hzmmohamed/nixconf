@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Grove's launcher shortcut "Record" (Moss's `d` command starts it through LauncherApps,
+     other launchers show it on a long press). Same intent as the tile's (RecordActivity.intentFor).
+     alpha: targetPackage is nixconf.grove.alpha (Grove α); src/main has the real app's. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="record"
+        android:enabled="true"
+        android:icon="@drawable/ic_mic"
+        android:shortcutShortLabel="@string/diary_nudge_record">
+        <intent
+            android:action="nixconf.grove.RECORD"
+            android:data="grove://record?source=app"
+            android:targetPackage="nixconf.grove.alpha"
+            android:targetClass="nixconf.grove.RecordActivity">
+            <extra android:name="source" android:value="app" />
+        </intent>
+    </shortcut>
+</shortcuts>
