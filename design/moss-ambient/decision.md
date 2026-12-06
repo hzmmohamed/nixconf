@@ -41,6 +41,11 @@ Picked by the user: `18A`, 19 as a setting (default 19A) plus tomorrow's notable
       (AlarmManager.getNextAlarmClock), sunset in the hour before.
     - Typed `w` (now, today, tomorrow) and `sun`; the day sheet behind `day` (text only, one
       screen, no scrolling).
+    - Calendar in the day sheet (added on PR #87): today's remaining events, all-day ones as
+      one "all day" line, five lines at most; declined and cancelled ones left out; the work
+      profile's calendars too when its admin shares them; calendars switched off one by one in
+      Settings; `cal` opens the same sheet. Only what syncs into the phone's calendar provider
+      (Google Calendar; Outlook with "Sync calendars" on): no accounts, no network.
     - Device sheet in garden words: "peacelily asleep", "fern dormant",
       "maple evergreen · 41 days"; faults stay literal ("maple down").
     - "T3 1 waiting 40m" (age after 10 min; phone-status reports the oldest wait) and a cap of

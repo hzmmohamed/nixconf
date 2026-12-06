@@ -100,18 +100,84 @@ class AmbientTest {
 
     @Test
     fun daySheetIsTextOnly() {
-        val lines = daySheet(at(10), null, placeSet = false, sun, CalEvent("standup", at(10, 30)), null, unwritten, memories, Locale.UK)
+        val events = listOf(CalEvent("standup", at(10, 30)), CalEvent("Holiday", day.atStartOfDay(), allDay = true))
+        val lines = daySheet(at(10), null, placeSet = false, sun, todaysEvents(events.map { CalRow("a/1", it.title, it.begin, it.allDay) }, at(10), emptySet()), day.plusDays(1).atTime(7, 0), unwritten, memories, Locale.UK)
         assertEquals(
             listOf(
                 DayLine("Sunday", "6 Dec"),
                 DayLine("Weather", "set a city in Moss settings"),
                 DayLine("Sun", "sunrise 06:30 · sunset 16:54"),
-                DayLine("Next", "standup 10:30"),
+                DayLine("all day", "Holiday"),
+                DayLine("10:30", "standup"),
+                DayLine("Alarm", "07:00"),
                 DayLine("Diary", "nothing written yet"),
                 DayLine("Photos", "on this day · 2023 · 14 photos"),
             ),
             lines,
         )
+    }
+
+    private fun row(cal: String, title: String?, begin: LocalDateTime, allDay: Boolean = false, declined: Boolean = false, cancelled: Boolean = false) =
+        CalRow(cal, title, begin, allDay, declined, cancelled)
+
+    @Test
+    fun todaysEventsSkipDeclinedCancelledAndCalendarsOff() {
+        val rows = listOf(
+            row("g/1", "standup", at(10, 30)),
+            row("g/1", "lunch", at(13), declined = true),
+            row("g/1", "review", at(14), cancelled = true),
+            row("g/2", "Birthday: Sam", day.atStartOfDay(), allDay = true),
+            row("work:me@work/7", "1:1", at(15)),
+        )
+        assertEquals(
+            listOf(CalEvent("Birthday: Sam", day.atStartOfDay(), true), CalEvent("standup", at(10, 30)), CalEvent("1:1", at(15))),
+            todaysEvents(rows, at(10), emptySet()),
+        )
+        assertEquals(listOf("standup", "1:1"), todaysEvents(rows, at(10), setOf("g/2")).map { it.title })
+    }
+
+    @Test
+    fun todaysEventsTodayOnlyAndNotBegun() {
+        val rows = listOf(
+            row("g/1", "earlier", at(9)),
+            row("g/1", "now", at(10)),
+            row("g/1", "tomorrow", day.plusDays(1).atTime(9, 0)),
+            row("g/2", "yesterday's holiday", day.minusDays(1).atStartOfDay(), allDay = true),
+            row("g/1", "  ", at(11)),
+        )
+        assertEquals(listOf(CalEvent("now", at(10)), CalEvent("event", at(11))), todaysEvents(rows, at(10), emptySet()))
+    }
+
+    @Test
+    fun bothProfilesSameMeetingOnce() {
+        val rows = listOf(row("g/1", "Planning", at(11)), row("work:me@work/3", "Planning ", at(11)), row("g/1", "Planning", at(12)))
+        assertEquals(listOf(at(11), at(12)), todaysEvents(rows, at(10), emptySet()).map { it.begin })
+    }
+
+    @Test
+    fun nextEventIsTimedAndAhead() {
+        val evs = listOf(CalEvent("Holiday", day.atStartOfDay(), true), CalEvent("standup", at(10)), CalEvent("call", at(11)))
+        assertEquals("standup", nextEvent(evs, at(9))?.title)
+        assertEquals("call", nextEvent(evs, at(10))?.title)
+        assertNull(nextEvent(evs, at(11)))
+    }
+
+    @Test
+    fun eventLinesAtMostFive() {
+        val evs = listOf(CalEvent("Holiday", day.atStartOfDay(), true), CalEvent("Birthday", day.atStartOfDay(), true)) +
+            (11..16).map { CalEvent("m$it", at(it)) }
+        assertEquals(
+            listOf(DayLine("all day", "Holiday · Birthday"), DayLine("11:00", "m11"), DayLine("12:00", "m12"), DayLine("13:00", "m13"), DayLine("later", "3 more")),
+            eventLines(evs, at(10)),
+        )
+        assertEquals(4, eventLines(evs.drop(2).take(4), at(10)).size)
+        assertEquals(listOf(DayLine("16:00", "m16")), eventLines(evs, at(15, 30)).drop(1))
+    }
+
+    @Test
+    fun calendarKeysKeepProfilesApart() {
+        assertEquals("me@gmail/4", calendarKey(4, "me@gmail", work = false))
+        assertEquals("work:/4", calendarKey(4, null, work = true))
     }
 
     @Test

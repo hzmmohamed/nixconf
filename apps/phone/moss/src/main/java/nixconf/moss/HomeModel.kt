@@ -78,6 +78,7 @@ import nixconf.moss.model.resolve
 import nixconf.moss.model.showClock
 import nixconf.moss.model.templatesOf
 import nixconf.moss.model.CalEvent
+import nixconf.moss.model.CalendarInfo
 import nixconf.moss.model.DayLine
 import nixconf.moss.model.DiaryState
 import nixconf.moss.model.HumanKind
@@ -93,6 +94,8 @@ import nixconf.moss.model.capHints
 import nixconf.moss.model.clockSuffix
 import nixconf.moss.model.dayOf
 import nixconf.moss.model.daySheet
+import nixconf.moss.model.nextEvent
+import nixconf.moss.model.todaysEvents
 import nixconf.moss.model.humanLine
 import nixconf.moss.model.notables
 import nixconf.moss.model.nowWords
@@ -112,7 +115,8 @@ import nixconf.moss.data.parseGeocode
 import nixconf.moss.data.parseMemories
 import nixconf.moss.data.readDiary
 import nixconf.moss.data.readNextAlarm
-import nixconf.moss.data.readNextEvent
+import nixconf.moss.data.readCalendarRows
+import nixconf.moss.data.readCalendars
 import okhttp3.OkHttpClient
 
 enum class Page { Home, Settings, Gestures, Record, Apps, Help }
@@ -142,7 +146,8 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         CommandEntry("dev", "Devices", CommandSpec.App(context.packageName)),
         CommandEntry("n", "Notifications", CommandSpec.App(context.packageName)),
         CommandEntry("sun", "Brightness: max (again: back)", CommandSpec.App(context.packageName)),
-        CommandEntry("day", "Day: weather, sun, what's next", CommandSpec.App(context.packageName)),
+        CommandEntry("day", "Day: weather, sun, today's events", CommandSpec.App(context.packageName)),
+        CommandEntry("cal", "Calendar: today's events (the day sheet)", CommandSpec.App(context.packageName)),
         CommandEntry("w", "Weather: now, today, tomorrow", CommandSpec.App(context.packageName)),
     )
 
@@ -239,7 +244,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         private set
     private var weather: Weather? = loadWeather()
     private var diary: DiaryState? = null
-    private var event: CalEvent? = null
+    private var events: List<CalEvent> = emptyList()
     private var alarm: LocalDateTime? = null
     private var memories: List<Memory> = emptyList()
     private var ambientJob: Job? = null
@@ -353,7 +358,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
             val now = LocalDateTime.now()
             withContext(Dispatchers.IO) {
                 diary = runCatching { readDiary(context.contentResolver) }.getOrNull()
-                event = runCatching { readNextEvent(context, now) }.getOrNull()
+                events = runCatching { todaysEvents(readCalendarRows(context, now), now, prefs.calendarsOff) }.getOrDefault(emptyList())
                 alarm = runCatching { readNextAlarm(context) }.getOrNull()
             }
             recomputeAmbient()
@@ -396,10 +401,10 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         val notes = w?.let { notables(it, now) }.orEmpty()
         memories = prefs.memories?.takeIf { it.first == dayOf(now).toEpochDay() }?.second.orEmpty()
         human = humanLine(now, weatherOnHome, notes, diary, memories, prefs.resting, prefs.memoryDone)
-        suffix = clockSuffix(now, event, alarm, sun)
+        suffix = clockSuffix(now, nextEvent(events, now), alarm, sun)
         clockWeather = if (weatherOnHome == WeatherOnHome.CLOCK) w?.let(::nowWords) else null
         sunTone = if (sunPaper && p != null) sunTone(now, sun) else SunTone.DAY
-        if (daySheetOpen) dayLines = daySheet(now, w, p != null, sun, event, alarm, diary, memories)
+        if (daySheetOpen) dayLines = daySheet(now, w, p != null, sun, events, alarm, diary, memories)
     }
 
     /** Typed `w` and `sun`: an answer inline above the results (ideas I2, I3); Go still opens the selected row. */
@@ -495,6 +500,14 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     }
 
     /** What Grove shares, for Settings: null = Grove absent or signed with another key. */
+    /** The visible calendars (both profiles) for Settings; empty without the permission. */
+    fun calendars(): List<CalendarInfo> = runCatching { readCalendars(context) }.getOrDefault(emptyList())
+
+    fun setCalendarOn(key: String, on: Boolean) {
+        prefs.calendarsOff = if (on) prefs.calendarsOff - key else prefs.calendarsOff + key
+        refreshAmbient(net = false)
+    }
+
     fun diaryStatus(): DiaryState? = runCatching { readDiary(context.contentResolver) }.getOrNull()
 
     /** Home pressed while home shows: back to the quiet page. */
@@ -556,7 +569,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
                 }
                 e.alias == "n" -> expandNotifications()
                 e.alias == "sun" -> sun()
-                e.alias == "day" || e.alias == "w" -> {
+                e.alias == "day" || e.alias == "w" || e.alias == "cal" -> {
                     openDay()
                     leaveSearch = false
                 }

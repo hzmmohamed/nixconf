@@ -21,13 +21,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import nixconf.moss.model.AirHour
-import nixconf.moss.model.CalEvent
+import nixconf.moss.model.CalRow
+import nixconf.moss.model.CalendarInfo
 import nixconf.moss.model.DayWeather
 import nixconf.moss.model.DiaryState
 import nixconf.moss.model.HourWeather
 import nixconf.moss.model.Memory
 import nixconf.moss.model.Place
 import nixconf.moss.model.Weather
+import nixconf.moss.model.calendarKey
 import nixconf.moss.model.round01
 
 // Weather (decision 20B): the phone asks Open-Meteo directly, no key, with coordinates rounded
@@ -150,28 +152,74 @@ fun readDiary(resolver: ContentResolver): DiaryState? {
     return null
 }
 
-/** The next event today (not all-day) from the calendar; null without the opt-in permission. */
-fun readNextEvent(context: Context, now: LocalDateTime, zone: ZoneId = ZoneId.systemDefault()): CalEvent? {
-    if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return null
-    val from = now.atZone(zone).toInstant().toEpochMilli()
-    val to = now.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-    val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().also {
+// Calendar (idea P3): whatever syncs into Android's calendar provider (Google Calendar, Outlook
+// with "Sync calendars" on), read on the phone only: no accounts, no network. The work profile's
+// calendars come through ENTERPRISE_CONTENT_URI when its admin allows cross-profile calendar;
+// otherwise that query throws or is empty and counts as none. The choices are model/Ambient.kt's.
+
+private fun canReadCalendar(context: Context) = context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+/** Each row of a query, mapped; a refused, missing or unshared provider (the work profile) is no rows. */
+private fun <T> rows(resolver: ContentResolver, uri: Uri, projection: Array<String>, selection: String?, read: (android.database.Cursor) -> T): List<T> = try {
+    resolver.query(uri, projection, selection, null, null)?.use { c -> buildList { while (c.moveToNext()) add(read(c)) } }.orEmpty()
+} catch (e: Exception) {
+    emptyList() // SecurityException, or a column the work profile doesn't share
+}
+
+/** Today's instances from both profiles, before Moss's filters; empty without the opt-in permission. */
+fun readCalendarRows(context: Context, now: LocalDateTime, zone: ZoneId = ZoneId.systemDefault()): List<CalRow> {
+    if (!canReadCalendar(context)) return emptyList()
+    val today = now.toLocalDate()
+    // Instances overlapping today; all-day ones (UTC midnight to midnight) are dated in the model.
+    val from = today.atStartOfDay(zone).toInstant().toEpochMilli()
+    val to = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    fun range(base: Uri) = base.buildUpon().also {
         android.content.ContentUris.appendId(it, from)
         android.content.ContentUris.appendId(it, to)
     }.build()
-    return try {
-        context.contentResolver.query(
-            uri,
-            arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.ALL_DAY),
-            "${CalendarContract.Instances.ALL_DAY} = 0 AND ${CalendarContract.Instances.BEGIN} >= ?",
-            arrayOf(from.toString()),
-            "${CalendarContract.Instances.BEGIN} ASC",
-        )?.use { c ->
-            if (!c.moveToFirst()) null else CalEvent(c.getString(0) ?: "event", LocalDateTime.ofInstant(Instant.ofEpochMilli(c.getLong(1)), zone))
+    fun read(base: Uri, work: Boolean): List<CalRow> {
+        val cols = listOfNotNull(
+            CalendarContract.Instances.CALENDAR_ID,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.STATUS,
+            CalendarContract.Instances.SELF_ATTENDEE_STATUS.takeIf { !work }, // not shared across profiles
+            CalendarContract.Calendars.ACCOUNT_NAME.takeIf { !work }, // the Instances view joins its calendar
+        ).toTypedArray()
+        return rows(context.contentResolver, range(base), cols, "${CalendarContract.Instances.VISIBLE} = 1") { c ->
+            val allDay = c.getInt(3) == 1
+            val begin = Instant.ofEpochMilli(c.getLong(2))
+            CalRow(
+                calendar = calendarKey(c.getLong(0), if (work) null else c.getString(6), work),
+                title = c.getString(1),
+                begin = if (allDay) LocalDateTime.ofInstant(begin, java.time.ZoneOffset.UTC) else LocalDateTime.ofInstant(begin, zone),
+                allDay = allDay,
+                declined = !work && c.getInt(5) == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED,
+                cancelled = c.getInt(4) == CalendarContract.Events.STATUS_CANCELED,
+            )
         }
-    } catch (e: SecurityException) {
-        null
     }
+    return read(CalendarContract.Instances.CONTENT_URI, work = false) + read(CalendarContract.Instances.ENTERPRISE_CONTENT_URI, work = true)
+}
+
+/** The visible calendars of both profiles, for Settings. */
+fun readCalendars(context: Context): List<CalendarInfo> {
+    if (!canReadCalendar(context)) return emptyList()
+    val visible = "${CalendarContract.Calendars.VISIBLE} = 1"
+    val own = rows(
+        context.contentResolver,
+        CalendarContract.Calendars.CONTENT_URI,
+        arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, CalendarContract.Calendars.ACCOUNT_NAME),
+        visible,
+    ) { c -> CalendarInfo(calendarKey(c.getLong(0), c.getString(2), work = false), c.getString(1) ?: "calendar", c.getString(2).orEmpty()) }
+    val work = rows(
+        context.contentResolver,
+        CalendarContract.Calendars.ENTERPRISE_CONTENT_URI,
+        arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.CALENDAR_DISPLAY_NAME),
+        visible,
+    ) { c -> CalendarInfo(calendarKey(c.getLong(0), null, work = true), c.getString(1) ?: "calendar", "work profile") }
+    return own + work
 }
 
 /** The next alarm the clock app set (no permission needed). */

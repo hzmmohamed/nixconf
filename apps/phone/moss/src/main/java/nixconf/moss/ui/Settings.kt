@@ -165,7 +165,7 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
 
         Section("Search shows")
         Text(
-            "The A–Z list is always apps. These choose what typing finds too. help, apps, dev, n, sun, w, day and moss always work.",
+            "The A–Z list is always apps. These choose what typing finds too. help, apps, dev, n, sun, w, day, cal and moss always work.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -307,10 +307,17 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
 
         Section("Day")
         SettingsRow(
-            "Calendar in the clock line",
-            supporting = if (calendar) "On: the next event shows in the hour before it" else "Off: tap to let Moss read your calendar (titles and times, on this phone)",
+            "Calendar",
+            supporting = (if (calendar) "On: today's events in the day sheet (day, cal), the next in the clock line the hour before. " else "Off: tap to allow. ") +
+                "From Google Calendar and Outlook (turn on Sync calendars in Outlook) — read on this phone only",
             trailing = SettingsTrailing.Chevron,
         ) { if (calendar) m.openAppDetails() else askCalendar.launch(android.Manifest.permission.READ_CALENDAR) }
+        if (calendar) {
+            val off = remember(tick) { m.prefs.calendarsOff }
+            remember(tick, m.page) { m.calendars() }.forEach { cal ->
+                SettingsRow(cal.name, supporting = cal.account.takeIf { it.isNotEmpty() && it != cal.name }, trailing = SettingsTrailing.Toggle(cal.key !in off) { m.setCalendarOn(cal.key, it); tick++ })
+            }
+        }
         val diary = remember(tick, m.page) { m.diaryStatus() }
         SettingsRow(
             "Diary nudge from Grove",

@@ -142,6 +142,11 @@ class Prefs(context: Context) {
         get() = p.getLong("memoryDone", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }?.let(java.time.LocalDate::ofEpochDay)
         set(v) = p.edit().putLong("memoryDone", v?.toEpochDay() ?: Long.MIN_VALUE).apply()
 
+    /** Calendars switched off in Settings (CalendarInfo.key); every other visible one counts. */
+    var calendarsOff: Set<String>
+        get() = p.getStringSet("calendarsOff", emptySet())!!.toSet()
+        set(v) = p.edit().putStringSet("calendarsOff", v).apply()
+
     /** Human-line kinds swiped away ("not today"), until (inclusive) that day. */
     var resting: Map<nixconf.moss.model.HumanKind, java.time.LocalDate>
         get() = nixconf.moss.model.HumanKind.entries.mapNotNull { k ->

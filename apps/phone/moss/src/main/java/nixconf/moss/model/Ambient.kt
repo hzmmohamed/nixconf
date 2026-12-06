@@ -30,8 +30,55 @@ data class DiaryState(val writtenToday: Boolean, val nudgeAt: LocalTime?)
 /** One Immich "on this day" memory: the year and how many photos, nothing else. */
 data class Memory(val year: Int, val photos: Int)
 
-/** A calendar event as the clock line needs it (opt-in READ_CALENDAR). */
-data class CalEvent(val title: String, val begin: LocalDateTime)
+/** A calendar event as home needs it (opt-in READ_CALENDAR): title, start, all day or not. */
+data class CalEvent(val title: String, val begin: LocalDateTime, val allDay: Boolean = false)
+
+/**
+ * One calendar-provider instance as read (data/Ambient.kt), before Moss's choices. [calendar] is a
+ * [CalendarInfo.key]; an all-day [begin] is its date at midnight (the provider keeps those in UTC).
+ */
+data class CalRow(val calendar: String, val title: String?, val begin: LocalDateTime, val allDay: Boolean, val declined: Boolean = false, val cancelled: Boolean = false)
+
+/** A visible calendar, for the Settings list; [key] is stable across restarts (profile, account, id). */
+data class CalendarInfo(val key: String, val name: String, val account: String)
+
+/** The stored key of a calendar: work-profile ones apart, as their ids are another provider's. */
+fun calendarKey(id: Long, account: String?, work: Boolean) = (if (work) "work:" else "") + "${account.orEmpty()}/$id"
+
+/**
+ * Today's events from both profiles' rows: none from calendars switched off in Settings, none
+ * declined or cancelled, the same (title, start) once (a meeting in Google and Outlook both).
+ * All-day ones first, then by start; timed ones already begun are left out.
+ */
+fun todaysEvents(rows: List<CalRow>, now: LocalDateTime, off: Set<String>): List<CalEvent> {
+    val today = now.toLocalDate()
+    return rows.asSequence()
+        .filter { it.calendar !in off && !it.declined && !it.cancelled }
+        .filter { if (it.allDay) it.begin.toLocalDate() == today else !it.begin.isBefore(now) && it.begin.toLocalDate() == today }
+        .map { CalEvent(it.title?.trim()?.ifEmpty { null } ?: "event", it.begin, it.allDay) }
+        .distinctBy { it.title to it.begin }
+        .sortedWith(compareBy<CalEvent>({ !it.allDay }, { it.begin }))
+        .toList()
+}
+
+/** The next timed event still to start, for the clock line. */
+fun nextEvent(events: List<CalEvent>, now: LocalDateTime) = events.firstOrNull { !it.allDay && it.begin.isAfter(now) }
+
+/** The day sheet's events: one "all day" line, then each timed one by its start; [max] lines at most. */
+fun eventLines(events: List<CalEvent>, now: LocalDateTime, max: Int = 5): List<DayLine> {
+    val allDay = events.filter { it.allDay && it.begin.toLocalDate() == now.toLocalDate() }
+    val timed = events.filter { !it.allDay && !it.begin.isBefore(now) && it.begin.toLocalDate() == now.toLocalDate() }
+    val lines = ArrayList<DayLine>()
+    if (allDay.isNotEmpty()) lines += DayLine("all day", allDay.joinToString(" · ") { it.title.take(24) })
+    val room = max - lines.size
+    if (timed.size <= room) {
+        timed.mapTo(lines) { DayLine(hm(it.begin), it.title.take(32)) }
+    } else {
+        timed.take(room - 1).mapTo(lines) { DayLine(hm(it.begin), it.title.take(32)) }
+        lines += DayLine("later", "${timed.size - room + 1} more")
+    }
+    return lines
+}
 
 /** Moss's day ends at 04:00, as Grove's diary day does: a nudge at 23:50 still counts at 01:00. */
 fun dayOf(now: LocalDateTime): LocalDate = now.minusHours(4).toLocalDate()
@@ -100,7 +147,7 @@ fun clockSuffix(now: LocalDateTime, event: CalEvent?, alarm: LocalDateTime?, sun
 data class DayLine(val label: String, val value: String)
 
 /**
- * The day sheet behind `day` (idea I1): the non-urgent whole, text only, one screen. Lines
+ * The day sheet behind `day` and `cal` (idea I1, P3): the non-urgent whole, text only, one screen. Lines
  * without anything to say are left out; the weather credit is the caller's (Open-Meteo, CC BY 4.0).
  */
 fun daySheet(
@@ -108,7 +155,7 @@ fun daySheet(
     weather: Weather?,
     placeSet: Boolean,
     sun: SunTimes?,
-    event: CalEvent?,
+    events: List<CalEvent>,
     alarm: LocalDateTime?,
     diary: DiaryState?,
     memories: List<Memory>,
@@ -132,11 +179,8 @@ fun daySheet(
         }
     }
     sun?.let { out += DayLine("Sun", "sunrise ${hm(it.rise)} · sunset ${hm(it.set)}") }
-    val next = listOfNotNull(
-        event?.takeIf { it.begin.isAfter(now) && it.begin.toLocalDate() == today }?.let { "${it.title.trim().take(24)} ${hm(it.begin)}" },
-        alarm?.takeIf { it.isAfter(now) && Duration.between(now, alarm).toHours() < 24 }?.let { "alarm ${hm(it)}" },
-    )
-    if (next.isNotEmpty()) out += DayLine("Next", next.joinToString(" · "))
+    out += eventLines(events, now)
+    alarm?.takeIf { it.isAfter(now) && Duration.between(now, alarm).toHours() < 24 }?.let { out += DayLine("Alarm", hm(it)) }
     diary?.let { out += DayLine("Diary", if (it.writtenToday) "written today" else "nothing written yet") }
     memoryText(memories)?.let { out += DayLine("Photos", it) }
     return out
