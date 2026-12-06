@@ -22,6 +22,8 @@ SERIES_LABEL = {"agents": "Agents", "ci": "CI and containers", "nix": "Nix", "de
 PALETTE_KEYS = ["surface", "surfaceLow", "fg", "fgMuted", "fgFaint", "hairline", "hairlineSoft", "accent",
                 "warning", "error", "success", "series1", "series2", "series3", "series4", "seriesOther"]
 TEMPLATE = Path(__file__).resolve().parent / "report.html.tmpl"
+PERIOD_DAYS = 30  # what the non-quota views look back over
+TYPICAL_DAYS = 60  # what "a typical thread" is learned from
 LEVEL_TEXT = {
     "over_pace": "Data: over pace",
     "80": "Data: 80% of {host}'s share used",
@@ -60,19 +62,20 @@ def build_report_data(store, udb, today: date, day_fraction: float, s: core.Sett
             c += prof[d.weekday()] if prof[d.weekday()] is not None else avg
             projected.append({"date": d.isoformat(), "gb": round(min(c, f.budget_gb * 1.05), 3)})
 
-    days = []
-    for d, cats in views.per_day_categories(store, today - timedelta(days=13), today):
-        gb = {k: round(cats[k] / GB, 3) for k in SERIES}
-        if sum(gb.values()) == 0 and d in daily:  # backfill day (before tracking)
-            gb["untraced"] = round(daily[d], 3)
-        days.append({"date": d.isoformat(), "gb": gb, "before_tracking": d in store.backfill_days() and sum(
-            cats[k] for k in SERIES) == 0})
-
     tokens = udb.db.execute("SELECT coalesce(sum(input + cache_read + cache_write + output), 0) FROM tokens "
                             "WHERE day >= ? AND day <= ?", (start.isoformat(), today.isoformat())).fetchone()[0]
-    l14, h14 = views.bounds(today - timedelta(days=13), today)
-    cat14 = views.by_category(store, l14, h14)
-    total14 = sum(cat14.values())
+    l30, h30 = views.bounds(today - timedelta(days=PERIOD_DAYS - 1), today)
+    networks = [{"scope": n["scope"], "label": n["label"], "quota": n["quota"], "gb": (n["tx"] + n["rx"]) / GB,
+                 "up_gb": n["tx"] / GB} for n in store.networks(l30, h30)]
+    # Decision 10A: every view of the page exists per network; the page
+    # switches between them. The quota keeps its cycle; the rest look back 30 days.
+    scopes = ["all", "quota"] + [n["scope"] for n in networks if not n["quota"]]
+    out_views = {}
+    for sc in scopes:
+        period = (start, today) if sc == "quota" else (today - timedelta(days=PERIOD_DAYS - 1), today)
+        out_views[sc] = scope_view(store, udb, today, sc, period, daily if sc == "quota" else None)
+    l60, h60 = views.bounds(today - timedelta(days=TYPICAL_DAYS - 1), today)
+    typical = views.typical_cost(views.threads(store, udb, l60, h60, today - timedelta(days=TYPICAL_DAYS - 1), today, "all"))
     return {
         "generated": datetime.now().strftime("%H:%M"),
         "host": host or __import__("socket").gethostname(),
@@ -88,11 +91,41 @@ def build_report_data(store, udb, today: date, day_fraction: float, s: core.Sett
         "burnup": {"start": start.isoformat(), "end": end.isoformat(), "budget_gb": f.budget_gb,
                    "actual": actual, "forecast": projected},
         "series": [{"key": k, "label": SERIES_LABEL[k]} for k in SERIES],
-        "days": days,
-        "programs": [{**p, "gb": (p["tx"] + p["rx"]) / GB} for p in views.programs(store, plo, phi)],
-        "threads": views.threads(store, udb, plo, phi, start, today),
+        "scopes": [{"key": sc, "label": views.scope_label(sc)} for sc in scopes],
+        "views": out_views,
+        "networks": networks,
+        "typical": {**typical, "days": TYPICAL_DAYS},
         "tailnet": [{"peer": k, "gb": v / GB} for k, v in views.tailnet_by_peer(store, plo, phi).items()],
-        "counted_pct": round(100 * (1 - cat14["untraced"] / total14)) if total14 else None,
+    }
+
+
+def scope_view(store, udb, today: date, scope: str, period, daily=None) -> dict:
+    """One network's (or every network's) days, programs, threads and tiles."""
+    start, end = period
+    plo, phi = views.bounds(start, end)
+    daily = daily if daily is not None else store.daily_gb(today, 70, scope)
+    backfilled = store.backfill_days()
+    days = []
+    for d, cats in views.per_day_categories(store, today - timedelta(days=13), today, scope):
+        gb = {k: round(cats[k] / GB, 3) for k in SERIES}
+        before = sum(gb.values()) == 0 and d in daily and d in backfilled  # before tracking: vnstat's total only
+        if before:
+            gb["untraced"] = round(daily[d], 3)
+        days.append({"date": d.isoformat(), "gb": gb, "before_tracking": before})
+    lo, hi = views.bounds(today, today)
+    tx, rx = store.split(lo, hi, scope)
+    ptx, prx = store.split(plo, phi, scope)
+    cat = views.by_category(store, plo, phi, scope)
+    total = sum(cat.values())
+    return {
+        "period": {"start": start.isoformat(), "end": end.isoformat(), "days": (end - start).days + 1},
+        "today_gb": (tx + rx) / GB, "up_gb": tx / GB, "down_gb": rx / GB,
+        "period_gb": (ptx + prx) / GB,
+        "usual_gb": core.weekday_profile(daily, today)[today.weekday()],
+        "days": days,
+        "programs": [{**p, "gb": (p["tx"] + p["rx"]) / GB} for p in views.programs(store, plo, phi, scope=scope)],
+        "threads": views.threads(store, udb, plo, phi, start, end, scope),
+        "counted_pct": round(100 * (1 - cat["untraced"] / total)) if total else None,
     }
 
 

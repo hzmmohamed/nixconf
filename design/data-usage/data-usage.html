@@ -347,7 +347,7 @@ details[open] > summary { color: var(--rv-ink); }
 <body>
 
 <header class="rv-top"><div class="rv-wrap">
-  <div class="rv-title"><h1>Data usage on butternut</h1><span>Round 3 · open: 9 10 11 · rounds 1–2 decided 2026-12-03 · design system: design/_kit/kit.css</span></div>
+  <div class="rv-title"><h1>Data usage on butternut</h1><span>Round 3 · all decided 2026-12-06: 9A 10A 11A · rounds 1–2 decided 2026-12-03 · design system: design/_kit/kit.css</span></div>
   <nav class="rv-nav">
     <a href="#decide">Decide</a><a href="#compare">Compare</a>
     <a href="#Now9">Now</a><a href="#9A" class="rec">9A Every network</a><a href="#9B">9B Quota + tooltip</a><a href="#v10A" class="rec">10A Filter</a><a href="#v10B">10B Colours</a><a href="#v10C">10C Tab</a><a href="#v11A" class="rec">11A Typical cost</a><a href="#v11B">11B Totals</a>
@@ -365,10 +365,10 @@ details[open] > summary { color: var(--rv-ink); }
 <section class="rv-view" id="decide">
   <h2>Round 3 · every network</h2>
   <p class="rv-lede">The collector already counts on every network and tags each minute with it; only the bar and the report show the quota alone. This round decides how every network shows. Numbers are made up.</p>
-  <article class="rv-q" data-q="9" data-status="open">
+  <article class="rv-q" data-q="9" data-status="decided">
     <h3><b>9</b>What does the bar number count?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q9" value="A"><span><b>9A</b> Today on every network <small>· small</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q9" value="A" checked><span><b>9A</b> Today on every network <small>· small</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q9" value="B"><span><b>9B</b> Quota today; every network in the tooltip <small>· small</small></span></label>
     </div>
     <p class="rv-why" data-why><b>Why 9A:</b> the number means the same thing everywhere, so office days build the sense of what a day costs.
@@ -377,10 +377,10 @@ details[open] > summary { color: var(--rv-ink); }
       <li>Gives up: on a mixed day the number is not the quota figure; the quota part is one hover away, and the colour still warns.</li>
       <li>9B: the cell reads near zero all day at the office, the "0.0 GB" you saw.</li></ul></details>
   </article>
-  <article class="rv-q" data-q="10" data-status="open">
+  <article class="rv-q" data-q="10" data-status="decided">
     <h3><b>10</b>How does the report show networks?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q10" value="A"><span><b>10A</b> A network filter over the whole page <small>· medium</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q10" value="A" checked><span><b>10A</b> A network filter over the whole page <small>· medium</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q10" value="B"><span><b>10B</b> Networks as colours and columns <small>· medium</small></span></label>
       <label><input type="radio" name="q10" value="C"><span><b>10C</b> A separate Networks tab <small>· small</small></span></label>
     </div>
@@ -391,10 +391,10 @@ details[open] > summary { color: var(--rv-ink); }
       <li>10B: the per-day bars can show networks or users, not both; a column per network gets wide.</li>
       <li>10C: threads and programs stay quota-only, so the thread estimates miss office days.</li></ul></details>
   </article>
-  <article class="rv-q" data-q="11" data-status="open">
+  <article class="rv-q" data-q="11" data-status="decided">
     <h3><b>11</b>Should the threads tab estimate what a thread costs?</h3>
     <div class="rv-opts">
-      <label class="rec"><input type="radio" name="q11" value="A"><span><b>11A</b> Yes: typical cost per thread, hour, token, project <small>· medium</small></span><span class="rv-tag">Recommended</span></label>
+      <label class="rec"><input type="radio" name="q11" value="A" checked><span><b>11A</b> Yes: typical cost per thread, hour, token, project <small>· medium</small></span><span class="rv-tag">Recommended</span></label>
       <label><input type="radio" name="q11" value="B"><span><b>11B</b> No: totals per thread only <small>· small</small></span></label>
     </div>
     <p class="rv-why" data-why><b>Why 11A:</b> it turns the history into a number you can plan with, before starting a CI-heavy thread on the quota.

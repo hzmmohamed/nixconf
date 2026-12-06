@@ -71,3 +71,32 @@ from `tailscale status --json`: private `CurAddr` = LAN, public = internet
 Volume: `tailscale0` added to vnstat; tailnet addresses counted as their own
 class per peer and program (never quota themselves; their quota cost is
 tailscaled's public UDP).
+
+## Round 3: every network (decided by the user, 2026-12-06: `9A 10A 11A`)
+
+The collector always counted on every network and tagged each minute with
+its connection; only the views filtered to the quota. Now the quota is one
+lens among the networks.
+
+9. **9A Every network.** The bar number is today's internet use on every
+   network (office days are no longer "0.0G"). The colour still follows the
+   quota verdict. The tooltip lists the networks used today (quota marked)
+   when one of them is off quota, then the quota verdict. *Rejected:* 9B
+   (the quota number with the total in the tooltip, near zero all day at
+   the office).
+10. **10A Network filter.** One row of chips (Every network, home · quota,
+    then each other connection that carried traffic in 30 days) switches
+    every tile, chart and tab. The quota keeps its cycle tiles and burn-up;
+    the other views look back 30 days, with a by-network table and a quota
+    cycle tile. The choice is remembered in the browser. *Rejected:* 10B
+    (bars show networks or users, not both; wide tables), 10C (threads
+    stay quota-only).
+11. **11A Typical cost.** A panel above the threads, from the last 60 days
+    on every network: median GB per thread with the 90th percentile, GB per
+    hour with traffic, MB of Claude API traffic per million tokens, and
+    medians by project (split into "with CI or docker" and "code only" when
+    a project has both). Shown from 5 threads on. *Rejected:* 11B (totals
+    only).
+
+Project names come from the thread's directory (`…/worktrees/<repo>/…`),
+not T3's project id.

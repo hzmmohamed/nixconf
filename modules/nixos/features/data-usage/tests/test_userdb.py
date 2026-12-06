@@ -49,7 +49,8 @@ class Tokens(unittest.TestCase):
 
     def test_poisoned_lines_skipped(self):
         with self.file.open("a") as f:
-            for bad in ([], {"type": "assistant", "sessionId": {}, "message": {"id": "x", "usage": {"output_tokens": 1}}},
+            for bad in ([], {"type": "assistant", "sessionId": {}, "timestamp": "2026-12-03T12:00:00Z",
+                         "message": {"id": "x", "usage": {"output_tokens": 1}}},
                         {"type": "assistant", "sessionId": "s1", "cwd": [1], "timestamp": "2026-12-03T12:00:00Z",
                          "message": {"id": "y", "usage": {"output_tokens": "lots"}}}):
                 f.write(json.dumps(bad) + "\n")

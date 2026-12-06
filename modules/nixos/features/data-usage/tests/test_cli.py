@@ -25,8 +25,7 @@ class Fixture:
 
     def __init__(self, tmp: Path, reset_day=29):
         self.env = {"DATA_USAGE_DB": str(tmp / "usage.sqlite"), "XDG_STATE_HOME": str(tmp / "state"),
-                    "XDG_CONFIG_HOME": str(tmp / "config"), "DATA_USAGE_NOW": str(at(TODAY, 15)), "HOME": str(tmp),
-                    "DATA_USAGE_CONN": "home:wlo1:1"}
+                    "XDG_CONFIG_HOME": str(tmp / "config"), "DATA_USAGE_NOW": str(at(TODAY, 15)), "HOME": str(tmp)}
         self.store = Store(Path(self.env["DATA_USAGE_DB"]))
         self.udb = UserDB(tmp / "state" / "data-usage" / "user.sqlite")
         if reset_day:
@@ -119,19 +118,36 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 4)
         self.assertIn("systemd-tmpfiles --create", err)
 
-    def test_bar_off_quota(self):
-        self.f.store.upsert_iface(at(TODAY, 11), "Office Wi-Fi", "wlo1", 0, int(0.5 * GB), int(1.0 * GB))
-        bar = json.loads(self.f.run("bar", env={"DATA_USAGE_CONN": "Office Wi-Fi:wlo1:0"})[1])
-        self.assertEqual(bar["class"], ["over_pace", "offquota"])
-        self.assertEqual(bar["text"], "6.2G")  # still today's quota use
-        self.assertIn("Off quota", bar["tooltip"])
-        self.assertIn("Office Wi-Fi", bar["tooltip"])
-        self.assertIn("1.5 GB here today", bar["tooltip"])
+    def office(self):
+        """1.5 GB on the office Wi-Fi this morning (not quota), 1.2 of it traced to t1."""
+        self.f.store.upsert_iface(at(TODAY, 11), "office", "wlo1", 0, int(0.5 * GB), int(1.0 * GB))
+        t1 = self.f.store.consumer_id(Consumer(1, "thread", "claude", thread_id="t1", session_id="s1"), "b")
+        self.f.store.upsert_traffic([(at(TODAY, 11), 0, "office", t1, "claude", "public", "", int(0.2 * GB), int(1.0 * GB)),
+                                     (at(TODAY, 11), 0, "office", t1, "git", "local", "", 0, int(5 * GB))])
 
-    def test_bar_on_quota_has_no_off_note(self):
+    def test_bar_counts_every_network(self):
+        self.office()
         bar = json.loads(self.f.run("bar")[1])
-        self.assertNotIn("offquota", bar["class"])
-        self.assertNotIn("Off quota", bar["tooltip"])
+        self.assertEqual(bar["text"], "7.7G")  # 6.2 home + 1.5 office
+        self.assertEqual(bar["class"], ["over_pace"])  # the colour still follows the quota
+        self.assertIn("every network", bar["tooltip"])
+        self.assertRegex(bar["tooltip"], r"home · quota +6\.2 GB +quota")
+        self.assertRegex(bar["tooltip"], r"office +1\.5 GB +not quota")
+        self.assertIn("Data usage accounting 5.0", bar["tooltip"])  # 3.8 rolled up + 1.2 at the office; LAN not counted
+
+    def test_bar_single_network_has_no_list(self):
+        tip = json.loads(self.f.run("bar")[1])["tooltip"]
+        self.assertNotIn("not quota", tip)
+
+    def test_threads_network_filter(self):
+        self.office()
+        rows = {r["thread_id"]: r for r in json.loads(self.f.run("threads", "--today", "--json")[1])}
+        self.assertAlmostEqual(rows["t1"]["gb"], 5.0, places=2)
+        self.assertAlmostEqual(rows["t1"]["quota_gb"], 3.8, places=2)
+        q = {r["thread_id"]: r for r in json.loads(self.f.run("threads", "--today", "--network", "quota", "--json")[1])}
+        self.assertAlmostEqual(q["t1"]["gb"], 3.8, places=2)
+        o = {r["thread_id"]: r for r in json.loads(self.f.run("threads", "--today", "--network", "office", "--json")[1])}
+        self.assertAlmostEqual(o["t1"]["gb"], 1.2, places=2)
 
     def test_bar_unset_hint(self):
         tmp2 = tempfile.TemporaryDirectory()
@@ -186,6 +202,13 @@ class CliTest(unittest.TestCase):
         self.assertAlmostEqual(data["today_gb"], 6.2, places=2)
         self.assertAlmostEqual(data["categories"]["untraced"], 6.2 - 4.1, places=2)
         self.assertAlmostEqual(data["tailnet_gb"], 0.1, places=2)
+
+    def test_today_json_networks(self):
+        self.office()
+        data = json.loads(self.f.run("today", "--json")[1])
+        self.assertAlmostEqual(data["today_gb"], 7.7, places=2)
+        self.assertAlmostEqual(data["quota_gb"], 6.2, places=2)
+        self.assertEqual(list(data["networks"]), ["home · quota", "office"])
 
 
 if __name__ == "__main__":

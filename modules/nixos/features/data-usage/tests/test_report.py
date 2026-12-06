@@ -28,11 +28,11 @@ class ReportData(unittest.TestCase):
 
     def test_report_series_order(self):
         self.assertEqual(report.SERIES, ["agents", "ci", "nix", "desktop", "untraced"])
-        today = self.data["days"][-1]
+        today = self.data["views"]["quota"]["days"][-1]
         self.assertEqual(today["date"], TODAY.isoformat())
         self.assertEqual(list(today["gb"]), report.SERIES)
         self.assertAlmostEqual(today["gb"]["untraced"], 6.2 - 4.1, places=2)
-        self.assertEqual(len(self.data["days"]), 14)
+        self.assertEqual(len(self.data["views"]["quota"]["days"]), 14)
 
     def test_tiles_and_burnup(self):
         t = self.data["tiles"]
@@ -41,7 +41,7 @@ class ReportData(unittest.TestCase):
         self.assertEqual(self.data["burnup"]["budget_gb"], 120)
         self.assertEqual(self.data["burnup"]["actual"][0]["date"], "2026-11-29")
         self.assertTrue(self.data["burnup"]["forecast"])
-        self.assertEqual(self.data["threads"][0]["title"], "Data usage accounting")
+        self.assertEqual(self.data["views"]["quota"]["threads"][0]["title"], "Data usage accounting")
 
     def test_report_is_self_contained(self):
         page = report.render_report(self.data, PALETTE, PALETTE)
@@ -52,14 +52,30 @@ class ReportData(unittest.TestCase):
         self.assertIn('"Data usage accounting"', page)
 
     def test_report_escapes_script_close(self):
-        self.data["threads"][0]["title"] = "</script><b>x"
+        self.data["views"]["all"]["threads"][0]["title"] = "</script><b>x"
         page = report.render_report(self.data, PALETTE, PALETTE)
         self.assertNotIn("</script><b>x", page)
 
     def test_report_escapes_comment_open(self):
-        self.data["threads"][0]["title"] = "<!--<script"
+        self.data["views"]["all"]["threads"][0]["title"] = "<!--<script"
         page = report.render_report(self.data, PALETTE, PALETTE)
         self.assertNotIn("<!--<script", page)
+
+    def test_views_per_network(self):
+        f = self.f
+        f.store.upsert_iface(int(__import__("datetime").datetime(2026, 12, 3, 11).timestamp()), "office", "wlo1", 0,
+                             int(0.5 * GB), int(1.0 * GB))
+        data = report.build_report_data(f.store, f.udb, TODAY, 0.6, core.Settings(reset_day=29))
+        self.assertEqual([s["key"] for s in data["scopes"]], ["all", "quota", "net:office"])
+        self.assertEqual([s["label"] for s in data["scopes"]], ["Every network", "home · quota", "office"])
+        v = data["views"]
+        self.assertAlmostEqual(v["all"]["today_gb"], 7.7, places=2)
+        self.assertAlmostEqual(v["quota"]["today_gb"], 6.2, places=2)
+        self.assertAlmostEqual(v["net:office"]["today_gb"], 1.5, places=2)
+        self.assertEqual(v["quota"]["period"]["start"], "2026-11-29")  # the cycle
+        self.assertEqual(v["all"]["period"]["days"], 30)
+        self.assertEqual([n["label"] for n in data["networks"]], ["home · quota", "office"])
+        self.assertFalse(data["typical"]["enough"])  # two threads are not a pattern
 
     def test_missing_palette_falls_back(self):
         page = report.render_report(self.data, None, None)
