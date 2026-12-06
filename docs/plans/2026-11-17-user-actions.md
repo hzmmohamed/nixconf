@@ -1136,3 +1136,39 @@ the desks; ciphertext only). After deploying both hosts:
   On hazel the same minus the brain: `systemctl status attn-daemon`,
   `systemctl --user status attn-sensor awatcher`, `ls /var/lib/attn-sink/raw/`
   (hazel's and butternut's ids; the brain's stays on butternut).
+
+## Moss: the phone's home screen (wildflower, HyperOS)
+
+Design: `docs/superpowers/specs/2026-12-06-moss-launcher-design.md`. After the
+PR's CI run, the branch's pre-release `moss-alpha-<branch>` holds "Moss α".
+
+- [ ] **Deploy butternut** (`just deploy butternut`): `/routes` gains the
+  verdict, agents-waiting and server-mode fields (`phone-status` timer).
+- [ ] **Install Moss α** on the phone from the pre-release page.
+- [ ] **Make it the home app**: Settings → Apps → Manage apps → ⋮ → Default
+  apps → Home app → Moss α. HyperOS switches to three-button navigation
+  (full-screen gestures only work with its own launcher); accept that.
+- [ ] **Keep it alive**: Settings → Apps → Moss α → Battery saver → No
+  restrictions; in recents, long-press Moss α → lock.
+- [ ] **Termux** (for `ssh b`, `ssh p`, `ssh m`), in Termux:
+
+  ```bash
+  mkdir -p ~/.termux
+  grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null ||
+    echo 'allow-external-apps = true' >> ~/.termux/termux.properties
+  termux-reload-settings
+  ```
+
+  then Settings → Apps → Moss α → Permissions → Additional permissions →
+  "Run commands in Termux environment" → Allow.
+- [ ] **Sync hint** (optional): Syncthing-Fork → Settings → Options → API key
+  → copy, paste into Moss (long-press the empty middle of home → Syncthing).
+- [ ] **Lock on double tap** (optional): Settings → Additional settings →
+  Accessibility → Downloaded apps → "Moss: lock on double tap" → on.
+- [ ] **Gestures**: long-press the empty middle → Gestures → Draw a new
+  gesture (twice), then pick what it opens.
+- [ ] **Look at it**: home against `design/moss/moss.html` (1D, 2B, 3A, 4A);
+  report what's off in the thread.
+- [ ] Optional, finicky: the Second Space trick for full-screen gestures with
+  a third-party launcher (turn on Second Space, choose Gestures there, switch
+  back); recents swipe still needs Fluid Navigation Gestures. Not designed for.

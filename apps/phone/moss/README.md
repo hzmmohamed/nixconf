@@ -1,0 +1,20 @@
+# Moss
+
+The phone's home screen (`nixconf.moss`; alpha `nixconf.moss.alpha`). Type to
+open apps, hosts and commands (`ssh b`, `t3`, `d`, `kp`, `ph`, …), draw a
+shape to open a favourite, and read quiet hints about the fleet that appear
+only when something matters (today's GB, tailnet off, butternut's route or
+power, agents waiting, an always-on host down, sync behind, server mode).
+Pull down from the top for every device.
+
+- Design: `docs/superpowers/specs/2026-12-06-moss-launcher-design.md`,
+  mockups and picks in `design/moss/`.
+- Status is pulled when home shows (at most every 30 s), never in the
+  background: butternut's `/routes` and battery, peacelily's llama-swap,
+  Syncthing-Fork on the phone. Hosts and links come from `core`'s generated
+  `assets/fleet.json` (`nix run .#phone-fleet`).
+- Logic with JVM tests: `src/main/java/nixconf/moss/model/` (ranking, hints,
+  devices, gestures, day clock, commands). Fixtures only: no real usage data.
+- Build and test: `nix run .#phone-app -- test`, `nix run .#phone-app -- build --alpha moss`.
+- Setup on the phone: "Moss" in `docs/plans/2026-11-17-user-actions.md`.
+- Written from scratch; inspired by Olauncher (GPL-3.0), no code copied.

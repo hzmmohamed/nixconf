@@ -39,7 +39,7 @@ config. Hosts compose both.
 | `theme.nix` | `flake.palettes`, `flake.fonts`, `flake.color`, `flake.theme`, `flake.catppuccin`, `flake.catppuccinMocha` | Palettes (Catppuccin Latte/Mocha `{light,dark}` consumed via `preferences.theme.palette`; legacy Gruvbox `theme` for the niri wrappers) and fonts. |
 | `flake-parts.nix` | systems (x86_64-linux), options | Declares mergeable flake options (`wrapperModules`, `diskoConfigurations`). |
 | `devshell.nix` | `perSystem.devShells.default`, treefmt | devenv shell (`nix develop --impure`) with nix tooling, sops, age, just, claude-code; alejandra + deadnix git hooks. |
-| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile`, `phone-design` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); palette contrast contract; butternut's phone profile against the app's `Profile.kt`; Grove's generated palette/fonts equal a fresh `phone-design` render and its ink keeps its contrast. |
+| `checks.nix` | `perSystem.checks.<host>-eval`, `design-contrast`, `phone-profile`, `phone-design`, `phone-fleet` | Eval-only check per nixosConfiguration (`just eval-all` is the fast equivalent); palette contrast contract; butternut's phone profile against the app's `Profile.kt`; Grove's generated palette/fonts (and Moss's ink) equal a fresh `phone-design` render and the inks keep their contrast; `fleet.json` equals a fresh `phone-fleet` render of the hosts registry. |
 | `checks/immich-vm.nix` | `perSystem.checks.immich-vm`, `immich-peacelily-config` | NixOS VM test of the `immich` feature (Immich 3.x up on 26.05's Postgres/VectorChord, loopback only, settings read back over the API, no serve unit without Tailscale, survives a restart; builds Immich, run on butternut); eval check of peacelily's wiring (443, externalDomain, serve unit, CUDA onnxruntime in the ML closure, NVIDIA devices, `photos` role, butternut's pilot gone). |
 | `checks/tailscale-serve-ports.nix` | `perSystem.checks.tailscale-serve-ports` | Eval-only: on every host, the services published with `tailscale serve` (T3 Code, OpenCode, Immich, diary-brain) use distinct HTTPS ports. A second `--https=N` silently replaces the first. Add new publishers to its `servePorts`. |
 | `dictation-models.nix` | `flake.dictationModels` | `pkgs -> { parakeet; parakeetArchive; whisperSmall; sileroVadOnnx; }`: dictation model pins shared by the laptops and the phone profile (`dictation.nix` still carries identical copies until it is rewired). |
@@ -78,6 +78,7 @@ Each file exports one `flake.nixosModules.<name>`. Hosts pick which ones to impo
 | `gammastep` | Blue light filter (Cairo coordinates) | |
 | `gaming` | Steam, Lutris, Heroic, Proton GE, DXVK, MangoHUD | |
 | `vr` | WiVRn, OpenXR, xrizer, OpenVR paths | |
+| `phone-status` | Root timer (1 min) writing `/run/phone-status/status.json`: agents waiting (every user's agent-status files), server mode, the quota verdict (`data-usage today` as the user); butternut's `/routes` passes the counts on (verdict to the registry's phones only) for Moss's hints | |
 | `pipewire` | Audio: PipeWire + ALSA + PulseAudio + JACK + DeepFilter | |
 | `powersave` | power-profiles-daemon, thermald, LACT for AMD GPU | |
 | `impermanence` | Ephemeral root with btrfs + tmpfs | `extra_impermanence` |
@@ -283,7 +284,7 @@ session summary in the third row, and which pending draft peeks through when
 idle — pure functions JVM-tested like the copy in `ime/PanelText.kt`.
 
 Built on butternut with `nix run .#phone-app -- build [--release | --alpha]
-[pollen | grove | all] | test | install [pollen | grove] | publish` (`modules/packages/phone-app.{nix,sh}`: nixpkgs Gradle +
+[pollen | grove | prune | moss | all] | test | install [pollen | grove | prune | moss] | publish` (`modules/packages/phone-app.{nix,sh}`: nixpkgs Gradle +
 an `androidenv` SDK, refuses on hosts that offload builds). The app's default
 profile URL is built in from flake data (`-PprofileUrl` → `BuildConfig.PROFILE_URL`:
 `phone.url` of the host with `dictation-server.phone.enable`). `publish` copies
