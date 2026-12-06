@@ -5,5 +5,7 @@
     <style name="Theme.Moss" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/paper_surface</item>
         <item name="android:colorAccent">@color/paper_accent</item>
+        <!-- Moss draws its own dark palette (values-night): no forced inversion (HyperOS "dark mode for apps"). -->
+        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>
