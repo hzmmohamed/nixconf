@@ -22,6 +22,10 @@
 # palette.xml light/dark, the Plex fonts, their licence) are checked in exactly
 # as a fresh render writes them, and the ink keeps its contrast contract.
 #
+# design-tokens: the web targets' CSS and JSON tokens (modules/packages/
+# design-tokens.nix) are checked in under design/tokens exactly as a fresh
+# render writes them: no changed, missing or extra file.
+#
 # attn-wiring: hazel and butternut run attn instead of ActivityWatch (the
 # attn feature): daemon + sensor, a shared dir:// sink (group attn-sink,
 # synced by Syncthing), agent-net for the metered
@@ -106,6 +110,13 @@
         (mossMain + "/res/values/palette.xml")
         (mossMain + "/res/values-night/palette.xml")
       ]);
+    };
+    # What design-tokens writes, as checked in (every file under the directory,
+    # so a stray one is reported too).
+    tokensDir = ../design/tokens;
+    tokensDesigned = lib.fileset.toSource {
+      root = ../design;
+      fileset = lib.fileset.maybeMissing tokensDir;
     };
     # butternut serves the phone profile (dictation-server, phone.enable).
     phoneProfile = self.nixosConfigurations.butternut.config.preferences.dictation-server.phone.profile;
@@ -292,6 +303,30 @@
               diff ${render}/assets/fleet.json ${../apps/phone/core/src/main/assets/fleet.json} || true
               echo "regenerate: nix run .#phone-fleet"; exit 1
             fi
+            touch $out
+          '';
+
+        design-tokens = let
+          inherit (self'.packages.design-tokens) render;
+        in
+          pkgs.runCommand "design-tokens-check" {
+            nativeBuildInputs = [pkgs.diffutils pkgs.findutils];
+          } ''
+            set -u
+            fail=0
+            echo "== design/tokens vs a fresh render"
+            cd ${render}
+            for f in $(find . -type f | sort); do
+              if ! cmp -s "$f" "${tokensDesigned}/tokens/$f"; then
+                echo "differs or missing: design/tokens/''${f#./}"; fail=1
+              fi
+            done
+            if [ -d ${tokensDesigned}/tokens ]; then
+              for f in $(cd ${tokensDesigned}/tokens && find . -type f | sort); do
+                [ -e "$f" ] || { echo "not generated: design/tokens/''${f#./}"; fail=1; }
+              done
+            fi
+            [ "$fail" = 0 ] || { echo "regenerate: nix run .#design-tokens"; exit 1; }
             touch $out
           '';
 

@@ -35,6 +35,7 @@ just status           # per host: deployed commit vs main; "current" if its syst
 nix run .#phone-app -- test   # phone apps' JVM tests, all modules (butternut only; apps/phone/)
 nix run .#phone-design        # regenerate Grove's palette.xml + Plex fonts in apps/phone/core, Moss's ink (checked in)
 nix run .#phone-fleet         # regenerate apps/phone/core/src/main/assets/fleet.json from the hosts registry
+nix run .#design-tokens       # regenerate design/tokens/{system,attn,kb}/tokens.{css,json} (checked in)
 ```
 
 `just` is in the dev shell (`nix develop --impure`, or direnv). Without it, the

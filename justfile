@@ -51,6 +51,10 @@ fmt:
 fmt-check:
     nix build --no-link .#checks.x86_64-linux.treefmt
 
+# Regenerate design/tokens (web CSS + JSON tokens; checked in) (raw: nix run .#design-tokens)
+tokens:
+    nix run {{justfile_directory()}}#design-tokens
+
 # deadnix (fatal) + statix (advisory; config in statix.toml)
 # (raw: nix shell --inputs-from . nixpkgs#deadnix nixpkgs#statix -c sh -c 'deadnix --fail modules; statix check modules')
 lint:
