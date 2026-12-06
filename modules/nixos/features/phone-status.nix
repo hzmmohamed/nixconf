@@ -1,0 +1,68 @@
+# phone-status: the counts the phone launcher (Moss) shows as hints, for
+# data-usage's GET /routes to pass on (routes.py read_extras):
+#
+#   /run/phone-status/status.json  {"waiting": n, "server_mode": bool, "verdict": "…"}
+#     waiting      agent sessions waiting for the user's input, over every
+#                  user's agent-status files (agent-common hooks); counts only
+#     server_mode  the primary user's server-mode.service is active
+#     verdict      the quota verdict of `data-usage today` (on_track,
+#                  over_pace, used_up, unset), run as the primary user (their
+#                  settings); routes.py hands it only to the registry's phones
+#
+# Root timer every minute (reads /run/user/*, as idle-stop does). Counts and
+# one word, no titles or projects: nothing an agent or the LAN may not see.
+{...}: {
+  flake.nixosModules.phone-status = {
+    config,
+    lib,
+    pkgs,
+    ...
+  }: let
+    user = config.preferences.user.name;
+    export = pkgs.writeShellApplication {
+      name = "phone-status-export";
+      runtimeInputs = with pkgs; [coreutils findutils gnugrep jq systemd util-linux];
+      text = ''
+        out=/run/phone-status
+        waiting=0
+        for dir in /run/user/*/agent-status; do
+          [ -d "$dir" ] || continue
+          n=$(find "$dir" -maxdepth 1 -type f ! -name '*.tmp' -exec head -n1 {} \; 2>/dev/null | grep -cx input || true)
+          waiting=$((waiting + ''${n:-0}))
+        done
+        server=false
+        if systemctl --machine=${lib.escapeShellArg user}@.host --user is-active --quiet server-mode.service 2>/dev/null; then
+          server=true
+        fi
+        verdict=""
+        if command -v data-usage >/dev/null; then
+          verdict=$(runuser -u ${lib.escapeShellArg user} -- env HOME=${lib.escapeShellArg config.users.users.${user}.home} \
+            data-usage today --json 2>/dev/null | jq -r '.verdict // empty' 2>/dev/null || true)
+        fi
+        tmp=$(mktemp "$out/.status.XXXXXX")
+        jq -cn --argjson w "$waiting" --argjson s "$server" --arg v "$verdict" \
+          '{waiting: $w, server_mode: $s} + (if $v == "" then {} else {verdict: $v} end)' >"$tmp"
+        chmod 0644 "$tmp"
+        mv -f "$tmp" "$out/status.json"
+      '';
+    };
+  in {
+    systemd.tmpfiles.rules = ["d /run/phone-status 0755 root root -"];
+    systemd.services.phone-status = {
+      description = "Phone status: agents waiting, server mode, quota verdict (for /routes)";
+      path = ["/run/current-system/sw"]; # data-usage, when the host has it
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe export;
+      };
+    };
+    systemd.timers.phone-status = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "1min";
+        OnUnitActiveSec = "1min";
+        AccuracySec = "10s";
+      };
+    };
+  };
+}

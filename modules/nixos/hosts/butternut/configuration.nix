@@ -90,6 +90,8 @@
       # waybar cell + report (features/data-usage.nix). Private settings:
       # `data-usage set reset-day N` (never in this repo).
       self.nixosModules.data-usage
+      # Counts for the phone launcher's hints, passed on by /routes (features/phone-status.nix).
+      self.nixosModules.phone-status
 
       self.nixosModules.powersave
 

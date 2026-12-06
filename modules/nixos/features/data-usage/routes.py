@@ -52,10 +52,44 @@ def _own(status: dict, requester) -> bool:
     return requester in ((status.get("Self") or {}).get("TailscaleIPs") or [])
 
 
-def routes_body(status: dict, today_bytes: dict, requester, figure_clients=frozenset()) -> dict:
-    """Routes for everyone; a GB figure only for an allowlisted client (the
-    phones in the hosts registry), only about itself (`you`). Never for
-    butternut itself, the LAN, containers or other tailnet hosts (agent hosts)."""
+VERDICTS = {"unset", "on_track", "over_pace", "used_up"}
+
+
+def read_extras(status_dir) -> dict:
+    """The phone-status files (features/phone-status.nix: one `<user>.json` per
+    user, written by that user's exporter): agents waiting summed, server mode
+    if any user has it on, the quota verdict from whichever file carries one.
+    Unreadable or malformed files are skipped; no directory gives {}."""
+    from pathlib import Path
+    d = Path(status_dir)
+    if not d.is_dir():
+        return {}
+    waiting, server, verdict = 0, False, None
+    for f in sorted(d.glob("*.json")):
+        try:
+            data = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        w = data.get("waiting", 0)
+        if isinstance(w, int) and not isinstance(w, bool) and w >= 0:
+            waiting += w
+        server = server or data.get("server_mode") is True
+        if data.get("verdict") in VERDICTS:
+            verdict = data["verdict"]
+    out = {"waiting": waiting, "server_mode": server}
+    if verdict:
+        out["verdict"] = verdict
+    return out
+
+
+def routes_body(status: dict, today_bytes: dict, requester, figure_clients=frozenset(), extras=None) -> dict:
+    """Routes for everyone; a GB figure (and the quota verdict) only for an
+    allowlisted client (the phones in the hosts registry), only about itself
+    (`you`). Never for butternut itself, the LAN, containers or other tailnet
+    hosts (agent hosts). `extras` (read_extras): counts any tailnet peer may
+    see, agents waiting and server mode, no titles."""
     if requester and requester.lower().startswith("::ffff:"):  # dual-stack socket, IPv4 client
         requester = requester[7:]
     figures = bool(requester) and requester in figure_clients and not _own(status, requester)
@@ -70,7 +104,13 @@ def routes_body(status: dict, today_bytes: dict, requester, figure_clients=froze
             you = dict(e)
             if figures:
                 you["gb_today"] = round(today_bytes.get(e["name"], 0) / GB, 2)
-    return {"host": (status.get("Self") or {}).get("HostName") or "", "peers": peers, "you": you}
+                if extras and extras.get("verdict"):
+                    you["verdict"] = extras["verdict"]
+    body = {"host": (status.get("Self") or {}).get("HostName") or "", "peers": peers, "you": you}
+    if extras:
+        body["waiting"] = extras.get("waiting", 0)
+        body["server_mode"] = bool(extras.get("server_mode"))
+    return body
 
 
 class StatusCache:
@@ -113,7 +153,7 @@ def cli(args) -> int:
     return 0
 
 
-def serve(port: int, db_path, figure_clients=frozenset()):
+def serve(port: int, db_path, figure_clients=frozenset(), status_dir=None):
     import views
     from store import Store
 
@@ -145,7 +185,8 @@ def serve(port: int, db_path, figure_clients=frozenset()):
                     st.close()
             except Exception:  # noqa: BLE001 - routes still work without the store
                 pass
-            body = json.dumps(routes_body(status.get(), today, self.client_address[0], figure_clients)).encode()
+            extras = read_extras(status_dir) if status_dir else None
+            body = json.dumps(routes_body(status.get(), today, self.client_address[0], figure_clients, extras)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -176,8 +217,10 @@ def main():
     ap.add_argument("--port", type=int, default=8193)
     ap.add_argument("--figures-for", action="append", default=[],
                     help="tailnet IP allowed its own GB today (the phones); repeatable")
+    ap.add_argument("--status-dir", default="/run/phone-status",
+                    help="phone-status files: agents waiting, server mode, quota verdict")
     args = ap.parse_args()
-    serve(args.port, Path(args.db), frozenset(args.figures_for))
+    serve(args.port, Path(args.db), frozenset(args.figures_for), Path(args.status_dir))
 
 
 if __name__ == "__main__":
