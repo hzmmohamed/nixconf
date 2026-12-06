@@ -138,6 +138,30 @@ const MossArt = (() => {
       }
       return out;
     }
+    // Several smooth fields from one function that fills `into` with k values.
+    fields(step, k, f) {
+      const { w, h } = this, cw = Math.floor(w / step) + 2, ch = Math.floor(h / step) + 2, coarse = Array.from({ length: k }, () => new Float32Array(cw * ch)), tmp = new Float32Array(k);
+      for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) { f(i * step, j * step, tmp); for (let q = 0; q < k; q++) coarse[q][j * cw + i] = tmp[q]; }
+      return coarse.map(cq => {
+        const out = new Float32Array(w * h);
+        for (let y = 0; y < h; y++) {
+          const fy = y / step, j = Math.floor(fy), ty = fy - j;
+          for (let x = 0; x < w; x++) {
+            const fx = x / step, i = Math.floor(fx), tx = fx - i, p = j * cw + i;
+            const top = cq[p] + (cq[p + 1] - cq[p]) * tx, bot = cq[p + cw] + (cq[p + cw + 1] - cq[p + cw]) * tx;
+            out[y * w + x] = top + (bot - top) * ty;
+          }
+        }
+        return out;
+      });
+    }
+    // A table of blur offsets and a cheap index into it: for pieces that blur by moving the sample point.
+    jitter() {
+      const r = rng(this.seed ^ 0x7177e2), T = 4096, ox = new Float32Array(T), oy = new Float32Array(T);
+      for (let k = 0; k < T; k++) { const rad = Math.min(2.2, Math.abs(r.gauss())), th = r() * TAU; ox[k] = Math.cos(th) * rad; oy[k] = Math.sin(th) * rad; }
+      let s = (this.seed | 1) >>> 0;
+      return { ox, oy, next: () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s & (T - 1); } };
+    }
     // Screen-space gradient length of a field at pixel i (for one-pixel-soft contour edges).
     grad(f, x, y) {
       const { w, h } = this, i = y * w + x;
@@ -516,8 +540,11 @@ const MossArt = (() => {
   // Only grains: no line, no fill, no gradient that is not a count of grains.
   function silt(c, v) {
     const { w, h, m, unit, rnd, noise } = c, o = rnd() * 100, dens = new Float32Array(c.n);
-    if (v === "A") { // veils: splines drawn again and again as scattered grains, their wobble growing along the line (after Hoff's sand splines)
-      const strands = 5;
+    const dyed = v === "D" || v === "E" || v === "F";
+    if (dyed) { c.plane(2); c.plane(3); c.sat = 2.4; c.cgrain = 0.35; }
+    const pl = dyed ? [c.a, c.b, c.c2, c.c3] : null;
+    if (v === "A" || v === "D") { // veils: splines drawn again and again as scattered grains, their wobble growing along the line (after Hoff's sand splines)
+      const strands = 5, own = dyed ? Array.from({ length: 4 }, () => new Float32Array(c.n)) : null, h0 = rnd.int(4);
       for (let s = 0; s < strands; s++) {
         const np = 9, base = (0.14 + 0.72 * (s + rnd()) / strands) * h, px = [], py = [], off = new Float32Array(np), dir = rnd.sign();
         for (let i = 0; i < np; i++) { px.push(lerp(-0.4, 1.4, i / (np - 1)) * w); py.push(base + rnd.range(-0.07, 0.07) * m); }
@@ -528,27 +555,37 @@ const MossArt = (() => {
             const u = rnd() * (np - 3), i = Math.floor(u), f = u - i; // Catmull–Rom through the middle points
             const y0 = py[i] + off[i], y1 = py[i + 1] + off[i + 1], y2 = py[i + 2] + off[i + 2], y3 = py[i + 3] + off[i + 3];
             const y = 0.5 * (2 * y1 + (y2 - y0) * f + (2 * y0 - 5 * y1 + 4 * y2 - y3) * f * f + (3 * y1 - y0 - 3 * y2 + y3) * f * f * f);
-            c.splat(dens, lerp(px[i + 1], px[i + 2], f), y, 1);
+            const gx = lerp(px[i + 1], px[i + 2], f);
+            c.splat(dens, gx, y, 1);
+            if (dyed) c.splat(own[(h0 + s + (rnd() < gx / w * 0.5 ? 1 : 0)) % 4], gx, y, 1); // D: each strand has its dye, and takes on the next one as it crosses the page
           }
         }
       }
-      for (let i = 0; i < c.n; i++) { const d = 1 - Math.exp(-dens[i] * 0.11); c.t[i] = d; c.a[i] = Math.min(1, d * 1.6); c.b[i] = 0.3 * (1 - d); }
+      for (let i = 0; i < c.n; i++) {
+        const d = 1 - Math.exp(-dens[i] * 0.11); c.t[i] = d;
+        if (dyed) { if (dens[i] > 0) for (let q = 0; q < 4; q++) pl[q][i] = Math.min(1, d * 1.8) * own[q][i] / dens[i]; }
+        else { c.a[i] = Math.min(1, d * 1.6); c.b[i] = 0.3 * (1 - d); }
+      }
       c.grain = 0.14;
-      return ["info", "warning"];
+      return dyed ? ["info", "error", "warning", "accent"] : ["info", "warning"];
     }
-    if (v === "B") { // dust on a strange attractor (Clifford): a few million visits, counted
+    if (v === "B" || v === "E") { // dust on a strange attractor (Clifford): a few million visits, counted
       const sets = [[-1.4, 1.6, 1.0, 0.7], [1.7, 1.7, 0.6, 1.2], [-1.7, 1.3, -0.1, -1.21], [1.5, -1.8, 1.6, 0.9], [-1.8, -2.0, -0.5, -0.9], [1.6, -0.6, -1.2, 1.6], [-1.3, -1.3, -1.8, -1.9]];
       const P = rnd.pick(sets).map(q => q + rnd.range(-0.04, 0.04)), [pa, pb, pc, pd] = P;
-      let x = 0.1, y = 0.1; const ex = 1 + Math.abs(pc), ey = 1 + Math.abs(pd), sc = Math.min(w / (2 * ey), h / (2 * ex)) * 0.94, iters = Math.round(c.n * 3.2);
-      const vel = new Float32Array(c.n);
+      let x = 0.1, y = 0.1; const ex = 1 + Math.abs(pc), ey = 1 + Math.abs(pd), sc = Math.min(w / (2 * ey), h / (2 * ex)) * 0.94, iters = Math.round(c.n * 2.2);
+      const vel = new Float32Array(c.n), turn = dyed ? new Float32Array(c.n) : null;
       for (let k = 0; k < iters; k++) {
-        const nx = Math.sin(pa * y) + pc * Math.cos(pa * x), ny = Math.sin(pb * x) + pd * Math.cos(pb * y), sp = Math.hypot(nx - x, ny - y);
+        const nx = Math.sin(pa * y) + pc * Math.cos(pa * x), ny = Math.sin(pb * x) + pd * Math.cos(pb * y), sp = Math.hypot(nx - x, ny - y); const rising = ny > y ? 1 : 0;
         x = nx; y = ny;
-        if (k > 20) { const sxp = w / 2 + y * sc, syp = h / 2 + x * sc; c.splat(dens, sxp, syp, 1); c.splat(vel, sxp, syp, sp); } // turned a quarter, to stand in a portrait screen
+        if (k > 20) { const sxp = w / 2 + y * sc, syp = h / 2 + x * sc; c.splat(dens, sxp, syp, 1); c.splat(vel, sxp, syp, sp); if (dyed) c.splat(turn, sxp, syp, rising); } // turned a quarter, to stand in a portrait screen
       }
-      for (let i = 0; i < c.n; i++) { const d = clamp01(Math.log(1 + dens[i] * 0.6) / 3.2), sp = dens[i] > 0.01 ? clamp01(vel[i] / dens[i] / 2.4) : 0; c.t[i] = d; c.a[i] = d * (1 - sp); c.b[i] = d * sp; }
+      for (let i = 0; i < c.n; i++) {
+        const d = clamp01(Math.log(1 + dens[i] * 0.9) / 3.2), sp = dens[i] > 0.01 ? clamp01(vel[i] / dens[i] / 2.4) : 0; c.t[i] = d;
+        if (dyed) { const tr = dens[i] > 0.01 ? turn[i] / dens[i] : 0, dd = Math.min(1, d * 1.7); pl[0][i] = dd * (1 - sp) * tr; pl[1][i] = dd * sp * tr; pl[2][i] = dd * (1 - sp) * (1 - tr); pl[3][i] = dd * sp * (1 - tr); } // E: dyed by how fast and which way the point was moving
+        else { c.a[i] = d * (1 - sp); c.b[i] = d * sp; }
+      }
       c.grain = 0.16;
-      return ["info", "accent"];
+      return dyed ? ["info", "accent", "error", "warning"] : ["info", "accent"];
     }
     // ripples: wind-combed sand seen from above, crests forking where the warp pinches them
     const ang = rnd.range(-0.35, 0.35), ca = Math.cos(ang), sa = Math.sin(ang), wl = rnd.range(26, 36) * unit;
@@ -557,10 +594,12 @@ const MossArt = (() => {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x, s = 0.5 + 0.5 * Math.sin(ph[i]), d = 0.04 + 0.8 * s * s * s; // sharp crests, long quiet troughs
       const on = hash2(Math.floor(x / gs), Math.floor(y / gs), salt) < d ? 1 : 0;
-      c.t[i] = on; c.a[i] = on * 0.8; c.b[i] = 0.35 * (1 - s);
+      c.t[i] = on;
+      if (dyed) { const u = y / h + 0.25 * Math.sin(ph[i] * 0.07), k0 = Math.min(2, Math.floor(clamp01(u) * 3)), f = clamp01(u) * 3 - k0; pl[k0][i] = (1 - f) * (0.35 + 0.65 * on); pl[k0 + 1][i] = f * (0.35 + 0.65 * on); } // F: the dunes pass through four hues from top to bottom, strongest on the crests
+      else { c.a[i] = on * 0.8; c.b[i] = 0.35 * (1 - s); }
     }
     c.grain = 0.12;
-    return ["warning", "info"];
+    return dyed ? ["info", "error", "warning", "accent"] : ["warning", "info"];
   }
 
   // ───────────────────────────────── 9 · Interference ─────────────────────────────────
@@ -725,16 +764,16 @@ const MossArt = (() => {
     const { w, h, m, unit, rnd, noise } = c, o = rnd() * 100, nb = v === "B" ? 7 : 6, blobs = [];
     for (let i = 0; i < nb; i++) blobs.push({ x: rnd.range(-0.1, 1.1) * w, y: (i + rnd()) / nb * h, s: rnd.range(0.3, 0.55) * m, hue: i % 4, wgt: rnd.range(0.6, 1.2) });
     const warpK = v === "B" ? 0.55 : 0.16;
-    const mesh = hue => c.field(4, (x, y) => {
+    const f = c.fields(4, 4, (x, y, into) => {
       const u = x / m, vv = y / m;
       if (v === "B") { // silk: the mesh pulled along one slow current, so colour runs in ribbons
         const q = noise.fbm(u * 0.7 + o, vv * 0.35, 3); x += warpK * m * q; y += 0.5 * warpK * m * noise.fbm(u * 0.5 + o + 9, vv * 1.6 + 2 * q, 3);
       } else { x += warpK * m * noise.fbm(u * 0.9 + o, vv * 0.9, 3); y += warpK * m * noise.fbm(u * 0.9 + o + 5, vv * 0.9 + 3, 3); }
-      let sum = 0.004, mine = 0; // weights squared: each point owns its ground outright, and opposite hues meet in a narrow seam instead of a wide grey
-      for (const q of blobs) { const d2 = (x - q.x) ** 2 + (y - q.y) ** 2, wq = (q.wgt * Math.exp(-d2 / (2 * q.s * q.s))) ** 2.4; sum += wq; if (q.hue === hue) mine += wq; }
-      return mine / sum;
+      let sum = 0.004; into[0] = into[1] = into[2] = into[3] = 0; // weights raised to a power: each point owns its ground outright, and opposite hues meet in a narrow seam instead of a wide grey
+      for (const q of blobs) { const d2 = (x - q.x) ** 2 + (y - q.y) ** 2, wq = (q.wgt * Math.exp(-d2 / (2 * q.s * q.s))) ** 2.4; sum += wq; into[q.hue] += wq; }
+      for (let k = 0; k < 4; k++) into[k] /= sum;
     });
-    const f = [mesh(0), mesh(1), mesh(2), mesh(3)], steps = 4;
+    const steps = 4;
     for (let k = 0; k < 4; k++) {
       const pl = c.plane(k);
       for (let i = 0; i < c.n; i++) pl[i] = v === "C" ? Math.round(f[k][i] * steps) / steps : f[k][i]; // C: posterised, the steps dissolved below
@@ -819,27 +858,26 @@ const MossArt = (() => {
   // Blur made of grain. A hard-edged picture is drawn first, then every pixel is swapped for a random
   // neighbour: near the top the neighbours are close and the edge holds, lower down they are far and it dissolves.
   function afterglow(c, v) {
-    const { w, h, m, unit, rnd, noise } = c, o = rnd() * 100, rad = new Float32Array(c.n);
+    const { w, h, m, unit, rnd } = c;
+    const jt = c.jitter(), p2 = c.plane(2), p3 = c.plane(3);
     if (v === "A") { // a sun going down into its own haze
       const sx = rnd.range(0.3, 0.7) * w, sy = rnd.range(0.3, 0.42) * h, sr = rnd.range(0.2, 0.27) * m, hz = sy + sr * rnd.range(0.2, 0.7);
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const i = y * w + x, d = Math.hypot(x - sx, y - sy), disc = clamp01(sr - d + 0.5), halo = clamp01(1 - (d - sr) / (1.3 * sr));
-        c.a[i] = disc; c.plane(3)[i] = (1 - disc) * halo * halo * 0.9; c.b[i] = (1 - disc) * (0.25 + 0.75 * smooth(hz - 0.1 * h, h, y));
-        c.plane(2)[i] = y > hz ? 0.35 * (1 - disc) : 0; c.t[i] = 0.3 * disc + (y > hz ? 0.12 : 0);
-        rad[i] = unit * lerp(1.5, 46, smooth(sy - sr, hz + 0.25 * h, y));
+      for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
+        const i = py * w + px, k = jt.next(), rr = unit * lerp(1.5, 46, smooth(sy - sr, hz + 0.25 * h, py)), x = px + jt.ox[k] * rr, y = py + jt.oy[k] * rr; // the picture is read at a point nearby, further off lower down
+        const d = Math.hypot(x - sx, y - sy), disc = clamp01(sr - d + 0.5), halo = clamp01(1 - (d - sr) / (1.3 * sr));
+        c.a[i] = disc; p3[i] = (1 - disc) * halo * halo * 0.9; c.b[i] = (1 - disc) * (0.25 + 0.75 * smooth(hz - 0.1 * h, h, y));
+        p2[i] = y > hz ? 0.35 * (1 - disc) : 0; c.t[i] = 0.3 * disc + (y > hz ? 0.12 : 0);
       }
-      c.soften(rad);
-    } else if (v === "B") { // colour bars, out of register with focus: each one sharp at one end and gone at the other
-      const n = 4, xs = [0];
+    } else if (v === "B") { // colour bars, each one sharp at one end and gone at the other
+      const n = 4, xs = [0], pl = [c.a, c.b, p2, p3];
       for (let i = 1; i < n; i++) xs.push((i / n + rnd.range(-0.07, 0.07)) * w);
       xs.push(w);
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const i = y * w + x; let k = 0; while (k < n - 1 && x >= xs[k + 1]) k++;
-        const top = (0.12 + 0.1 * hash2(k, 1, c.seed)) * h, bot = (0.7 + 0.22 * hash2(k, 2, c.seed)) * h, inside = y > top && y < bot ? 1 : 0;
-        c.plane((k + (c.seed & 3)) % 4)[i] = inside * 0.95; c.t[i] = inside * 0.22;
-        rad[i] = unit * lerp(1, 40, (k & 1) ? y / h : 1 - y / h);
+      const top = xs.map((_, k) => (0.12 + 0.1 * hash2(k, 1, c.seed)) * h), bot = xs.map((_, k) => (0.7 + 0.22 * hash2(k, 2, c.seed)) * h);
+      const bar = x => { let k = 0; while (k < n - 1 && x >= xs[k + 1]) k++; return k; };
+      for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
+        const i = py * w + px, j = jt.next(), rr = unit * lerp(1, 40, (bar(px) & 1) ? py / h : 1 - py / h), x = px + jt.ox[j] * rr, y = py + jt.oy[j] * rr, k = bar(x);
+        if (y > top[k] && y < bot[k]) { pl[(k + (c.seed & 3)) % 4][i] = 0.95; c.t[i] = 0.22; }
       }
-      c.soften(rad);
     } else { // long exposure: blobs of colour dragged sideways across the frame
       const nb = 7;
       for (let k = 0; k < nb; k++) {
@@ -907,7 +945,7 @@ const MossArt = (() => {
     5: { name: "Equal light", fn: equalLight, variants: { A: "Sun and water", B: "Halo", C: "Drift" } },
     6: { name: "Lichen", fn: lichen, variants: { A: "Map", B: "Rosettes", C: "From the edge" } },
     7: { name: "Washi", fn: washi, variants: { A: "Kozo", B: "Moon watermark", C: "Petal" } },
-    8: { name: "Silt", fn: silt, variants: { A: "Veils", B: "Attractor", C: "Ripples" } },
+    8: { name: "Silt", fn: silt, variants: { A: "Veils", B: "Attractor", C: "Ripples", D: "Dyed veils", E: "Dyed attractor", F: "Dunes at dusk" } },
     9: { name: "Interference", fn: interference, variants: { A: "Ring sets", B: "Ripple tank", C: "Ruled twice" } },
     10: { name: "Labyrinth", fn: labyrinth, variants: { A: "Coral", B: "Spots to maze", C: "Whorl" } },
     11: { name: "Creases", fn: creases, variants: { A: "Letter fold", B: "Map fold", C: "Crumpled" } },
