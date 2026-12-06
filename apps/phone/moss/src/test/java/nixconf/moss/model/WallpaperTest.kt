@@ -24,7 +24,7 @@ class WallpaperTest {
     @Test
     fun openLicencesAccepted() {
         val f = parseFeatured(feed("cc-by-sa-4.0", "CC BY-SA 4.0"))!!
-        assertEquals("https://upload.wikimedia.org/heron-1280.jpg", f.url)
+        assertEquals("https://upload.wikimedia.org/heron-1280.jpg", f.url) // not a Commons thumb path: unchanged
         assertEquals("Ohara Koson · CC BY-SA 4.0 · Wikimedia Commons", f.credit)
         assertEquals("https://commons.wikimedia.org/wiki/File:Heron.jpg", f.page)
         listOf("cc0", "pd", "cc-by-4.0", "cc-by-2.0").forEach { assertEquals(it, true, parseFeatured(feed(it)) != null) }
@@ -53,5 +53,14 @@ class WallpaperTest {
     fun backgroundParse() {
         assertEquals(Background.PAPER, Background.parse(null))
         Background.entries.forEach { assertEquals(it, Background.parse(it.name)) }
+    }
+
+    @Test
+    fun commonsThumbnailsAskedAt1440() {
+        assertEquals(
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Heron.jpg/1440px-Heron.jpg",
+            sharper("https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Heron.jpg/640px-Heron.jpg"),
+        )
+        assertEquals("https://example.org/x.jpg", sharper("https://example.org/x.jpg"))
     }
 }

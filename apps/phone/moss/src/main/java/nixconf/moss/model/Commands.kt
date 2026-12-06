@@ -111,7 +111,7 @@ private fun remoteActions(fleet: nixconf.core.fleet.Fleet): List<CommandEntry> {
         on("caffeine off", "Caffeine off on ${b.name}", "caffeine off"),
         on("server b", "Server mode on ${b.name}: toggle", "server-mode toggle"),
         // playerctl needs the session bus, which a non-interactive ssh login doesn't export.
-        on("play", "Play/pause on ${b.name}", "DBUS_SESSION_BUS_ADDRESS=unix:path=\$XDG_RUNTIME_DIR/bus playerctl play-pause"),
+        on("play b", "Play/pause on ${b.name}", "DBUS_SESSION_BUS_ADDRESS=unix:path=\$XDG_RUNTIME_DIR/bus playerctl play-pause"),
     )
     if (fleet.hosts.any { it.name == "fern" }) {
         out += on("fern up", "Start fern (cloud agent host)", "cloud-box up")

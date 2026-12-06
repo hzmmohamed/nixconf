@@ -51,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
@@ -126,11 +127,13 @@ data class HomeActions(
 fun HomeScreen(ui: HomeUi, act: HomeActions, modifier: Modifier = Modifier, backdrop: @Composable () -> Unit = {}) {
     val density = LocalDensity.current.density
     // Keyboard dismissed with nothing typed: leave search, so the middle takes gestures again (audit F2).
+    // A popup (a long-press menu) takes window focus and hides the IME too: that's not a dismissal.
     val imeVisible = WindowInsets.isImeVisible
+    val focused = LocalWindowInfo.current.isWindowFocused
     var imeWasVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(imeVisible) {
-        if (imeWasVisible && !imeVisible && ui.searching && ui.query.isBlank()) act.onSearch(false)
-        imeWasVisible = imeVisible
+    LaunchedEffect(imeVisible, focused) {
+        if (imeWasVisible && !imeVisible && focused && ui.searching && ui.query.isBlank()) act.onSearch(false)
+        if (focused) imeWasVisible = imeVisible
     }
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         backdrop()
@@ -375,9 +378,9 @@ private fun Results(ui: HomeUi, act: HomeActions, modifier: Modifier) {
     }
 }
 
-/** The paper snackbar (inverse plate, one underlined action), above the type box. */
+/** The paper snackbar (inverse plate, one underlined action), above the type box or the page's bottom. */
 @Composable
-private fun SnackLine(s: Snack, onAction: () -> Unit) {
+fun SnackLine(s: Snack, onAction: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()

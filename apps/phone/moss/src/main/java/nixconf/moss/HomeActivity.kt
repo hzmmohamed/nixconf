@@ -15,6 +15,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import nixconf.moss.ui.SnackLine
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -91,7 +100,11 @@ class HomeActivity : ComponentActivity() {
 @Composable
 private fun Root(m: HomeModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val role = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { m.onShown() }
+    val role = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        m.onShown()
+        // Cancelled, auto-denied or suppressed by the OEM: the system's own picker (review M3).
+        if (!m.isHome) m.openSystem(Settings.ACTION_HOME_SETTINGS)
+    }
     val becomeHome = {
         val rm = context.getSystemService(RoleManager::class.java)
         if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME)) {
@@ -105,12 +118,32 @@ private fun Root(m: HomeModel) {
     var aliasFor by remember { mutableStateOf<AppEntry?>(null) }
     var replaceWith by remember { mutableStateOf<Entry?>(null) }
 
+    val snackAction = {
+        val s = m.snack
+        m.dismissSnack()
+        s?.onAction?.invoke()
+        Unit
+    }
+    if (m.page != Page.Home) {
+        // Snackbars (Undo, errors) on every page, not only home (review I1).
+        Box(Modifier.fillMaxSize()) {
+            when (m.page) {
+                Page.Settings -> SettingsScreen(m, becomeHome, pickImage)
+                Page.Gestures -> GesturesScreen(m)
+                Page.Record -> RecordScreen(m)
+                Page.Apps -> AppsScreen(m)
+                Page.Help -> HelpScreen(m)
+                Page.Home -> Unit
+            }
+            m.snack?.let {
+                Box(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 8.dp)) {
+                    SnackLine(it, snackAction)
+                }
+            }
+        }
+    }
     when (m.page) {
-        Page.Settings -> SettingsScreen(m, becomeHome, pickImage)
-        Page.Gestures -> GesturesScreen(m)
-        Page.Record -> RecordScreen(m)
-        Page.Apps -> AppsScreen(m)
-        Page.Help -> HelpScreen(m)
+        Page.Settings, Page.Gestures, Page.Record, Page.Apps, Page.Help -> Unit
         Page.Home -> Box {
             BackHandler(enabled = m.sheet || m.searching || m.query.isNotEmpty()) {
                 when {
@@ -156,11 +189,7 @@ private fun Root(m: HomeModel) {
                     onManage = { m.page = Page.Apps },
                     onBecomeHome = becomeHome,
                     isFavourite = { it in m.favouriteIds },
-                    onSnackAction = {
-                        val s = m.snack
-                        m.dismissSnack()
-                        s?.onAction?.invoke()
-                    },
+                    onSnackAction = snackAction,
                 ),
                 backdrop = { Backdrop(m.background, m.wallpapers.dailyFile, m.wallpapers.ownFile, m.wallpaperVersion) },
             )
@@ -173,7 +202,7 @@ private fun Root(m: HomeModel) {
                     menuFor = m.hostMenu,
                     actions = m::actionsFor,
                     onAction = {
-                        m.closeSheet()
+                        if (!(nixconf.moss.model.needsConfirm(it) && m.armed != it.id)) m.closeSheet()
                         m.open(it)
                     },
                     onMenuClose = { m.hostMenu = null },

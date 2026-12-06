@@ -230,7 +230,7 @@ fun AppsScreen(m: HomeModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
-        val all = m.entries.filter { it.kind == Kind.APP || it.kind == Kind.SHORTCUT || it.kind == Kind.COMMAND }
+        val all = m.entries.filter { if (homeMode) it.kind == Kind.APP || it.kind == Kind.SHORTCUT || it.kind == Kind.COMMAND else it.kind == Kind.APP }
             .filter { filter.isBlank() || it.label.contains(filter.trim(), ignoreCase = true) }
             .sortedBy { it.label.lowercase(Locale.getDefault()) }
         LazyColumn(Modifier.weight(1f)) {
@@ -260,7 +260,7 @@ fun AppsScreen(m: HomeModel) {
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
-                        .clickable(enabled = homeMode || e.kind == Kind.APP) {
+                        .clickable {
                             if (homeMode) m.toggleFavourite(e.id) else if (isHidden) m.unhide(e.id) else m.hide(e.id)
                         }
                         .padding(horizontal = 16.dp),

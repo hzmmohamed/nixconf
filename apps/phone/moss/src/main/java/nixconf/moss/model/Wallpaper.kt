@@ -48,7 +48,7 @@ fun parseFeatured(body: String): Featured? {
     val licence = img["license"] as? JsonObject
     val code = str(licence, "code") ?: return null
     if (!openLicence(code)) return null
-    val url = str(img["thumbnail"] as? JsonObject, "source") ?: str(img["image"] as? JsonObject, "source") ?: return null
+    val url = str(img["thumbnail"] as? JsonObject, "source")?.let(::sharper) ?: str(img["image"] as? JsonObject, "source") ?: return null
     val artist = str(img["artist"] as? JsonObject, "text")?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown author"
     val type = str(licence, "type") ?: code
     return Featured(url, "$artist · $type · Wikimedia Commons", str(img, "file_page") ?: url)
@@ -68,3 +68,6 @@ fun toneMatrix(lo: IntArray, hi: IntArray): FloatArray {
         0f, 0f, 0f, 1f, 0f,
     )
 }
+
+/** A Commons thumbnail URL asked at 1440 px wide (the feed's is ~640 px: blurry on a phone). */
+fun sharper(url: String): String = Regex("""/\d+px-([^/]+)$""").replace(url) { "/1440px-" + it.groupValues[1] }

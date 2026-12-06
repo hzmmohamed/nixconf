@@ -28,6 +28,8 @@ private const val ALIAS = 0
 private const val PREFIX = 1
 private const val WORD = 2
 private const val SUBSEQ = 3
+/** Remote actions' fragments and label matches: below every app match (review I6). */
+private const val REMOTE = 4
 
 private fun isWordStart(t: String, i: Int) = i == 0 || t[i - 1] in " -._"
 
@@ -80,8 +82,8 @@ fun rank(query: String, entries: List<Entry>, frecency: Map<String, Double>): Li
                 // A remote action never wins on its label or a fragment: its alias reaches the top
                 // only once the query has its whole first word ("caffeine", "server").
                 alias != null && alias.startsWith(q) && q.length >= alias.substringBefore(' ').length -> Scored(PREFIX, Hit(e, emptyList()))
-                alias != null && alias.startsWith(q) -> Scored(WORD, Hit(e, emptyList()))
-                else -> matchLabel(q, label.text)?.let { (t, r) -> Scored(maxOf(t, WORD), Hit(e, unfold(label, r))) }
+                alias != null && alias.startsWith(q) -> Scored(REMOTE, Hit(e, emptyList()))
+                else -> matchLabel(q, label.text)?.let { (_, r) -> Scored(REMOTE, Hit(e, unfold(label, r))) }
             }
             else -> {
                 val m = matchLabel(q, label.text)

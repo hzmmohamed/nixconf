@@ -14,10 +14,11 @@ class FavouritesTest {
 
 class FavouriteToggleTest {
     @Test
-    fun addingPrunesGhostsBeforeTheCap() {
-        val stored = listOf("app:1", "app:2", "app:3", "app:4", "app:5", "app:gone")
+    fun missingIdsDontCountButStayStored() {
+        // A shortcut favourite missing for a while (Moss not home yet) must survive an add.
+        val stored = listOf("app:1", "app:2", "app:3", "app:4", "app:5", "sc:gone")
         val installed = setOf("app:1", "app:2", "app:3", "app:4", "app:5", "app:new")
-        assertEquals(stored.take(5) + "app:new", toggleFavourite(stored, "app:new", installed))
+        assertEquals(stored + "app:new", toggleFavourite(stored, "app:new", installed))
     }
 
     @Test

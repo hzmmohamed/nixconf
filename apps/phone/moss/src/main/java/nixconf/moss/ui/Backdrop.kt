@@ -6,7 +6,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -52,12 +56,19 @@ fun Backdrop(kind: Background, daily: File, own: File, version: Int, modifier: M
         Background.CONTOURS -> Contours(GroveTheme.colors.hairlineSoft, modifier)
         Background.DAILY, Background.OWN -> {
             val file = if (kind == Background.DAILY) daily else own
-            val img: ImageBitmap? = remember(file, version) {
-                if (file.exists()) BitmapFactory.decodeFile(file.path)?.asImageBitmap() else null
+            // Decoded off the main thread (review I4); keyed so a new picture replaces the old.
+            val img: ImageBitmap? by produceState<ImageBitmap?>(null, file, version) {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        if (file.exists()) BitmapFactory.decodeFile(file.path)?.asImageBitmap() else null
+                    } catch (e: Throwable) {
+                        null
+                    }
+                }
             }
-            if (img != null) {
+            img?.let { bitmap ->
                 Image(
-                    img, contentDescription = null, modifier = modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                    bitmap, contentDescription = null, modifier = modifier.fillMaxSize(), contentScale = ContentScale.Crop,
                     colorFilter = ColorFilter.colorMatrix(ColorMatrix(toneMatrix(lo.rgb(), hi.rgb()))),
                 )
             }

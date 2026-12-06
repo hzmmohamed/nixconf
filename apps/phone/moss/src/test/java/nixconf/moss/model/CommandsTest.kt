@@ -77,7 +77,7 @@ class CommandsTest {
         assertEquals(remote("server-mode toggle"), c["server b"]!!.spec)
         assertEquals(remote("cloud-box up"), c["fern up"]!!.spec)
         assertEquals(remote("cloud-box down"), c["fern down"]!!.spec)
-        val play = c["play"]!!.spec as CommandSpec.Termux
+        val play = c["play b"]!!.spec as CommandSpec.Termux
         assertEquals(true, play.background)
         assertEquals("DBUS_SESSION_BUS_ADDRESS=unix:path=\$XDG_RUNTIME_DIR/bus playerctl play-pause", play.args.last())
     }
@@ -92,6 +92,6 @@ class CommandsTest {
     fun noButternutNoRemoteActions() {
         val f = fleet().copy(hosts = fleet().hosts.filter { it.name != "butternut" })
         assertNull(byAlias(f)["caffeine b"])
-        assertNull(byAlias(f)["play"])
+        assertNull(byAlias(f)["play b"])
     }
 }

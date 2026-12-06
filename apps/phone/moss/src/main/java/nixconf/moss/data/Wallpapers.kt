@@ -31,28 +31,49 @@ class Wallpapers(private val context: Context, private val http: OkHttpClient) {
     val dailyCredit: String? get() = prefs.getString("dailyCredit", null)
     val dailyPage: String? get() = prefs.getString("dailyPage", null)
 
-    /** Fetches today's picture once a day; true when a new one was saved. */
+    private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Fetches today's picture: one attempt a day, success or not (the feed is ~200 KB; review
+     * I5), keyed by the UTC date as the feed is, one fetch at a time. True when a new one was saved.
+     */
     fun refreshDaily(force: Boolean = false): Boolean {
-        val today = LocalDate.now().toString()
-        if (!force && prefs.getString("dailyDate", null) == today && dailyFile.exists()) return false
-        val body = fetch(featuredUrl(LocalDate.now()))?.toString(Charsets.UTF_8) ?: return false
-        val f = parseFeatured(body) ?: return false
-        val bytes = fetch(f.url) ?: return false
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 1 }) ?: return false
-        saveGrey(bmp, dailyFile)
-        prefs.edit().putString("dailyDate", today).putString("dailyCredit", f.credit).putString("dailyPage", f.page).apply()
-        return true
+        val day = LocalDate.now(java.time.ZoneOffset.UTC)
+        if (!force && prefs.getString("dailyTried", null) == day.toString()) return false
+        if (!busy.compareAndSet(false, true)) return false
+        try {
+            prefs.edit().putString("dailyTried", day.toString()).apply()
+            val body = fetch(featuredUrl(day))?.toString(Charsets.UTF_8) ?: return false
+            val f = parseFeatured(body) ?: return false
+            val bytes = fetch(f.url) ?: return false
+            val bmp = decodeBounded(bytes) ?: return false
+            saveGrey(bmp, dailyFile)
+            prefs.edit().putString("dailyCredit", f.credit).putString("dailyPage", f.page).apply()
+            return true
+        } catch (e: Throwable) { // OutOfMemoryError included: never crash the home screen
+            return false
+        } finally {
+            busy.set(false)
+        }
+    }
+
+    private fun decodeBounded(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 2880 || bounds.outHeight / sample > 4000) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     fun importOwn(uri: Uri): Boolean = try {
         val src = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val w = info.size.width
-            if (w > 1440) d.setTargetSize(1440, info.size.height * 1440 / w)
+            val k = minOf(1f, 1440f / info.size.width, 3200f / info.size.height)
+            if (k < 1f) d.setTargetSize((info.size.width * k).toInt(), (info.size.height * k).toInt())
         }
         saveGrey(src, ownFile)
         true
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
         false
     }
 
@@ -60,7 +81,8 @@ class Wallpapers(private val context: Context, private val http: OkHttpClient) {
     fun matchSystemWallpaper(): Boolean = try {
         val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
         bmp.eraseColor(context.getColor(R.color.paper_surface))
-        WallpaperManager.getInstance(context).setBitmap(bmp)
+        // Home screen only: the lock screen keeps its own picture (review M4).
+        WallpaperManager.getInstance(context).setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
         true
     } catch (e: Exception) {
         false
@@ -75,8 +97,9 @@ class Wallpapers(private val context: Context, private val http: OkHttpClient) {
     }
 
     private fun saveGrey(src: Bitmap, file: File) {
-        val w = minOf(src.width, 1440)
-        val h = src.height * w / src.width
+        val k = minOf(1f, 1440f / src.width, 3200f / src.height)
+        val w = (src.width * k).toInt().coerceAtLeast(1)
+        val h = (src.height * k).toInt().coerceAtLeast(1)
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) }
         Canvas(out).drawBitmap(src, null, android.graphics.Rect(0, 0, w, h), paint)

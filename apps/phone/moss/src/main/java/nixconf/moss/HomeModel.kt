@@ -25,6 +25,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nixconf.core.fleet.BatteryClient
 import nixconf.core.fleet.Fleet
 import nixconf.core.fleet.RouteClient
@@ -161,7 +162,9 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
 
     val byId by derivedStateOf { entries.associateBy { it.id } }
     val favouriteEntries by derivedStateOf { favourites(favouriteIds, byId.keys).mapNotNull { byId[it] } }
+    private var frecencyVersion by mutableStateOf(0)
     val hits: List<Hit> by derivedStateOf {
+        frecencyVersion.let {} // frecency isn't snapshot state: track its changes (review M7)
         val h = rank(query, entries.filter { it.id !in hidden }, frecency.scores())
         if (h.isEmpty() && query.isNotBlank()) listOf(Hit(fallback(query), emptyList())) else h
     }
@@ -200,13 +203,15 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     /** Home became visible: clock, home role, apps if they changed meanwhile, then a status pull. */
     fun onShown() {
         updateClock()
+        val wasHome = isHome
         isHome = context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_HOME) ?: true
-        apps.onShown()
+        // Shortcuts are readable only by the home app: reload them when that changes (review I3).
+        if (isHome != wasHome) apps.refreshNow() else apps.onShown()
         repo.tick()
         scope.launch { repo.refresh() }
         if (background == Background.DAILY) {
-            scope.launch(Dispatchers.IO) {
-                if (wallpapers.refreshDaily()) wallpaperVersion++
+            scope.launch {
+                if (withContext(Dispatchers.IO) { wallpapers.refreshDaily() }) wallpaperVersion++
             }
         }
     }
@@ -270,6 +275,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         if (e.id != "cmd:?web") {
             frecency.record(e.id)
             prefs.frecency = frecency.toJson()
+            frecencyVersion++
         }
         var leaveSearch = true
         when (e) {
@@ -346,17 +352,17 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         background = b
         prefs.background = b
         if (b == Background.DAILY) {
-            scope.launch(Dispatchers.IO) {
-                val ok = wallpapers.refreshDaily(force = true)
-                if (ok) wallpaperVersion++ else showSnack("No open-licence picture today: paper for now")
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { wallpapers.refreshDaily(force = true) }
+                if (ok) wallpaperVersion++ else if (!wallpapers.dailyFile.exists()) showSnack("No open-licence picture today: paper for now")
             }
         }
     }
 
     /** A picked photo, tone-mapped into the paper band and kept. */
     fun setOwnImage(uri: Uri) {
-        scope.launch(Dispatchers.IO) {
-            if (wallpapers.importOwn(uri)) {
+        scope.launch {
+            if (withContext(Dispatchers.IO) { wallpapers.importOwn(uri) }) {
                 wallpaperVersion++
                 background = Background.OWN
                 prefs.background = Background.OWN
@@ -367,8 +373,9 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     }
 
     fun matchSystemWallpaper() {
-        scope.launch(Dispatchers.IO) {
-            showSnack(if (wallpapers.matchSystemWallpaper()) "System wallpaper set to paper" else "Couldn't set the wallpaper", error = false)
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { wallpapers.matchSystemWallpaper() }
+            showSnack(if (ok) "Home-screen system wallpaper set to paper" else "Couldn't set the wallpaper", error = !ok)
         }
     }
 

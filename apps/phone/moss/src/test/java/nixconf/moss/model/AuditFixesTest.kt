@@ -16,6 +16,20 @@ class AuditFixesTest {
     private val entries = listOf(app("Calculator"), app("Calendar"), app("Camera"), app("Settings")) + cmds
 
     @Test
+    fun f1_remoteFragmentsNeverBeatAnApp() {
+        assertEquals("Cafe Finder", rank("caf", listOf(app("Cafe Finder"), app("Clock")) + cmds, emptyMap()).first().entry.label)
+        // Even a loose (letters-in-order) app match beats a remote action's fragment.
+        assertEquals("Calendar Fun Facts", rank("caff", listOf(app("Calendar Fun Facts")) + cmds, emptyMap()).first().entry.label)
+    }
+
+    @Test
+    fun f1_playNeedsItsHost() {
+        val e = listOf(app("Play Store")) + cmds
+        assertEquals("Play Store", rank("play", e, emptyMap()).first().entry.label)
+        assertEquals("cmd:play b", rank("play b", e, emptyMap()).first().entry.id)
+    }
+
+    @Test
     fun f1_backgroundCommandsDontWinOnTheirLabel() {
         assertEquals("Calculator", rank("ca", entries, emptyMap()).first().entry.label)
         assertEquals("Settings", rank("se", entries, emptyMap()).first().entry.label)
@@ -36,7 +50,7 @@ class AuditFixesTest {
 
     @Test
     fun f1_backgroundCommandsSayWhereTheyRun() {
-        assertEquals("runs on butternut", kindLabel(cmds.first { it.alias == "play" }))
+        assertEquals("runs on butternut", kindLabel(cmds.first { it.alias == "play b" }))
         assertEquals("command", kindLabel(cmds.first { it.alias == "ssh b" }))
         assertEquals("app", kindLabel(app("Maps")))
     }

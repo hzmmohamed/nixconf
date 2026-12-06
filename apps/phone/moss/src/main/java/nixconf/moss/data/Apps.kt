@@ -53,6 +53,12 @@ class Apps(private val context: Context, private val scope: CoroutineScope) {
         if (stale) refresh(0)
     }
 
+    /** Reload now (the home role changed: shortcuts became readable). */
+    fun refreshNow() {
+        visible = true
+        refresh(0)
+    }
+
     fun onHidden() {
         visible = false
     }

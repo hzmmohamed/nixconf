@@ -32,9 +32,12 @@
         working=0
         for dir in /run/user/*/agent-status; do
           [ -d "$dir" ] || continue
-          states=$(find "$dir" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.start' -mmin -720 -exec head -n1 {} \; 2>/dev/null || true)
+          # A session waiting for you stays counted however long it waits; "working" older
+          # than 12 h is a crashed session (agent-status rewrites only on a state change).
+          states=$(find "$dir" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.start' -exec head -n1 {} \; 2>/dev/null || true)
+          fresh=$(find "$dir" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.start' -mmin -720 -exec head -n1 {} \; 2>/dev/null || true)
           n=$(grep -cx input <<<"$states" || true)
-          w=$(grep -cx working <<<"$states" || true)
+          w=$(grep -cx working <<<"$fresh" || true)
           waiting=$((waiting + ''${n:-0}))
           working=$((working + ''${w:-0}))
         done
