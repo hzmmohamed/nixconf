@@ -69,6 +69,7 @@
       self.nixosModules.battery-notify
       self.nixosModules.memory-guard
       self.nixosModules.dictation
+      self.nixosModules.speak-selection
       self.nixosModules.dictation-server
       self.nixosModules.dictation-lab
       self.nixosModules.openrgb

@@ -52,6 +52,7 @@
       self.nixosModules.design
       self.nixosModules.cad
       self.nixosModules.dictation
+      self.nixosModules.speak-selection
 
       self.nixosModules.vscode
       self.nixosModules.docker
