@@ -50,8 +50,11 @@ fun drawerPeek(stroke: List<Pt>, openPx: Float): Float {
 /** Two fingers travelling this share of the screen's height sweep the whole range. */
 const val BRIGHTNESS_SWEEP = 0.6f
 
-/** An upward flick faster than this (dp/s) goes straight to max. */
-const val BRIGHTNESS_FLICK_DP_S = 1800f
+/**
+ * An upward flick faster than this (dp/s) goes straight to max. An ordinary two-finger slide
+ * runs at 2000–3500 dp/s, so only a deliberate flick passes.
+ */
+const val BRIGHTNESS_FLICK_DP_S = 5000f
 
 /** The level (0..1) after two fingers moved [dyPx] (negative is up) from a slide that began at [start]. */
 fun brightnessAfter(start: Float, dyPx: Float, heightPx: Float): Float {

@@ -93,7 +93,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     private val apps = Apps(context, scope)
     private val http = OkHttpClient()
     private val files = Files(context)
-    val brightness = Brightness(context)
+    val brightness = Brightness(context, prefs)
     val wallpapers = Wallpapers(context, http)
     private val frecency = Frecency { System.currentTimeMillis() }.apply { fromJson(prefs.frecency) }
     private val ownSettings = CommandEntry("moss", "Moss settings", CommandSpec.App(context.packageName))
@@ -440,6 +440,11 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         beforeSun = if (target >= 1f) now else null
         brightnessTo(target)
         brightnessEnd()
+    }
+
+    /** Settings: the system slider is at full; take its value as the top. */
+    fun learnBrightnessTop() {
+        if (brightness.learn()) showSnack("Brightness top: ${brightness.max}") else showSnack("Couldn't read the brightness", error = true)
     }
 
     private fun showBrightness(level: Float, text: String) {

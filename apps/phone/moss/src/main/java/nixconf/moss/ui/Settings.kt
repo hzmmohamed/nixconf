@@ -139,6 +139,18 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
             m.openSystem(Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
             tick++
         }
+        if (bright) {
+            val now = remember(tick, m.page) { m.brightness.raw() }
+            SettingsRow(
+                "Brightness top",
+                supporting = "Now ${now ?: "?"} of ${m.brightness.max} (" + (if (m.brightness.learned) "learned" else "Android's figure") +
+                    "). If the slide on home jumps or stalls: pull the system slider to full, come back, tap here.",
+                trailing = SettingsTrailing.Value("Learn"),
+            ) {
+                m.learnBrightnessTop()
+                tick++
+            }
+        }
         SettingsRow("How Moss works", trailing = SettingsTrailing.Chevron) { m.page = Page.Help }
 
         Section("Home")

@@ -244,7 +244,9 @@ private suspend fun AwaitPointerEventScope.twoFingers(
     while (true) {
         val e = awaitPointerEvent()
         e.changes.forEach { it.consume() }
-        val y = e.centroidY() ?: break // every finger up
+        // Ends when a finger lifts: the one left would jump the middle to wherever it is.
+        if (e.changes.count { it.pressed } < 2) break
+        val y = e.centroidY() ?: break
         tracker.addPosition(e.changes.first().uptimeMillis, Offset(0f, y))
         travelled = maxOf(travelled, abs(y - startY))
         if (start != null && travelled > slop) {

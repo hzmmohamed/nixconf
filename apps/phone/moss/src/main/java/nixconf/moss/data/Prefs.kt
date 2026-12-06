@@ -51,6 +51,11 @@ class Prefs(context: Context) {
         get() = p.getString("fileFolders", null)?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
         set(v) = p.edit().putString("fileFolders", v.joinToString("\n")).apply()
 
+    /** The brightness setting's top, learned from the system slider; 0 = not learned. */
+    var brightnessMax: Int
+        get() = p.getInt("brightnessMax", 0)
+        set(v) = p.edit().putInt("brightnessMax", v).apply()
+
     var syncthingKey: String
         get() = p.getString("syncthingKey", "")!!
         set(v) = p.edit().putString("syncthingKey", v.trim()).apply()
