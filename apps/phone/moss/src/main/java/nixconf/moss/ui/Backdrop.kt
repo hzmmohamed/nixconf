@@ -63,8 +63,10 @@ fun Backdrop(kind: Background, daily: File, own: File, version: Int, modifier: M
         Background.PAPER -> Unit
         Background.GRAIN -> Grain(lo, hi, modifier)
         Background.CONTOURS -> Contours(GroveTheme.colors.hairlineSoft, modifier)
-        Background.DUSK, Background.MIST, Background.FLOW, Background.RIDGES, Background.HALFTONE, Background.TERRACES ->
-            Generated(kind, lo, hi, modifier)
+        Background.DUSK, Background.MIST, Background.FLOW, Background.RIDGES, Background.HALFTONE, Background.TERRACES,
+        Background.SILT, Background.SILT_DYED, Background.ATTRACTOR, Background.AURA, Background.AFTERGLOW, Background.LICHEN,
+        Background.SUMINAGASHI,
+        -> Generated(kind, lo, hi, modifier)
         Background.DAILY, Background.OWN -> {
             val file = if (kind == Background.DAILY) daily else own
             // Decoded off the main thread (review I4); keyed so a new picture replaces the old.
@@ -98,7 +100,7 @@ private fun Generated(kind: Background, lo: Color, hi: Color, modifier: Modifier
     val c = GroveTheme.colors
     val ink = Ink(
         ground = (if (dark) lo else hi).toArgb(), mark = (if (dark) hi else lo).toArgb(),
-        accent = c.accent.toArgb(), info = c.info.toArgb(), warning = c.warning.toArgb(),
+        accent = c.accent.toArgb(), info = c.info.toArgb(), warning = c.warning.toArgb(), error = MaterialTheme.colorScheme.error.toArgb(),
         chroma = if (dark) DARK_CHROMA else LIGHT_CHROMA,
     )
     val day = LocalDate.now().toEpochDay() // read each composition: the art turns over with the date
@@ -110,8 +112,9 @@ private fun Generated(kind: Background, lo: Color, hi: Color, modifier: Modifier
             if (w <= 0 || h <= 0 || w == Constraints.Infinity || h == Constraints.Infinity) return@produceState
             value = withContext(Dispatchers.Default) {
                 try {
-                    // Capped at 1440 px wide: past that the grain is finer than anyone sees.
-                    val k = minOf(1f, 1440f / w)
+                    // Capped at 1080 px wide: past that the grain is finer than anyone sees, and a piece
+                    // holds up to seven float planes (about 10 MB each at 1080 × 2400).
+                    val k = minOf(1f, 1080f / w)
                     val rw = (w * k).toInt().coerceAtLeast(1)
                     val rh = (h * k).toInt().coerceAtLeast(1)
                     val px = renderArt(kind, rw, rh, ink, day, density * k)
