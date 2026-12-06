@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give the apps their own palette (Linen paper, sheets layering, one named ink per app, one chart palette), generated from `modules/theme.nix` into the phone apps and the repo's web pages, with a token file ready for attn and kb.
+**Goal:** Give the apps their own palette (Linen paper, sheets layering, one named ink per app, one chart palette), generated from `modules/theme.nix` into the repo's web pages, with a token file ready for attn and kb. Amended 2026-12-06 after the owner reversed decision 7: Grove keeps its pastel paper and is not touched; Prune only gains its own ink (see the spec's status and §8; the owner has not re-read the amended plan).
 
-**Architecture:** `modules/theme.nix` gains `palettes.linen`, `inks` and `dataPalette` beside `palettes.catppuccin`, under the same role names. The existing contrast check covers them. `phone-design` renders Linen plus a per-app ink; a new `design-tokens` package renders `tokens.css` / `tokens.json` per web target into `design/tokens/`, checked in and compared by a flake check. The desktop keeps Catppuccin.
+**Architecture:** `modules/theme.nix` gains `palettes.linen`, `inks` and `dataPalette` beside `palettes.catppuccin`, under the same role names. The existing contrast check covers them. `phone-design` keeps rendering the pastel palette for the phone and adds Prune's ink file; a new `design-tokens` package renders `tokens.css` / `tokens.json` per web target into `design/tokens/`, checked in and compared by a flake check. The desktop keeps Catppuccin.
 
 **Tech Stack:** Nix (flake-parts), Python 3 stdlib (generators, `unittest`), Android resources + Compose (`apps/phone`), plain CSS.
 
@@ -14,17 +14,17 @@
 
 - Role names are unchanged and defined by function: `surface` = page ground, `surfaceContainerLow` = sheet (cards, panels, bars), `surfaceContainer` = controls, `surfaceContainerHigh` = tracks.
 - Linen light / dark: `surface` `#efeadd` / `#121009`; `surfaceContainerLow` `#fefbf4` / `#201d16`; `surfaceContainer` `#f3ede1` / `#2d2a22`; `surfaceContainerHigh` `#e5dfd1` / `#3b3830`; `fg` `#2d2615` / `#ebe8df`; `fgMuted` `#5d584c` / `#b8b4aa`; `fgFaint` = `outline` `#7e7a71` / `#8d8980`; `outlineVariant` `#d5cfc0` / `#3c372c`.
-- Inks light / dark: grove `#207a20` / `#8bdb87` (keep `#297816` in light if it passes on all three Linen surfaces); pollen `#796905` / `#dac559`; prune `#9a4485` / `#efabdb`; attn `#5259c8` / `#b4c0fe`; kb `#057488` / `#85d2e5`; system = attn.
+- Inks light / dark: grove `#297816` / `#a6e3a1` (today's values, on the pastel paper, unchanged); pollen `#796905` / `#dac559`; prune `#9a4485` / `#efabdb`; attn `#5259c8` / `#b4c0fe`; kb `#057488` / `#85d2e5`; system = attn.
 - Contract minimums are those of `modules/nixos/extra/theme-palette.py` `CONTRACT`; every ink ≥ 4.5:1 on `surface`, `surfaceContainerLow`, `surfaceContainer` in both modes.
 - No hex outside `modules/theme.nix` in `modules/`; generated files carry a "generated, don't edit" header and are checked in.
-- The desktop (`palettes.catppuccin`, every Sway/GTK/Qt/terminal module, `design/_kit/kit.css`) does not change. Grove's type, layout, components and copy do not change.
+- The desktop (`palettes.catppuccin`, every Sway/GTK/Qt/terminal module, `design/_kit/kit.css`) does not change. **Grove does not change at all** (decision 7A): nothing under `apps/phone/core` or `apps/phone/grove` may differ after this plan, including `palette.xml`.
 - Work on a thread branch in its own worktree; `git add -N` new files before any `nix` command; never `nix flake update`; run `just check` before the PR and put `nix run .#fleet -- affects` in its body.
 - Mockup and test data are invented; no personal data.
 
 ## Review Focus
 
 - A Linen role that passes on `surface` but fails on the sheet (now the brighter layer): every contract pair must be checked on both. Pinned in Task 1.
-- Dark mode: sheet lighter than ground. Code that assumed "Low is darker" (`GroveTheme.kt` `surfaceContainerLowest`) shows a wrong tone. Pinned in Task 4.
+- Grove changing by accident: any diff under `apps/phone/core` or `apps/phone/grove` is a failure. Pinned in Task 4.
 - hazel with `theme.source = "wallpaper"`: the web pages must render Linen, not the wallpaper palette, and must not break when the old `data-usage.json` theme file is gone. Pinned in Task 5.
 - A checked-in generated file edited by hand, or stale after a `theme.nix` change: the flake check must fail and say how to regenerate. Pinned in Tasks 3 and 4.
 - Two chart colours that collapse for a red-green colour-blind reader when stacked side by side. Pinned in Task 2.
@@ -84,24 +84,22 @@
 - [ ] **Step 4: Generate, `git add design/tokens`, run** `nix build --no-link -L .#checks.x86_64-linux.design-tokens` → PASS. Then change one byte in `design/tokens/kb/tokens.css`, rerun → FAIL naming that file; restore.
 - [ ] **Step 5: Commit** `design-tokens: generated CSS and JSON tokens for web targets`.
 
-### Task 4: Phone apps on Linen
+### Task 4: Prune gets its own ink; Grove untouched
 
 **Files:**
-- Modify: `modules/packages/phone-design.nix` (the `grove` function and `roles`, ~lines 46–56), `modules/packages/phone-design.py` (`CONTRACT`, `render`)
-- Modify (generated): `apps/phone/core/src/main/res/values{,-night}/palette.xml`
+- Modify: `modules/packages/phone-design.nix`, `modules/packages/phone-design.py` (`render` gains the Prune ink file; `check` covers it)
 - Create (generated): `apps/phone/prune/src/main/res/values{,-night}/palette_ink.xml`
-- Modify: `apps/phone/core/src/main/java/nixconf/core/ui/GroveTheme.kt:192`, `modules/checks.nix` (`phoneDesigned` fileset, ~line 60)
+- Modify: `modules/checks.nix` (`phoneDesigned` fileset, ~line 60: add the two Prune files)
 
 **Interfaces:**
-- Consumes: `self.palettes.linen`, `self.withInk`, `self.inks.{grove,prune}`.
-- Produces: core `palette.xml` = Linen + Grove ink (names `paper_*` unchanged). `palette_ink.xml` in `:prune` redefines only `paper_accent` and `paper_on_accent` (an app module's resource overrides the library's).
+- Consumes: `self.palettes.catppuccin` (the phone's paper stays pastel), `self.inks.prune`.
+- Produces: `palette_ink.xml` in `:prune` redefining only `paper_accent` and `paper_on_accent` (an app module's resource overrides the library's). Core `palette.xml` is rendered exactly as today.
 
-- [ ] **Step 1: Extend the check first.** In `phone-design.py` `CONTRACT`, add the ink pairs on `surfaceContainerLow` and `surfaceContainer`, and `fg`/`fgMuted` on `surfaceContainerLow`; add the Prune files to `phoneDesigned` and to the render tree. Run `nix build --no-link -L .#checks.x86_64-linux.phone-design`; expected: FAIL, "differs or missing".
-- [ ] **Step 2: Switch `roles` to Linen** with `withInk`; render Prune's two-colour file from `inks.prune`.
-- [ ] **Step 3: `nix run .#phone-design`**, `git add` the new files; the check passes.
-- [ ] **Step 4: `GroveTheme.kt`:** `surfaceContainerLowest = low` (the sheet is now the brightest surface in light mode). Search `apps/phone` for other uses that pair `surface` with content and `surfaceContainerLow` with chrome; fix only where a screen differs from tab 7B.
-- [ ] **Step 5: Tests and look.** `nix run .#phone-app -- test` → PASS (butternut). Render the previews in `GroveThemePreviews.kt` (or a debug build on a device via the device tools) for Home, Record, Entry in light and dark and compare with `design/design-system/design-system.html#7B`; note any difference in the PR.
-- [ ] **Step 6: Commit** `phone: Grove and Prune on Linen; Prune gets its plum ink`.
+- [ ] **Step 1: Extend the check first.** Add the Prune files to `phoneDesigned` and to the render tree, and the Prune ink pairs to `phone-design.py` `check`: ink >= 4.5:1 on the Catppuccin `surface` and `surfaceContainerLow`, >= 3:1 on `surfaceContainer`, `onAccent` >= 4.5:1 on the ink. Run `nix build --no-link -L .#checks.x86_64-linux.phone-design`; expected: FAIL, "differs or missing".
+- [ ] **Step 2: Render the Prune file** from `inks.prune`. If plum fails a pair on the pastel surfaces, step its lightness and keep the phone value as `inks.prune.pastel` in `theme.nix`.
+- [ ] **Step 3: `nix run .#phone-design`**, `git add` the two new files. `git status --short apps/phone/core apps/phone/grove` must print nothing. The check passes.
+- [ ] **Step 4: Tests.** `nix run .#phone-app -- test` -> PASS (butternut). Prune's `themes.xml` still reads `@color/paper_accent`, now resolved to plum.
+- [ ] **Step 5: Commit** `prune: its own plum ink; Grove and the phone paper unchanged`.
 
 ### Task 5: Repo web pages on Linen
 
@@ -125,7 +123,7 @@
 
 **Files:**
 - Create: `docs/plans/2026-12-06-attn-linen-handover.md`
-- Modify: `docs/plans/2026-11-29-grove-design-system.md` (§1 rule 1, §2 table: point to the spec), `docs/plans/2026-11-17-design-system.md` (one paragraph under the status line: apps use Linen, this document now covers the desktop only), `ARCHITECTURE.md` (theme section), `CLAUDE.md` Invariants "Colours" (apps: `palettes.linen` and `inks.<app>`; desktop: `preferences.theme.palette`), `docs/superpowers/specs/2026-12-06-design-system-design.md` (final values where Tasks 1–2 re-stepped any)
+- Modify: `docs/plans/2026-11-29-grove-design-system.md` (one line under the status: Grove keeps this palette by decision 7A of the 2026-12-06 round; Prune's ink is plum), `docs/plans/2026-11-17-design-system.md` (one paragraph under the status line: apps use Linen, this document now covers the desktop only), `ARCHITECTURE.md` (theme section), `CLAUDE.md` Invariants "Colours" (apps: `palettes.linen` and `inks.<app>`; desktop: `preferences.theme.palette`), `docs/superpowers/specs/2026-12-06-design-system-design.md` (final values where Tasks 1–2 re-stepped any)
 
 - [ ] **Step 1: Read attn's source** from the flake input's store path (`nix eval --raw --impure --expr '(builtins.getFlake (toString ./.)).inputs.attn.outPath'`); build nothing.
 - [ ] **Step 2: Write the hand-over:** the file to vendor (`design/tokens/attn/tokens.css`), a map from attn's names to the generated ones (`--surface-low` → `--surface-container-low`, `--surface-high` → `--surface-container-high`, `--s-1…8`, `--r-*`, `--m-*`, `--t-*` stay attn's own), every rule in `packages/viewer/src/app.css` and `index.html` that puts content on `--surface` or chrome on `--surface-low` (file and line), the `DESIGN.md` sections to rewrite, and the two things that stay attn's: the type scale and the attention-shape tokens.

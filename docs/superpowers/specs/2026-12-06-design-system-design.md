@@ -1,6 +1,12 @@
 # One design system for the apps: Linen paper, sheets, named inks (2026-12-06)
 
-Status: draft for the owner's approval. Decisions taken in
+Status: approved by the owner on 2026-12-06 as first written (Grove on
+Linen). **Amended afterwards, same day, and the amendment has not been
+re-read by the owner:** in a later message the owner reversed decision 7,
+"I like the pastel on Grove specifically, it feels warm for a personal
+intimate app". Grove therefore keeps its pastel paper; the sections below
+are edited to match, and each edited place is marked *(amended)*.
+Decisions taken in
 `design/design-system/decision.md` (round 1, 2026-12-06); mockups in
 `design/design-system/design-system.html`; gaps in
 `docs/plans/2026-12-06-design-system-audit.md`.
@@ -28,8 +34,15 @@ Goals
 - **One named ink per app**, with a rule for choosing the next one.
 - **One source** for palette, inks and chart colours, generated into
   every app; **one chart palette**.
-- Grove, Prune and the repo's web pages render with it. attn gets a
-  ready token file and a short change list (its repo, its own PR).
+- *(amended)* The repo's web pages render with it. attn gets a ready
+  token file and a short change list (its repo, its own PR). kb starts
+  on it.
+- *(amended)* **Grove does not change at all**: pastel Catppuccin paper,
+  green ink `#297816` / `#a6e3a1`, type, layout. A paper is chosen per
+  app; Linen is the default for new ones.
+- *(amended)* Prune shares Grove's phone palette file, so it keeps the
+  pastel paper and only gains its own plum ink. *My call, not the
+  owner's; listed under Open.*
 
 Non-goals (each is a later round)
 - The desktop (Sway, terminal, GTK, Qt) stays on Catppuccin.
@@ -101,7 +114,7 @@ generator, not this table, is authoritative if they differ by a step.
 
 | app | ink | light | dark |
 |---|---|---|---|
-| Grove | Leaf | `#207a20` | `#8bdb87` |
+| Grove *(amended)* | Leaf, on its pastel paper | `#297816` (as today) | `#a6e3a1` (as today) |
 | Pollen | Pollen gold | `#796905` | `#dac559` |
 | Prune | Plum | `#9a4485` | `#efabdb` |
 | attn | Iris | `#5259c8` | `#b4c0fe` |
@@ -115,10 +128,9 @@ Each is text grade: ≥ 4.5:1 on ground, sheet and control, both modes;
 `onAccent` is the sheet colour in light and the ground in dark. `accent`,
 `accentText`, `selection` and `focus` are the same value in Linen.
 
-Grove's light ink moves from `#297816` to `#207a20` (the same hue,
-re-stepped for the new surfaces). Builder's call: keep `#297816` if it
-passes on all three Linen surfaces, since the launcher icon already uses
-it.
+*(amended)* Grove's ink does not move. Prune's plum sits on the pastel
+phone surfaces, so it is stepped for those (start from the values above;
+the contract decides the final ones).
 
 Rule for a new app: hue ≥ 40° from error (≈ 20°) and warning (≈ 50°) and
 ≥ 30° from every existing ink; lightness stepped until the contract
@@ -160,7 +172,8 @@ shape says how" is unchanged.
 
 | target | change |
 |---|---|
-| Grove, Prune (`apps/phone/`) | regenerated `palette.xml`; Prune gets its own ink (today it inherits Grove's). No Kotlin changes expected: if a screen assumed "Low is darker than surface", fix it against the mockup (7B tabs) |
+| Grove *(amended)* | nothing: core `palette.xml` stays byte-identical |
+| Prune *(amended)* | its own plum ink, through a per-module override of the accent colours; paper unchanged |
 | Pollen | nothing now; ink recorded for its theme pass |
 | data-usage report, dictation lab page | read generated tokens instead of typed values; sheets layering |
 | attn (other repo) | hand-over: `tokens.css`, the name map, and the list of rules that assume the old order; done as attn's own PR |
@@ -190,10 +203,8 @@ hand-over. Each step leaves every app working.
 
 - `nix build .#checks.x86_64-linux.design-contrast` and the generated-file
   check pass; `just check` passes.
-- Phone: `nix run .#phone-app -- test`; Grove Home, Record and Entry
-  compared with `design/design-system/design-system.html#7B` in light
-  and dark (screenshots from the debug build or the Compose previews in
-  `GroveThemePreviews.kt`).
+- *(amended)* Phone: `nix run .#phone-app -- test`; `git diff` shows no
+  change under `apps/phone/core` or `apps/phone/grove`; Prune shows plum.
 - Web pages: opened in light and dark next to the page's `2B` tab.
 
 ## 7. Left to the builder
@@ -202,8 +213,11 @@ hand-over. Each step leaves every app working.
   re-steps, ANSI roles (copy Catppuccin's; unused by apps).
 - The seven chart colours (§5.3).
 - Generator shape and file locations for `tokens.css` / `tokens.json`.
-- Whether Grove's light ink stays `#297816` (§5.2).
 
 ## 8. Open
 
-- Owner's confirmation of Grove on Linen (decision 7 on the page).
+- The owner has not re-read this document since the amendment.
+- Prune: keep the pastel paper with a plum ink (as written, my call), or
+  move Prune to Linen with its own palette file.
+- The `GroveTheme.kt` note in §5.5 no longer needs a change, since the
+  phone keeps the old layer order.

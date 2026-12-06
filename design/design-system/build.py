@@ -572,14 +572,16 @@ def build():
           "<b>Why yes:</b> today the same colours are typed by hand in four places and two chart palettes exist; a change reaches one app.",
           ["Single source of truth", "Consistency"],
           ["<b>Gives up:</b> attn and kb take a build step that fetches the tokens instead of owning a CSS file."]),
-        q(7, "Confirm: Grove on Linen as drawn (Home, Record, Entry)?",
-          [("yes", "Yes, as drawn", True), ("no", "No, I will say what to change", False)],
-          "<b>Why yes:</b> green ink, type and layout are untouched; only the paper warms and the entries move onto bright sheets.",
-          ["Consistency with the rest of the family"],
-          ["<b>Gives up:</b> the cool pastel paper Grove has today; the 7A tab shows the old one next to 7B."]),
+        # Decision 7: the owner first took 7B on the card, then reversed to 7A in a message (2026-12-06).
+        q(7, "Does Grove keep its pastel paper, or move to Linen?",
+          [("A", "<b>7A</b> Keep the pastel", True), ("B", "<b>7B</b> Linen", False)],
+          "<b>Why 7A:</b> the owner finds the pastel warm for a personal, intimate app; a diary may look unlike the tools.",
+          ["Match between the app and its use"],
+          ["<b>7A gives up:</b> one paper across every app; Grove is the exception, by choice.",
+           "<b>Not 7B:</b> picked first, then reversed by the owner the same day."]),
     ])
     # Round 1 answers (2026-12-06): 1A, 2B, 4A (the owner likes Grove's type as it is), 5 apps first.
-    for n, pick in ((1, "A"), (2, "B"), (3, "A"), (4, "A"), (5, "later"), (6, "yes")):
+    for n, pick in ((1, "A"), (2, "B"), (3, "A"), (4, "A"), (5, "later"), (6, "yes"), (7, "A")):
         decide = decide.replace(f'data-q="{n}" data-status="open"', f'data-q="{n}" data-status="decided"')
         decide = decide.replace(f'name="q{n}" value="{pick}"', f'name="q{n}" value="{pick}" checked')
     decide = (f'<section class="rv-view" id="decide"><p class="rv-lede">One design system for Grove, Pollen, Prune, attn and kb: '
@@ -662,9 +664,9 @@ def build():
     nav = ('<a href="#decide">Decide</a><a href="#compare">Compare</a><a href="#Now">Now</a><a href="#1A" class="rec">1A Linen</a>'
            '<a href="#1B">1B Sage</a><a href="#1C">1C Clay</a><a href="#2A">2A Sunk</a><a href="#2B" class="rec">2B Sheets</a>'
            '<a href="#3A" class="rec">3A Per app</a><a href="#3B">3B One green</a><a href="#3C">3C As today</a>'
-           '<a href="#4A" class="rec">4A Sans</a><a href="#4B">4B Serif</a><a href="#7A">7A Grove today</a><a href="#7B" class="rec">7B Grove on Linen</a><a href="#appendix">Appendix</a>')
+           '<a href="#4A" class="rec">4A Sans</a><a href="#4B">4B Serif</a><a href="#7A" class="rec">7A Grove today</a><a href="#7B">7B Grove on Linen</a><a href="#appendix">Appendix</a>')
     body = (f'</style>\n</head>\n<body>\n<header class="rv-top"><div class="rv-wrap"><div class="rv-title"><h1>Design system</h1>'
-            f'<span>Round 2 · 1 confirmation open (7) · decided: 1A, 2B, 3A, 4A, 5 apps first, 6 yes · design system: modules/theme.nix, attn DESIGN.md, Grove design system</span></div>'
+            f'<span>Round 2 · all decided: 1A, 2B, 3A, 4A, 5 apps first, 6 yes, 7A Grove keeps its pastel · design system: modules/theme.nix, attn DESIGN.md, Grove design system</span></div>'
             f'<nav class="rv-nav">{nav}</nav></div></header>\n<main class="rv-wrap">\n{decide}\n{compare}\n{views}\n{appendix}\n</main>\n')
     page = head + "/* kit:start */\n" + kit + "\n/* kit:end */" + style_tail + body + script
     (HERE / "design-system.html").write_text(page, encoding="utf8")
