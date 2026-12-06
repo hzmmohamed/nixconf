@@ -244,7 +244,7 @@ VARIANTS = [
     ("5C", "No ink", "5", "everything in text colour; status hues only", "—", lambda: v5("ink-none")),
 ]
 REC = {"1D", "2B", "3A", "4A", "5A"}
-PICKED = {"2": "B", "3": "A", "4": "A", "5": "A"}
+PICKED = {"1": "D", "2": "B", "3": "A", "4": "A", "5": "A"}
 
 NOTES = {
     "1A": '<details><summary>Notes (3)</summary><ul class="rv-notes"><li>Home press shows this page; the keyboard opens on a tap on the type box or a swipe up from the middle.</li><li>The middle of the screen stays free for gestures.</li><li>"All fine": only today\'s GB is left; nothing else asks for attention.</li></ul></details>',
@@ -379,7 +379,7 @@ appendix = ('<section class="rv-view" id="appendix">\n'
             "</section>\n")
 
 top = ('<header class="rv-top"><div class="rv-wrap"><div class="rv-title"><h1>Moss launcher</h1>'
-       '<span>Round 2 · 1 decision open · design system: design/_kit/paper.css</span></div>'
+       '<span>Round 2 · all decided · design system: design/_kit/paper.css</span></div>'
        f'<nav class="rv-nav">{nav}</nav></div></header>\n')
 
 page = head + "<body>\n" + top + '<main class="rv-wrap">\n' + decide + compare + views + appendix + "</main>\n" + script + "\n</body>\n</html>\n"
