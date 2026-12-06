@@ -239,6 +239,8 @@
       cp -r ${./data-usage} data-usage
       export HOME=$TMPDIR
       export DATA_USAGE_TOKENS_CSS=${../../../design/tokens/system/tokens.css}
+      export DATA_USAGE_TOKENS_JSON=${../../../design/tokens/system/tokens.json}
+      export DATA_USAGE_DDC_PY=${../../packages/design-data-check.py}
       python3 -m unittest discover -s data-usage/tests -v
       touch $out
     '';

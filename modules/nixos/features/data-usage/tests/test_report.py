@@ -20,11 +20,22 @@ from store import GB  # noqa: E402
 from test_cli import TODAY, Fixture  # noqa: E402
 
 
+def _repo_file(env, rel):
+    """The file the sandbox check exports in `env`, else `rel` in the source tree
+    (found by walking up, so a shallow path cannot raise here)."""
+    if os.environ.get(env):
+        return Path(os.environ[env])
+    for d in Path(__file__).resolve().parents:
+        if (d / rel).is_file():
+            return d / rel
+    raise FileNotFoundError(f"set {env} (or run from the source tree: {rel})")
+
+
 _DDC_SPEC = importlib.util.spec_from_file_location(
-    "design_data_check", Path(__file__).resolve().parents[4] / "packages" / "design-data-check.py")
+    "design_data_check", _repo_file("DATA_USAGE_DDC_PY", "modules/packages/design-data-check.py"))
 ddc = importlib.util.module_from_spec(_DDC_SPEC)
 _DDC_SPEC.loader.exec_module(ddc)
-TOKENS_JSON = Path(__file__).resolve().parents[5] / "design" / "tokens" / "system" / "tokens.json"
+TOKENS_JSON = _repo_file("DATA_USAGE_TOKENS_JSON", "design/tokens/system/tokens.json")
 BAR_MIN_DELTA_E = 0.06  # pairwise, as-is and under deuteranopia / protanopia
 
 
