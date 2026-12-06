@@ -46,7 +46,7 @@
       } ''
         makeWrapper ${py}/bin/python3 $out/bin/data-usage \
           --add-flags ${src}/cli.py \
-          --suffix PATH : ${lib.makeBinPath ([pkgs.git pkgs.libnotify pkgs.xdg-utils pkgs.bash pkgs.systemd] ++ lib.optional tailscale.enable tailscale.package)}
+          --suffix PATH : /etc/profiles/per-user/${user}/bin:${lib.makeBinPath ([pkgs.git pkgs.libnotify pkgs.xdg-utils pkgs.bash pkgs.systemd] ++ lib.optional tailscale.enable tailscale.package)}
       '';
     exe = lib.getExe cli;
     # Refresh, then open the report (optionally at a tab anchor). A script, so
