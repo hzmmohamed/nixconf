@@ -99,7 +99,7 @@ class ReportData(unittest.TestCase):
         """The burn-up's actual line is the system ink, never a chart slot that
         could read as the warning-coloured forecast and run-out marker."""
         tmpl = report.TEMPLATE.read_text()
-        burnup = tmpl[tmpl.index("// burn-up"):tmpl.index("// stacked bars")]
+        burnup = tmpl[tmpl.index("function burnup()"):tmpl.index("function bars(")]
         self.assertRegex(burnup, r'line\(B\.actual, \{stroke: "var\(--accent\)"')
         self.assertIn("var(--warning)", burnup)
         self.assertNotRegex(burnup, r"var\(--data-")
