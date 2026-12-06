@@ -33,8 +33,9 @@ just check            # fmt-check + lint + eval-all — run before handing work 
 just affects [base]   # hosts whose system this change touches (default base: merge-base with main)
 just status           # per host: deployed commit vs main; "current" if its system equals main's
 nix run .#phone-app -- test   # phone apps' JVM tests, all modules (butternut only; apps/phone/)
-nix run .#phone-design        # regenerate Grove's palette.xml + Plex fonts in apps/phone/core, Moss's ink (checked in)
+nix run .#phone-design        # regenerate Grove's palette.xml + Plex fonts in apps/phone/core, Moss's ink and Prune's ink file (checked in)
 nix run .#phone-fleet         # regenerate apps/phone/core/src/main/assets/fleet.json from the hosts registry
+nix run .#design-tokens       # regenerate design/tokens/{system,attn,kb}/tokens.{css,json} (checked in)
 ```
 
 `just` is in the dev shell (`nix develop --impure`, or direnv). Without it, the
@@ -79,7 +80,7 @@ modules/
   dictation-{models,vocabulary}.nix   flake-level data: self.dictationModels pkgs, self.dictationVocabulary
   flake-parts.nix                     systems (x86_64-linux only), mergeable flake options
   devshell.nix                        devenv shell + treefmt (alejandra) + git hooks
-  checks.nix                          checks.<host>-eval (eval-only), design-contrast, phone-profile, phone-design
+  checks.nix                          checks.<host>-eval (eval-only), design-contrast, phone-profile, phone-design, design-tokens
   nixos/base/        option declarations → flake.nixosModules.base
   nixos/features/    one flake.nixosModules.<name> per file (or dir)
   nixos/extra/       integration layers: extra_hjem (home-manager bridge), extra_theme, impermanence
@@ -111,10 +112,13 @@ features. Large hosts split concerns into extra files under `hosts/<host>/`
 
 - **Usernames**: `config.preferences.user.name` in NixOS modules, `self.user`
   in wrapped programs. Never hardcode.
-- **Colours**: new code takes colours from `config.preferences.theme.palette.{light,dark}`
-  and registers palette files via `preferences.theme.files` (light/dark switch
-  via `theme-mode`). Don't use `self.catppuccin`/`self.theme` directly in new
-  code; never hardcode hex.
+- **Colours**: apps and the repo's web pages take colours from `palettes.linen`
+  + `inks.<app>` through the generated tokens (`design/tokens/<target>/tokens.css`,
+  `nix run .#design-tokens`) and chart colours from `dataPalette`; never
+  hand-edit generated files. The desktop takes
+  `config.preferences.theme.palette.{light,dark}` and registers palette files
+  via `preferences.theme.files` (light/dark switch via `theme-mode`); don't use
+  `self.catppuccin`/`self.theme` directly in new code. Never hardcode hex.
 - **Hostnames**: `config.networking.hostName`; never hardcode in features.
 - **Secrets**: `secrets/<hostname>/<service>.yaml`, shared ones in
   `secrets/shared/`; paths built from `config.networking.hostName`.

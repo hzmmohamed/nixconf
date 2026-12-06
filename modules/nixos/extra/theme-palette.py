@@ -16,7 +16,8 @@ Failing roles are stepped in OKLCH lightness (hue and chroma kept, chroma
 reduced only when the step leaves the sRGB gamut) away from the surface until
 the pair passes; the Catppuccin value is used only when stepping can't get
 there. `--check PALETTE.json` verifies a palette against the same contract
-(used by the design-contrast flake check for the static Catppuccin palettes).
+(used by the design-contrast flake check for the static Catppuccin and Linen
+palettes), plus INK_CONTRACT when the palette names its ink ("ink": "<app>").
 """
 
 import argparse
@@ -63,6 +64,16 @@ CONTRACT = (
     + [("mode", "onMode", TEXT)]
     + [("inverseSurface", "onInverseSurface", STRONG)]
     + [(k, s, TEXT) for k in ANSI.values() for s in ["surface", "surfaceContainerLow"]]
+)
+
+# An app's ink (modules/theme.nix `inks`, applied with `withInk`) is text
+# grade on ground, sheet and control, and carries text on its own fill.
+# Checked, on top of CONTRACT, for palettes marked with a string "ink" key
+# (--check only; generated wallpaper palettes carry no ink).
+INK_CONTRACT = (
+    [(r, s, TEXT) for r in ["accent", "accentText", "selection"]
+     for s in SURFACES]
+    + [("accent", "onAccent", TEXT)]
 )
 
 
@@ -359,7 +370,9 @@ def build(matugen, mode, fallback, pinned):
 def check(p, name=""):
     """Return the CONTRACT violations of palette p as (role, surface, ratio, min)."""
     bad = []
-    for role, surface, minimum in CONTRACT:
+    ink = INK_CONTRACT if isinstance(p.get("ink"), str) else []
+    pairs = list(dict.fromkeys(CONTRACT + ink))  # each pair reported once
+    for role, surface, minimum in pairs:
         if role in p and surface in p:
             c = contrast(p[role], p[surface])
             if c < minimum - 1e-9:

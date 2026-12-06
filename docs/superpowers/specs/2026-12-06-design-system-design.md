@@ -41,8 +41,8 @@ Goals
   green ink `#297816` / `#a6e3a1`, type, layout. A paper is chosen per
   app; Linen is the default for new ones.
 - *(amended)* Prune shares Grove's phone palette file, so it keeps the
-  pastel paper and only gains its own plum ink. *My call, not the
-  owner's; listed under Open.*
+  pastel paper and only gains its own plum ink. *(as built: confirmed by the owner,
+  2026-12-06)*
 
 Non-goals (each is a later round)
 - The desktop (Sway, terminal, GTK, Qt) stays on Catppuccin.
@@ -89,13 +89,14 @@ Roles keep their names and are defined by **function**, not lightness:
 | `surfaceContainerLow` | sheet: cards, panels, top and bottom bars | `#fefbf4` | `#201d16` |
 | `surfaceContainer` | controls on a sheet, input fill | `#f3ede1` | `#2d2a22` |
 | `surfaceContainerHigh` | tracks, hover | `#e5dfd1` | `#3b3830` |
-| `surfaceContainerHighest` | pressed | builder: one step past High | |
+| `surfaceContainerHighest` | pressed | `#d9d2c2` (one step past High) | `#49463e` |
 | `fg` | text, icons | `#2d2615` | `#ebe8df` |
 | `fgMuted` | supporting text | `#5d584c` | `#b8b4aa` |
 | `fgFaint`, `outline` | placeholders, input frames | `#7e7a71` | `#8d8980` |
 | `outlineVariant` | decorative borders | `#d5cfc0` | `#3c372c` |
 | `inverseSurface` / `onInverseSurface` | inversion plates | `fg` / sheet (light), `fg` / ground (dark) | |
-| `error`, `warning`, `success`, `info` | unchanged hues; values as Catppuccin's stepped ones, re-stepped only if a pair fails | | |
+| `error`, `warning`, `success`, `info` | unchanged hues; values as Catppuccin's stepped ones, re-stepped only if a pair fails (none did) | | |
+| `mode` | a binding mode is active | `#ad3d92` (Catppuccin's `#b04095` one OKLCH step deeper: 4.36 → 4.5:1 against `onMode`, the ground) | Mocha pink, as Catppuccin |
 | `hairline*`, `tint*` | opaque mixes of `fg` over the **sheet** | derived | |
 
 Measured (`build.py`): `fg` 12.5:1 on ground and 14.5:1 on sheet
@@ -117,6 +118,7 @@ generator, not this table, is authoritative if they differ by a step.
 | Grove *(amended)* | Leaf, on its pastel paper | `#297816` (as today) | `#a6e3a1` (as today) |
 | Pollen | Pollen gold | `#796905` | `#dac559` |
 | Prune | Plum | `#9a4485` | `#efabdb` |
+| Prune *(on the phone's pastel paper)* | Plum, not stepped | `#9a4485`, onAccent `#eff1f5` | `#efabdb`, onAccent `#11111b` |
 | attn | Iris | `#5259c8` | `#b4c0fe` |
 | kb | Juniper | `#057488` | `#85d2e5` |
 
@@ -130,7 +132,8 @@ Each is text grade: ≥ 4.5:1 on ground, sheet and control, both modes;
 
 *(amended)* Grove's ink does not move. Prune's plum sits on the pastel
 phone surfaces, so it is stepped for those (start from the values above;
-the contract decides the final ones).
+the contract decides the final ones). *(as built: the plan values passed on
+the pastel surfaces unstepped; only `onAccent` differs, the Catppuccin pole.)*
 
 Rule for a new app: hue ≥ 40° from error (≈ 20°) and warning (≈ 50°) and
 ≥ 30° from every existing ink; lightness stepped until the contract
@@ -147,6 +150,44 @@ Builder picks the values with the `dataviz` skill's validator, starting
 from attn's seven and data-usage's four; attn's rule "hue says what,
 shape says how" is unchanged.
 
+*(as built)* The checker never compares `--data-none` with the seven marks
+(it is a neutral): `--data-none` is only guaranteed apart from the page's
+neutrals and readable on ground and sheet; under colour-vision deficiency it
+can sit close to slots 3, 5 and 6, so a chart that shows `none` beside those
+should separate them by position or a gap, not by colour alone. The
+data-usage stacked bars use slots 1, 2, 3 and 7: any two series can touch in
+a stack, and those four separate pairwise under colour-vision deficiency.
+
+Chosen (2026-12-06; `theme.nix` `dataPalette`, checked by
+`checks.design-contrast` through `modules/packages/design-data-check.py`:
+marks and `none` ≥ 3:1 on surface and surfaceContainerLow, slots i/i+1 and
+7/1 ≥ 0.08 apart in OKLab in full colour and under deuteranopia and
+protanopia (Machado 2009, severity 1), `none`/`unknown` neutral and apart,
+slot 1 ≥ 30° in hue from every ink). attn's seven rotated to start at
+orange (blue, attn's first, is 14° from the Iris ink); the pairs that still
+failed were stepped in OKLCH lightness only. The marks are the same on
+Linen and Catppuccin.
+
+| slot | hue | light | dark |
+|---|---|---|---|
+| 1 | orange | `#d05e20` (attn `#c2510b`, L +0.04) | `#e9a378` (Mocha peach, L −0.05) |
+| 2 | green | `#236316` (attn `#2f7d1f`, L −0.08) | `#a6e3a1` (Mocha green) |
+| 3 | magenta | `#b03c90` | `#f5c2e7` (Mocha pink) |
+| 4 | yellow | `#94620f` | `#e2cb99` (Mocha yellow, L −0.07) |
+| 5 | teal | `#0f7a80` | `#94e2d5` (Mocha teal) |
+| 6 | red | `#c23848` | `#f38ba8` (Mocha red) |
+| 7 | blue | `#1e66f5` | `#89b4fa` (Mocha blue) |
+| none, Linen | | `#7e7a71` (fgFaint) | `#8d8980` (fgFaint) |
+| unknown, Linen | | `#d9d2c2` (Highest) | `#49463e` (Highest) |
+| none, Catppuccin | | `#7c7f93` (overlay2) | `#6c7086` (overlay0) |
+| unknown, Catppuccin | | `#acb0be` (surface2) | `#45475a` (surface1) |
+
+Slot 1's hue distance to the inks: light 45° vs grove 140° (95°), pollen
+99° (54°), prune 338° (67°), attn 276° (129°), kb 215° (171°); dark 52° vs
+grove 143° (91°), pollen 98° (46°), prune 338° (74°), attn 276° (137°), kb
+215° (163°). `none` is the "other" bucket (a neutral mark), `unknown` the
+no-data fill.
+
 ### 5.4 Source and generation
 
 - `modules/theme.nix`: `palettes.linen.{light,dark}` with the same role
@@ -154,16 +195,22 @@ shape says how" is unchanged.
   `dataPalette.{linen,catppuccin}`.
 - `checks.design-contrast` covers Linen, every ink on its three
   surfaces, and the chart marks.
-- A generator (extend `phone-design`, or a sibling `design-tokens`
-  package; builder's call) renders, per app:
-  - Android `values{,-night}/palette.xml` (existing names
-    `paper_*`), from Linen plus the app's ink;
+- *(as built)* A sibling package, `design-tokens` (`nix run .#design-tokens`,
+  `just tokens`; `modules/packages/design-tokens.{nix,py}`), renders per
+  target (`system`, `attn`, `kb`) into `design/tokens/<target>/`:
   - `tokens.css`: custom properties named in kebab case of the role keys
     (`--surface-container-low`), light and dark under
-    `prefers-color-scheme` and `[data-theme]`, plus `--data-1…7`;
+    `prefers-color-scheme` and `[data-theme]`, plus `--data-1…7`,
+    `--data-none`, `--data-unknown`;
   - `tokens.json` with the same content.
-- Generated files are checked in; a flake check fails when they differ
-  from a fresh render.
+- *(as built; supersedes "Android `values{,-night}/palette.xml` from Linen
+  plus the app's ink")* The phone palette stays pastel (decision 7A). Only
+  Prune's ink is generated, by the existing `phone-design`:
+  `apps/phone/prune/src/main/res/values{,-night}/palette_ink.xml`, from
+  `inks.prune.pastel`.
+- Generated files are checked in; `checks.design-tokens` (and
+  `checks.phone-design` for the phone files) fails when they differ from a
+  fresh render.
 - attn and kb vendor `tokens.css` by copy, with the source commit in the
   header. attn's own names (`--surface-low`, `--s-3`) are mapped in
   attn, in its PR.
@@ -175,11 +222,11 @@ shape says how" is unchanged.
 | Grove *(amended)* | nothing: core `palette.xml` stays byte-identical |
 | Prune *(amended)* | its own plum ink, through a per-module override of the accent colours; paper unchanged |
 | Pollen | nothing now; ink recorded for its theme pass |
-| data-usage report, dictation lab page | read generated tokens instead of typed values; sheets layering |
-| attn (other repo) | hand-over: `tokens.css`, the name map, and the list of rules that assume the old order; done as attn's own PR |
+| data-usage report, dictation lab page | read generated tokens instead of typed values; sheets layering. *(as built: the stacked bars use slots 1, 2, 3 and 7, because any two series can touch in a stack and those four separate pairwise under colour-vision deficiency)* |
+| attn (other repo) | hand-over: `tokens.css`, the name map, and the list of rules that assume the old order; done as attn's own PR. *(as built: `docs/plans/2026-12-06-attn-linen-handover.md`)* |
 | kb | starts from the generated tokens |
 | desktop, `design/_kit/kit.css` | unchanged |
-| docs | `2026-11-29-grove-design-system.md` §1.1 and §2, attn `DESIGN.md` §1 and §2: point to this document for paper, layers and inks |
+| docs | `2026-11-29-grove-design-system.md` §1.1 and §2, attn `DESIGN.md` §1 and §2: point to this document for paper, layers and inks. *(as built: Grove keeps its paper, so the Grove document only gained a status line (Grove keeps its palette by decision 7A; Prune's ink is plum); attn's `DESIGN.md` §1/§2 pointers are in the hand-over `docs/plans/2026-12-06-attn-linen-handover.md`)* |
 
 Known from the repo:
 - `palette.xml` lives once in `apps/phone/core`; Grove and Prune both read
@@ -192,7 +239,8 @@ Known from the repo:
   report at runtime through `preferences.theme.files."data-usage.json"`,
   the lab at build time), so they follow a wallpaper palette on hazel.
   After this change they are fixed Linen: that `theme.files` entry and
-  the `series1..4` roles in `mkPalette` go. *My call.*
+  the `series1..4` roles in `mkPalette` go. *My call.* *(as built: both gone;
+the pages inline `design/tokens/system/tokens.css`.)*
 - attn's source is only a private flake input; read it from the input's
   store path for the hand-over, build nothing.
 
@@ -209,10 +257,13 @@ hand-over. Each step leaves every app working.
 
 ## 7. Left to the builder
 
-- Linen `surfaceContainerHighest`, `tint5/16`, `hairlineStrong`, status
-  re-steps, ANSI roles (copy Catppuccin's; unused by apps).
-- The seven chart colours (§5.3).
-- Generator shape and file locations for `tokens.css` / `tokens.json`.
+- *(as built)* Linen `surfaceContainerHighest` (one step past High, §5.1),
+  `tint5/16` and `hairlineStrong` (derived mixes in `theme.nix`), status
+  re-steps (none needed), ANSI roles (copied from Catppuccin; unused by
+  apps): all in `palettes.linen`, `modules/theme.nix`.
+- The seven chart colours (§5.3). *Chosen, §5.3; `dataPalette`.*
+- Generator shape and file locations: the `design-tokens` package;
+  `design/tokens/{system,attn,kb}/tokens.{css,json}` (§5.4).
 
 ## 8. Open
 

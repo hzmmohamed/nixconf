@@ -213,27 +213,6 @@
         onSuccess = pole;
         onInfo = pole;
 
-        # Chart series (the data-usage report): a categorical set validated
-        # for colour-blind separation of adjacent stacked bars in both modes
-        # (dataviz validator); the Catppuccin ANSI pastels fail it.
-        series1 =
-          if isDark
-          then "#338ced"
-          else "#257de0"; # blue
-        series2 =
-          if isDark
-          then "#e76624"
-          else "#f47230"; # orange
-        series3 =
-          if isDark
-          then "#00a888"
-          else "#00b894"; # aqua
-        series4 =
-          if isDark
-          then "#d28e05"
-          else "#f2a600"; # yellow
-        seriesOther = slots.overlay0;
-
         # A sway binding mode (resize, …) is active: the hue no other role
         # claims (not the lavender accent, not a status), so pink only ever
         # means "the keys do something else now".
@@ -307,8 +286,242 @@
       roles.outline = catppuccinMocha.overlay1; # 3.6:1 (overlay0 is 2.8:1)
     };
   };
+
+  # --- Chart palette (spec §5.3) --------------------------------------------
+  # One categorical set of 7 marks for every chart, in fixed order (never
+  # cycled; an 8th series folds into "other"), plus `none` (the "other" /
+  # untraced bucket, a neutral mark) and `unknown` (no data, a neutral fill).
+  # Checked by checks.design-contrast (packages/design-data-check.py): marks
+  # and `none` >= 3:1 on surface and surfaceContainerLow; adjacent slots,
+  # 7/1 included, >= 0.08 apart in OKLab in full colour and under simulated
+  # deuteranopia and protanopia; slot 1 >= 30 degrees in hue from every ink.
+  # Started from attn's seven (light) and the Mocha pastels (dark), rotated
+  # to start at orange (blue sits 14 degrees from attn's iris ink); only the
+  # pairs that still failed were stepped in OKLCH lightness: light orange
+  # +0.04 and green -0.08, dark peach -0.05 and yellow -0.07. The marks are
+  # the same on Linen and Catppuccin; `none`/`unknown` follow each paper.
+  chartMarks = {
+    light = [
+      "#d05e20" # orange (attn #c2510b, L +0.04)
+      "#236316" # green (attn #2f7d1f, L -0.08)
+      "#b03c90" # magenta
+      "#94620f" # yellow
+      "#0f7a80" # teal
+      "#c23848" # red
+      catppuccin.blue # attn #1e66f5, the same value
+    ];
+    dark = [
+      "#e9a378" # orange (Mocha peach, L -0.05)
+      catppuccinMocha.green
+      catppuccinMocha.pink
+      "#e2cb99" # yellow (Mocha yellow, L -0.07)
+      catppuccinMocha.teal
+      catppuccinMocha.red
+      catppuccinMocha.blue
+    ];
+  };
+  # The checker (design-data-check.py) never compares `none` with the seven
+  # marks (it is a neutral): under colour-vision deficiency it can sit close to
+  # slots 3, 5 and 6, so separate them by position or a gap, not by colour.
+  dataPalette = {
+    catppuccin = {
+      light = {
+        data = chartMarks.light;
+        none = catppuccin.overlay2; # overlay0 is 2.3:1
+        unknown = catppuccin.surface2;
+      };
+      dark = {
+        data = chartMarks.dark;
+        none = catppuccinMocha.overlay0;
+        unknown = catppuccinMocha.surface1;
+      };
+    };
+    linen = lib.genAttrs ["light" "dark"] (mode: {
+      data = chartMarks.${mode};
+      none = linen.${mode}.fgFaint;
+      unknown = linen.${mode}.surfaceContainerHighest;
+    });
+  };
+
+  # --- Linen: the apps' paper ------------------------------------------------
+  # docs/superpowers/specs/2026-12-06-design-system-design.md §5.1. OKLCH hue
+  # 88, values from design/design-system/build.py. Roles keep their names and
+  # are defined by function: surface = page ground, surfaceContainerLow =
+  # sheet (cards, panels, bars; the brightest paper in light mode, lighter
+  # than the ground in dark), surfaceContainer = controls, High = tracks.
+  # The desktop stays on palettes.catppuccin.
+  linen = {
+    light = {
+      surface = "#efeadd";
+      surfaceContainerLow = "#fefbf4";
+      surfaceContainer = "#f3ede1";
+      surfaceContainerHigh = "#e5dfd1";
+      surfaceContainerHighest = "#d9d2c2"; # one OKLCH step past High
+      fg = "#2d2615";
+      fgMuted = "#5d584c";
+      fgFaint = "#7e7a71"; # = outline
+      outlineVariant = "#d5cfc0";
+    };
+    dark = {
+      surface = "#121009";
+      surfaceContainerLow = "#201d16";
+      surfaceContainer = "#2d2a22";
+      surfaceContainerHigh = "#3b3830";
+      surfaceContainerHighest = "#49463e";
+      fg = "#ebe8df";
+      fgMuted = "#b8b4aa";
+      fgFaint = "#8d8980";
+      outlineVariant = "#3c372c";
+    };
+  };
+
+  # --- Inks: one per app (spec §5.2) -----------------------------------------
+  # Text grade (≥4.5:1) on ground, sheet and control in both modes, checked
+  # on Linen by checks.design-contrast. onAccent is Linen's sheet in light
+  # and its ground in dark. Grove's ink is today's, unchanged, for its own
+  # pastel paper (palettes.catppuccin `success` / onSuccess); it also passes
+  # on Linen. system: the repo's own tool pages, the same value as attn.
+  linenInk = light: dark: {
+    light = {
+      accent = light;
+      onAccent = linen.light.surfaceContainerLow;
+    };
+    dark = {
+      accent = dark;
+      onAccent = linen.dark.surface;
+    };
+  };
+  inks = rec {
+    # Grove: the phone paper's `success` / onSuccess (the same source
+    # phone-design.nix reads), so the two cannot drift.
+    grove = {
+      light = {
+        accent = palettes.catppuccin.light.success; # Leaf
+        onAccent = palettes.catppuccin.light.onSuccess;
+      };
+      dark = {
+        accent = palettes.catppuccin.dark.success;
+        onAccent = palettes.catppuccin.dark.onSuccess;
+      };
+    };
+    pollen = linenInk "#796905" "#dac559"; # Pollen gold
+    prune =
+      linenInk "#9a4485" "#efabdb" # Plum
+      // {
+        # On the phone's pastel paper (Prune keeps Catppuccin): the same plum
+        # (it passes the phone contract unstepped); onAccent is the pastel
+        # paper's pole, as Grove's, not Linen's sheet and ground.
+        pastel = {
+          light = {
+            inherit (prune.light) accent;
+            onAccent = catppuccin.base;
+          };
+          dark = {
+            inherit (prune.dark) accent;
+            onAccent = catppuccinMocha.crust;
+          };
+        };
+      };
+    attn = linenInk "#5259c8" "#b4c0fe"; # Iris
+    kb = linenInk "#057488" "#85d2e5"; # Juniper
+    system = attn;
+  };
+
+  # The roles an ink sets (accent, accentText, selection and focus are one
+  # value; onAccent doubles as onSelection).
+  inkRoles = ink: {
+    inherit (ink) accent onAccent;
+    primary = ink.accent;
+    accentText = ink.accent;
+    selection = ink.accent;
+    focus = ink.accent;
+    onSelection = ink.onAccent;
+  };
+  # withInk palette ink: palette with an app's ink, one mode at a time, e.g.
+  # withInk palettes.linen.light inks.attn.light. accentName becomes null
+  # (unknown) unless the ink is the palette's own accent.
+  withInk = palette: ink: let
+    final = builtins.removeAttrs palette ["noHash" "accentName" "isDark"] // inkRoles ink;
+  in
+    final
+    // {
+      inherit (palette) isDark;
+      accentName =
+        if ink.accent == palette.accent
+        then palette.accentName
+        else null;
+      noHash = builtins.mapAttrs (_: stripHash) final;
+    };
+
+  # Linen as a full palette: Catppuccin's hue slots (status and ANSI start
+  # from its stepped values) with Linen's neutrals in the neutral slots, so
+  # the slot-derived defaults land on the right roles; the rest in `roles`.
+  mkLinen = mode: let
+    n = linen.${mode};
+    isDark = mode == "dark";
+    hues =
+      if isDark
+      then catppuccinMocha
+      else catppuccin;
+    slots =
+      hues
+      // {
+        base = n.surface;
+        mantle = n.surfaceContainerLow;
+        surface0 = n.surfaceContainer;
+        surface1 = n.surfaceContainerHigh;
+        surface2 = n.surfaceContainerHighest;
+        crust =
+          if isDark
+          then n.surface
+          else n.surfaceContainerHigh;
+        text = n.fg;
+        subtext1 = mix n.fg n.fgMuted 0.5;
+        subtext0 = n.fgMuted;
+        overlay2 = n.fgFaint;
+        overlay1 = n.fgFaint;
+        overlay0 = n.fgFaint;
+      };
+    sheet = n.surfaceContainerLow;
+  in
+    mkPalette {
+      inherit slots isDark;
+      inherit (inks.system.${mode}) onAccent;
+      roles =
+        builtins.removeAttrs (inkRoles inks.system.${mode}) ["focus"]
+        // {
+          inherit (n) outlineVariant;
+          onInverseSurface =
+            if isDark
+            then n.surface
+            else sheet;
+          hairlineSoft = mix n.fg sheet 0.13;
+          hairline = mix n.fg sheet 0.26;
+          hairlineStrong = mix n.fg sheet 0.42;
+          tint5 = mix n.fg sheet 0.05;
+          tint10 = mix n.fg sheet 0.10;
+          tint16 = mix n.fg sheet 0.16;
+        }
+        // lib.optionalAttrs (!isDark) {
+          inherit
+            (palettes.catppuccin.light)
+            error
+            warning
+            success
+            info
+            ansiRed
+            ansiGreen
+            ansiYellow
+            ansiBlue
+            ansiMagenta
+            ansiCyan
+            ;
+          mode = "#ad3d92"; # pink, Catppuccin's #b04095 one step deeper: 4.5:1 against the ground (onMode)
+        };
+    };
+  palettes.linen = lib.genAttrs ["light" "dark"] mkLinen;
 in {
   flake = {
-    inherit theme themeNoHash catppuccin catppuccinMocha fonts palettes color;
+    inherit theme themeNoHash catppuccin catppuccinMocha fonts palettes inks withInk dataPalette color;
   };
 }

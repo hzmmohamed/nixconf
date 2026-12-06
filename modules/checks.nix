@@ -7,7 +7,9 @@
 # system.md (extra/theme-palette.py CONTRACT) holds for the static Catppuccin
 # palettes and for wallpaper palettes generated (matugen + the same generator
 # the hosts run) from both bundled default wallpapers, in light and dark; and
-# no themed module hardcodes a hex colour (modules/theme.nix is the one place).
+# no themed module hardcodes a hex colour (modules/theme.nix is the one place);
+# the chart palette (dataPalette) keeps its contrast, colour-blind separation
+# and slot-1 hue rules on both papers (packages/design-data-check.py).
 #
 # phone-profile: butternut's phone profile (dictation-server, phone.profile)
 # has exactly the shape the app parses (data classes of apps/phone/…/
@@ -19,6 +21,10 @@
 # phone-design: Grove's generated resources (modules/packages/phone-design.nix:
 # palette.xml light/dark, the Plex fonts, their licence) are checked in exactly
 # as a fresh render writes them, and the ink keeps its contrast contract.
+#
+# design-tokens: the web targets' CSS and JSON tokens (modules/packages/
+# design-tokens.nix) are checked in under design/tokens exactly as a fresh
+# render writes them: no changed, missing or extra file.
 #
 # attn-wiring: hazel and butternut run attn instead of ActivityWatch (the
 # attn feature): daemon + sensor, a shared dir:// sink (group attn-sink,
@@ -48,6 +54,34 @@
         lib.filterAttrs (k: v: builtins.isString v || k == "accentName")
         (builtins.removeAttrs self.palettes.catppuccin.${mode} ["noHash"])
       ));
+    # Linen (the apps' paper) as-is and with each app's ink applied, light
+    # and dark in one file. `ink` marks the palette as inked, so --check also
+    # holds accent/accentText/selection to text grade on ground, sheet and
+    # control (theme-palette.py INK_CONTRACT).
+    jsonPalette = p:
+      lib.filterAttrs (k: v: builtins.isString v || k == "accentName")
+      (builtins.removeAttrs p ["noHash"]);
+    linenJson = name: inked:
+      pkgs.writeText "linen-${name}.json" (builtins.toJSON (lib.genAttrs ["light" "dark"] (mode:
+            jsonPalette (inked mode) // {ink = name;})));
+    linenChecks =
+      [(linenJson "palette" (mode: self.palettes.linen.${mode}))]
+      ++ lib.mapAttrsToList (app: ink:
+        linenJson "ink-${app}" (mode: self.withInk self.palettes.linen.${mode} ink.${mode}))
+      self.inks;
+    # The chart palette (theme.nix dataPalette) per paper, light and dark in
+    # one file each: the surfaces it sits on, and the marks with every app's
+    # ink (slot 1 keeps its hue away from them).
+    dataChecker = ./packages/design-data-check.py;
+    modes = ["light" "dark"];
+    dataSurfaces = name:
+      pkgs.writeText "data-surfaces-${name}.json" (builtins.toJSON (lib.genAttrs modes (mode: {
+        inherit (self.palettes.${name}.${mode}) surface surfaceContainerLow;
+      })));
+    dataMarks = name:
+      pkgs.writeText "data-marks-${name}.json" (builtins.toJSON (lib.genAttrs modes (mode:
+        self.dataPalette.${name}.${mode}
+        // {inks = lib.unique (lib.mapAttrsToList (_: ink: ink.${mode}.accent) self.inks);})));
     # Themed modules: every .nix file that may read the palette
     # (wrappedPrograms/noctalia/noctalia.nix is the dead v4 config).
     nixOnly = name:
@@ -59,14 +93,16 @@
       };
     # What phone-design writes, as checked in (only those paths: Kotlin edits
     # don't rebuild the check).
-    phoneMain = ../apps/phone/core/src/main;
+    phoneRoot = ../apps/phone;
     phoneDesigned = lib.fileset.toSource {
-      root = phoneMain;
+      root = phoneRoot;
       fileset = lib.fileset.unions (map lib.fileset.maybeMissing [
-        (phoneMain + "/res/values/palette.xml")
-        (phoneMain + "/res/values-night/palette.xml")
-        (phoneMain + "/res/font")
-        (phoneMain + "/assets/licenses/IBM-Plex-OFL.txt")
+        (phoneRoot + "/core/src/main/res/values/palette.xml")
+        (phoneRoot + "/core/src/main/res/values-night/palette.xml")
+        (phoneRoot + "/core/src/main/res/font")
+        (phoneRoot + "/core/src/main/assets/licenses/IBM-Plex-OFL.txt")
+        (phoneRoot + "/prune/src/main/res/values/palette_ink.xml")
+        (phoneRoot + "/prune/src/main/res/values-night/palette_ink.xml")
       ]);
     };
     mossMain = ../apps/phone/moss/src/main;
@@ -76,6 +112,13 @@
         (mossMain + "/res/values/palette.xml")
         (mossMain + "/res/values-night/palette.xml")
       ]);
+    };
+    # What design-tokens writes, as checked in (every file under the directory,
+    # so a stray one is reported too).
+    tokensDir = ../design/tokens;
+    tokensDesigned = lib.fileset.toSource {
+      root = ../design;
+      fileset = lib.fileset.maybeMissing tokensDir;
     };
     # butternut serves the phone profile (dictation-server, phone.enable).
     phoneProfile = self.nixosConfigurations.butternut.config.preferences.dictation-server.phone.profile;
@@ -173,6 +216,12 @@
             fail=0
             echo "== Catppuccin (modules/theme.nix)"
             python3 ${generator} --check ${paletteJson "light"} --check ${paletteJson "dark"} || fail=1
+            echo "== Linen (modules/theme.nix), as-is and with each app's ink"
+            python3 ${generator} ${lib.concatMapStringsSep " " (f: "--check ${f}") linenChecks} || fail=1
+            ${lib.concatMapStrings (paper: ''
+              echo "== chart palette on ${paper} (modules/theme.nix dataPalette)"
+              python3 ${dataChecker} ${dataSurfaces paper} ${dataMarks paper} || fail=1
+            '') ["catppuccin" "linen"]}
 
             mkdir -p empty
             for which in light dark; do
@@ -232,17 +281,17 @@
             echo "== checked-in files vs a fresh render"
             cd ${render}
             for f in $(find moss -type f | sort); do
-              if ! cmp -s "$f" "${mossDesigned}/''${f#moss/}"; then
-                echo "differs or missing: apps/phone/moss/src/main/''${f#moss/}"; fail=1
+              if ! cmp -s "$f" "${mossDesigned}/''${f#moss/src/main/}"; then
+                echo "differs or missing: apps/phone/$f"; fail=1
               fi
             done
             for f in $(find . -path ./moss -prune -o -type f -print | sort); do
               if ! cmp -s "$f" "${phoneDesigned}/$f"; then
-                echo "differs or missing: apps/phone/core/src/main/''${f#./}"; fail=1
+                echo "differs or missing: apps/phone/''${f#./}"; fail=1
               fi
             done
-            for f in $(cd ${phoneDesigned} && find res/font -type f 2>/dev/null); do
-              [ -e "$f" ] || { echo "not generated: apps/phone/core/src/main/$f"; fail=1; }
+            for f in $(cd ${phoneDesigned} && find core/src/main/res/font -type f 2>/dev/null); do
+              [ -e "$f" ] || { echo "not generated: apps/phone/$f"; fail=1; }
             done
             [ "$fail" = 0 ] || { echo "regenerate: nix run .#phone-design"; exit 1; }
             touch $out
@@ -256,6 +305,30 @@
               diff ${render}/assets/fleet.json ${../apps/phone/core/src/main/assets/fleet.json} || true
               echo "regenerate: nix run .#phone-fleet"; exit 1
             fi
+            touch $out
+          '';
+
+        design-tokens = let
+          inherit (self'.packages.design-tokens) render;
+        in
+          pkgs.runCommand "design-tokens-check" {
+            nativeBuildInputs = [pkgs.diffutils pkgs.findutils];
+          } ''
+            set -u
+            fail=0
+            echo "== design/tokens vs a fresh render"
+            cd ${render}
+            for f in $(find . -type f | sort); do
+              if ! cmp -s "$f" "${tokensDesigned}/tokens/$f"; then
+                echo "differs or missing: design/tokens/''${f#./}"; fail=1
+              fi
+            done
+            if [ -d ${tokensDesigned}/tokens ]; then
+              for f in $(cd ${tokensDesigned}/tokens && find . -type f | sort); do
+                [ -e "$f" ] || { echo "not generated: design/tokens/''${f#./}"; fail=1; }
+              done
+            fi
+            [ "$fail" = 0 ] || { echo "regenerate: nix run .#design-tokens"; exit 1; }
             touch $out
           '';
 

@@ -27,6 +27,9 @@
     cfg = config.preferences.data-usage;
     user = config.preferences.user.name;
     src = ./data-usage;
+    # The report's colours: the system design tokens (Linen), inlined whole
+    # into the page by report.py; fixed, not the desktop palette.
+    tokensCss = ../../../design/tokens/system/tokens.css;
     py = pkgs.python3;
     docker = config.virtualisation.docker;
     phoneIps =
@@ -46,6 +49,7 @@
       } ''
         makeWrapper ${py}/bin/python3 $out/bin/data-usage \
           --add-flags ${src}/cli.py \
+          --set DATA_USAGE_TOKENS_CSS ${tokensCss} \
           --suffix PATH : /etc/profiles/per-user/${user}/bin:${lib.makeBinPath ([pkgs.git pkgs.libnotify pkgs.xdg-utils pkgs.bash pkgs.systemd] ++ lib.optional tailscale.enable tailscale.package)}
       '';
     exe = lib.getExe cli;
@@ -186,14 +190,6 @@
 
       preferences.trustedNetworks.allowedTCPPorts = [cfg.routesPort];
 
-      # Chart colours for the report, rendered per mode (light/dark).
-      preferences.theme.files."data-usage.json" = p:
-        builtins.toJSON {
-          inherit (p) surface fg fgMuted fgFaint hairline hairlineSoft accent warning error success;
-          inherit (p) series1 series2 series3 series4 seriesOther;
-          surfaceLow = p.surfaceContainerLow;
-        };
-
       home-manager.users.${user} = {
         systemd.user.services.data-usage-refresh = {
           Unit.Description = "Data usage: tokens, threads, report page, warnings";
@@ -242,6 +238,9 @@
     checks.data-usage = pkgs.runCommand "data-usage-check" {nativeBuildInputs = [pkgs.python3];} ''
       cp -r ${./data-usage} data-usage
       export HOME=$TMPDIR
+      export DATA_USAGE_TOKENS_CSS=${../../../design/tokens/system/tokens.css}
+      export DATA_USAGE_TOKENS_JSON=${../../../design/tokens/system/tokens.json}
+      export DATA_USAGE_DDC_PY=${../../packages/design-data-check.py}
       python3 -m unittest discover -s data-usage/tests -v
       touch $out
     '';
