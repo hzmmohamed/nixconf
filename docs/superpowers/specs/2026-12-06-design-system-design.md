@@ -216,8 +216,9 @@ hand-over. Each step leaves every app working.
 
 ## 8. Open
 
-- The owner has not re-read this document since the amendment.
-- Prune: keep the pastel paper with a plum ink (as written, my call), or
-  move Prune to Linen with its own palette file.
+- The owner has not re-read this document since the amendment, but
+  confirmed its two consequences on the question card (2026-12-06):
+  Prune keeps the pastel paper with a plum ink, and the plan is built
+  task by task with a reviewer per task.
 - The `GroveTheme.kt` note in §5.5 no longer needs a change, since the
   phone keeps the old layer order.

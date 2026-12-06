@@ -26,8 +26,8 @@ answer.
 Consequence: a paper is chosen per app. Linen is the default; Grove's is
 the pastel one.
 
-Agent's call, not the owner's, and not yet confirmed: Prune shares
-Grove's phone palette file, so it keeps the pastel paper too and only
-gains its plum ink.
+Prune (confirmed by the owner, 2026-12-06): it shares Grove's phone
+palette file, so it keeps the pastel paper too and only gains its plum
+ink.
 
-Open: the Prune call above; the web edition (audit gaps 6 to 11).
+Open: the web edition (audit gaps 6 to 11).
