@@ -9,7 +9,8 @@
     kdeconnect = config.home-manager.users.${user}.services.kdeconnect.package;
 
     # kdeconnectd announces itself (broadcast + `customDevices`, i.e. the
-    # phone's tailnet IP) only at start and on a network change. When the
+    # phone's tailnet IP, see `seedCustomDevices`) only at start and on a
+    # network change. When the
     # phone's Tailscale idles out and comes back, or the TCP link dies, nobody
     # reconnects until a manual refresh. Re-announce while a paired device is
     # unreachable: a few UDP packets, and nothing at all once it's connected.
@@ -22,6 +23,32 @@
         if [ -n "$(comm -23 <(echo "$paired") <(echo "$reachable"))" ]; then
           kdeconnect-cli --refresh
         fi
+      '';
+    };
+
+    # Phones and tablets in the hosts registry: their tailnet addresses.
+    phoneAddrs =
+      lib.filter (a: a != null) (map (h: h.ts4 or null)
+        (lib.filter (h: lib.elem "phone" (h.roles or [])) (lib.attrValues self.hosts)));
+
+    # Announce to the phones' tailnet addresses as well as by broadcast
+    # ("add device by IP" in the KDE Connect settings, done declaratively).
+    # The broadcast's reply is a TCP connection to this host's LAN address,
+    # which the firewall drops on any Wi-Fi that isn't a trusted connection
+    # (a new router, an imperative `home 1` duplicate, the hotspot). An
+    # identity packet sent to the phone's tailnet IP makes it connect back
+    # over tailscale0, which is trusted everywhere. kdeconnectd owns the
+    # rest of the file (QSettings): set only this key, before it starts.
+    seedCustomDevices = pkgs.writeShellApplication {
+      name = "kdeconnect-seed-custom-devices";
+      runtimeInputs = [pkgs.coreutils pkgs.gnused pkgs.gnugrep];
+      text = ''
+        f=''${XDG_CONFIG_HOME:-$HOME/.config}/kdeconnect/config
+        line=${lib.escapeShellArg "customDevices=${lib.concatStringsSep ", " phoneAddrs}"}
+        mkdir -p "$(dirname "$f")"
+        [ -e "$f" ] || printf '[General]\n' >"$f"
+        grep -q '^\[General\]' "$f" || printf '\n[General]\n' >>"$f"
+        sed -i -e '/^customDevices=/d' -e "/^\[General\]/a $line" "$f"
       '';
     };
 
@@ -256,6 +283,7 @@
           PartOf = ["graphical-session.target"];
           Requisite = ["sway-session.target"];
         };
+        Service.ExecStartPre = lib.mkIf (phoneAddrs != []) [(lib.getExe seedCustomDevices)];
       };
       systemd.user.services.kdeconnect-indicator = {
         Unit = {
