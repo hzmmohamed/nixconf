@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Moss: the phone's home screen. Default home app (HOME category); HyperOS then uses
-     three-button navigation (design §3). Nothing runs in the background: status is pulled
-     when home shows. -->
+     three-button navigation (design §3). Status is pulled when home shows. One service:
+     MossListener, a notification listener the system binds once the user grants notification
+     access (Settings → Now playing; off until then). Moss does no work in it and ignores
+     notification contents: it exists only because MediaSessionManager.getActiveSessions needs
+     a listener owned by the caller. Players' sessions are watched only while home is resumed. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
@@ -78,5 +81,17 @@
         <receiver
             android:name=".data.TermuxResultReceiver"
             android:exported="false" />
+
+        <!-- Now playing (design/moss-media): the access getActiveSessions needs. Bound by the
+             system only after the user grants notification access. -->
+        <service
+            android:name=".data.MossListener"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

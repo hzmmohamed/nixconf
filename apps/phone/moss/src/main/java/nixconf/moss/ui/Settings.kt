@@ -155,6 +155,7 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
 
         Section("Home")
         SettingsRow("Apps on home and hidden", supporting = "${m.favouriteEntries.size} of 6 on home · ${m.hidden.size} hidden", trailing = SettingsTrailing.Chevron) { m.page = Page.Apps }
+        NowPlayingRow { m.openSystem(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }
 
         Section("Search shows")
         Text(

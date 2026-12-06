@@ -33,6 +33,7 @@ import nixconf.core.fleet.load
 import nixconf.moss.data.Apps
 import nixconf.moss.data.Brightness
 import nixconf.moss.data.Files
+import nixconf.moss.data.MediaSessions
 import nixconf.moss.data.Prefs
 import nixconf.moss.data.StatusRepo
 import nixconf.moss.data.TermuxResults
@@ -95,6 +96,8 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
     private val files = Files(context)
     val brightness = Brightness(context, prefs)
     val wallpapers = Wallpapers(context, http)
+    /** Now playing (design/moss-media): watched only while home is resumed (HomeActivity). */
+    val media = MediaSessions(context, scope) { showSnack(it, error = true) }
     private val frecency = Frecency { System.currentTimeMillis() }.apply { fromJson(prefs.frecency) }
     private val ownSettings = CommandEntry("moss", "Moss settings", CommandSpec.App(context.packageName))
     private val pageCommands = listOf(
