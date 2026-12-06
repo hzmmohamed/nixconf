@@ -1,5 +1,7 @@
 package nixconf.phone.butternut
 
+import nixconf.core.fleet.Route
+import nixconf.core.fleet.RouteClient
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -79,7 +81,7 @@ class RouteReceiver : BroadcastReceiver() {
         val app = AppServices.of(context)
         app.scope.launch {
             try {
-                val client = RouteClient(app.http)
+                val client = RouteClient(app.http, ROUTES_URL)
                 val first = client.fetch()
                 RouteNotice.update(context, first)
                 if (needsRetry(first)) {

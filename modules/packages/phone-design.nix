@@ -1,10 +1,11 @@
-# phone-design: Grove's design resources, rendered from the repo's palette and
+# phone-design: Grove's (and Moss's ink) design resources, rendered from the repo's palette and
 # fonts into apps/phone/core/src/main/ (docs/plans/2026-11-29-grove-design-
 # system.md §6), so Gradle and CI stay Nix-free:
 #
 #   res/values{,-night}/palette.xml   one <color name="paper_…"> per role (§2)
 #   res/font/plex_*.ttf               IBM Plex Sans Arabic 400/500/600, Plex Mono 400
 #   assets/licenses/IBM-Plex-OFL.txt  the fonts' licence, shipped in the APK
+#   apps/phone/moss/src/main/res/values{,-night}/palette.xml   Moss's ink only
 #
 #   nix run .#phone-design    (re)writes those files in the current checkout
 #
@@ -53,12 +54,29 @@
       onAccent = p.onSuccess;
     };
   roles = mode: lib.getAttrs order (grove self.palettes.catppuccin.${mode});
+  # Moss's ink is teal (design/moss/decision.md 5A): the palette's text-grade
+  # cyan (Latte teal stepped to ansiCyan in light mode, Mocha teal in dark).
+  # Moss overrides only the ink in its own module (apps/phone/moss/src/main/res);
+  # the rest of the paper comes from :core.
+  moss = p:
+    p
+    // {
+      accent = p.ansiCyan;
+      onAccent = p.onSuccess;
+    };
+  mossOrder = ["accent" "onAccent"];
+  mossRoles = mode: lib.getAttrs order (moss self.palettes.catppuccin.${mode});
 in {
   perSystem = {pkgs, ...}: let
     rolesJson = pkgs.writeText "phone-design-roles.json" (builtins.toJSON {
       inherit order;
       light = roles "light";
       dark = roles "dark";
+    });
+    mossJson = pkgs.writeText "phone-design-moss.json" (builtins.toJSON {
+      order = mossOrder;
+      light = mossRoles "light";
+      dark = mossRoles "dark";
     });
     plex = "${pkgs.ibm-plex}/share/fonts/truetype";
     # Android resource names (lowercase, underscores) → nixpkgs file names.
@@ -76,6 +94,7 @@ in {
         nativeBuildInputs = [pkgs.python3];
       } ''
         python3 ${./phone-design.py} render ${rolesJson} $out/res
+        python3 ${./phone-design.py} render ${mossJson} $out/moss/res
         mkdir -p $out/res/font $out/assets/licenses
         ${lib.concatStrings (lib.mapAttrsToList (res: file: ''
             cp ${plex}/${file}.ttf $out/res/font/${res}.ttf
@@ -90,12 +109,17 @@ in {
       passthru = {
         inherit render;
         roles = rolesJson;
+        moss = mossJson;
       };
       text = ''
         root=$(git rev-parse --show-toplevel)
         main="$root/apps/phone/core/src/main"
         cd ${render}
-        find . -type f | while read -r f; do
+        find moss -type f | while read -r f; do
+          install -Dm644 "$f" "$root/apps/phone/moss/src/main/''${f#moss/}"
+          echo "wrote apps/phone/moss/src/main/''${f#moss/}"
+        done
+        find . -path ./moss -prune -o -type f -print | while read -r f; do
           install -Dm644 "$f" "$main/$f"
           echo "wrote apps/phone/core/src/main/''${f#./}"
         done

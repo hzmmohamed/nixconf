@@ -110,6 +110,12 @@ is waiting. A question written in a message shows as "done".
   user may see only the dialog): say what you found, name the options,
   put your recommendation first and mark it. When a card or page shows
   the same decisions, use its numbers and labels.
+- T3's card has no "Other" and no notes: typed text replaces the pick,
+  and a click sends at once. So each option is a whole answer (label:
+  the answer; description: what you do next). Need words (details,
+  changes)? Ask for them in the question: "type them below (📎 for
+  screenshots)", options only for the wordless outcomes. Never ask the
+  user to pick a category and then explain.
 - A password, token, PIN or login: T3's `request_secret`, never chat.
 - A choice you can make and undo is not a question: make it, say so.
 - Away (below): no question tool at all.

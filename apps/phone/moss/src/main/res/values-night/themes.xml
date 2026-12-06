@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dark variant of values/themes.xml (paper_* resolve to their values-night colours). -->
+<resources>
+    <style name="Theme.Moss" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/paper_surface</item>
+        <item name="android:colorAccent">@color/paper_accent</item>
+        <!-- Moss draws its own dark palette (values-night): no forced inversion (HyperOS "dark mode for apps"). -->
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

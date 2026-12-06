@@ -14,6 +14,8 @@
 # profile/Profile.kt, walked by dictation/phone-profile-check.py) and the
 # values it relies on (version, servers, four hashed Parakeet files).
 #
+# phone-fleet: apps/phone/core/src/main/assets/fleet.json is a fresh render of
+# the hosts registry (modules/packages/phone-fleet.nix).
 # phone-design: Grove's generated resources (modules/packages/phone-design.nix:
 # palette.xml light/dark, the Plex fonts, their licence) are checked in exactly
 # as a fresh render writes them, and the ink keeps its contrast contract.
@@ -65,6 +67,14 @@
         (phoneMain + "/res/values-night/palette.xml")
         (phoneMain + "/res/font")
         (phoneMain + "/assets/licenses/IBM-Plex-OFL.txt")
+      ]);
+    };
+    mossMain = ../apps/phone/moss/src/main;
+    mossDesigned = lib.fileset.toSource {
+      root = mossMain;
+      fileset = lib.fileset.unions (map lib.fileset.maybeMissing [
+        (mossMain + "/res/values/palette.xml")
+        (mossMain + "/res/values-night/palette.xml")
       ]);
     };
     # butternut serves the phone profile (dictation-server, phone.enable).
@@ -208,7 +218,7 @@
           '';
 
         phone-design = let
-          inherit (self'.packages.phone-design) render roles;
+          inherit (self'.packages.phone-design) render roles moss;
         in
           pkgs.runCommand "phone-design-check" {
             nativeBuildInputs = [pkgs.python3 pkgs.diffutils];
@@ -217,9 +227,16 @@
             fail=0
             echo "== ink contrast"
             python3 ${./packages/phone-design.py} check ${roles} || fail=1
+            echo "== Moss's ink contrast"
+            python3 ${./packages/phone-design.py} check ${moss} || fail=1
             echo "== checked-in files vs a fresh render"
             cd ${render}
-            for f in $(find . -type f | sort); do
+            for f in $(find moss -type f | sort); do
+              if ! cmp -s "$f" "${mossDesigned}/''${f#moss/}"; then
+                echo "differs or missing: apps/phone/moss/src/main/''${f#moss/}"; fail=1
+              fi
+            done
+            for f in $(find . -path ./moss -prune -o -type f -print | sort); do
               if ! cmp -s "$f" "${phoneDesigned}/$f"; then
                 echo "differs or missing: apps/phone/core/src/main/''${f#./}"; fail=1
               fi
@@ -228,6 +245,17 @@
               [ -e "$f" ] || { echo "not generated: apps/phone/core/src/main/$f"; fail=1; }
             done
             [ "$fail" = 0 ] || { echo "regenerate: nix run .#phone-design"; exit 1; }
+            touch $out
+          '';
+
+        phone-fleet = let
+          inherit (self'.packages.phone-fleet) render;
+        in
+          pkgs.runCommand "phone-fleet-check" {nativeBuildInputs = [pkgs.diffutils];} ''
+            if ! cmp -s ${render}/assets/fleet.json ${../apps/phone/core/src/main/assets/fleet.json}; then
+              diff ${render}/assets/fleet.json ${../apps/phone/core/src/main/assets/fleet.json} || true
+              echo "regenerate: nix run .#phone-fleet"; exit 1
+            fi
             touch $out
           '';
 

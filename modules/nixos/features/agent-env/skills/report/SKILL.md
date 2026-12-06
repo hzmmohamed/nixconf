@@ -57,7 +57,8 @@ Under six lines, nothing the card already says:
 
 If the report ends in a decision you cannot continue without and the
 user is attended, ask it with the question tool after the card, using
-the card's wording.
+the card's wording (each option a whole answer: T3 has no "Other" or
+notes, typed text replaces the pick).
 
 ## Without T3 Code
 

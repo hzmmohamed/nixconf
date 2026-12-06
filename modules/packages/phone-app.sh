@@ -1,31 +1,34 @@
 # phone-app — body of the `phone-app` package (modules/packages/phone-app.nix,
 # which prepends android_home, java_home, aapt2, sherpa_aar, vad_assets, adb). Not a
 # standalone script. Runs Gradle on apps/phone/ of the repo the current
-# directory is in: three apps, Pollen (:app, the dictation keyboard), Grove
-# (:grove, the voice diary) and Prune (:prune, notification-category cleanup),
-# and the library they use (:core).
+# directory is in: four apps, Pollen (:app, the dictation keyboard), Grove
+# (:grove, the voice diary), Prune (:prune, notification-category cleanup) and
+# Moss (:moss, the home-screen launcher), and the library they use (:core).
 
 # Served by dictation-server's phone profile (preferences.dictation-server.phone).
 state=/var/lib/phone-profile
 
 usage() {
   cat >&2 <<EOF
-usage: phone-app build [--release | --alpha] [--force] [pollen | grove | prune | all] [-- <gradle args>]
+usage: phone-app build [--release | --alpha] [--force] [pollen | grove | prune | moss | moss-lock | all] [-- <gradle args>]
        phone-app test [--force] [-- <gradle args>]
-       phone-app install [pollen | grove | prune]
+       phone-app install [pollen | grove | prune | moss | moss-lock]
        phone-app publish
 
   pollen     the default: Pollen (nixconf.phone), APKs under apps/phone/app/build/outputs/apk/
   grove      Grove (nixconf.grove), APKs under apps/phone/grove/build/outputs/apk/
   prune      Prune (nixconf.prune), APKs under apps/phone/prune/build/outputs/apk/
-  all        all three
+  moss       Moss (nixconf.moss), APKs under apps/phone/moss/build/outputs/apk/
+  moss-lock  Moss Lock (nixconf.moss.lock), the double-tap-to-lock companion; install it
+             over adb (Play Protect blocks it from a file), signed with Moss's keys
+  all        all five
   build      debug APK → …/apk/debug/<app|grove>-debug.apk
   --release  signed with ~/.config/phone-app/release.jks (Pollen), grove-release.jks
-             (Grove) or prune-release.jks (Prune) → …/apk/release/<module>-release.apk
-  --alpha    "Pollen α" / "Grove α" / "Prune α" (<id>.alpha, installs next to the real
+             (Grove), prune-release.jks (Prune) or moss-release.jks (Moss) → …/apk/release/<module>-release.apk
+  --alpha    "Pollen α" / "Grove α" / "Prune α" / "Moss α" (<id>.alpha, installs next to the real
              app), signed with ~/.config/phone-app/alpha.jks if present (one key for
              all), else the debug key → …/apk/alpha/<module>-alpha.apk (what CI builds)
-  test       JVM unit tests and Android lint of every module (app, core, grove, prune)
+  test       JVM unit tests and Android lint of every module (app, core, grove, prune, moss, moss-lock)
   install    adb install -r the release APK (else the debug one) to the phone on USB
   publish    copy Pollen's release APK to $state/app/ and point app.json at it
              (Pollen's in-app update picks it up; no redeploy). Grove has no
@@ -52,7 +55,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --release) release=1 ;;
     --alpha) alpha=1 ;;
-    pollen | grove | prune | all) which=$1 ;;
+    pollen | grove | prune | moss | moss-lock | all) which=$1 ;;
     --force) force=1 ;;
     --)
       shift
@@ -79,12 +82,12 @@ root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside the nixconf
 # Gradle module per app; its APK for a build type (debug, release, alpha).
 module() {
   case "$1" in
-    grove | prune) echo "$1" ;;
+    grove | prune | moss | moss-lock) echo "$1" ;;
     *) echo app ;;
   esac
 }
 apk() { echo "$root/apps/phone/$(module "$1")/build/outputs/apk/$2/$(module "$1")-$2.apk"; }
-apps() { if [ "$which" = all ]; then echo pollen grove prune; else echo "$which"; fi; }
+apps() { if [ "$which" = all ]; then echo pollen grove prune moss moss-lock; else echo "$which"; fi; }
 release_apk=$(apk pollen release)
 
 # Signing inputs, outside git (back them up in the vault: a lost key means
@@ -100,6 +103,9 @@ grove_props=$signing_dir/grove-signing.properties
 # Prune's too (none yet: a release build of Prune needs both files).
 prune_keystore=$signing_dir/prune-release.jks
 prune_props=$signing_dir/prune-signing.properties
+# Moss's too (none yet).
+moss_keystore=$signing_dir/moss-release.jks
+moss_props=$signing_dir/moss-signing.properties
 
 run_gradle() {
   export ANDROID_HOME=$android_home ANDROID_SDK_ROOT=$android_home JAVA_HOME=$java_home
@@ -115,17 +121,21 @@ run_gradle() {
 # count, versionName = short rev (+ -dirty). Grove: versionCode = the count of
 # commits touching Grove (its module and :core), versionName = <base in
 # grove/build.gradle.kts>.<that count>-<short rev>. Prune: the same, over
-# apps/phone/prune and :core.
+# apps/phone/prune and :core; Moss over apps/phone/moss and :core.
 version_args() {
-  local code name grove_code prune_code
+  local code name grove_code prune_code moss_code lock_code
   code=$(git -C "$root" rev-list --count HEAD)
   name=$(git -C "$root" rev-parse --short HEAD)
   [ -z "$(git -C "$root" status --porcelain)" ] || name=$name-dirty
   grove_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/grove apps/phone/core)
   prune_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/prune apps/phone/core)
+  moss_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/moss apps/phone/core)
+  lock_code=$(git -C "$root" rev-list --count HEAD -- apps/phone/moss-lock)
   echo "-PversionCode=$code" "-PversionName=$name" \
     "-PgroveVersionCode=$grove_code" "-PgroveVersionName=$grove_code-$name" \
-    "-PpruneVersionCode=$prune_code" "-PpruneVersionName=$prune_code-$name"
+    "-PpruneVersionCode=$prune_code" "-PpruneVersionName=$prune_code-$name" \
+    "-PmossVersionCode=$moss_code" "-PmossVersionName=$moss_code-$name" \
+    "-PmossLockVersionCode=$lock_code" "-PmossLockVersionName=$lock_code-$name"
 }
 
 # Gradle tasks: assemble<Type> for each selected app.
@@ -145,6 +155,10 @@ need_signing() {
       prune)
         [ -f "$prune_keystore" ] && [ -f "$prune_props" ] && continue
         die "build --release prune needs $prune_keystore and $prune_props (as Grove's, with alias prune)"
+        ;;
+      moss | moss-lock)
+        [ -f "$moss_keystore" ] && [ -f "$moss_props" ] && continue
+        die "build --release moss needs $moss_keystore and $moss_props (as Grove's, with alias moss)"
         ;;
     esac
   done
@@ -184,6 +198,9 @@ case "$cmd" in
       if [ -f "$prune_keystore" ] && [ -f "$prune_props" ]; then
         release_signing+=("-PpruneReleaseStoreFile=$prune_keystore" "-PpruneSigningProperties=$prune_props")
       fi
+      if [ -f "$moss_keystore" ] && [ -f "$moss_props" ]; then
+        release_signing+=("-PmossReleaseStoreFile=$moss_keystore" "-PmossSigningProperties=$moss_props")
+      fi
       run_gradle $(tasks Release) $(version_args) "${release_signing[@]}"
       type=release
     elif [ "$alpha" = 1 ]; then
@@ -206,17 +223,19 @@ case "$cmd" in
     guard
     # --continue: one module's failures don't hide another's results. Lint errors fail the run:
     # a missing permission there was a crash on the phone (Grove's unlock prompt).
-    run_gradle --continue :app:testDebugUnitTest :core:testDebugUnitTest :grove:testDebugUnitTest :prune:testDebugUnitTest \
-      :app:lintDebug :core:lintDebug :grove:lintDebug :prune:lintDebug
+    run_gradle --continue :app:testDebugUnitTest :core:testDebugUnitTest :grove:testDebugUnitTest :prune:testDebugUnitTest :moss:testDebugUnitTest :moss-lock:testDebugUnitTest \
+      :app:lintDebug :core:lintDebug :grove:lintDebug :prune:lintDebug :moss:lintDebug :moss-lock:lintDebug
     ;;
   install)
-    [ "$which" != all ] || die "install one app at a time: pollen, grove or prune"
+    [ "$which" != all ] || die "install one app at a time: pollen, grove, prune, moss or moss-lock"
     apk=$(apk "$which" release)
     [ -f "$apk" ] || apk=$(apk "$which" debug)
     [ -f "$apk" ] || die "no APK yet: run 'phone-app build $which' first"
     case "$which" in
       grove) id=nixconf.grove data="its diary entries" ;;
       prune) id=nixconf.prune data="its change log (restore the categories first)" ;;
+      moss) id=nixconf.moss data="its favourites, gestures and settings" ;;
+      moss-lock) id=nixconf.moss.lock data="nothing (turn its accessibility service on again)" ;;
       *) id=nixconf.phone data="the app's drafts" ;;
     esac
     echo "phone-app: installing $apk"

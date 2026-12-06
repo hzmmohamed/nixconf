@@ -107,3 +107,86 @@ class Route(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhoneExtras(unittest.TestCase):
+    """Moss's hints: verdict (figures only), agents waiting and server mode (everyone)."""
+
+    PHONE = "100.88.1.2"
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name, text):
+        (self.dir / name).write_text(text)
+
+    def test_verdict_only_with_figures(self):
+        extras = {"verdict": "over_pace", "waiting": 0, "server_mode": False}
+        phone = routes.routes_body(STATUS, {}, requester=self.PHONE, figure_clients={self.PHONE}, extras=extras)
+        self.assertEqual(phone["you"]["verdict"], "over_pace")
+        other = routes.routes_body(STATUS, {}, requester="100.64.0.8", figure_clients={self.PHONE}, extras=extras)
+        self.assertNotIn("verdict", other["you"])
+        self.assertNotIn("verdict", other)
+
+    def test_counts_for_every_requester(self):
+        extras = {"verdict": "on_track", "waiting": 3, "server_mode": True}
+        body = routes.routes_body(STATUS, {}, requester="100.64.0.8", extras=extras)
+        self.assertEqual(body["waiting"], 3)
+        self.assertIs(body["server_mode"], True)
+
+    def test_no_extras_no_keys(self):
+        body = routes.routes_body(STATUS, {}, requester=self.PHONE, figure_clients={self.PHONE})
+        self.assertNotIn("waiting", body)
+        self.assertNotIn("server_mode", body)
+        self.assertNotIn("verdict", body["you"])
+
+    def test_extras_summed(self):
+        self.write("alice.json", '{"waiting": 1}')
+        self.write("bob.json", '{"waiting": 2, "server_mode": true, "verdict": "used_up"}')
+        e = routes.read_extras(self.dir)
+        self.assertEqual(e["waiting"], 3)
+        self.assertIs(e["server_mode"], True)
+        self.assertEqual(e["verdict"], "used_up")
+
+    def test_extras_missing_dir(self):
+        self.assertEqual(routes.read_extras(self.dir / "nope"), {})
+
+    def test_extras_malformed_ignored(self):
+        self.write("a.json", "not json")
+        self.write("b.json", '{"waiting": "lots"}')
+        self.write("c.json", '{"waiting": 2}')
+        self.write("notes.txt", '{"waiting": 9}')
+        self.assertEqual(routes.read_extras(self.dir), {"waiting": 2, "working": 0, "server_mode": False})
+
+
+class PhoneExtrasAge(unittest.TestCase):
+    def test_stale_status_ignored(self):
+        import os
+        import tempfile
+        import time as t
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "status.json"
+            f.write_text('{"waiting": 4, "server_mode": true}')
+            old = t.time() - 600
+            os.utime(f, (old, old))
+            self.assertEqual(routes.read_extras(d), {})
+            os.utime(f, None)
+            self.assertEqual(routes.read_extras(d)["waiting"], 4)
+
+
+class PhoneExtrasWorking(unittest.TestCase):
+    def test_working_summed_and_passed_on(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.json").write_text('{"waiting": 1, "working": 2}')
+            (Path(d) / "b.json").write_text('{"working": 1, "working_bad": "x"}')
+            e = routes.read_extras(d)
+            self.assertEqual(e["working"], 3)
+            body = routes.routes_body(STATUS, {}, requester="100.64.0.8", extras=e)
+            self.assertEqual(body["working"], 3)
+            self.assertEqual(body["waiting"], 1)

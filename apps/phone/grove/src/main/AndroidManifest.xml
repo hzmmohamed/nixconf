@@ -49,6 +49,10 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Static shortcut "Record" (res/xml/shortcuts.xml; Grove α's in src/alpha). -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Capture. RecordActivity opens over the lock screen from any entry point (tile,

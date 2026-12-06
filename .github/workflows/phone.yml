@@ -1,13 +1,16 @@
 name: phone
 
 # The phone apps (apps/phone/: Pollen, the dictation keyboard; Grove, the
-# voice diary; Prune, notification-category cleanup; :core, what they share)
+# voice diary; Prune, notification-category cleanup; Moss, the home screen;
+# :core, what they share)
 # on GitHub's link instead of the owner's metered one: the Android toolchain
 # (~1.3 GiB) is fetched here. Every push touching them runs every module's JVM
 # tests and builds "Pollen α" (nixconf.phone.alpha), "Grove α"
-# (nixconf.grove.alpha) and "Prune α" (nixconf.prune.alpha), each installing
+# (nixconf.grove.alpha), "Prune α" (nixconf.prune.alpha) and "Moss α"
+# (nixconf.moss.alpha), each installing
 # next to its real app; each branch keeps one pre-release per app
-# (pollen-alpha-<branch>, grove-alpha-<branch>, prune-alpha-<branch>) holding its latest alpha APK,
+# (pollen-alpha-<branch>, grove-alpha-<branch>, prune-alpha-<branch>,
+# moss-alpha-<branch>) holding its latest alpha APK,
 # replaced on every push, for the phone to download, as
 # <app>-alpha-<yyyymmdd-HHMM>-<sha7>.apk (open the release page for the latest).
 on:
@@ -50,7 +53,7 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('apps/phone/**/*.gradle.kts', 'apps/phone/gradle/libs.versions.toml') }}
           restore-keys: gradle-
-      - name: JVM tests and lint (app, core, grove, prune)
+      - name: JVM tests and lint (app, core, grove, prune, moss, moss-lock)
         run: nix run .#phone-app -- test
       # One artifact, a folder per module (app/, core/, grove/).
       - if: always()
@@ -77,7 +80,7 @@ jobs:
           else
             echo "::warning::no POLLEN_ALPHA_KEYSTORE secret: signed with this run's debug key (updates need an uninstall of Pollen α / Grove α)"
           fi
-      - name: Build Pollen α, Grove α and Prune α
+      - name: Build Pollen α, Grove α, Prune α, Moss α and Moss Lock α
         run: nix run .#phone-app -- build --alpha all
       - uses: actions/upload-artifact@v4
         with:
@@ -91,6 +94,14 @@ jobs:
         with:
           name: prune-alpha-apk
           path: apps/phone/prune/build/outputs/apk/alpha/prune-alpha.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moss-alpha-apk
+          path: apps/phone/moss/build/outputs/apk/alpha/moss-alpha.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moss-lock-alpha-apk
+          path: apps/phone/moss-lock/build/outputs/apk/alpha/moss-lock-alpha.apk
       # The real Grove (nixconf.grove), from main only, signed with Grove's own
       # release key (apps/phone/grove/tools/grove-signing-keys.sh). Never built
       # unsigned or with a throwaway key: phones would refuse the next update.
@@ -126,6 +137,41 @@ jobs:
             grove-*.apk
             grove-version
 
+      # The real Moss (nixconf.moss), from main only, signed with Moss's own
+      # release key (apps/phone/moss/tools/moss-signing-keys.sh). Never built
+      # unsigned or with a throwaway key: phones would refuse the next update.
+      - name: Moss release key (from secrets)
+        id: moss-key
+        if: github.ref == 'refs/heads/main'
+        env:
+          KEYSTORE: ${{ secrets.MOSS_RELEASE_KEYSTORE }}
+          PROPERTIES: ${{ secrets.MOSS_RELEASE_PROPERTIES }}
+        run: |
+          if [ -n "$KEYSTORE" ] && [ -n "$PROPERTIES" ]; then
+            mkdir -p ~/.config/phone-app
+            printf '%s' "$KEYSTORE" | base64 -d > ~/.config/phone-app/moss-release.jks
+            printf '%s\n' "$PROPERTIES" > ~/.config/phone-app/moss-signing.properties
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::no MOSS_RELEASE_KEYSTORE secret: no Moss release (run apps/phone/moss/tools/moss-signing-keys.sh)"
+          fi
+      - name: Build Moss (release)
+        if: steps.moss-key.outputs.present == 'true'
+        run: |
+          nix run .#phone-app -- build --release moss
+          base=$(sed -n 's/.*versionName = "\([0-9.]*\)" + .*/\1/p' apps/phone/moss/build.gradle.kts)
+          count=$(git rev-list --count HEAD -- apps/phone/moss apps/phone/core)
+          version="$base$count-$(git rev-parse --short HEAD)"
+          mv apps/phone/moss/build/outputs/apk/release/moss-release.apk "moss-$version.apk"
+          echo "$version" > moss-version
+      - if: steps.moss-key.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: moss-release-apk
+          path: |
+            moss-*.apk
+            moss-version
+
   prerelease:
     if: github.event_name == 'push'
     needs: test-and-build
@@ -145,6 +191,14 @@ jobs:
             title: Prune α
             apk: prune-alpha.apk
             installs: next to Prune
+          - app: moss
+            title: Moss α
+            apk: moss-alpha.apk
+            installs: next to Moss
+          - app: moss-lock
+            title: Moss Lock α
+            apk: moss-lock-alpha.apk
+            installs: next to Moss Lock (install over adb: Play Protect blocks it from a file)
     # Per-sha test runs finish in any order: without this, an older commit's run
     # finishing last would replace the branch's pre-release with an older APK.
     # One pre-release job per app and branch at a time (a newer one cancels an
@@ -244,5 +298,54 @@ jobs:
             --notes "Grove (nixconf.grove) $version, built from main at $GITHUB_SHA. Updates an installed Grove in place."
           gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease | not) | .tagName' |
             grep '^grove-v' | tail -n +6 | while read -r old; do
+              gh release delete "$old" --cleanup-tag --yes
+            done
+
+  # A GitHub release per Moss build from main: tag moss-v<version>, asset
+  # moss-<version>.apk. Not marked latest (Grove's releases keep /releases/latest);
+  # the newest Moss is the top moss-v* release. The last 5 are kept.
+  moss-release:
+    if: github.ref == 'refs/heads/main'
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: moss-release
+      cancel-in-progress: true
+    permissions:
+      contents: write
+    steps:
+      - name: Still main's head, and a release was built?
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has moved on to ${head::7}: leaving the release to that run"
+          elif ! gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name' | grep -qx moss-release-apk; then
+            echo "::notice::no Moss release built (no release key yet)"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.head.outputs.go == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: moss-release-apk
+      - name: Publish
+        if: steps.head.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(cat moss-version)
+          tag="moss-v$version"
+          gh release view "$tag" >/dev/null 2>&1 && { echo "$tag exists"; exit 0; }
+          gh release create "$tag" "moss-$version.apk" \
+            --latest=false --target "$GITHUB_SHA" \
+            --title "Moss $version" \
+            --notes "Moss (nixconf.moss) $version, built from main at $GITHUB_SHA. Updates an installed Moss in place."
+          gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease | not) | .tagName' |
+            grep '^moss-v' | tail -n +6 | while read -r old; do
               gh release delete "$old" --cleanup-tag --yes
             done

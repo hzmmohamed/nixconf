@@ -1136,3 +1136,60 @@ the desks; ciphertext only). After deploying both hosts:
   On hazel the same minus the brain: `systemctl status attn-daemon`,
   `systemctl --user status attn-sensor awatcher`, `ls /var/lib/attn-sink/raw/`
   (hazel's and butternut's ids; the brain's stays on butternut).
+
+## Moss: the phone's home screen (wildflower, HyperOS)
+
+Design: `docs/superpowers/specs/2026-12-06-moss-launcher-design.md`. After the
+PR's CI run, the branch's pre-release `moss-alpha-<branch>` holds "Moss α".
+
+- [ ] **Deploy butternut** (`just deploy butternut`): `/routes` gains the
+  verdict, agents-waiting and server-mode fields (`phone-status` timer).
+- [ ] **Install Moss α** on the phone from the pre-release page.
+- [ ] **Make it the home app**: Settings → Apps → Manage apps → ⋮ → Default
+  apps → Home app → Moss α. HyperOS switches to three-button navigation
+  (full-screen gestures only work with its own launcher); accept that.
+- [ ] **Keep it alive**: Settings → Apps → Moss α → Battery saver → No
+  restrictions; in recents, long-press Moss α → lock.
+- [ ] **Termux** (for `ssh b`, `ssh p`, `ssh m`), in Termux:
+
+  ```bash
+  mkdir -p ~/.termux
+  grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null ||
+    echo 'allow-external-apps = true' >> ~/.termux/termux.properties
+  termux-reload-settings
+  ```
+
+  then Settings → Apps → Moss α → Permissions → Additional permissions →
+  "Run commands in Termux environment" → Allow.
+- [ ] **Remote actions** (`caffeine b`, `server b`, `play`, `fern up|down`) run
+  `ssh butternut …` in the background, so Termux needs a key butternut
+  accepts without a prompt. In Termux, if `ssh -p 7654 butternut true` asks
+  for anything: `ssh-keygen -t ed25519` (no passphrase, or load it in an
+  agent), then add `~/.ssh/id_ed25519.pub` to butternut's authorized keys
+  (`modules/ssh-keys.nix`) and deploy butternut.
+- [ ] **Release key** (once, on butternut): `bash apps/phone/moss/tools/moss-signing-keys.sh`,
+  then back up the two files it names. After that every merge to main
+  publishes a signed `moss-v<version>` release; until then Moss α is the APK.
+- [ ] **Double tap to lock**: install the Moss Lock companion. Play Protect
+  blocks it from a file (it declares an accessibility service), so either
+  (a) over adb from butternut: on the phone, Developer options → Wireless
+  debugging → Pair device with pairing code, then on butternut
+
+  ```bash
+  nix shell --inputs-from . nixpkgs#android-tools -c adb pair <phone-ip>:<pair-port>   # type the code
+  nix shell --inputs-from . nixpkgs#android-tools -c adb connect <phone-ip>:<port>
+  nix run .#phone-app -- install moss-lock
+  ```
+
+  or (b) Play Store → profile → Play Protect → ⚙ → "Scan apps with Play
+  Protect" off, open the APK, turn scanning back on. Then Settings →
+  Accessibility → Downloaded apps → "Moss: lock on double tap" → on.
+- [ ] **Sync hint** (optional): Syncthing-Fork → Settings → Options → API key
+  → copy, paste into Moss (long-press the empty middle of home → Syncthing).
+- [ ] **Gestures**: long-press the empty middle → Gestures → Draw a new
+  gesture (twice), then pick what it opens.
+- [ ] **Look at it**: home against `design/moss/moss.html` (1D, 2B, 3A, 4A);
+  report what's off in the thread.
+- [ ] Optional, finicky: the Second Space trick for full-screen gestures with
+  a third-party launcher (turn on Second Space, choose Gestures there, switch
+  back); recents swipe still needs Fluid Navigation Gestures. Not designed for.

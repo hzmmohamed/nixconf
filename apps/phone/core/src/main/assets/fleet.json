@@ -1,0 +1,100 @@
+{
+  "domain": "tail1a9f7c.ts.net",
+  "hosts": [
+    {
+      "alwaysOn": true,
+      "name": "butternut",
+      "roles": [
+        "desktop",
+        "agent-host",
+        "cache",
+        "builder"
+      ],
+      "services": [
+        {
+          "name": "routes",
+          "url": "http://butternut.tail1a9f7c.ts.net:8193/routes"
+        },
+        {
+          "name": "battery",
+          "url": "http://butternut.tail1a9f7c.ts.net:7655/battery"
+        }
+      ],
+      "tailnetName": "butternut"
+    },
+    {
+      "alwaysOn": false,
+      "name": "fern",
+      "roles": [
+        "agent-host",
+        "cloud"
+      ],
+      "services": [],
+      "tailnetName": "fern"
+    },
+    {
+      "alwaysOn": false,
+      "name": "hazel",
+      "roles": [
+        "desktop",
+        "client",
+        "t3"
+      ],
+      "services": [],
+      "tailnetName": "hazel"
+    },
+    {
+      "alwaysOn": true,
+      "name": "maple",
+      "roles": [
+        "server",
+        "relay"
+      ],
+      "services": [],
+      "tailnetName": "maple"
+    },
+    {
+      "alwaysOn": false,
+      "name": "peacelily",
+      "roles": [
+        "server",
+        "agent-host",
+        "gpu",
+        "photos"
+      ],
+      "services": [
+        {
+          "name": "t3",
+          "url": "https://peacelily.tail1a9f7c.ts.net/"
+        },
+        {
+          "name": "immich",
+          "url": "https://peacelily.tail1a9f7c.ts.net:8444/"
+        },
+        {
+          "name": "librechat",
+          "url": "http://peacelily.tail1a9f7c.ts.net:3080/"
+        },
+        {
+          "name": "grafana",
+          "url": "http://peacelily.tail1a9f7c.ts.net:3000/"
+        },
+        {
+          "name": "llama",
+          "url": "http://peacelily.tail1a9f7c.ts.net:9292/running"
+        }
+      ],
+      "tailnetName": "peacelily"
+    },
+    {
+      "alwaysOn": false,
+      "name": "phone",
+      "roles": [
+        "phone"
+      ],
+      "services": [],
+      "tailnetName": "wildflower"
+    }
+  ],
+  "sshPort": 7654
+}

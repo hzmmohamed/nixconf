@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Moss's mark: a low tuft, three stems on a ground line, drawn in the ink. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path
+        android:strokeColor="@android:color/black"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M34,70L74,70M44,70C44,62 40,58 38,54M54,70C54,58 56,50 54,42M64,70C64,62 68,58 70,52" />
+    <path
+        android:fillColor="@android:color/black"
+        android:pathData="M54,42C50,38 50,34 54,30C58,34 58,38 54,42Z" />
+</vector>

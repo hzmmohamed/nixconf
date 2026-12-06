@@ -54,6 +54,14 @@ class GuidelinesContentTests(unittest.TestCase):
                 f"guidelines.md should cover $AGENT_DEVSHELL={value!r}",
             )
 
+    def test_question_card_has_no_other_or_notes(self):
+        # T3's question card: typed text replaces the pick, a click sends.
+        # Agents trained on Claude Code's terminal dialog say "choose Other"
+        # or "add notes", which T3 doesn't have.
+        text = GUIDELINES.read_text()
+        self.assertIn('no "Other" and no notes', text)
+        self.assertIn("typed text replaces the pick", text)
+
 
 class ImportScriptTests(unittest.TestCase):
     def run_import(self, home, *dirs):

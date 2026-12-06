@@ -2,9 +2,9 @@
 # Gradle, JDK 17 and an androidenv SDK. Gradle itself fetches AGP, Kotlin and
 # AndroidX from Maven/Google (no hermetic APK derivation, by design).
 #
-#   phone-app build [--release | --alpha] [--force] [pollen | grove | prune | all] [-- <gradle args>]
+#   phone-app build [--release | --alpha] [--force] [pollen | grove | prune | moss | moss-lock | all] [-- <gradle args>]
 #   phone-app test [--force] [-- <gradle args>]
-#   phone-app install [pollen | grove | prune] | publish (Pollen)
+#   phone-app install [pollen | grove | prune | moss | moss-lock] | publish (Pollen)
 #
 # Release key and passwords live in ~/.config/phone-app/ (never in git);
 # `publish` writes into /var/lib/phone-profile/, served by dictation-server.
