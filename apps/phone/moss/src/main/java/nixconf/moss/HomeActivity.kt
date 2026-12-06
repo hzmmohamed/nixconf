@@ -93,7 +93,6 @@ private fun Root(m: HomeModel) {
                     onHint = m::openHint,
                     onSheet = { m.sheet = true },
                     onStroke = m::onStroke,
-                    onDoubleTap = m::lock,
                     onLongPress = { m.page = Page.Settings },
                     onPlateShown = { m.plate = null },
                     onFavourite = m::toggleFavourite,

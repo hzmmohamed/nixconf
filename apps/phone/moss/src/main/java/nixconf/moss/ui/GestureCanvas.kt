@@ -40,8 +40,9 @@ import nixconf.moss.model.longPressLeft
 
 /**
  * The empty middle of home (4A): one stroke draws an ink trail (6 dp, round) that fades in
- * 210 ms; release hands it to [onStroke]. A stroke under 48 dp is a tap: two taps lock
- * ([onDoubleTap]), a still long press opens settings. The matched name shows as a plate.
+ * 210 ms; release hands it to [onStroke]. A stroke under 48 dp is a tap: two taps call
+ * [onDoubleTap] (unused on home: locking needed an accessibility service, which Play Protect
+ * blocks in sideloaded apps), a still long press opens settings. The matched name shows as a plate.
  */
 @Composable
 fun GestureCanvas(

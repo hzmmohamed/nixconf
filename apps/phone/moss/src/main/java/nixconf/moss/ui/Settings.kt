@@ -48,7 +48,6 @@ import nixconf.core.ui.SettingsRow
 import nixconf.core.ui.SettingsTrailing
 import nixconf.core.ui.TopBar
 import nixconf.moss.HomeModel
-import nixconf.moss.LockService
 import nixconf.moss.Page
 import nixconf.moss.launch.TERMUX_PERMISSION
 import nixconf.moss.model.Binding
@@ -83,11 +82,6 @@ fun SettingsScreen(m: HomeModel) {
             supportingColor = if (termux) androidx.compose.ui.graphics.Color.Unspecified else GroveTheme.colors.warning,
             trailing = SettingsTrailing.Chevron,
         ) { m.openAppDetails() }
-        SettingsRow(
-            "Lock on double tap",
-            supporting = if (LockService.enabled) "On" else "Off: Accessibility → Moss: lock on double tap",
-            trailing = SettingsTrailing.Chevron,
-        ) { m.openSystem(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
 
         Section("Gestures")
         SettingsRow("Gestures", supporting = "${m.bindings.size} drawn shapes", trailing = SettingsTrailing.Chevron) { m.page = Page.Gestures }

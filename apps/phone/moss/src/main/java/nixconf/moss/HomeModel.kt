@@ -207,10 +207,6 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         open(target)
     }
 
-    fun lock() {
-        if (!LockService.lock()) toast("Turn on Moss's lock in Accessibility (Settings)")
-    }
-
     fun toggleFavourite(id: String) {
         val next = nixconf.moss.model.toggleFavourite(favouriteIds, id, byId.keys)
         if (next == null) {

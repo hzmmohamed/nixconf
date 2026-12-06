@@ -195,10 +195,11 @@ Draw one stroke in the middle area (below the top band, above the favourites).
 The trail follows the finger in ink (6 dp, round caps) and fades in 210 ms. On
 release: a match opens its target and shows the gesture's name as a short inverse
 plate; no match fades the trail and nothing happens. A stroke shorter than
-48 dp is a tap, not a gesture. Recognition is single-stroke only. A **double tap** on the empty middle locks
-the screen (agent's call, replacing the review page's double stroke, which a
-single-stroke recogniser can't see); it needs an accessibility service
-(`GLOBAL_ACTION_LOCK_SCREEN`); without it the double tap does nothing.
+48 dp is a tap, not a gesture. Recognition is single-stroke only. **No lock gesture** (amended 2026-12-06): a
+double tap was to lock through an accessibility service, but Play Protect's
+fraud protection blocks installing any sideloaded app that declares one
+("App blocked to protect your device"), so Moss declares none. Lock with the
+power button.
 
 Settings → Gestures: list of bindings (shape preview in mono ink, target);
 "Draw a new gesture" records two samples and asks for a target from the same
@@ -269,8 +270,7 @@ Connect or waits for an endpoint.
 Set Moss as default home; three-button navigation (HyperOS sets it); Moss
 battery saver "No restrictions" and lock in recents; Termux
 `allow-external-apps = true` and grant Moss "Run commands in Termux";
-Syncthing-Fork API key into Moss settings; optional accessibility service for
-lock-screen gesture; optional Second Space trick.
+Syncthing-Fork API key into Moss settings; optional Second Space trick.
 
 ## 10. Calls made by the agent (check these)
 

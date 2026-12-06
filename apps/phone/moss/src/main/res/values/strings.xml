@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Moss</string>
-    <string name="lock_service_label">Moss: lock on double tap</string>
-    <string name="lock_service_description">Lets a double tap on Moss\'s home screen lock the phone. Reads nothing on the screen.</string>
 </resources>

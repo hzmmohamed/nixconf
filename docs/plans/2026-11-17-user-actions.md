@@ -1172,8 +1172,6 @@ PR's CI run, the branch's pre-release `moss-alpha-<branch>` holds "Moss α".
   publishes a signed `moss-v<version>` release; until then Moss α is the APK.
 - [ ] **Sync hint** (optional): Syncthing-Fork → Settings → Options → API key
   → copy, paste into Moss (long-press the empty middle of home → Syncthing).
-- [ ] **Lock on double tap** (optional): Settings → Additional settings →
-  Accessibility → Downloaded apps → "Moss: lock on double tap" → on.
 - [ ] **Gestures**: long-press the empty middle → Gestures → Draw a new
   gesture (twice), then pick what it opens.
 - [ ] **Look at it**: home against `design/moss/moss.html` (1D, 2B, 3A, 4A);
