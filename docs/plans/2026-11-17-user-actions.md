@@ -1170,6 +1170,20 @@ PR's CI run, the branch's pre-release `moss-alpha-<branch>` holds "Moss α".
 - [ ] **Release key** (once, on butternut): `bash apps/phone/moss/tools/moss-signing-keys.sh`,
   then back up the two files it names. After that every merge to main
   publishes a signed `moss-v<version>` release; until then Moss α is the APK.
+- [ ] **Double tap to lock**: install the Moss Lock companion. Play Protect
+  blocks it from a file (it declares an accessibility service), so either
+  (a) over adb from butternut: on the phone, Developer options → Wireless
+  debugging → Pair device with pairing code, then on butternut
+
+  ```bash
+  nix shell --inputs-from . nixpkgs#android-tools -c adb pair <phone-ip>:<pair-port>   # type the code
+  nix shell --inputs-from . nixpkgs#android-tools -c adb connect <phone-ip>:<port>
+  nix run .#phone-app -- install moss-lock
+  ```
+
+  or (b) Play Store → profile → Play Protect → ⚙ → "Scan apps with Play
+  Protect" off, open the APK, turn scanning back on. Then Settings →
+  Accessibility → Downloaded apps → "Moss: lock on double tap" → on.
 - [ ] **Sync hint** (optional): Syncthing-Fork → Settings → Options → API key
   → copy, paste into Moss (long-press the empty middle of home → Syncthing).
 - [ ] **Gestures**: long-press the empty middle → Gestures → Draw a new

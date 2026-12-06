@@ -302,5 +302,10 @@ From the user's notes after a day of use, the UX audit
   label or a fragment.
 - **Navigation**: tap a hint for devices, tap the clock for alarms, swipe down on the
   bottom half for devices; commands `dev`, `n` (notifications), `apps`, `help`.
+- **Double tap to lock** (user request after round 3): through a companion, Moss
+  Lock (`apps/phone/moss-lock`), which holds the one accessibility service and accepts
+  a lock broadcast from Moss only (sender identity, Android 14+). Separate because
+  Play Protect blocks sideloaded apps declaring an accessibility service; Moss stays
+  installable from a file, Moss Lock is installed once over adb.
 - **Reliability**: tailnet state shown first; "butternut unreachable" when `/routes`
   fails with the tailnet up; one process-wide model survives theme switches.

@@ -21,4 +21,6 @@ Pull down from the top, tap a hint, swipe down on the bottom half or type `dev` 
 - Remote actions (`caffeine b`, `server b`, `play`, `fern up|down`) are background
   `ssh butternut …` through Termux: ssh's key auth is the access control.
 - Setup on the phone: "Moss" in `docs/plans/2026-11-17-user-actions.md`.
+- Double tap to lock: needs the companion `apps/phone/moss-lock` (Moss Lock), installed
+  over adb because Play Protect blocks sideloaded accessibility services.
 - Written from scratch; inspired by Olauncher (GPL-3.0), no code copied.
