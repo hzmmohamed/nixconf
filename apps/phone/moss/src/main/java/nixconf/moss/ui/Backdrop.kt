@@ -1,8 +1,10 @@
 package nixconf.moss.ui
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -21,14 +23,21 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import java.io.File
+import java.time.LocalDate
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 import nixconf.core.ui.GroveTheme
 import nixconf.moss.model.Background
+import nixconf.moss.model.DARK_CHROMA
+import nixconf.moss.model.Ink
+import nixconf.moss.model.LIGHT_CHROMA
+import nixconf.moss.model.renderArt
 import nixconf.moss.model.toneMatrix
 
 /** The two paper tones a background may use (research §0): text keeps its contrast on both. */
@@ -54,6 +63,8 @@ fun Backdrop(kind: Background, daily: File, own: File, version: Int, modifier: M
         Background.PAPER -> Unit
         Background.GRAIN -> Grain(lo, hi, modifier)
         Background.CONTOURS -> Contours(GroveTheme.colors.hairlineSoft, modifier)
+        Background.DUSK, Background.MIST, Background.FLOW, Background.RIDGES, Background.HALFTONE, Background.TERRACES ->
+            Generated(kind, lo, hi, modifier)
         Background.DAILY, Background.OWN -> {
             val file = if (kind == Background.DAILY) daily else own
             // Decoded off the main thread (review I4); keyed so a new picture replaces the old.
@@ -73,6 +84,44 @@ fun Backdrop(kind: Background, daily: File, own: File, version: Int, modifier: M
                 )
             }
         }
+    }
+}
+
+/**
+ * A generative background (model/Generative.kt), rendered once per size, palette and day off the
+ * main thread, then shown as one opaque bitmap. Marks go from the ground towards the other end
+ * of the band: darker on light paper, lighter on dark.
+ */
+@Composable
+private fun Generated(kind: Background, lo: Color, hi: Color, modifier: Modifier) {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val c = GroveTheme.colors
+    val ink = Ink(
+        ground = (if (dark) lo else hi).toArgb(), mark = (if (dark) hi else lo).toArgb(),
+        accent = c.accent.toArgb(), info = c.info.toArgb(), warning = c.warning.toArgb(),
+        chroma = if (dark) DARK_CHROMA else LIGHT_CHROMA,
+    )
+    val day = LocalDate.now().toEpochDay() // read each composition: the art turns over with the date
+    val density = LocalDensity.current.density
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        val img: ImageBitmap? by produceState<ImageBitmap?>(null, kind, w, h, ink, day) {
+            if (w <= 0 || h <= 0 || w == Constraints.Infinity || h == Constraints.Infinity) return@produceState
+            value = withContext(Dispatchers.Default) {
+                try {
+                    // Capped at 1440 px wide: past that the grain is finer than anyone sees.
+                    val k = minOf(1f, 1440f / w)
+                    val rw = (w * k).toInt().coerceAtLeast(1)
+                    val rh = (h * k).toInt().coerceAtLeast(1)
+                    val px = renderArt(kind, rw, rh, ink, day, density * k)
+                    Bitmap.createBitmap(px, rw, rh, Bitmap.Config.ARGB_8888).asImageBitmap()
+                } catch (e: Throwable) { // OutOfMemoryError included: flat paper rather than a crash
+                    null
+                }
+            }
+        }
+        img?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
 }
 

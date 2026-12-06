@@ -14,6 +14,12 @@ enum class Background(val label: String) {
     PAPER("Paper"),
     GRAIN("Grain"),
     CONTOURS("Contours"),
+    DUSK("Dusk"),
+    MIST("Mist"),
+    FLOW("Flow"),
+    RIDGES("Ridgelines"),
+    HALFTONE("Halftone"),
+    TERRACES("Terraces"),
     DAILY("Picture of the day"),
     OWN("Own image"),
     ;

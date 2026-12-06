@@ -147,6 +147,12 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
                     Background.PAPER -> "Flat paper (default)"
                     Background.GRAIN -> "Fine paper grain"
                     Background.CONTOURS -> "Faint contour lines"
+                    Background.DUSK -> "A grainy gradient, cool above and warm below · new each day"
+                    Background.MIST -> "Warped noise drifting like mist, two hues pooling · new each day"
+                    Background.FLOW -> "Particle paths along a flow field, in moss · new each day"
+                    Background.RIDGES -> "Stacked ridgelines under a low sun · new each day"
+                    Background.HALFTONE -> "A rotated dot screen swelling across the page · new each day"
+                    Background.TERRACES -> "Terraced noise like a riso topo map · new each day"
                     Background.DAILY -> m.wallpapers.dailyCredit?.let { "Wikimedia's featured picture · $it" } ?: "Wikimedia's featured picture, open licences only, printed faintly"
                     Background.OWN -> "A photo you pick, printed faintly"
                 },
