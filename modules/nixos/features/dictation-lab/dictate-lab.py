@@ -5,15 +5,15 @@ uploaded here and normalized into one tree, so the later stages (suspects,
 the correction game, vocabulary/rules, a dataset) read one schema:
 
   <data>/drafts/<origin>/<id>/meta.json       id, origin, created_ms, lang,
-                                              tier, app, prompt_sha, engine,
-                                              text, duration, received_ms,
-                                              source
+                                              tier, app, prompt_sha, prompt?,
+                                              engine, text, duration,
+                                              received_ms, source
                               segments.jsonl  i, start, end (samples, 16 kHz),
                                               text, ok, conf?
                               audio.opus      24 kb/s speech
                               source/         the uploaded files but audio
 
-  dictate-lab serve --data-dir D --port P [--host H]
+  dictate-lab serve --data-dir D --port P [--host H] [--vocab V.json] [--prompts P.json]
       PUT  /inbox/<origin>/<id>/<file>   meta.json, segments.jsonl (phone),
                                          commits.jsonl (laptop), audio.wav |
                                          audio.pcm (s16le 16 kHz) | audio.opus
@@ -21,6 +21,8 @@ the correction game, vocabulary/rules, a dataset) read one schema:
       GET  /health
       GET  /api/drafts?since=<ms>        recent drafts' text and segments (for mine)
       POST /api/mined                    {"suspects": [...], "matches": [...]} from mine
+      GET  /  /api/round  /api/review?ids=  /api/clip/...  /api/stats  /api/census
+      POST /api/answer  /api/tier  /api/delete   (the correction game, game.html)
   dictate-lab prune --data-dir D --audio-days N [--keep-lang ar ...]
       drop full audio older than N days (text and segments stay)
   dictate-lab analyse --data-dir D --vocab V.json [--hunspell H --dict D] [--all]
@@ -118,6 +120,8 @@ def normalize(origin, src):
                 "engine": m.get("backend"), "prompt_sha": m.get("prompt_sha"),
                 "text": " ".join(s["text"] for s in segments if s["ok"] and s["text"]),
                 "duration": m.get("duration")}
+        if isinstance(m.get("prompt"), str):  # dictate-stream from 2026-12: the hints it sent
+            meta["prompt"] = m["prompt"]
     else:
         segments = [_segment(s) for s in _jsonl(src.get("segments.jsonl"))]
         meta = {"created_ms": m.get("createdMs"), "lang": m.get("language"),
@@ -487,15 +491,95 @@ def print_census(c, top_pairs=None):
             print(f"  {n:>3}×  {text!r} → {suggestion!r}")
 
 
+# --- hints: which words a draft's Whisper prompt held -------------------------
+# Drafts carry prompt_sha (the Whisper prompt's 12 hex of SHA-256, as
+# dictate-stream's and Pollen's promptSha), and desktop drafts from 2026-12
+# on the prompt text too. The lab knows a sha's words from those drafts, the
+# prompts the fleet sends today (`serve --prompts`), and <data>/prompts.json
+# (a list of older prompts, by hand). The empty prompt is always known: the
+# desktop sent no hints before the lab's first phase.
+PARAKEET = ("local", "local cpu")  # Pollen's on-phone engine, dictate's English engine
+
+
+def prompt_sha(prompt):
+    return hashlib.sha256(prompt.encode()).hexdigest()[:12]
+
+
+def prompt_words(prompt):
+    """The hint entries of a Whisper prompt, lowercased: "NixOS, Sway." ->
+    {"nixos", "sway"}."""
+    return {w.strip().rstrip(".").strip().lower() for w in (prompt or "").split(",")} - {""}
+
+
+def _json_file(path):
+    try:
+        return json.loads(Path(path).read_text()) if Path(path).exists() else None
+    except (OSError, ValueError):
+        return None
+
+
+class Hints:
+    """What the lab knows about Whisper hints: the public vocabulary, the
+    private one (<data>/private.json {"vocabulary": [...]}), and the words
+    each known prompt held."""
+
+    def __init__(self, data_dir, vocab=(), prompts=()):
+        self.public = {w.lower() for w in vocab if isinstance(w, str)}
+        private = _json_file(Path(data_dir) / "private.json")
+        words = private.get("vocabulary") if isinstance(private, dict) else None
+        self.private = {w.lower() for w in words or [] if isinstance(w, str)}
+        extra = _json_file(Path(data_dir) / "prompts.json")
+        self.prompts = {}
+        for p in ["", *prompts, *(extra if isinstance(extra, list) else [])]:
+            self.learn(p)
+        self.since = {}
+
+    def learn(self, prompt):
+        if isinstance(prompt, str):
+            self.prompts[prompt_sha(prompt)] = prompt_words(prompt)
+
+    def learn_drafts(self, metas):
+        """Learn the prompts drafts carry, then the first time each word was
+        in a draft's prompt (word -> created_ms)."""
+        for meta in metas:
+            self.learn(meta.get("prompt"))
+        for meta in metas:
+            created = meta.get("created_ms")
+            words = self.prompts.get(meta.get("prompt_sha"))
+            if words and isinstance(created, (int, float)):
+                for w in words:
+                    if w not in self.since or created < self.since[w]:
+                        self.since[w] = created
+
+    def where(self, word):
+        w = (word or "").strip().lower()
+        return "public" if w in self.public else "private" if w in self.private else None
+
+    def state(self, meta, word):
+        """How a draft was transcribed with respect to the hint `word`: "with"
+        it, "without" it, on "parakeet" (no hints), or "unknown" prompt."""
+        engine = str(meta.get("engine") or "").lower()
+        if engine in PARAKEET or "parakeet" in engine:
+            return "parakeet"
+        prompt = meta.get("prompt")
+        words = prompt_words(prompt) if isinstance(prompt, str) else self.prompts.get(meta.get("prompt_sha"))
+        if words is None:
+            return "unknown"
+        return "with" if (word or "").strip().lower() in words else "without"
+
+
 # --- game: cards, answers -----------------------------------------------------
 # A card is an open suspect: never answered, or skipped more than SKIP_AGAIN_MS
 # ago. Answers go to corrections.jsonl, append-only; the last row per suspect
-# wins (a skip, then a fix; or two devices).
+# wins (a skip, then a fix; or two devices). Open suspects with the same
+# (text, suggestion) are one card listing each draft; a rule or hint closes
+# the other open drafts it covers (answer "auto", source "rule"/"hint").
 ANSWERS = ("accept", "edit", "right", "skip")
 TEACHES = ("word-public", "word-private", "rule", "once", "none")
 SKIP_AGAIN_MS = 12 * 3_600_000
 CONTEXT = 80
 MAX_TO = 200
+MAX_GROUP = 200
 TECHNICAL = re.compile(r"[a-z][A-Z]|\d|[-_./]")
 
 
@@ -517,16 +601,84 @@ def _suspects(data_dir):
     return out
 
 
-def record_answer(data_dir, body, now_ms):
-    """Validate a game answer {suspect, answer, to?, teaches?} and append it to
-    corrections.jsonl; ValueError (nothing written) when it is invalid."""
+def _pair(s):
+    """The grouping key of a suspect: (text, suggestion), or None when it has
+    no suggestion or is a punctuation change (those stay single cards)."""
+    if s.get("suggestion") is None or s.get("kind") == "punct":
+        return None
+    return (s.get("text"), s.get("suggestion"))
+
+
+def _is_open(a, now_ms=None):
+    """Whether a suspect with last answer row a still needs an answer (a skip
+    counts as open; with now_ms, only once SKIP_AGAIN_MS has passed)."""
+    if a is None:
+        return True
+    return a.get("answer") == "skip" and (now_ms is None or now_ms - (a.get("ts") or 0) >= SKIP_AGAIN_MS)
+
+
+def _ids(body):
+    ids = body.get("suspects") if "suspects" in body else [body.get("suspect")]
+    if not isinstance(ids, list) or not 1 <= len(ids) <= MAX_GROUP or not all(isinstance(i, str) for i in ids):
+        raise ValueError("bad suspect")
+    keep = body.get("keep", [])
+    if not isinstance(keep, list) or len(keep) > MAX_GROUP or not all(isinstance(i, str) for i in keep):
+        raise ValueError("bad keep")
+    return list(dict.fromkeys(ids)), set(keep)
+
+
+def _append(data_dir, rows):
+    path = data_dir / "corrections.jsonl"
+    torn = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
+    with open(path, "a") as f:
+        f.write(("\n" if torn else "") + "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+
+
+def _auto_close(data_dir, suspects, rows, keep, hints, now_ms):
+    """The rows that close other open suspects covered by the fixes in rows:
+    after a rule, every open suspect with the same from -> to; after a hint,
+    only those whose draft was transcribed without it (drafts that had the
+    hint and still got it wrong stay open: they are the case for a rule).
+    Suspects in keep (unticked on the card) stay open."""
+    taught = {}
+    for r in rows:
+        if r["teaches"] == "rule" or (r["teaches"].startswith("word") and (r["to"] or "").strip()):
+            by = "rule" if r["teaches"] == "rule" else "hint"
+            if taught.get((r["from"], r["to"])) != "rule":
+                taught[(r["from"], r["to"])] = by
+    if not taught:
+        return []
+    done = answers(data_dir)
+    answered = {r["suspect"] for r in rows} | set(keep)
+    metas = {}
+    out = []
+    for s in suspects.values():
+        by = taught.get((s.get("text"), s.get("suggestion")))
+        if by is None or s["id"] in answered or not _is_open(done.get(s["id"])):
+            continue
+        if by == "hint":
+            if s.get("draft") not in metas:
+                try:
+                    metas[s.get("draft")] = _stored(data_dir, s.get("draft"))[0]
+                except (ValueError, OSError):
+                    metas[s.get("draft")] = None
+            meta = metas[s.get("draft")]
+            if meta is None or hints is None or hints.state(meta, s.get("suggestion")) != "without":
+                continue
+        out.append({"suspect": s["id"], "draft": s.get("draft"), "segment": s.get("segment"),
+                    "from": s.get("text"), "to": s.get("suggestion"), "kind": s.get("kind"), "teaches": "once",
+                    "source": by, "answer": "auto", "ts": now_ms})
+    return out
+
+
+def answer_group(data_dir, body, now_ms, hints=None):
+    """Validate a game answer {suspect | suspects: [...], answer, to?, teaches?,
+    keep?: [...]} and append one corrections row per suspect, plus the rows
+    of the suspects a rule or hint closes (see _auto_close); ValueError
+    (nothing written) when it is invalid. Returns {"rows", "closed"}."""
     if not isinstance(body, dict):
         raise ValueError("bad body")
-    if not isinstance(body.get("suspect"), str):
-        raise ValueError("bad suspect")
-    s = _suspects(data_dir).get(body["suspect"])
-    if s is None:
-        raise ValueError("no such suspect")
+    ids, keep = _ids(body)
     answer = body.get("answer")
     if answer not in ANSWERS:
         raise ValueError("bad answer")
@@ -534,25 +686,36 @@ def record_answer(data_dir, body, now_ms):
         to = body.get("to")
         if not isinstance(to, str) or not to.strip() or len(to) > MAX_TO:
             raise ValueError("bad to")
-    elif answer == "accept":
-        to = s.get("suggestion") if s.get("suggestion") is not None else s.get("text")
-    else:
-        to = s.get("text")
     fix = answer in ("accept", "edit")
     teaches = body.get("teaches", "once" if fix else "none")
     if teaches not in TEACHES or (not fix and teaches != "none"):
         raise ValueError("bad teaches")
-    row = {"suspect": s["id"], "draft": s.get("draft"), "segment": s.get("segment"), "from": s.get("text"),
-           "to": to, "kind": s.get("kind"), "teaches": teaches, "source": s.get("source"), "answer": answer,
-           "ts": now_ms}
     data_dir = Path(data_dir)
     with open(data_dir / "suspects.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        path = data_dir / "corrections.jsonl"
-        torn = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
-        with open(path, "a") as f:
-            f.write(("\n" if torn else "") + json.dumps(row, ensure_ascii=False) + "\n")
-    return row
+        suspects = _suspects(data_dir)
+        rows = []
+        for i in ids:
+            s = suspects.get(i)
+            if s is None:
+                raise ValueError("no such suspect")
+            if answer == "edit":
+                to = body["to"]
+            elif answer == "accept":
+                to = s.get("suggestion") if s.get("suggestion") is not None else s.get("text")
+            else:
+                to = s.get("text")
+            rows.append({"suspect": s["id"], "draft": s.get("draft"), "segment": s.get("segment"),
+                         "from": s.get("text"), "to": to, "kind": s.get("kind"), "teaches": teaches,
+                         "source": s.get("source"), "answer": answer, "ts": now_ms})
+        closed = _auto_close(data_dir, suspects, rows, keep, hints, now_ms)
+        _append(data_dir, rows + closed)
+    return {"rows": rows, "closed": closed}
+
+
+def record_answer(data_dir, body, now_ms, hints=None):
+    """answer_group for one suspect; returns its row."""
+    return answer_group(data_dir, body, now_ms, hints)["rows"][0]
 
 
 def why(s, tier):
@@ -570,10 +733,18 @@ def why(s, tier):
         line = "Unexpected script for the language"
     else:
         line = "Case or punctuation changed when sent"
-    return line + (" \u00b7 checked on your machines only" if tier != "work" else "")
+    return line + (" · checked on your machines only" if tier != "work" else "")
+
+
+def _word_list(s):
+    """Which list a new hint likely belongs to: technical-looking words are
+    public, other terms private."""
+    return "word-public" if TECHNICAL.search((s.get("suggestion") or s.get("text") or "").strip(PUNCT)) \
+        else "word-private"
 
 
 def _teach(s, repeats):
+    """The default teach step without evidence (no prompt record)."""
     if repeats >= 2:
         return "rule"
     if s.get("kind") == "punct":
@@ -581,6 +752,34 @@ def _teach(s, repeats):
     if TECHNICAL.search((s.get("suggestion") or s.get("text") or "").strip(PUNCT)):
         return "word-public"
     return "word-private" if s.get("kind") == "term" else "once"
+
+
+def evidence(s, metas, hints):
+    """The card's evidence box (decision 1B) for suspect s and the drafts
+    (metas, oldest first) that made the same mistake: whether the suggestion
+    is already a hint and since when, how many drafts were transcribed
+    without / with it, and the fix that follows ("verdict"): "rule" when it
+    is a hint and was misheard with it, or a draft came from Parakeet;
+    "hint" when it is not a hint yet; "once" when every mistake predates the
+    hint. Verdict None: no draft has a prompt record (the page then spells
+    out each option instead). None for suspects nothing can be hinted for."""
+    word = s.get("suggestion")
+    if _pair(s) is None or not (word or "").strip():
+        return None
+    states = [hints.state(m, word) for m in metas]
+    where = hints.where(word)
+    ev = {"word": word, "hint": where, "since_ms": hints.since.get(word.strip().lower()),
+          "timeline": [x for x in states if x in ("with", "without")],
+          **{k: states.count(k) for k in ("with", "without", "parakeet", "unknown")}}
+    if ev["parakeet"]:
+        ev["verdict"] = "rule"
+    elif not ev["with"] and not ev["without"]:
+        ev["verdict"] = None
+    elif where:
+        ev["verdict"] = "rule" if ev["with"] else "once"
+    else:
+        ev["verdict"] = "hint"
+    return ev
 
 
 def _context(text, start, end):
@@ -601,20 +800,25 @@ def _span_text(meta, segments, segment):
     return None
 
 
-def open_cards(data_dir, now_ms):
-    """Every open card, in play order (see cards)."""
+def open_cards(data_dir, now_ms, hints=None, only=None):
+    """Every open card, in play order (see cards). With `only` (suspect ids),
+    the cards of those suspects whatever their answer (to review them)."""
     drafts = {key: (meta, segments) for key, meta, segments in iter_drafts(data_dir)}
+    hints = hints if hints is not None else Hints(data_dir)
+    hints.learn_drafts([m for m, _ in drafts.values()])
     suspects = _suspects(data_dir)
     done = answers(data_dir)
-    counts = {}
+    seen = {}  # pair -> the drafts that made that mistake (any answer)
     for s in suspects.values():
-        if s.get("suggestion") is not None and s.get("kind") != "punct":
-            k = (s.get("text"), s.get("suggestion"))
-            counts[k] = counts.get(k, 0) + 1
-    out = []
+        if _pair(s) is not None and s.get("draft") in drafts:
+            seen.setdefault(_pair(s), {})[s["draft"]] = drafts[s["draft"]][0]
+    members = []
     for s in suspects.values():
         a = done.get(s["id"])
-        if a and (a.get("answer") != "skip" or now_ms - (a.get("ts") or 0) < SKIP_AGAIN_MS):
+        if only is not None:
+            if s["id"] not in only:
+                continue
+        elif not _is_open(a, now_ms):
             continue
         if s.get("draft") not in drafts:
             continue
@@ -623,35 +827,54 @@ def open_cards(data_dir, now_ms):
         text = _span_text(meta, segments, s.get("segment"))
         if not isinstance(start, int) or not isinstance(end, int) or text is None or text[start:end] != s.get("text"):
             continue
-        repeats = counts.get((s.get("text"), s.get("suggestion")), 1) if s.get("suggestion") is not None else 1
         before, after = _context(text, start, end)
         origin, ident = s["draft"].split("/", 1)
-        tier = meta.get("tier") or "personal"
-        out.append({"id": s["id"], "draft": s["draft"], "segment": s.get("segment"), "start": start, "end": end,
-                    "text": s.get("text"), "suggestion": s.get("suggestion"), "kind": s.get("kind"),
-                    "source": s.get("source"), "score": s.get("score") or 0, "before": before, "after": after,
-                    "tier": tier, "app": meta.get("app"), "lang": meta.get("lang"),
-                    "created_ms": meta.get("created_ms"),
-                    "audio": s.get("segment") is not None
-                    and (Path(data_dir) / "drafts" / origin / ident / "audio.opus").exists(),
-                    "repeats": repeats, "why": why(s, tier), "teach": _teach(s, repeats),
-                    "_skipped": a is not None})
+        members.append((s, a, {
+            "id": s["id"], "draft": s["draft"], "segment": s.get("segment"), "start": start, "end": end,
+            "text": s.get("text"), "before": before, "after": after, "origin": origin,
+            "tier": meta.get("tier") or "personal", "app": meta.get("app"), "created_ms": meta.get("created_ms"),
+            "audio": s.get("segment") is not None
+            and (Path(data_dir) / "drafts" / origin / ident / "audio.opus").exists(),
+            "hint": hints.state(meta, s.get("suggestion")) if _pair(s) else None}))
 
-    def order(c):
-        group = 1 if c["repeats"] >= 2 else 0 if c["source"] == "agent-diff" else 2
-        return (c["_skipped"], group, -c["score"])
+    groups = {}
+    for s, a, m in members:
+        groups.setdefault(_pair(s) or ("", s["id"], None), []).append((s, a, m))
+    out = []
+    for group in groups.values():
+        pair = _pair(group[0][0])
+        repeats = len(seen.get(pair, {})) if pair else 1
 
-    out.sort(key=order)
+        def order(item):
+            s, a, _ = item
+            g = 1 if repeats >= 2 else 0 if s.get("source") == "agent-diff" else 2
+            return (a is not None, g, -(s.get("score") or 0))
+
+        group.sort(key=order)
+        s, a, top = group[0]
+        ev = evidence(s, sorted(seen.get(pair, {}).values(), key=lambda m: m.get("created_ms") or 0), hints) \
+            if pair else None
+        if ev and ev["verdict"]:
+            teach = {"rule": "rule", "once": "once"}.get(ev["verdict"]) or _word_list(s)
+        else:
+            teach = _teach(s, repeats)
+        rows = sorted((m for _, _, m in group), key=lambda m: -(m["created_ms"] or 0))
+        out.append({**top, "suggestion": s.get("suggestion"), "kind": s.get("kind"), "source": s.get("source"),
+                    "score": s.get("score") or 0, "lang": drafts[s["draft"]][0].get("lang"),
+                    "repeats": repeats, "why": why(s, top["tier"]), "teach": teach,
+                    "word_list": _word_list(s), "evidence": ev, "members": rows,
+                    "_order": order(group[0])})
+    out.sort(key=lambda c: c["_order"])
     for c in out:
-        del c["_skipped"]
+        del c["_order"]
     return out
 
 
-def cards(data_dir, n=10, now_ms=None):
+def cards(data_dir, n=10, now_ms=None, hints=None):
     """Up to n open cards: agent-prompt edits, then repeated edits, then by
     score; skipped ones after the never-seen ones. Cards whose draft is gone
     or whose span no longer matches the stored text are left out."""
-    return open_cards(data_dir, now_ms if now_ms is not None else int(time.time() * 1000))[:n]
+    return open_cards(data_dir, now_ms if now_ms is not None else int(time.time() * 1000), hints)[:n]
 
 
 # --- game: clips, tier, delete, stats -----------------------------------------
@@ -866,10 +1089,14 @@ def host_ok(host):
 CLIP_PATH = re.compile(r"^/api/clip/([^/]+)/([^/]+)/(\d{1,6})$")
 
 
-def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None):
+def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None, vocab=(), prompts=()):
     """The lab's HTTP server: the inbox, the API, and the game page (page,
-    with css in place of its /*PALETTE*/ marker)."""
+    with css in place of its /*PALETTE*/ marker). vocab: the public Whisper
+    vocabulary; prompts: the Whisper prompts the fleet sends (see Hints)."""
     data_dir = Path(data_dir)
+
+    def hints():  # per request: private.json and prompts.json may change
+        return Hints(data_dir, vocab, prompts)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "dictate-lab"
@@ -941,7 +1168,13 @@ def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None):
                 if not re.fullmatch(r"\d{1,2}", n) or not 1 <= int(n) <= 50:
                     self.reply(400, {"error": "n=1..50"})
                 else:
-                    self.reply(200, {"cards": cards(data_dir, int(n), now)})
+                    self.reply(200, {"cards": cards(data_dir, int(n), now, hints())})
+            elif url.path == "/api/review":
+                ids = [i for i in query.get("ids", "").split(",") if i]
+                if not ids or len(ids) > MAX_GROUP or not all(re.fullmatch(r"[0-9a-f]{12}", i) for i in ids):
+                    self.reply(400, {"error": "ids=<suspect>,..."})
+                else:
+                    self.reply(200, {"cards": open_cards(data_dir, now, hints(), only=set(ids))})
             elif url.path == "/api/stats":
                 self.reply(200, stats(data_dir, now))
             elif url.path == "/api/census":
@@ -1036,8 +1269,12 @@ def make_server(data_dir, port, peers, host="0.0.0.0", page=None, css=None):
                 if not isinstance(body, dict):
                     raise ValueError("bad body")
                 if self.path == "/api/answer":
-                    row = record_answer(data_dir, body, int(time.time() * 1000))
-                    log(f"answer {row['suspect']} {row['answer']}")
+                    r = answer_group(data_dir, body, int(time.time() * 1000), hints())
+                    log(f"answer {r['rows'][0]['answer']} on {len(r['rows'])} suspects, {len(r['closed'])} closed")
+                    self.reply(200, {"ok": True, "answered": [x["suspect"] for x in r["rows"]],
+                                     "closed": [{k: x[k] for k in ("suspect", "from", "to", "source")}
+                                                for x in r["closed"]]})
+                    return
                 elif self.path == "/api/tier":
                     set_tier(data_dir, body.get("draft"), body.get("tier"))
                     log(f"tier {body['draft']} {body['tier']}")
@@ -1327,6 +1564,8 @@ def main():
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--page", type=Path, help="the game page (game.html)")
     s.add_argument("--css", type=Path, help="palette stylesheet put in the page's /*PALETTE*/ marker")
+    s.add_argument("--vocab", type=Path, help="the public Whisper vocabulary (JSON list)")
+    s.add_argument("--prompts", type=Path, help="the Whisper prompts the fleet sends (JSON list)")
     p = sub.add_parser("prune")
     p.add_argument("--data-dir", required=True, type=Path)
     p.add_argument("--audio-days", type=int, default=90)
@@ -1354,8 +1593,10 @@ def main():
     args = ap.parse_args()
     if args.cmd == "serve":
         args.data_dir.mkdir(parents=True, exist_ok=True)
+        vocab = json.loads(args.vocab.read_text()) if args.vocab else []
+        prompts = json.loads(args.prompts.read_text()) if args.prompts else []
         server = make_server(args.data_dir, args.port, PeerCheck(tailscale_whois, tailscale_self_user()),
-                             host=args.host, page=args.page, css=args.css)
+                             host=args.host, page=args.page, css=args.css, vocab=vocab, prompts=prompts)
         log(f"serving on {args.host}:{args.port}, data in {args.data_dir}")
         server.serve_forever()
     elif args.cmd == "analyse":

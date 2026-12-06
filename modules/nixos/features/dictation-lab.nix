@@ -29,6 +29,14 @@
 
     lab = self.packages.${pkgs.stdenv.hostPlatform.system}.dictate-lab;
     vocabFile = pkgs.writeText "dictation-vocabulary.json" (builtins.toJSON self.dictationVocabulary);
+    # The Whisper prompts the fleet sends today, so the card can tell which
+    # hints a draft had from its prompt_sha (desktop drafts also carry the
+    # text; the phone's sha matches the fleet prompt).
+    promptsFile = pkgs.writeText "dictation-prompts.json" (builtins.toJSON (lib.unique (
+      [(lib.concatStringsSep ", " self.dictationVocabulary + ".")]
+      ++ lib.optional (config.preferences ? dictation) config.preferences.dictation.prompt
+      ++ lib.optional (config.preferences ? dictation-server) config.preferences.dictation-server.phone.prompt
+    )));
 
     path = lib.makeBinPath [config.services.tailscale.package pkgs.opus-tools];
 
@@ -94,7 +102,7 @@
         systemd.user.services.dictation-lab = {
           Unit.Description = "Dictation training lab: inbox for drafts (tailnet only)";
           Service = {
-            ExecStart = "${lib.getExe lab} serve --data-dir ${dataDir} --port ${toString cfg.port} --page ${./dictation-lab/game.html} --css ${labCss}";
+            ExecStart = "${lib.getExe lab} serve --data-dir ${dataDir} --port ${toString cfg.port} --page ${./dictation-lab/game.html} --css ${labCss} --vocab ${vocabFile} --prompts ${promptsFile}";
             Environment = ["PATH=${path}"];
             Restart = "on-failure";
             RestartSec = 10;

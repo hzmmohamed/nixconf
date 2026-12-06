@@ -883,7 +883,9 @@ class Draft:
             "journal": journal, "status": "recording", "pid": os.getpid(),
             "backend": None, "complete": False, "error": None, "delivered": None,
             "app": app, "tier": tier, "origin": socket.gethostname(),
-            "prompt_sha": prompt_sha(CFG["prompt"]),
+            # The hints themselves too: the lab reads which words a draft's
+            # Whisper prompt held from them (its correction card's evidence).
+            "prompt_sha": prompt_sha(CFG["prompt"]), "prompt": CFG["prompt"],
             "audio": {"file": "audio.pcm", "format": "s16le", "rate": RATE, "channels": 1},
         })
         d.audio_fd = os.open(os.path.join(path, "audio.pcm"),

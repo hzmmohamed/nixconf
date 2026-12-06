@@ -103,6 +103,7 @@ class Drafts(unittest.TestCase):
         self.assertEqual(meta["tier"], "work")
         self.assertEqual(meta["origin"], socket.gethostname())
         self.assertEqual(meta["prompt_sha"], ds.prompt_sha(ds.CFG["prompt"]))
+        self.assertEqual(meta["prompt"], ds.CFG["prompt"])
 
     def test_old_draft_loads_as_personal(self):
         path = os.path.join(ds.DRAFTS, "2020-01-01_000000-abcd")

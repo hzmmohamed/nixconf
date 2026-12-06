@@ -60,6 +60,31 @@
   .bar.top span.fill { background: var(--accent); }
   .bar .n { text-align: right; font-variant-numeric: tabular-nums; }
   h2 { font-size: 16px; font-weight: 600; margin: 24px 0 8px; }
+  .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .opt { display: block; width: 100%; text-align: start; padding: 10px 14px; line-height: 1.35; }
+  .opt small { display: block; font-size: 13px; color: var(--fg-muted); margin-top: 2px; }
+  .facts { border-inline-start: 3px solid var(--accent); background: var(--surface); border-radius: 0 8px 8px 0;
+           padding: 10px 12px; margin: 12px 0; font-size: 14px; }
+  .facts p { margin: 0 0 6px; }
+  .facts p:last-child { margin: 0; }
+  .facts b { font-weight: 600; }
+  .timeline { display: flex; gap: 4px; align-items: center; font-size: 13px; color: var(--fg-muted); margin: 6px 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--fg-muted); }
+  .dot.with { background: var(--warning); border-color: var(--warning); }
+  .tick { width: 2px; height: 14px; background: var(--accent); margin: 0 6px; }
+  .pair { font-size: 20px; font-weight: 600; margin: 12px 0 2px; overflow-wrap: anywhere; }
+  .pair s { color: var(--fg-muted); font-weight: 400; }
+  .note { margin: 0 0 8px; font-size: 15px; }
+  .snip { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0;
+          border-top: 1px solid var(--outline-variant); font-size: 15px; }
+  .snip:first-child { border-top: 0; }
+  .snip input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--accent); }
+  .snip .text { flex: 1; overflow-wrap: anywhere; }
+  .snip .when { display: block; font-size: 12px; color: var(--fg-muted); }
+  .snip button.play { min-height: 30px; padding: 0 10px; font-size: 13px; flex: none; margin: 0; }
+  .more { font-size: 14px; color: var(--fg-muted); margin: 4px 0 0 30px; }
+  .auto { font-size: 14px; background: var(--surface); border-radius: 8px; padding: 10px 12px; margin: 8px 0 14px; }
+  .auto ul { margin: 6px 0 8px; padding-inline-start: 18px; }
   [hidden] { display: none !important; }
   @media (max-width: 600px) {
     .row { flex-direction: column; }
@@ -85,14 +110,21 @@
         <button id="tier" class="tag" type="button" title="Flip the privacy tier"></button>
         <span id="where"></span>
       </div>
-      <div id="sentence" class="sentence"></div>
-      <button id="play" class="play" type="button" hidden>▶ Play</button>
+      <div id="pair" class="pair" hidden></div>
+      <p id="groupNote" class="muted note" hidden></p>
+      <div id="snips" hidden></div>
+      <div id="single">
+        <div id="sentence" class="sentence"></div>
+        <button id="play" class="play" type="button" hidden>▶ Play</button>
+      </div>
       <audio id="audio" preload="none"></audio>
       <div id="why" class="why"></div>
+      <div id="facts" class="facts" hidden></div>
       <div id="suggestion" class="suggestion"></div>
 
-      <div id="answers" class="row">
-        <button id="accept" class="primary" type="button">Accept<kbd>a</kbd></button>
+      <div id="answers" class="stack">
+        <button id="accept" class="primary" type="button"><span>Accept</span><kbd>a</kbd></button>
+        <button id="once" type="button"><span>Fix only this one</span><kbd>o</kbd></button>
         <button id="edit" type="button">Edit…<kbd>e</kbd></button>
         <button id="right" type="button">It's right<kbd>r</kbd></button>
         <button id="skip" type="button">Skip<kbd>s</kbd></button>
@@ -103,11 +135,11 @@
         <button id="editCancel" type="button">Cancel</button>
       </form>
       <div id="teach" hidden>
-        <div class="teach-label">What does this fix teach?</div>
-        <div class="row" id="teachMain">
-          <button data-teach="word" type="button">Learn the word</button>
-          <button data-teach="rule" type="button">Make a rule</button>
-          <button data-teach="once" type="button">Just this once</button>
+        <div id="teachLabel" class="teach-label">What should happen next time?</div>
+        <div class="stack" id="teachMain">
+          <button class="opt" data-teach="word" type="button">Hint Whisper<small id="wordNote"></small></button>
+          <button class="opt" data-teach="rule" type="button"><span id="ruleLabel">Always replace</span><small id="ruleNote"></small></button>
+          <button class="opt" data-teach="once" type="button">Only this time<small>Kept for training. Nothing else changes.</small></button>
         </div>
         <div class="row" id="teachWord" hidden>
           <button data-teach="word-private" type="button">Private list</button>
@@ -115,6 +147,7 @@
         </div>
       </div>
       <div class="foot">
+        <button id="other" class="link" type="button">Other fixes…</button>
         <button id="delete" class="link" type="button">Delete this draft</button>
         <span id="found" class="muted"></span>
       </div>
@@ -128,6 +161,11 @@
     <div id="summary" class="card summary" hidden>
       <h2 style="margin-top:0">Round done</h2>
       <dl id="summaryList"></dl>
+      <div id="auto" class="auto" hidden>
+        <b id="autoTitle"></b>
+        <ul id="autoList"></ul>
+        <button id="review" class="link" type="button">Review them</button>
+      </div>
       <button id="next" class="primary" type="button">Next round</button>
     </div>
     <p id="stats" class="muted"></p>
@@ -163,6 +201,9 @@ const SOURCE = { heuristic: "found by rules", "agent-diff": "found in what you s
 const LOCAL = " · checked on your machines only";
 
 let round = [], at = 0, tally = null, fixing = null, busy = false;
+const ROWS = 5;  // drafts listed on a card; the rest are "and N more" (and ticked)
+const LIST = { public: "public vocabulary", private: "private list" };
+const HINT_WHEN = { with: "after the hint", without: "before the hint", parakeet: "Parakeet" };
 
 async function api(path, body) {
   const opts = body === undefined ? {} :
@@ -188,6 +229,21 @@ function ago(ms) {
   return d === 1 ? "yesterday" : d + " days ago";
 }
 
+function day(ms) {
+  return ms ? new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
+}
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+const hasSuggestion = (c) => c.suggestion !== null && c.suggestion !== undefined;
+const verdict = (c) => (c.evidence && c.evidence.verdict) || null;
+const grouped = (c) => c.members.length > 1;
+
 async function loadStats() {
   try {
     const s = await api("/api/stats");
@@ -203,14 +259,130 @@ async function loadStats() {
   } catch (err) { failed(err); }
 }
 
-async function newRound() {
+function start(cards) {
   $("summary").hidden = true;
-  try {
-    round = (await api("/api/round?n=10")).cards;
-  } catch (err) { failed(err); return; }
+  round = cards;
   at = 0;
-  tally = { fixed: 0, right: 0, skipped: 0, rules: 0, words: 0 };
+  tally = { fixed: 0, right: 0, skipped: 0, rules: [], hints: [], closed: [] };
   show();
+}
+
+async function newRound() {
+  try {
+    start((await api("/api/round?n=10")).cards);
+  } catch (err) { failed(err); }
+}
+
+// The ticked drafts of the card (rows past ROWS are always ticked), and the unticked ones.
+function ticked() {
+  const c = round[at], boxes = [...$("snips").querySelectorAll("input")];
+  return c.members.filter((m, i) => !grouped(c) || i >= ROWS || boxes[i].checked).map((m) => m.id);
+}
+
+function unticked() {
+  const t = new Set(ticked());
+  return round[at].members.map((m) => m.id).filter((id) => !t.has(id));
+}
+
+function setLabel(id, text) { $(id).querySelector("span").textContent = text; }
+
+// Button labels follow the evidence and how many drafts are ticked.
+function labels() {
+  const c = round[at], n = ticked().length, v = verdict(c), all = n === c.members.length;
+  const these = n === 1 ? "Fix only this one" : "Fix only these " + n;
+  if (v === "rule") setLabel("accept", "Always replace " + c.text + " → " + c.suggestion);
+  else if (v === "hint") setLabel("accept", "Add “" + c.suggestion + "” as a hint");
+  else if (v === "once") setLabel("accept", these);
+  else setLabel("accept", !grouped(c) ? "Accept" : all ? "Accept all " + n : "Accept " + n);
+  setLabel("once", these);
+  $("once").hidden = !v || v === "once";
+  $("edit").hidden = !!v;
+  $("other").hidden = !v;
+  for (const id of ["accept", "once", "edit", "right"]) $(id).disabled = n === 0;
+  if (!hasSuggestion(c)) $("accept").disabled = true;
+}
+
+function snippet(m, text) {
+  const t = el("span", undefined, "text");
+  t.append(m.before ? "…" + m.before : "", el("b", text), m.after ? m.after + "…" : "");
+  return t;
+}
+
+function rows(c) {
+  const box = $("snips");
+  box.replaceChildren();
+  c.members.slice(0, ROWS).forEach((m) => {
+    const row = el("label", undefined, "snip"), tick = el("input");
+    tick.type = "checkbox";
+    tick.checked = true;
+    tick.onchange = labels;
+    const text = snippet(m, c.text);
+    const when = [day(m.created_ms), m.origin, HINT_WHEN[m.hint], m.tier === "work" ? "work" : "🔒 personal"];
+    text.append(el("span", when.filter(Boolean).join(" · "), "when"));
+    row.append(tick, text);
+    if (m.audio) {
+      const play = el("button", "▶", "play");
+      play.type = "button";
+      play.title = "Play this draft";
+      play.onclick = (e) => { e.preventDefault(); playClip(m); };
+      row.append(play);
+    }
+    box.append(row);
+  });
+  if (c.members.length > ROWS) box.append(el("p", "and " + (c.members.length - ROWS) + " more", "more"));
+}
+
+function playClip(m) {
+  const a = $("audio"), src = "/api/clip/" + m.draft + "/" + m.segment;
+  if (a.getAttribute("src") !== src) a.src = src;
+  a.currentTime = 0;
+  a.play().catch(failed);
+}
+
+function plural(n, one, many) { return n === 1 ? one : many; }
+
+// The evidence box (decision 1B): is it a hint, since when, and what the drafts say.
+function facts(c) {
+  const box = $("facts"), ev = c.evidence;
+  box.replaceChildren();
+  box.hidden = !ev || (!ev.verdict && !ev.hint);
+  if (box.hidden) return;
+  const p1 = el("p");
+  if (ev.hint) {
+    p1.append(el("b", ev.word), " is already a Whisper hint (" + LIST[ev.hint] +
+      (ev.since_ms ? ", since " + day(ev.since_ms) : "") + ").");
+  } else {
+    p1.append(el("b", ev.word), " isn't a hint yet.");
+  }
+  box.append(p1);
+  const n = ev.timeline.length;
+  if (n) {
+    const p2 = el("p");
+    p2.append("Misheard as ", el("b", c.text), " in " + n + plural(n, " draft:", " drafts:"));
+    const line = el("div", undefined, "timeline");
+    line.setAttribute("aria-hidden", "true");
+    for (const s of ev.timeline.filter((x) => x === "without")) line.append(el("span", undefined, "dot"));
+    if (ev.hint || ev.with) line.append(el("span", undefined, "tick"), el("span", "hint added"));
+    for (const s of ev.timeline.filter((x) => x === "with")) line.append(el("span", undefined, "dot with"));
+    box.append(p2, line);
+  }
+  let end;
+  if (ev.verdict === "rule" && ev.parakeet) {
+    end = ev.parakeet + plural(ev.parakeet, " came", " came") + " from Parakeet, which takes no hints: a rule covers both engines.";
+  } else if (ev.verdict === "rule") {
+    end = ev.without
+      ? ev.without + plural(ev.without, " was", " were") + " transcribed before the hint, " + ev.with + " after: the hint isn't enough."
+      : plural(ev.with, "It was", "All " + ev.with + " were") + " transcribed after the hint: the hint isn't enough.";
+  } else if (ev.verdict === "once") {
+    end = plural(ev.without, "It was", "All were") + " transcribed before the hint: fix " +
+      plural(ev.without, "it", "them") + "; the hint covers new drafts.";
+  } else if (ev.verdict === "hint") {
+    end = "A hint helps Whisper hear it; it does nothing on Parakeet.";
+  } else {
+    end = "No record of which hints " + plural(ev.unknown, "this draft", "these drafts") + " had.";
+  }
+  if (ev.verdict && ev.unknown) end += " " + ev.unknown + " more with no record of their hints.";
+  box.append(el("p", end));
 }
 
 function show() {
@@ -227,31 +399,45 @@ function show() {
   $("editor").hidden = true;
   $("teach").hidden = true;
   $("teachWord").hidden = true;
-  setTier(c.tier);
-  const where = [c.app || "no app", ago(c.created_ms), KIND[c.kind] || c.kind];
+  const group = grouped(c);
+  $("tier").hidden = group;
+  $("delete").hidden = group;
+  if (!group) setTier(c.tier);
+  const where = [c.app || "no app", group ? "" : ago(c.created_ms), KIND[c.kind] || c.kind];
   $("where").textContent = where.filter(Boolean).join(" · ");
-  const s = $("sentence");
-  s.replaceChildren();
-  s.dir = c.lang === "ar" ? "rtl" : "auto";
-  const mark = document.createElement("mark");
-  mark.textContent = c.text;
-  s.append(c.before ? "…" + c.before : "", mark, c.after ? c.after + "…" : "");
+
+  $("pair").hidden = $("groupNote").hidden = $("snips").hidden = !group;
+  $("single").hidden = group;
+  $("audio").removeAttribute("src");
+  if (group) {
+    const pair = $("pair");
+    pair.replaceChildren(el("s", c.text), " → " + (c.suggestion === "" ? "(remove it)" : c.suggestion));
+    $("groupNote").textContent = "The same fix in " + c.members.length + " drafts. Untick any that should stay.";
+    rows(c);
+  } else {
+    const s = $("sentence");
+    s.replaceChildren();
+    s.dir = c.lang === "ar" ? "rtl" : "auto";
+    const mark = el("mark", c.text);
+    s.append(c.before ? "…" + c.before : "", mark, c.after ? c.after + "…" : "");
+    $("play").hidden = !c.audio;
+  }
+  facts(c);
+  const v = verdict(c);
+  $("why").hidden = !$("facts").hidden;
   $("why").textContent = c.why;
   const sug = $("suggestion");
   sug.replaceChildren();
+  sug.hidden = group || !!v;
   if (c.repeats >= 2) sug.append("You changed this " + c.repeats + " times. ");
-  if (c.suggestion !== null && c.suggestion !== undefined) {
-    const b = document.createElement("b");
-    b.textContent = c.suggestion === "" ? "(remove it)" : c.suggestion;
-    sug.append("Suggestion: ", b);
+  if (hasSuggestion(c)) {
+    sug.append("Suggestion: ", el("b", c.suggestion === "" ? "(remove it)" : c.suggestion));
   } else {
     sug.append("No suggestion: edit it, or say it's right.");
   }
-  $("accept").disabled = c.suggestion === null || c.suggestion === undefined;
-  $("play").hidden = !c.audio;
-  $("audio").removeAttribute("src");
   $("found").textContent = SOURCE[c.source] || c.source;
-  (c.suggestion === null || c.suggestion === undefined ? $("edit") : $("accept")).focus();
+  labels();
+  (hasSuggestion(c) ? $("accept") : $("edit")).focus();
 }
 
 function setTier(tier) {
@@ -264,50 +450,95 @@ function setTier(tier) {
   $("why").textContent = c.why;
 }
 
+// The full hint / rule / once choice, each option saying what it changes (1A wording).
 function startFix(to) {
-  const c = round[at];
-  fixing = { suspect: c.id, answer: to === undefined ? "accept" : "edit", to };
+  const c = round[at], ev = c.evidence, word = to === undefined ? c.suggestion : to;
+  fixing = { answer: to === undefined ? "accept" : "edit", to };
   $("answers").hidden = true;
   $("editor").hidden = true;
   $("teach").hidden = false;
+  $("teachWord").hidden = true;
+  $("teachMain").hidden = false;
+  $("teachLabel").textContent = "Fixed to “" + word + "”. What should happen next time?";
+  const hint = $("teachMain").querySelector('[data-teach="word"]');
+  hint.hidden = !word.trim() || c.kind === "punct";
+  const already = ev && ev.hint && ev.word.toLowerCase() === word.trim().toLowerCase();
+  $("wordNote").textContent = already
+    ? "Already a hint" + (ev.since_ms ? " since " + day(ev.since_ms) : "") + " (" + LIST[ev.hint] + "). Hinting again changes nothing."
+    : "Whisper gets “" + word + "” as a hint from now on. Parakeet takes no hints.";
+  $("ruleLabel").textContent = "Always replace " + c.text + " → " + (word === "" ? "(nothing)" : word);
+  $("ruleNote").textContent = "After every transcript, Whisper and Parakeet. Also changes a real “" + c.text + "”.";
   const likely = c.teach.startsWith("word") ? "word" : c.teach;
-  for (const b of $("teachMain").children) b.classList.toggle("likely", b.dataset.teach === likely);
-  for (const b of $("teachWord").children) {
-    b.classList.toggle("likely", b.dataset.teach === (c.teach === "word-public" ? "word-public" : "word-private"));
-  }
-  $("teachMain").querySelector(".likely").focus();
+  for (const b of $("teachMain").children) b.classList.toggle("likely", b.dataset.teach === likely && !b.hidden);
+  for (const b of $("teachWord").children) b.classList.toggle("likely", b.dataset.teach === c.word_list);
+  ($("teachMain").querySelector(".likely") || $("teachMain").querySelector('[data-teach="once"]')).focus();
+}
+
+// Only the public / private question (the verdict already said "add it as a hint").
+function askList() {
+  fixing = { answer: "accept" };
+  $("answers").hidden = true;
+  $("teach").hidden = false;
+  $("teachMain").hidden = true;
+  $("teachLabel").textContent = "Add “" + round[at].suggestion + "” to which list?";
+  showLists();
+}
+
+function showLists() {
+  const c = round[at];
+  $("teachWord").hidden = false;
+  for (const b of $("teachWord").children) b.classList.toggle("likely", b.dataset.teach === c.word_list);
+  $("teachWord").querySelector(".likely").focus();
 }
 
 // One answer in flight at a time: a double tap or a held key answers one card.
 async function send(body) {
-  if (busy) return false;
+  if (busy) return null;
   busy = true;
   try {
-    await api("/api/answer", body);
-  } catch (err) { failed(err); return false; } finally { busy = false; }
-  return true;
+    return await api("/api/answer", Object.assign({ suspects: ticked(), keep: unticked() }, body));
+  } catch (err) { failed(err); return null; } finally { busy = false; }
+}
+
+async function fix(teaches, answer, to) {
+  const body = { answer: answer || "accept", teaches };
+  if (to !== undefined) body.to = to;
+  const r = await send(body);
+  if (!r) return;
+  const c = round[at], word = to === undefined ? c.suggestion : to;
+  tally.fixed += r.answered.length;
+  if (teaches === "rule") tally.rules.push(c.text + " → " + word);
+  if (teaches.startsWith("word")) tally.hints.push(word);
+  closed(r);
+  advance();
 }
 
 async function teach(what) {
-  if (what === "word") {
-    $("teachWord").hidden = false;
-    $("teachWord").querySelector(".likely").focus();
-    return;
-  }
-  const body = Object.assign({}, fixing, { teaches: what });
-  if (body.to === undefined) delete body.to;
-  if (!(await send(body))) return;
-  tally.fixed++;
-  if (what === "rule") tally.rules++;
-  if (what.startsWith("word")) tally.words++;
-  advance();
+  if (what === "word") { showLists(); return; }
+  await fix(what, fixing.answer, fixing.to);
 }
 
 async function answer(kind) {
-  const c = round[at];
-  if (!(await send({ suspect: c.id, answer: kind }))) return;
-  if (kind === "right") tally.right++; else tally.skipped++;
+  if (!ticked().length) { tally.skipped++; advance(); return; }
+  const r = await send({ answer: kind });
+  if (!r) return;
+  if (kind === "right") tally.right += r.answered.length; else tally.skipped += r.answered.length;
+  closed(r);
   advance();
+}
+
+// Drafts closed by this answer (or by a rule or hint) leave the cards still to come.
+function closed(r) {
+  tally.closed.push(...r.closed);
+  const gone = new Set([...r.answered, ...r.closed.map((x) => x.suspect)]);
+  const later = [];
+  for (const c of round.slice(at + 1)) {
+    const left = c.members.filter((m) => !gone.has(m.id));
+    if (!left.length) continue;
+    if (left.length !== c.members.length) Object.assign(c, left[0], { members: left });
+    later.push(c);
+  }
+  round = round.slice(0, at + 1).concat(later);
 }
 
 function advance() {
@@ -320,28 +551,42 @@ function finish() {
   $("progress").textContent = "";
   const list = $("summaryList");
   list.replaceChildren();
-  const rows = [["Fixed", tally.fixed], ["Were right", tally.right], ["Skipped", tally.skipped],
-                ["New rules", tally.rules], ["New words", tally.words]];
-  for (const [label, n] of rows) {
-    const dt = document.createElement("dt"), dd = document.createElement("dd");
-    dt.textContent = label;
-    dd.textContent = n;
-    list.append(dt, dd);
+  const named = (xs) => xs.length + (xs.length ? " · " + [...new Set(xs)].join(", ") : "");
+  const rowsDone = [["Fixed", tally.fixed], ["Were right", tally.right], ["Skipped", tally.skipped],
+                    ["New rules", named(tally.rules)], ["New hints", named(tally.hints)]];
+  for (const [label, n] of rowsDone) list.append(el("dt", label), el("dd", String(n)));
+  const auto = $("auto"), by = new Map();
+  for (const x of tally.closed) {
+    const key = x.from + " → " + x.to + (x.source === "rule" ? ", by your new rule" : ", by your hint");
+    by.set(key, (by.get(key) || 0) + 1);
   }
+  auto.hidden = !tally.closed.length;
+  $("autoTitle").textContent = "Closed for you: " + tally.closed.length + plural(tally.closed.length, " older draft", " older drafts");
+  $("autoList").replaceChildren(...[...by].map(([key, n]) => el("li", n + " × " + key)));
   $("summary").hidden = false;
   $("next").focus();
 }
 
-$("accept").onclick = () => startFix();
-$("edit").onclick = () => {
+$("accept").onclick = () => {
+  const v = verdict(round[at]);
+  if (v === "rule") fix("rule");
+  else if (v === "hint") askList();
+  else if (v === "once") fix("once");
+  else startFix();
+};
+$("once").onclick = () => fix("once");
+function openEditor() {
   const c = round[at];
   $("answers").hidden = true;
+  $("teach").hidden = true;
   $("editor").hidden = false;
-  $("editText").value = c.suggestion || c.text;
+  $("editText").value = hasSuggestion(c) && c.suggestion !== "" ? c.suggestion : c.text;
   $("editText").focus();
   $("editText").select();
-};
-$("editCancel").onclick = () => { $("editor").hidden = true; $("answers").hidden = false; $("edit").focus(); };
+}
+$("edit").onclick = openEditor;
+$("other").onclick = openEditor;
+$("editCancel").onclick = () => { $("editor").hidden = true; $("answers").hidden = false; $("accept").focus(); };
 $("editor").onsubmit = (e) => {
   e.preventDefault();
   const to = $("editText").value.trim();
@@ -351,18 +596,22 @@ $("right").onclick = () => answer("right");
 $("skip").onclick = () => answer("skip");
 for (const b of document.querySelectorAll("[data-teach]")) b.onclick = () => teach(b.dataset.teach);
 $("next").onclick = newRound;
-$("play").onclick = () => {
-  const c = round[at], a = $("audio");
-  if (!a.getAttribute("src")) a.src = "/api/clip/" + c.draft + "/" + c.segment;
-  a.currentTime = 0;
-  a.play().catch(failed);
+$("review").onclick = async () => {
+  const ids = [...new Set(tally.closed.map((x) => x.suspect))].slice(0, 200);
+  try {
+    start((await api("/api/review?ids=" + ids.join(","))).cards);
+  } catch (err) { failed(err); }
 };
+$("play").onclick = () => playClip(round[at]);
 $("tier").onclick = async () => {
   const c = round[at], tier = c.tier === "work" ? "personal" : "work";
   try {
     await api("/api/tier", { draft: c.draft, tier });
   } catch (err) { failed(err); return; }
-  for (const other of round) if (other.draft === c.draft) other.tier = tier;
+  for (const other of round) {
+    if (other.draft === c.draft) other.tier = tier;
+    for (const m of other.members) if (m.draft === c.draft) m.tier = tier;
+  }
   setTier(tier);
 };
 $("delete").onclick = async () => {
@@ -371,22 +620,33 @@ $("delete").onclick = async () => {
   try {
     await api("/api/delete", { draft: c.draft });
   } catch (err) { failed(err); return; }
-  round = round.slice(0, at + 1).concat(round.slice(at + 1).filter((o) => o.draft !== c.draft));
+  const later = [];
+  for (const o of round.slice(at + 1)) {
+    const left = o.members.filter((m) => m.draft !== c.draft);
+    if (!left.length) continue;
+    if (left.length !== o.members.length) Object.assign(o, left[0], { members: left });
+    later.push(o);
+  }
+  round = round.slice(0, at + 1).concat(later);
   tally.skipped++;
   advance();
 };
 
+function cancelFix() {
+  $("teach").hidden = true;
+  $("editor").hidden = true;
+  $("answers").hidden = false;
+  fixing = null;
+  $("accept").focus();
+}
+
 document.addEventListener("keydown", (e) => {
   if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "INPUT" || $("card").hidden) return;
-  if (e.key === "Escape" && !$("teach").hidden) {
-    $("teach").hidden = true;
-    $("answers").hidden = false;
-    fixing = null;
-    return;
-  }
+  if (e.key === "Escape" && !$("teach").hidden) { cancelFix(); return; }
   if (!$("answers").hidden) {
-    const id = { a: "accept", e: "edit", r: "right", s: "skip" }[e.key];
-    if (id && !$(id).disabled) { e.preventDefault(); $(id).click(); }
+    let id = { a: "accept", o: "once", e: "edit", r: "right", s: "skip" }[e.key];
+    if (id === "edit" && $("edit").hidden) id = "other";
+    if (id && !$(id).hidden && !$(id).disabled) { e.preventDefault(); $(id).click(); }
   }
 });
 

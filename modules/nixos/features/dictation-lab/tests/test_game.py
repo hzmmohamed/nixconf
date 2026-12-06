@@ -71,8 +71,10 @@ class Cards(unittest.TestCase):
     def test_cards_order(self):
         ids = self.ids()
         self.assertEqual(ids[0], self.mined["id"])  # agent-diff, not repeated
-        self.assertEqual(set(ids[1:3]), {self.rep1["id"], self.rep2["id"]})  # repeated agent-diff pair
-        self.assertEqual(ids[3:], [self.high["id"], self.low["id"]])
+        self.assertIn(ids[1], {self.rep1["id"], self.rep2["id"]})  # repeated agent-diff pair: one card
+        self.assertEqual(ids[2:], [self.high["id"], self.low["id"]])
+        group = lab.cards(self.data, now_ms=NOW)[1]
+        self.assertEqual({m["id"] for m in group["members"]}, {self.rep1["id"], self.rep2["id"]})
         self.assertEqual(len(self.ids(n=2)), 2)
 
     def test_answered_cards_drop_and_skip_returns_later(self):
@@ -124,8 +126,9 @@ class Cards(unittest.TestCase):
         self.assertEqual(c["before"] + c["text"] + c["after"], text.strip())
         self.assertTrue(c["why"].endswith("checked on your machines only"))
         self.assertEqual((c["tier"], c["lang"], c["audio"], c["repeats"]), ("personal", "en", False, 1))
-        self.assertEqual(cards[self.rep1["id"]]["repeats"], 2)
-        self.assertEqual(cards[self.rep1["id"]]["teach"], "rule")
+        rep = cards.get(self.rep1["id"]) or cards[self.rep2["id"]]
+        self.assertEqual(rep["repeats"], 2)
+        self.assertEqual(rep["teach"], "rule")
         self.assertEqual(cards[self.high["id"]]["teach"], "word-public")
         self.assertEqual(cards[self.high["id"]]["app"], "kitty")
         self.assertFalse(cards[self.high["id"]]["why"].endswith("machines only"))  # work tier
