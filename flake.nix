@@ -24,10 +24,7 @@
     wrapper-modules.url = "github:BirdeeHub/nix-wrapper-modules";
 
     home-manager = {
-      # No release-26.11 branch yet: master is still the 26.11 line
-      # (release.json), pinned by rev because master moves to 27.05 soon.
-      # Switch to release-26.11 once it exists.
-      url = "github:nix-community/home-manager/5f5abf5eb8de62d954232f3797b5bf4505656b91";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
