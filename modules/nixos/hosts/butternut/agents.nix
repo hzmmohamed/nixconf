@@ -14,6 +14,7 @@
       self.nixosModules.agent-t3code
       self.nixosModules.github
       self.nixosModules.agent-opencode
+      self.nixosModules.agent-kiro
       self.nixosModules.secretspec
     ];
 
@@ -34,6 +35,10 @@
     #   {sopsFile = ../../../../secrets/butternut/secretspec.yaml; key = "…";};
     # Human-only profiles keep the keyring (`human` alias).
     preferences.secretspec.team = "file:///run/secrets/secretspec";
+
+    # Kiro, personal + work account, as T3 instances on the owner server
+    # (docs/superpowers/specs/2026-12-07-t3-kiro-design.md).
+    preferences.agents.kiro.enable = true;
 
     preferences.agents = {
       tailnetDomain = "tail1a9f7c.ts.net";

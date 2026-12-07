@@ -89,6 +89,17 @@
 
     # One claudeAgent instance per Claude subscription (agent-common).
     claudeInstances = lib.mapAttrs' (_: a: lib.nameValuePair a.instanceId a) agents.claudeAccounts;
+    # Kiro accounts (agent-kiro), owner server only; absent when the host
+    # doesn't import agent-kiro.
+    kiroOn = agents ? kiro && agents.kiro.enable;
+    kiroInstances = lib.optionalAttrs kiroOn (lib.mapAttrs' (_: a:
+      lib.nameValuePair a.instanceId {
+        driver = "kiro";
+        enabled = true;
+        inherit (a) displayName;
+        config.binaryPath = agents.kiro.devshellCommands.${a.instanceId};
+      })
+    agents.kiro.accounts);
     personalInstance =
       lib.findFirst (a: a.configDir == ".claude") {instanceId = "claudeAgent";}
       (lib.attrValues agents.claudeAccounts);
@@ -183,7 +194,9 @@
               };
             }
             else {
-              allowedDrivers = ["claudeAgent" "opencode"];
+              # Kiro: no pin (it is per driver and would force one
+              # binaryPath on every account); each instance sets its own.
+              allowedDrivers = ["claudeAgent" "opencode"] ++ lib.optional kiroOn "kiro";
               # Keyed by *driver*: the pin applies to every instance of it
               # (claudeAgent and claudeWork alike) and recreates the default
               # `claudeAgent` instance. Only binaryPath/launchArgs/environment
@@ -748,7 +761,8 @@
                   driver = "opencode";
                   enabled = true;
                 };
-              };
+              }
+              // kiroInstances;
           };
 
           # T3 runs every agent/terminal in a transient scope under
