@@ -973,9 +973,112 @@ def v5C():
     return [("cards", "Cards in the tray", key)]
 
 
+# ---------- decision 6 (round 2): the table as a second drawing of the narrowed list ----------
+KIND_CHIPS = [("paper", "paper", "11"), ("read", "read", "67"), ("watch", "watch", "40"), ("listen", "listen", "31"), ("event", "event", "14"), ("image", "image", "24")]
+# title, year, authors, for (glyph, name, suggested), highlights, why, saved
+PAPERS = [
+    (PAPER, "2023", "Kwon, Li, Zhuang +6", [("q", "KV cache question", True), ("proj", PROJ_AI, True)], 0, PAPER_WHY, "Today"),
+    ("QLoRA: Efficient Finetuning of Quantized LLMs", "2023", "Dettmers, Pagnoni +2", [("proj", PROJ_ASR, False)], 1, "Whether the 16 GB card can fine-tune at all.", "2 Dec"),
+    ("Scaling Speech Technology to 1,000+ Languages", "2023", "Pratap, Tjandra +14", [("q", "Egyptian Arabic question", False)], 0, "How they found data for the dialects.", "21 Nov"),
+    (WHISPER, "2022", "Radford, Kim +4", [("q", "Egyptian Arabic question", True)], 0, WHISPER_WHY, "Today"),
+    ("FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness", "2022", "Dao, Fu +3", [("q", "KV cache question", False)], 2,
+     "Where the memory goes during attention.", "20 Oct"),
+    ("Making CRDTs Byzantine Fault Tolerant", "2022", "Kleppmann", [], 0, "Does kb need this if every device is mine?", "30 Nov"),
+    (LORA, "2021", "Hu, Shen +6", [("proj", PROJ_ASR, False)], 1, LORA_WHY, "2 Dec"),
+    ("wav2vec 2.0: A Framework for Self-Supervised Learning of Speech Representations", "2020", "Baevski, Zhou +2", [("q", "Egyptian Arabic question", False)], 0, None, "12 Nov"),
+    ("Conformer: Convolution-augmented Transformer for Speech Recognition", "2020", "Gulati, Qin +9", [("proj", PROJ_ASR, False)], 0, "What Parakeet grew out of.", "12 Nov"),
+    ("A Conflict-Free Replicated JSON Datatype", "2017", "Kleppmann, Beresford", [], 1, "The register and the map, to compare with kb's fold.", "29 Nov"),
+    (ATTN, "2017", "Vaswani, Shazeer +6", [("q", "KV cache question", False)], 0, ATTN_WHY, "14 Oct"),
+]
+# name, area, address (a private fact), events saved there
+VENUE_T = [("Makan", "El Mounira", "1 Saad Zaghloul St", "3 events"), ("Zawya", "Downtown", "Cinema Karim, Emad El-Din St", "2 events"),
+           ("ساقية الصاوي", "Zamalek", "26th of July St, under the bridge", "2 events"), ("Cairo Opera House, small hall", "Gezira", "Opera grounds", "1 event"),
+           ("Cairo Jazz Club", "Agouza", "197, 26th of July St", "1 event"), ("El Genaina Theatre", "Al-Azhar Park", "", "1 event"),
+           ("AUC Tahrir, Ewart Hall", "Downtown", "", ""), ("ROOM Art Space", "", "", ""), ("Bibliotheca Alexandrina", "", "", "")]
+PT = "24px minmax(0,2.9fr) 48px minmax(0,1.25fr) minmax(0,1.7fr) 100px minmax(0,1.6fr) 56px 20px"
+VT = "24px minmax(0,1.5fr) minmax(0,1fr) minmax(0,1.6fr) 96px 232px"
+NONE = span("faint", "—")
+
+
+def chips(items, on):
+    return [span("chip" + (" on" if n == on else ""), (i(g, "sm") if g != "all" else "") + n + span("n", c)) for g, n, c in items]
+
+
+def draw_switch(on, cls=""):
+    return div(f"seg {cls}".strip(), span("on" if on == "list" else None, "List"), span("on" if on == "table" else None, "Table"))
+
+
+def table_main(count, facet_rows, table, foot):
+    bar = div("bar", span("h2", "Everything"), draw_switch("table", "rv-diff"), GROW, span("meta muted", count), span("meta muted", "Enter opens the page"), kbd("↵"))
+    sheet = div("page", div(None, table + foot, style="padding:8px 12px"), style="flex:1;margin-top:0")
+    return div("col", bar + facet_rows + sheet, style="min-width:0;min-height:0")
+
+
+def paper_table():
+    head = div("tb h", span(None), span(None, "name"), span(None, "year " + i("down", "sm")), span(None, "authors"), span(None, rel("for")), span(None, rel("from", "in")),
+               span(None, "why " + i("lock", "sm")), span(None, "saved"), span(None, i("plus", "sm")), style=f"grid-template-columns:{PT}")
+    rows = ""
+    for k, (n, year, authors, fors, hl, w, saved) in enumerate(PAPERS):
+        fr = " · ".join(i(g, "sm") + " " + name + (" " + span("info", i("spark", "sm")) if s else "") for g, name, s in fors) or span("faint", "nothing yet")
+        high = (i("quote", "sm") + f" {hl} highlight" + ("s" if hl > 1 else "")) if hl else NONE
+        rows += div("tb" + (" sel" if k == 0 else ""), i("paper"), span("clip med", n), span(None, year), span("clip", authors), span("clip", fr), span("clip", high),
+                    span("clip muted", w) if w else span("warn", "No why yet"), span("muted", saved), span(None), style=f"grid-template-columns:{PT}")
+    return head + rows
+
+
+def v6no():
+    lst = div("list", div("bar", span("h2", "Everything"), GROW, span("meta muted", "23 of 248")) + facets(cls="") + div("lrows", near_rows()))
+    return [("list", "As picked", frame(desk(rail("all"), lst, page_question()), key=True, crop="208,0,800,620"))]
+
+
+def v6yes():
+    # papers: one type and one kind chosen, so the columns are the facts papers carry
+    fac = div(None, div("row", *chips(TYPES, "Item"), style="gap:6px") + div(
+        "row", *chips(KIND_CHIPS, "paper"), GROW, span("sec", "Near"), div("field", i("search", "sm"), span(None, "any thing"), style="min-height:28px;width:200px"),
+        *[span("chip dash", x) for x in ("has a period", "private", "no why")], style="gap:6px;margin-top:8px"), style="padding:0 16px 10px")
+    foot = p("cap", "11 papers · 4 with highlights · " + span("warn", "1 without a why") + " · 2 linked to nothing yet", style="padding:12px 12px 4px")
+    papers = frame(desk(rail("all"), table_main("11 of 248 · sorted by year", fac, paper_table(), foot), cls="two"), key=True, crop="208,0,800,620")
+
+    # a type you made gets its table by itself; a new fact is a new column
+    vfac = div(None, div("row", *chips(TYPES, "Venue"), GROW, lock("Venue is a type you made: private until you share it"), style="gap:6px"), style="padding:0 16px 10px")
+    adder = div("field focus", span("grow", "capacity" + CARET, style="color:var(--fg)"), style="min-height:26px;padding:0 7px")
+    vhead = div("tb h", span(None), span(None, "name " + i("up", "sm")), span(None, "area"), span(None, "address " + i("lock", "sm")), span(None, rel("at", "in")), adder,
+                style=f"grid-template-columns:{VT}")
+    vrows = ""
+    for n, area, addr, ev in VENUE_T:
+        vrows += div("tb", i("pin"), span("clip med", n, dir="auto"), span("clip", area or NONE), span("clip muted", addr or NONE), span("clip", ev or NONE),
+                     span("faint", ""), style=f"grid-template-columns:{VT}")
+    menu = div("menu rv-diff", p("meta muted", "A new name makes a new fact", style="padding:4px 8px"), div("mi", "text"), div("mi on", "number"), div("mi", "date"),
+               div("mi", "a link to another thing"), div("mi-sep"), p("meta muted", "It becomes a column here and a row on each venue's page.", style="padding:4px 8px"),
+               style="right:24px;top:48px;width:232px")
+    vfoot = p("cap", "9 venues · area on 7 · address on 5", style="padding:12px 12px 4px")
+    vmain = table_main("9 of 248 · sorted by name", vfac, vhead + vrows + menu, vfoot)
+    venues = frame(desk(rail("all"), vmain, cls="two"))
+
+    # Enter on a row: the table narrows to the list, the page opens beside it
+    lfac = div(None, div("row", *chips(TYPES[:4], "Item"), style="gap:6px;overflow:hidden") + div("row", *chips(KIND_CHIPS[:4], "paper"), style="gap:6px;margin-top:8px;overflow:hidden"),
+               style="padding:0 16px 10px")
+    lrows = "".join(lrow("paper", n, w, saved, "", sel=(k == 0), lines=2) for k, (n, _y, _a, _f, _h, w, saved) in enumerate(PAPERS[:8]))
+    lst = div("list", div("bar", span("h2", "Everything"), draw_switch("list", "rv-diff"), GROW, span("meta muted", "11 of 248")) + lfac + div("lrows", lrows))
+    opened = frame(desk(rail("all"), lst, page_paper(foot=False, pos="1 of 11")))
+    return [("papers", "Papers as a table", papers), ("venues", "A type you made", venues), ("opened", "A row, opened", opened)]
+
+
 # ---- more frames below ----
 VARIANTS = [
     # id, decision, name, idea, cost, recommended, states, notes
+    ("6no", 6, "List only", "everything stays a list, as picked in 4A", "no extra cost", False, v6no, [
+        "The list narrowed by type, kind and what is near; the page beside it.",
+        "Gaps are found with the switches (“no why”), one kind of gap at a time.",
+    ]),
+    ("6yes", 6, "With the table", "a List | Table switch: every fact the shown things carry becomes a column", "2 days", True, v6yes, [
+        "The same narrowed list, drawn wide: one line per thing, one column per label. A label is a property or a relation (→ from the thing, ← to it), as on the page.",
+        "Columns are the facts the shown things carry, the most common first. Cells keep the row marks: lock, suggested, “No why yet”.",
+        "Any column sorts. Empty cells are the gaps: no year, no why, linked to nothing.",
+        "The + at the end adds a fact by name; a new name makes a new property or relation, a column here and a row on each page.",
+        "Enter narrows the table back to the list with the page beside it; Esc widens it again. The choice of thing and the narrowing are shared.",
+        "Read-only in the first build: a fact is changed on the thing's page. The phone keeps the list; the switch is not shown there.",
+    ]),
     ("1A", 1, "Desk", "places, a list and the open page side by side; it opens on today's tray", "4 days", True, v1A, [
         "Places are four fixed lists: the tray, questions, projects, everything. Nothing else lives in the rail.",
         "A row is a title and two lines of your why. The open row is an inverse plate, as in the launcher.",
@@ -1061,29 +1164,20 @@ def P(*names):
     return "".join(f'<span class="rv-principle">{n}</span>' for n in names)
 
 
-PICKS = {1: "A", 2: "A", 3: "A", 4: "B", 5: "A"}  # owner, 2026-12-07; 4: tables and facets as secondary views
+# Round 1, picked by the owner on 2026-12-07. Decision 6 (round 2) is open until PICKS has it.
+PICKS = {1: "1A", 2: "2A", 3: "3A", 4: "4A", 5: "5A"}
+NAMES = {v[0]: v[2] for v in VARIANTS}
+RECS = {v[0] for v in VARIANTS if v[5]}
 
 
-def q(n, question, why, gives_up, nots):
-    opts = ""
-    for vid, dec, name, idea, cost, rec, fn, notes in VARIANTS:
-        if dec != n:
-            continue
-        tag = '<span class="rv-tag">Recommended</span>' if rec else ""
-        opts += (f'<label{" class=" + chr(34) + "rec" + chr(34) if rec else ""}><input type="radio" name="q{n}" value="{vid[1:]}"{" checked" if PICKS.get(n) == vid[1:] else ""}>'
-                 f"<span><b>{vid}</b> {name} <small>· {cost}</small></span>{tag}</label>")
-    rec_id = next(v[0] for v in VARIANTS if v[1] == n and v[5])
-    lis = f"<li><b>{rec_id} gives up:</b> {gives_up}</li>" + "".join(f"<li><b>Not {k}:</b> {t}</li>" for k, t in nots)
-    return (f'<article class="rv-q" data-q="{n}" data-status="{"decided" if n in PICKS else "open"}">\n<h3><b>{n}</b>{question}</h3>\n<div class="rv-opts">{opts}</div>\n'
-            f'<p class="rv-why" data-why>{why}</p>\n'
-            f'<details><summary>What {rec_id} gives up, and why not the others</summary><ul class="rv-notes">{lis}</ul></details>\n</article>\n')
+def label(vid):
+    """How a variant is named in tabs, captions and tables: "1A Desk", "6 yes · With the table"."""
+    return f"{vid[0]} {vid[1:]} · {NAMES[vid]}" if vid[1:] in ("yes", "no") else f"{vid} {NAMES[vid]}"
 
 
 def matrix(cols, rows):
-    recs = {v[0] for v in VARIANTS if v[5]}
-    names = {v[0]: v[2] for v in VARIANTS}
     h = "<thead><tr><th></th>" + "".join(
-        f'<th{" class=" + chr(34) + "rec" + chr(34) if c in recs else ""}>{c} {names[c]}{" ★" if c in recs else ""}</th>' for c in cols) + "</tr></thead>"
+        f'<th{" class=" + chr(34) + "rec" + chr(34) if c in RECS else ""}>{label(c)}{" ★" if c in RECS else ""}</th>' for c in cols) + "</tr></thead>"
     b = ""
     for r in rows:
         b += "<tr><th>" + r[0] + "</th>"
@@ -1095,60 +1189,55 @@ def matrix(cols, rows):
 
 
 def view(v):
-    vid, dec, name, idea, cost, rec, fn, notes = v
+    vid, dec, _name, idea, cost, _rec, fn, notes = v
     states = fn()
-    out = f'<section class="rv-view" id="{vid}" data-decision="{dec}">\n<p class="rv-lede"><b>{vid} {name}</b> · {idea} · {cost}</p>\n'
+    fate = "" if dec not in PICKS else (" · <b>picked</b>" if PICKS[dec] == vid else " · not picked")
+    out = f'<section class="rv-view" id="{vid}" data-decision="{dec}">\n<p class="rv-lede"><b>{label(vid)}</b> · {idea} · {cost}{fate}</p>\n'
     if len(states) > 1:
-        out += '<div class="rv-states">' + "".join(f'<button data-state="{k}">{label}</button>' for k, label, _ in states) + "</div>\n"
-    for k, label, body in states:
+        out += '<div class="rv-states">' + "".join(f'<button data-state="{k}">{name}</button>' for k, name, _ in states) + "</div>\n"
+    for k, _name, body in states:
         out += f'<div class="rv-state" data-state="{k}">{body}</div>\n'
     out += f'<details><summary>Notes ({len(notes)})</summary><ul class="rv-notes">' + "".join(f"<li>{n}</li>" for n in notes) + "</ul></details>\n"
     return out + "</section>\n"
 
 
 # ---------- the words: Decide, Compare, Appendix ----------
-LEDE = ("kb's first screens. Today it is a command line; this round picks the skeleton of the web app, which the phone will share. "
-        "Each decision is drawn on the recommended answers to the others.")
+LEDE = ("Round 1 is picked: 1A 2A 3A 4A 5A. You said the table is still interesting, so here it is inside those picks, "
+        "as a second drawing of the same narrowed list.")
 
-DECISIONS = [
-    (1, "What does kb open on, and how do you move around?",
-     "<b>Why 1A:</b> the tray stays in view while a save is open, so the next one is seen, not remembered. The phone stacks the same levels. "
-     + P("Recognition over recall", "Consistency (Jakob's law)"),
-     "640 px of the window go to the rail and the list; the page is 800 px wide, not the full width.",
-     [("1B", "the tray disappears the moment a save is open; the next one is a blind arrow or a trip back to Today."),
-      ("1C", "a map of 248 things shows shape, not words: titles are cut, a why is never visible, and it does not fit a phone.")]),
-    (2, "How is a save made?",
-     "<b>Why 2A:</b> the save asks one thing, why, in the moment you still know it, and offers where it fits so you tap instead of recalling names. "
-     + P("One focal point per screen", "Recognition over recall"),
-     "about ten seconds per save against a bare tap. “Save without a why” stays one key away.",
-     [("2B", "one line invites a three-word why and offers no fits; the phone's share menu cannot host a list row, so the phone would need a second design."),
-      ("2C", "the why is written hours later, from memory: the failure the tray exists to prevent.")]),
-    (3, "How does a thing's page show what is known about it?",
-     "<b>Why 3A:</b> every fact, property or link, is one kind of row with its period and lock beside it, so a new type needs no new layout. "
-     + P("Consistency", "Proximity and common region"),
-     "the page reads like a record, not an article; there is no wide reading column until a thing has a body of text.",
-     [("3B", "facts are split between the text and a side box, a period or a lock sits far from what it describes, and it wants body text kb does not store yet."),
-      ("3C", "a card takes four times a row's space, hides the why of what was gathered, and each new type wants its own card.")]),
-    (4, "How do you look through many things?",
-     "<b>Why 4A:</b> the list you already know, narrowed by what the graph knows: type, kind, what is near. Counts show what is there. "
-     + P("Information scent", "Consistency"),
-     "no picture of the graph's shape and no side-by-side columns. Both can come later as other drawings of the same narrowed list.",
-     [("4B", "strong for one type at a time, but a second screen to learn, and on the phone it falls back to a list anyway."),
-      ("4C", "shows how things connect, at six days of work, with cut labels and no phone version. Better as a later drawing of “near”."),
-      ("4D", "keeps the path you took, but four narrow columns leave 330 px for the page and cut titles to a few words.")]),
-    (5, "Where do disagreements and the past show?",
-     "<b>Why 5A:</b> two versions are settled where you read the value, with both writers in view; the past is the same page through a lens. "
-     + P("Proximity and common region", "Visibility of system status"),
-     "no single running log of a thing's life. A field's earlier values open in place, one field at a time.",
-     [("5B", "a log reads like a ledger: the value you care about is far from its history, and the column takes 300 px from every page."),
-      ("5C", "you pick between two names without the rest of the page, which is what tells you the right one; the past of anything else is out of reach.")]),
-]
-DECISIONS = [d for d in DECISIONS if any(v[1] == d[0] for v in VARIANTS)]
+# The one open decision of round 2: a confirmation, yes or no.
+Q6 = ("Confirm: the table as a second drawing of the narrowed list, in the first build?",
+      "<b>Why yes:</b> the page's fact rows turned sideways: the same labels as columns, over the list you already narrowed. A new fact is a new column. "
+      + P("Consistency"),
+      ["<b>Yes gives up:</b> two more days in the first build, and the page is closed while the table is wide (Enter narrows it back to the list, with the page).",
+       "<b>Not “not yet”:</b> leaner today, and right if the table has no real case yet. But the prototype is where you find out whether it earns its place, "
+       "and a drawing cannot be sorted.",
+       "<b>Also weighed:</b> a table on each type's own page. It repeats the list beside it and needs its own narrowing, so it is not drawn."])
 
-DECIDED = [
+# Picked in round 1, one line each.
+ROUND1 = {
+    1: ("The frame", "places, a list and the open page side by side; it opens on the tray."),
+    2: ("Making a save", "a save opens as a page whose one question is why; kb offers where it fits."),
+    3: ("A thing's page", "every fact is a row, with its period, lock and state beside it."),
+    4: ("Looking through many things", "the same list, narrowed by type, kind and what is near. The table is decision 6."),
+    5: ("Disagreements and the past", "two versions are settled on their own row; the past and the agents' view are lenses."),
+}
+DECIDED = [f"<b>{n} · {label(PICKS[n])}.</b> {text[0].upper() + text[1:]}" for n, (_title, text) in ROUND1.items()] + [
     "Phone and desktop share one experience, both built with Effect UI (2026-12-07).",
     "A web experience comes first, to try the experience and the graph before any phone work (2026-12-07).",
 ]
+
+
+def decide6():
+    question, why, lis = Q6
+    done = PICKS.get(6)
+    opts = (f'<label class="rec"><input type="radio" name="q6" value="yes"{" checked" if done == "6yes" else ""}><span><b>Yes</b>, in the first build <small>· 2 days</small></span>'
+            '<span class="rv-tag">Recommended</span></label>'
+            f'<label><input type="radio" name="q6" value="no"{" checked" if done == "6no" else ""}><span><b>Not yet</b>, the list only</span></label>')
+    return (f'<article class="rv-q" data-q="6" data-status="{"decided" if done else "open"}">\n<h3><b>6</b>{question}</h3>\n<div class="rv-opts">{opts}</div>\n'
+            f'<p class="rv-why" data-why>{why}</p>\n'
+            '<details><summary>What yes gives up, and why not “not yet”</summary><ul class="rv-notes">' + "".join(f"<li>{x}</li>" for x in lis) + "</ul></details>\n</article>\n")
+
 
 B, W = "best", "worst"
 MATRICES = {
@@ -1184,15 +1273,23 @@ MATRICES = {
         ["The past", ("Any day, the whole app", B), "One thing, step by step", ("One field's versions", W)],
         ["What agents see", ("The same switch", B), ("Not shown", W), ("Not shown", W)],
         ["Cost", "3 days", "3 days", ("2 days", B)]]),
+    6: ("The table", ["6no", "6yes"], [
+        ["What a row shows", "A title and two lines of why", ("Every fact, one column each", B)],
+        ["Gaps: no why, no year, no link", "One switch at a time", ("Empty cells, at a glance", B)],
+        ["Sorting", "By the day saved", ("By any column", B)],
+        ["The page", ("Beside the list", B), "Closed while wide; Enter opens"],
+        ["On the phone", "The list", "The list; no switch there"],
+        ["Cost", ("None", B), "2 days"]]),
 }
 
 
 def compare():
     out = '<section class="rv-view" id="compare">\n'
-    for n, (title, cols, rows) in MATRICES.items():
-        if not any(v[1] == n for v in VARIANTS):
-            continue
-        out += f'<h2>{n} · {title}</h2>\n<div class="rv-strip" data-strip="{n}"></div>\n'
+    for n in [k for k in MATRICES if k not in PICKS] + [k for k in MATRICES if k in PICKS]:
+        title, cols, rows = MATRICES[n]
+        if n == 1:
+            out += "<h2>Picked in round 1</h2>\n"
+        out += f'<h2>{n} · {title}{" · picked " + PICKS[n] if n in PICKS else ""}</h2>\n<div class="rv-strip" data-strip="{n}"></div>\n'
         if n == 1:
             figs = "".join(f'<figure><a href="#{vid}/phone">{fr}</a><figcaption>{vid} on the phone</figcaption></figure>'
                            for vid, fr in (("1A", ph_tray()), ("1B", ph_today()), ("1C", ph_map())))
@@ -1223,7 +1320,9 @@ APPENDIX = ('<section class="rv-view" id="appendix">\n'
             "<li>Tray: about 20. The meter fills towards 20; nothing blocks save 21.</li>"
             "<li>Page: an 800 px sheet at 1440. Label column 112 px. A mark sits at the end of the row it describes. A linked thing shows its own why under its name.</li>"
             "<li>Periods are shown as written: year, month or day, open at either end (“since Nov 2026”, “Jun to Nov 2026”).</li>"
-            "<li>Phone: the four places as a bottom bar, 48 px targets, rows of at least 56 px, label column 72 px, marks wrap under the value.</li></ul></details>\n"
+            "<li>Phone: the four places as a bottom bar, 48 px targets, rows of at least 56 px, label column 72 px, marks wrap under the value.</li>"
+            "<li>Table (decision 6): one line of 36 px per thing, about 20 at 900 px. The name keeps at least 240 px; every other cell is cut to its column. "
+            "No sideways scrolling in the first build: columns past the width wait behind the +.</li></ul></details>\n"
             '<details><summary>For engineering: the prototype after the pick</summary><ul class="rv-notes">'
             "<li><b>The real core, in the page.</b> kb's model and fold packages and its writer run in the browser over the in-memory event log "
             "(<code>Writer.layer</code> over <code>EventLog.layerMemory</code>, <code>HybridClock.layer</code>, <code>Digest.layerWebCrypto</code>), with a private key made in the page "
@@ -1243,6 +1342,9 @@ APPENDIX = ('<section class="rv-view" id="appendix">\n'
             "(<code>Component.define(…).logic(…)</code>), the view added with <code>Html.component</code>, so the phone host can add its own view to the same logic.</li>"
             "<li><b>Before it starts:</b> kb pins effect 4.1.5 and <code>effect/ui</code> arrived in 4.2.0, so the pin moves to 4.2.x and kb's tests run again on it; "
             "and K2c (the core as a library) should land first, or the page imports the writer by file path.</li>"
+            "<li><b>The table (decision 6)</b> is the list's own query drawn wide: a column per label (property or relation id) on the shown things, ordered by how many carry it; "
+            "a cell is that register's value, or the linked things' names, with the view's own level, conflict and provenance for its marks. Sorting compares values, "
+            "or the first linked name. No new state: the drawing is one field of the list's model.</li>"
             "<li><b>Home:</b> proposed as a package in the kb repository, built to static files. nixconf keeps these mockups and the kit.</li></ul></details>\n"
             '<details><summary>Effect UI today (checked on GitHub and npm, 2026-12-07)</summary><ul class="rv-notes">'
             f"<li>{A('https://github.com/Effect-TS/ui', 'github.com/Effect-TS/ui')} is archived (read-only; last push 2026-12-01). Its README still says experimental and not on npm.</li>"
@@ -1271,13 +1373,23 @@ APPENDIX = ('<section class="rv-view" id="appendix">\n'
             "<li>Making types, properties and relations by hand beyond the “add a fact” row; the phone's second unlock; search results; devices and sync screens.</li></ul></details>\n"
             "</section>\n")
 
+OPEN = [n for n in MATRICES if n not in PICKS]
+
+
+def answer(vid):
+    """A pick as the owner types it: "1A", "6:yes"."""
+    return f"{vid[0]}:{vid[1:]}" if vid[1:] in ("yes", "no") else vid
+
+
 nav = '<a href="#decide">Decide</a><a href="#compare">Compare</a>' + "".join(
-    f'<a href="#{v[0]}"{" class=" + chr(34) + "rec" + chr(34) if v[5] else ""}>{v[0]} {v[2]}</a>' for v in VARIANTS) + '<a href="#appendix">Appendix</a>'
+    f'<a href="#{v[0]}"{" class=" + chr(34) + "rec" + chr(34) if v[5] and v[1] not in PICKS else ""}>{label(v[0])}{" ✓" if PICKS.get(v[1]) == v[0] else ""}</a>'
+    for v in VARIANTS) + '<a href="#appendix">Appendix</a>'
 top = ('<header class="rv-top"><div class="rv-wrap"><div class="rv-title"><h1>kb on the web</h1>'
-       f'<span>Round 1 · {len(DECISIONS)} decisions open · sample data only · design system: design/_kit/kb.css over design/tokens/kb</span></div>'
+       f'<span>Round 2 · {str(len(OPEN)) + " decision open" if OPEN else "all decided"} · picked: {" ".join(answer(PICKS[n]) for n in sorted(PICKS))} '
+       "· sample data only · design system: design/_kit/kb.css over design/tokens/kb</span></div>"
        f'<nav class="rv-nav">{nav}</nav></div></header>\n')
-decide = ('<section class="rv-view" id="decide">\n' f'<p class="rv-lede">{LEDE}</p>\n' + "".join(q(*d) for d in DECISIONS)
-          + '<details><summary>Already decided (2)</summary><ul class="rv-notes">' + "".join(f"<li>{x}</li>" for x in DECIDED) + "</ul></details>\n"
+decide = ('<section class="rv-view" id="decide">\n' f'<p class="rv-lede">{LEDE}</p>\n' + decide6()
+          + f'<details><summary>Already decided ({len(DECIDED)})</summary><ul class="rv-notes">' + "".join(f"<li>{x}</li>" for x in DECIDED) + "</ul></details>\n"
           '<div class="rv-answer"><output id="rv-answer">Pick above, then paste this in the chat</output><button id="rv-copy">Copy</button></div>\n</section>\n')
 views = "".join(view(v) for v in VARIANTS)
 page_html = head + "<body>\n" + top + '<main class="rv-wrap">\n' + decide + compare() + views + APPENDIX + "</main>\n" + script + "\n</body>\n</html>\n"
@@ -1285,26 +1397,22 @@ out = root / "design/kb-web/kb-web.html"
 out.write_text(page_html)
 print(out, len(page_html) // 1024, "KB")
 
-# ---------- the chat card: the same decisions, smaller (thumbs: the skill's thumbs.py, width 320) ----------
-CARD_WHY = {
-    1: ("The tray stays in view while a save is open; the phone stacks the same levels.", "Recognition over recall"),
-    2: ("The save asks only why, while you still know it, and offers where it fits.", "One focal point per screen"),
-    3: ("Every fact is one kind of row, with its period and lock beside it.", "Consistency"),
-    4: ("The list you already know, narrowed by type, kind and what is near.", "Information scent"),
-    5: ("Two versions are settled where you read the value; the past is a lens.", "Proximity"),
-}
+# ---------- the chat card: the open decision, smaller (pictures: the skill's thumbs.py, width 320) ----------
 card_tpl = (pathlib.Path(sys.argv[2]).parent / "decision-card.html").read_text()
+
+
+def thumb(vid):
+    return out.parent.resolve() / "thumbs" / (vid + ".png")
+
+
 card = re.search(r"<style>[\s\S]*?</style>", card_tpl).group(0) + '\n<div class="dc">\n'
-for n, question, *_ in DECISIONS:
-    mine = [v for v in VARIANTS if v[1] == n]
-    figs = "".join(f'<figure{" class=" + chr(34) + "rec" + chr(34) if v[5] else ""}><img src="{out.parent.resolve() / "thumbs" / (v[0] + ".png")}" alt="{v[0]}">'
-                   f"<figcaption>{v[0]} {v[2]}</figcaption></figure>" for v in mine)
-    opts = "".join(f'<label><input type="radio" name="q{n}" value="{v[0][1:]}"><span><b>{v[0]}</b> {v[2]} <small>{v[4].split()[0]} d</small></span>'
-                   + ('<span class="dc-rec">Rec</span>' if v[5] else "") + "</label>" for v in mine)
-    text, principle = CARD_WHY[n]
-    card += (f'<div class="dc-q" data-q="{n}"><h3><b>{n}</b>{question}</h3><div class="dc-strip">{figs}</div>'
-             f'<div class="dc-opts">{opts}</div><p class="dc-why">{text} <i>{principle}</i></p></div>\n')
-card += ('<div class="dc-answer"><output id="dc-out">Tap your picks, then paste this as your reply</output><button id="dc-copy">Copy</button></div>\n</div>\n'
+card += (f'<div class="dc-q{" dc-picked" if 6 in PICKS else ""}" data-q="6"><h3><b>6</b>{Q6[0]}</h3><div class="dc-strip">'
+         f'<figure><img src="{thumb("6no")}" alt="6 no"><figcaption>List only, as picked</figcaption></figure>'
+         f'<figure class="rec"><img src="{thumb("6yes")}" alt="6 yes"><figcaption>With the table</figcaption></figure></div>'
+         f'<div class="dc-opts"><label><input type="radio" name="q6" value="yes"{" checked" if PICKS.get(6) == "6yes" else ""}><span><b>Yes</b>, first build <small>2 d</small></span>'
+         f'<span class="dc-rec">Rec</span></label><label><input type="radio" name="q6" value="no"{" checked" if PICKS.get(6) == "6no" else ""}><span><b>Not yet</b></span></label></div>'
+         "<p class=\"dc-why\">The page's fact rows turned sideways, over the list you already narrowed. <i>Consistency</i></p></div>\n")
+card += ('<div class="dc-answer"><output id="dc-out">Tap your pick, then paste this as your reply</output><button id="dc-copy">Copy</button></div>\n</div>\n'
          + re.search(r"<script>[\s\S]*?</script>", card_tpl).group(0) + "\n")
 (out.parent / "card.html").write_text(card)
 print(out.parent / "card.html", len(card) // 1024, "KB")
