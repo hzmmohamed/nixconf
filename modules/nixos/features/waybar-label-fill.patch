@@ -1,0 +1,13 @@
+--- a/src/AIconLabel.cpp
++++ b/src/AIconLabel.cpp
+@@ -64,6 +64,10 @@
+   }
+ 
+   event_box_.add(box_);
++  // 0.16 wraps the label in box_ (icon + label). Let the label expand to
++  // fill it, as the bare label filled the module in 0.15, so the text stays
++  // centred (xalign 0.5) and "align" keeps working.
++  gtk_box_set_child_packing(box_.gobj(), GTK_WIDGET(label_.gobj()), TRUE, TRUE, 0, GTK_PACK_START);
+ }
+ 
+ std::tuple<std::string, std::string> AIconLabel::extractIcon(const std::string& input) {
