@@ -74,10 +74,11 @@ class FakeGraph:
         return [c[1] for c in self.calls if method is None or c[0] == method]
 
 
-def fake_rclone(fb, dump, lsf_exit=0, lsf_stderr=""):
+def fake_rclone(fb, dump, lsf_exit=0, lsf_stderr="", reveal=None):
     """A fake `rclone` in FakeBin `fb`: `config dump` prints `dump` (JSON),
     `listremotes` lists its keys, `lsf` prints `lsf_stderr` and exits
-    `lsf_exit`; every call is logged like FakeBin.add's."""
+    `lsf_exit`, `reveal X` prints `reveal[X]` (a dict) when given;
+    every call is logged like FakeBin.add's."""
     calls_file = fb.calls_dir / "rclone.jsonl"
     script = fb.bin_dir / "rclone"
     script.write_text("\n".join([
@@ -92,6 +93,9 @@ def fake_rclone(fb, dump, lsf_exit=0, lsf_stderr=""):
         "if a[:1] == ['listremotes']:",
         f"    sys.stdout.write(''.join(r + ':' + chr(10) for r in {list(dump)!r}))",
         "    sys.exit(0)",
+        "if a[:1] == ['reveal']:",
+        f"    sys.stdout.write({reveal!r}.get(a[1], '') if {reveal!r} else '')",
+        "    sys.exit(0 if " + repr(bool(reveal)) + " else 1)",
         "if a[:1] == ['lsf']:",
         f"    sys.stderr.write({lsf_stderr!r})",
         f"    sys.exit({lsf_exit!r})",

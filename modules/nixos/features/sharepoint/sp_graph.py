@@ -21,7 +21,7 @@ DEFAULT_BASE = "https://graph.microsoft.com/v1.0"
 class SignInError(Exception):
     def __init__(self, kind="read"):
         self.kind = kind
-        cmd = "sharepoint login --write" if kind == "write" else "sharepoint login"
+        cmd = {"write": "sharepoint login --write", "app": "sharepoint snapshot-app-setup"}.get(kind, "sharepoint login")
         super().__init__(f"The {kind} sign-in is missing or expired: the user runs `{cmd}`.")
 
 
