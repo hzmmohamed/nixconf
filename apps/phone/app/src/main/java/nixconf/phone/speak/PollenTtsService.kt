@@ -102,6 +102,7 @@ class PollenTtsService : TextToSpeechService() {
                 return
             }
             callback.done()
+            Log.i(TAG, "engine (${it.model.voice}): ${stats.describe()}")
             SpeakLog(File(filesDir, "speak")).record(SpeakRun(System.currentTimeMillis(), "engine", it.model.voice, stats))
         }
     }

@@ -105,12 +105,19 @@ class SpeakService : Service() {
                 sampleRate = session.sampleRate,
                 startedMs = startedMs,
                 loadMs = session.loadMs,
-                synth = { session.generate(it) },
+                synth = { chunk ->
+                    val t0 = SystemClock.elapsedRealtime()
+                    session.generate(chunk).also {
+                        val ms = SystemClock.elapsedRealtime() - t0
+                        Log.d(TAG, "chunk ${chunk.length} chars: ${ms} ms for ${it.size * 1000L / session.sampleRate} ms of audio")
+                    }
+                },
                 play = { samples -> write(track, samples) },
                 clock = SystemClock::elapsedRealtime,
             )
             // Let the last chunk's buffered audio play out before stopping the track.
             withContext(Dispatchers.IO) { drain(track, stats.audioSec) }
+            Log.i(TAG, "Speak (${session.model.voice}): ${stats.describe()}")
             SpeakLog(File(filesDir, "speak")).record(SpeakRun(System.currentTimeMillis(), "speak", session.model.voice, stats))
         } finally {
             track.pause()
