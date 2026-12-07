@@ -400,9 +400,14 @@ class RunTests(unittest.TestCase):
 
     def test_run_resume_skips_done(self):
         self.assertEqual(self.run_snap(), 0)
+        self.assertTrue(self.out.splitlines()[-1].startswith("Exit 0"), self.out)
         n = len(self.copies())
         self.assertEqual(self.run_snap(), 0)
         self.assertEqual(len(self.copies()), n)
+        self.assertIn("Nothing to copy: 3 rows done, 0 not selected.", self.out)
+        last = self.out.splitlines()[-1]
+        self.assertTrue(last.startswith("Exit 0"), last)
+        self.assertIn("3 done", last)
         self.assertEqual(len(st.State.load(self.dest).runs), 2)
 
     def test_run_app_reruns_user_done(self):
@@ -427,6 +432,27 @@ class RunTests(unittest.TestCase):
         self.assertTrue((self.dest / "_snapshot" / "manifest.csv").exists())
         self.assertIn("sharepoint login", self.out)
         self.assertEqual(st.State.load(self.dest).runs[-1]["exit"], 6)
+
+    def test_run_disk_full_stops(self):
+        self.env(FAKE_LOG_D1=json.dumps({"level": "error", "msg": "Failed to copy: write /d/x.partial: "
+                                         "no space left on device"}) + "\n", FAKE_EXIT_D1="1")
+        self.assertEqual(self.run_snap(), 3)
+        rows = self.rows()
+        self.assertEqual((rows["lib:A:D1"]["status"], rows["lib:A:D1"]["error_class"]), ("failed", "space"))
+        self.assertEqual(rows["lib:A:D2"]["status"], "pending")
+        self.assertEqual(len(self.copies()), 1)
+        self.assertTrue((self.dest / "_snapshot" / "manifest.csv").exists())
+        self.assertTrue(self.readme().startswith("INCOMPLETE"))
+        self.assertIn("full", self.out)
+        self.assertTrue(self.out.splitlines()[-1].startswith("Exit 3"))
+
+    def test_run_disk_full_on_list_export(self):
+        self.sites[0]["drives"] = []
+        boom = OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(snap.discover, "export_list", side_effect=boom):
+            self.assertEqual(self.run_snap(), 3)
+        row = self.rows()["list:A:L1"]
+        self.assertEqual((row["status"], row["error_class"]), ("failed", "space"))
 
     def test_run_dest_gone(self):
         self.env(FAKE_EXIT_D1="1")
@@ -674,6 +700,32 @@ class SnapshotCliCase(unittest.TestCase):
             self.assertEqual(code, 3)
             self.assertIn("does not fit", text)
         self.assertEqual(self.fb.calls("systemd-run"), [])
+
+    def hold_lock(self):
+        (self.dest / "_snapshot").mkdir(exist_ok=True)
+        held = open(self.dest / "_snapshot" / "lock", "a+")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held.write("pid 4242 started 2026-12-07T00:00:00+00:00\n")
+        held.flush()
+
+    def test_cli_plan_refuses_while_running(self):
+        self.hold_lock()
+        with mock.patch.object(snap.discover, "graph_for", return_value=object()), \
+                mock.patch.object(snap, "plan") as plan:
+            code, out, _ = self.cli("snapshot", str(self.dest), "--plan", "--allow-not-mount")
+        self.assertEqual(code, 5)
+        plan.assert_not_called()
+        self.assertIn("4242", out)
+
+    def test_cli_detach_refuses_while_foreground_runs(self):
+        self.fb.add("systemctl", stdout="inactive\n", exit=3)
+        self.hold_lock()
+        code, _, err = self.cli("snapshot", str(self.dest), "--allow-not-mount")
+        self.assertEqual(code, 5)
+        self.assertIn("4242", err)
+        self.assertEqual(self.fb.calls("systemd-run"), [])
+        self.assertIn("pid 4242", (self.dest / "_snapshot" / "lock").read_text())
 
     def test_cli_plan_not_mount_and_signin(self):
         code, _, _ = self.cli("snapshot", str(self.dest), "--plan")

@@ -210,6 +210,7 @@ def _plan(dest, auth, g, only):
 
 DEST_GONE = (errno.ENOENT, errno.EIO, errno.ENODEV)
 DENIED = re.compile(r"\b40[34]\b|accessDenied|itemNotFound")
+NO_SPACE = re.compile(r"(?i)no space left on device")
 
 
 class _Stop(Exception):
@@ -253,6 +254,22 @@ def _lock(dest):
     f.write(f"pid {os.getpid()} started {_now()}\n")
     f.flush()
     return f
+
+
+def _holder(dest):
+    """Who holds the snapshot lock on dest ("pid … started …"), or None;
+    takes nothing and writes nothing."""
+    try:
+        f = open(dest / state_mod.SNAP / "lock", encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return f.read().strip() or "pid unknown"
+        fcntl.flock(f, fcntl.LOCK_UN)
+    return None
 
 
 class _Signals:
@@ -310,6 +327,14 @@ def _log_name(key, folder):
     return cut + tag
 
 
+def _space_stop(row, dest):
+    if row is not None:
+        row.update(status="failed", error_class="space")
+    print(f"{dest} is full: free some space or use a bigger drive, then run the same command again.",
+          flush=True)
+    raise _Stop(3)
+
+
 def _fresh_log(dest, key, folder):
     log = dest / state_mod.SNAP / "logs" / _log_name(key, folder)
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -363,6 +388,8 @@ def _run_library(key, row, dest, auth, allow_not_mount):
     row.update(files=res["files"], bytes=res["bytes"], errors=res["errors"][:state_mod.MAX_ERRORS])
     if res["error_class"] == "signin":
         _signin_stop(row, auth)
+    if any(NO_SPACE.search(m) for m in res["errors"]):
+        _space_stop(row, dest)
     if res["exit"] != 0 or res["errors"]:
         status = "not-accessible" if _denied(res) else "failed"
         row.update(status=status, error_class=res["error_class"] or "other")
@@ -384,6 +411,10 @@ def _run_list(key, row, dest, g, auth):
     except sp_graph.GraphError as e:
         row.update(status="failed", error_class="network", errors=[str(e)])
         return
+    except OSError as e:
+        if e.errno == errno.ENOSPC:
+            _space_stop(row, dest)
+        raise
     row.update(status="done", error_class=None, errors=[], files=r["items"], attachments=r["attachments"])
 
 
@@ -422,24 +453,32 @@ def _body(dest, auth, only, force_space, allow_not_mount, g, box):
         return 3
     state = box["state"] = state_mod.State.load(dest)
     state.started = state.started or box["started"]
-    _copy_rows(state, _todo(state, keys, auth), dest, g, auth, allow_not_mount)
+    todo = _todo(state, keys, auth)
+    if not todo:
+        done = sum(1 for r in state.rows.values() if r.get("status") == "done")
+        rest = sum(1 for k, r in state.rows.items() if k not in keys and r.get("status") != "done")
+        print(f"Nothing to copy: {done} rows done, {rest} not selected.", flush=True)
+    _copy_rows(state, todo, dest, g, auth, allow_not_mount)
     v, _ = state_mod.verdict(state, {auth})
     return 1 if v == "incomplete" else 0
 
 
 def _finish(dest, auth, allow_not_mount, box, code):
-    """Record the run and describe the drive, when it is still there."""
+    """Record the run and describe the drive, when it is still there; the
+    state, or None when the drive is gone."""
     if not _dest_ok(dest, allow_not_mount):
-        return
+        return None
+    state = box["state"]
     try:
-        state = box["state"] or state_mod.State.load(dest)
+        state = state or state_mod.State.load(dest)
         state.started = state.started or box["started"]
         state.runs.append({"started": box["started"], "ended": _now(), "auth": auth, "exit": code})
         state.save()
         state_mod.write_manifest(dest, state)
         state_mod.write_readme(dest, state)
-    except OSError:
-        pass  # the drive went away meanwhile: nothing left to describe it on
+    except (OSError, ValueError):
+        pass  # the drive went away or filled up meanwhile: describe what we can
+    return state
 
 
 def _under(path, dest):
@@ -455,7 +494,7 @@ def _drive_gone(e, dest, allow_not_mount):
 
 def run(dest, auth, only, force_space, allow_not_mount, g=None):
     """Copy every selected row that still needs it. Exit codes: 0 ok,
-    1 incomplete, 3 doesn't fit, 4 drive gone, 5 already running,
+    1 incomplete, 3 does not fit or the drive is full, 4 drive gone, 5 already running,
     6 sign-in, 143/130 SIGTERM/SIGINT."""
     dest = Path(dest)
     if not _dest_ok(dest, allow_not_mount):
@@ -478,16 +517,44 @@ def run(dest, auth, only, force_space, allow_not_mount, g=None):
         _reap(e.child)
         code = e.code
     except OSError as e:
-        if not _drive_gone(e, dest, allow_not_mount):
+        if e.errno == errno.ENOSPC:
+            print(f"{dest} is full: free some space or use a bigger drive, then run the same command again.",
+                  flush=True)
+            code = 3
+        elif not _drive_gone(e, dest, allow_not_mount):
             raise
-        print(f"{dest}: {e.strerror}; plug the drive in and run the same command again.", flush=True)
-        code = 4
+        else:
+            print(f"{dest}: {e.strerror}; plug the drive in and run the same command again.", flush=True)
+            code = 4
     finally:
         sig.stopping = True
-        _finish(dest, auth, allow_not_mount, box, code)
+        state = _finish(dest, auth, allow_not_mount, box, code)
         sig.restore()
         lock.close()
+    print(_summary(state, code), flush=True)
     return code
+
+
+EXIT_MEANING = {
+    0: "every row done",
+    1: "incomplete, see README.txt; run the same command again to retry what is not done",
+    3: "does not fit: the drive is (or would be) full",
+    4: "the drive is gone or no longer a mount point",
+    6: "the sign-in is missing or expired",
+    130: "interrupted", 143: "stopped",
+}
+
+
+def _summary(state, code):
+    """The run's last line: what the state holds and what the exit code means."""
+    meaning = EXIT_MEANING.get(code, "stopped by an error")
+    if state is None:
+        return f"Exit {code}: {meaning}."
+    counts = {}
+    for r in state.rows.values():
+        counts[r.get("status", "pending")] = counts.get(r.get("status", "pending"), 0) + 1
+    rows = ", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "no rows"
+    return f"Exit {code}: {meaning}. Rows: {rows}."
 
 
 # --- the command ----------------------------------------------------------
@@ -527,6 +594,13 @@ def _cmd_plan(a, dest):
         print(f"{dest} does not exist or is not a mount point.", file=sys.stderr)
         return 4
     try:
+        lock = _lock(dest)  # plan writes state.json: never beside a running snapshot
+    except OSError as e:
+        print(f"{dest}: {e.strerror or e}.", file=sys.stderr)
+        return 4 if _drive_gone(e, dest, a.allow_not_mount) else 1
+    if lock is None:
+        return 5
+    try:
         out = plan(dest, a.auth, discover.graph_for(a.auth), a.only)
     except sp_graph.SignInError as e:
         print(f"{e} Then run the same command again.", file=sys.stderr)
@@ -534,6 +608,8 @@ def _cmd_plan(a, dest):
     except sp_graph.GraphError as e:
         print(f"Could not list the sites: {e}", file=sys.stderr)
         return 1
+    finally:
+        lock.close()
     _print_plan(out)
     return 0 if out["fits"] else 3
 
@@ -544,6 +620,10 @@ def _detach(a, dest):
         return 4
     if _unit_active():
         print(f"{UNIT} is already running: follow it with `sharepoint snapshot-status {dest}`.", file=sys.stderr)
+        return 5
+    who = _holder(dest)
+    if who:  # a --foreground run (or --plan) holds the drive
+        print(f"Another snapshot is already running on {dest} ({who}).", file=sys.stderr)
         return 5
     env = ["SHAREPOINT_ACCOUNT_REMOTE", "SHAREPOINT_APP_REMOTE", "PATH"]
     setenv = [f"--setenv={k}={os.environ[k]}" for k in env if os.environ.get(k)]

@@ -73,6 +73,19 @@
 # line in $state/sent.jsonl, and a transient unit (sharepoint-sent-notify)
 # shows one message per batch, with Review and Undo.
 #
+# `sharepoint snapshot <dest>` (sp_snapshot*.py) is a one-off, resumable
+# offline copy of every site onto a plugged-in drive (exFAT): libraries via
+# `rclone copy` (never sync, nothing deleted), lists as JSON/CSV, subsites
+# under <Site>/_subsites. Everything it knows lives on the drive itself:
+# <dest>/_snapshot/{state.json,plan.json,manifest.csv,lock,logs/} and
+# <dest>/README.txt (complete or not, written after every run). It runs
+# detached as the transient user unit `sharepoint-snapshot` (follow with
+# `sharepoint snapshot-status <dest>`); a re-run carries on where it
+# stopped. `--plan` only compares the size bound with the free space,
+# `--auth app` uses the backup app (`snapshot-app-setup`). Exit codes are
+# in sp_snapshot.run's docstring (0 complete, 1 incomplete, 3 full, 4 drive
+# gone, 5 already running, 6 sign-in).
+#
 # Backups keep a journal per run (journal/<stamp>.txt: + added, * changed,
 # - deleted): `sharepoint changes|versions|restore` (restore copies to
 # ~/Restored/<backup>/, never overwriting). Over budget, a run prunes the
