@@ -18,6 +18,10 @@ the way `claudeAgent` / `claudeWork` are today.
   keeps titles, commits, PR text).
 - Anti-goals: the two accounts sharing credentials or config; long-lived API
   keys on disk; Kiro silently self-updating outside Nix.
+- Auth (user requirement): no hand-made API tokens or secrets copied by
+  hand. Every account signs in with Kiro's OAuth login: `kiro-cli login`
+  (browser on butternut) or `--use-device-flow` (URL + one-time code, any
+  browser, e.g. over SSH). `KIRO_API_KEY` stays unused.
 
 ## Facts this rests on (verified on butternut)
 
