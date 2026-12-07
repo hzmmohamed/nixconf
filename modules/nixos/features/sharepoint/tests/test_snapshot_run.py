@@ -219,6 +219,22 @@ class PlanTests(unittest.TestCase):
                          _site("B", "Beta Site", drives=[("D2", "Documents", 100)])])
         self.assertEqual((out["already_copied_bytes"], out["to_copy_bytes"], out["fits"]), (150, 100, False))
 
+    def test_plan_reserved_folder_names(self):
+        self.plan([_site("A", "_snapshot", drives=[("D1", "_lists", 1)]), _site("B", "README.txt")])
+        folders = self.state().folders
+        self.assertEqual((folders["site:A"], folders["lib:A:D1"], folders["site:B"]),
+                         ("_snapshot (2)", "_snapshot (2)/_lists (2)", "README.txt (2)"))
+
+    def test_log_names_stay_short_and_unique(self):
+        folder = "Ä" * 150 + "/" + "B" * 150
+        a, b = snap._log_name("lib:A:D1", folder), snap._log_name("lib:A:D2", folder)
+        self.assertNotEqual(a, b)
+        for n in (a, b):
+            self.assertLessEqual(len(n.encode()), 210)
+            self.assertTrue(n.endswith(".jsonl"))
+            n.encode().decode()  # whole characters only
+        self.assertEqual(snap._log_name("lib:A:D1", "Alpha Site/Documents"), "Alpha Site--Documents.jsonl")
+
     def test_plan_preserves_folders_on_rerun(self):
         first = [_site("A", "Same", drives=[("D1", "Documents", 1)]), _site("B", "same", drives=[("D1", "Documents", 1)])]
         self.plan(first)

@@ -56,6 +56,20 @@ class TestNames(StateCase):
         self.assertEqual(st.folder_for("site:3", "DOCUMENTS"), "DOCUMENTS (3)")
         self.assertEqual(st.folder_for("site:1", "Other"), "Documents")
 
+    def test_folder_reserved_names(self):
+        st = ss.State.load(self.dest)
+        self.assertEqual(st.folder_for("site:1", "_snapshot"), "_snapshot (2)")
+        self.assertEqual(st.folder_for("site:2", "readme.TXT"), "readme.TXT (2)")
+        self.assertEqual(st.folder_for("site:3", "_lists"), "_lists")  # only reserved under a site
+        lib = st.folder_for("lib:3:a", "_Lists", parent="Alpha", reserved=ss.SITE_RESERVED)
+        self.assertEqual(lib, "_Lists (2)")
+        self.assertEqual(st.folder_for("lib:3:b", "_subsites", parent="Alpha", reserved=ss.SITE_RESERVED),
+                         "_subsites (2)")
+        self.assertEqual(st.folder_for("lib:3:c", "_snapshot", parent="Alpha", reserved=ss.SITE_RESERVED),
+                         "_snapshot")
+        st.folders["site:9"] = "_snapshot"  # assigned before names were reserved: never changed
+        self.assertEqual(st.folder_for("site:9", "_snapshot"), "_snapshot")
+
     def test_folder_stable_across_runs(self):
         st = ss.State.load(self.dest)
         self.assertEqual(st.folder_for("site:B", "Beta Site"), "Beta Site")
@@ -135,10 +149,21 @@ class TestReport(StateCase):
         with p.open(newline="", encoding="utf-8") as f:
             rows = list(csv.reader(f))
         self.assertEqual(",".join(rows[0]), "site,site_url,kind,name,folder,upstream_bytes,"
-                         "files_or_items,bytes,status,error_class,auth,last_attempt")
+                         "files_or_items,bytes,attachments,status,error_class,auth,last_attempt")
         self.assertEqual([r[4] for r in rows[1:]], ["Alpha Site/Docs", "Beta Site/Docs", "Gamma"])
         self.assertEqual(rows[3][6], "")
+        self.assertEqual(rows[1][8], "")  # a library has no attachments column value
         self.assertFalse(list(p.parent.glob("*.tmp")))
+
+    def test_manifest_list_attachments(self):
+        st = self.state([])
+        st.rows["list:s1:a"] = row(kind="list", folder="Alpha Site/_lists/A", attachments=True)
+        st.rows["list:s1:b"] = row(kind="list", folder="Alpha Site/_lists/B", attachments=False)
+        st.rows["list:s1:c"] = row(kind="list", folder="Alpha Site/_lists/C", status="pending")
+        ss.write_manifest(self.dest, st)
+        with (self.dest / "_snapshot" / "manifest.csv").open(newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([r["attachments"] for r in rows], ["true", "false", ""])
 
     def test_readme_incomplete_first_line(self):
         st = self.state([row(), row(), row(status="failed", error_class="net", folder="Alpha Site/Bad")])
@@ -160,8 +185,17 @@ class TestReport(StateCase):
 
     def test_readme_visible_never_says_complete_tenant(self):
         text = self.readme(self.state([row(auth="user")]))
-        self.assertIn("Complete for what the account used could see (1 sites).", text)
+        self.assertIn("Complete for what the account used could see (1 site).", text)
         self.assertNotIn("every site in the tenant", text)
+
+    def test_readme_counts_sites_by_id(self):
+        st = self.state([])
+        st.rows["lib:s1:d"] = row(site="Alpha Site", site_url="https://t.example/sites/a1", auth="user")
+        st.rows["lib:s2:d"] = row(site="Alpha Site", site_url="https://t.example/sites/a2", auth="user")
+        st.rows["list:s2:l"] = row(kind="list", site="Alpha Site", site_url="https://t.example/sites/a2", auth="user")
+        text = self.readme(st)
+        self.assertIn("(2 sites)", text)
+        self.assertIn("Sites: 2,", text)
 
     def test_readme_lists_exclusions(self):
         text = self.readme(self.state([row()]))

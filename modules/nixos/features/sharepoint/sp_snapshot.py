@@ -5,6 +5,7 @@ rclone copy only ever adds to the destination: never sync, nothing is deleted.
 import errno
 import fcntl
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -126,7 +127,7 @@ def _plan_site(state, s, folder, auth):
         state.rows.pop(f"subsites:{sid}", None)
     for d in s["drives"]:
         key = f"lib:{sid}:{d['id']}"
-        sub = state.folder_for(key, d["name"], parent=folder)
+        sub = state.folder_for(key, d["name"], parent=folder, reserved=state_mod.SITE_RESERVED)
         # d["bytes"] is the site's storage (quota.used), not this library's size
         state.upsert(key, kind="library", name=d["name"], web_url=d["web_url"],
                      upstream_bytes=None, folder=f"{folder}/{sub}", **common)
@@ -296,8 +297,21 @@ def _signin_stop(row, auth, err=None):
     raise _Stop(6)
 
 
-def _fresh_log(dest, folder):
-    log = dest / state_mod.SNAP / "logs" / (folder.replace("/", "--") + ".jsonl")
+LOG_NAME_MAX = 200  # bytes; exFAT allows 255 UTF-16 units per name
+
+
+def _log_name(key, folder):
+    """logs/<site>--<library>.jsonl; a long one is cut, with a hash of the row key to keep it unique."""
+    name = folder.replace("/", "--")
+    if len(name.encode()) + len(".jsonl") <= LOG_NAME_MAX:
+        return name + ".jsonl"
+    tag = "-" + hashlib.sha1(key.encode()).hexdigest()[:10] + ".jsonl"
+    cut = name.encode()[:LOG_NAME_MAX - len(tag)].decode("utf-8", "ignore")
+    return cut + tag
+
+
+def _fresh_log(dest, key, folder):
+    log = dest / state_mod.SNAP / "logs" / _log_name(key, folder)
     log.parent.mkdir(parents=True, exist_ok=True)
     log.unlink(missing_ok=True)  # rclone --log-file appends
     return log
@@ -344,7 +358,7 @@ def _run_library(key, row, dest, auth, allow_not_mount):
     target = dest / row["folder"]
     target.mkdir(parents=True, exist_ok=True)  # an empty library still needs a local listing
     spec = remote_spec(auth, key.split(":", 2)[2])
-    res = copy_library(spec, target, _fresh_log(dest, row["folder"]))
+    res = copy_library(spec, target, _fresh_log(dest, key, row["folder"]))
     _check_dest(dest, allow_not_mount)
     row.update(files=res["files"], bytes=res["bytes"], errors=res["errors"][:state_mod.MAX_ERRORS])
     if res["error_class"] == "signin":

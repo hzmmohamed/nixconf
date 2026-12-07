@@ -13,6 +13,10 @@ _FULLWIDTH = {
 
 MAX_ERRORS = 20
 SNAP = "_snapshot"
+# Names the snapshot itself uses: a site, library or list never gets one
+# (compared case-insensitively; it takes the " (2)" suffix instead).
+TOP_RESERVED = (SNAP, "README.txt")  # directly under <dest>
+SITE_RESERVED = ("_lists", "_subsites")  # directly under a site folder
 
 
 def exfat_name(display):
@@ -74,13 +78,17 @@ class State:
         _write_atomic(self.path, json.dumps(data, indent=1, ensure_ascii=False, sort_keys=True),
                       encoding="utf-8")
 
-    def folder_for(self, key, display, parent=""):
-        """Stable folder name for key under parent; folders[key] holds parent/name."""
+    def folder_for(self, key, display, parent="", reserved=None):
+        """Stable folder name for key under parent; folders[key] holds parent/name.
+        `reserved` names count as taken (default: TOP_RESERVED at the top)."""
         if key in self.folders:
             return self.folders[key].rpartition("/")[2]
         prefix = parent + "/" if parent else ""
         taken = {v[len(prefix):].casefold() for v in self.folders.values()
                  if v.startswith(prefix) and "/" not in v[len(prefix):]}
+        if reserved is None:
+            reserved = () if parent else TOP_RESERVED
+        taken |= {r.casefold() for r in reserved}
         base = exfat_name(display)
         name, n = base, 1
         while name.casefold() in taken:
@@ -118,7 +126,7 @@ def verdict(state, auth_modes):
 
 MANIFEST_COLUMNS = [
     "site", "site_url", "kind", "name", "folder", "upstream_bytes",
-    "files_or_items", "bytes", "status", "error_class", "auth", "last_attempt",
+    "files_or_items", "bytes", "attachments", "status", "error_class", "auth", "last_attempt",
 ]
 
 NOT_INCLUDED = [
@@ -132,12 +140,19 @@ NOT_INCLUDED = [
 ]
 
 
+def _attachments(r):
+    """Lists only: whether any item has attachments (not copied), once exported."""
+    if r.get("kind") != "list" or not isinstance(r.get("attachments"), bool):
+        return ""
+    return "true" if r["attachments"] else "false"
+
+
 def _manifest_row(r):
     site_only = r.get("kind") == "site"  # a site that could not be accessed has no counts
     return [r.get("site", ""), r.get("site_url", ""), r.get("kind", ""), r.get("name", ""),
             r.get("folder", ""), r.get("upstream_bytes", ""),
             "" if site_only else r.get("files", ""), "" if site_only else r.get("bytes", ""),
-            r.get("status", ""), r.get("error_class", ""), r.get("auth", ""),
+            _attachments(r), r.get("status", ""), r.get("error_class", ""), r.get("auth", ""),
             r.get("last_attempt", "")]
 
 
@@ -160,7 +175,7 @@ def render_readme(state):
     rows = list(state.rows.values())
     auths = {r.get("auth") for r in rows if r.get("auth")}
     v, bad = verdict(state, auths)
-    sites = {r.get("site") for r in rows if r.get("site")}
+    sites = {k.split(":")[1] for k in state.rows if ":" in k}  # by id: display names repeat
     libs = [r for r in rows if r.get("kind") == "library"]
     lists = [r for r in rows if r.get("kind") == "list"]
     if not rows:
@@ -169,7 +184,8 @@ def render_readme(state):
         first = (f"INCOMPLETE: {len(bad)} of {len(rows)} items were not copied "
                  "(see the list below and _snapshot/manifest.csv).")
     elif v == "complete-visible":
-        first = (f"Complete for what the account used could see ({len(sites)} sites). "
+        n = len(sites)
+        first = (f"Complete for what the account used could see ({n} site{'' if n == 1 else 's'}). "
                  "Sites and folders it cannot see are not included.")
     else:
         first = "Complete: every site in the tenant, as seen by the backup app."
