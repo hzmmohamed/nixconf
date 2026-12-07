@@ -1,10 +1,10 @@
 # kb web experience: decision (2026-12-07)
 
 Reference page: `design/kb-web/kb-web.html` (round 2, built by `build.py`). Picked by the
-owner: `1A 2A 3A 4A 5A`. An earlier version of this file recorded 4 as 4B, reading the
-owner's note "facets and tables a secondary view" that way; the owner then gave the pick as
-4A and added that the table view is still interesting. The table is therefore its own
-decision, 6: a second drawing of the same list, drawn in round 2.
+owner: `1A 2A 3A 4A 5A`, then `6:yes`. An earlier version of this file recorded 4 as 4B,
+reading the owner's note "facets and tables a secondary view" that way; the owner then gave
+the pick as 4A and added that the table view is still interesting. The table became its own
+decision, 6: a second drawing of the same list, drawn in round 2 and confirmed.
 
 Scope, from the conversation: one UX shared by phone and desktop, built on
 Effect UI; a web experience first, to get a feel for the app and for what the
@@ -38,14 +38,20 @@ graph core makes possible.
    of a day" and "what agents see" are lenses over the whole app.
    - *Rejected:* 5B Side log (every write in a column: noise), 5C Tray cards
      (conflicts compete with the daily sort).
-6. **Open: the table as a second drawing of the narrowed list** (round 2,
-   asked 2026-12-07). A List | Table switch in Everything: the same narrowed
-   list drawn wide, one line per thing, a column per label (a property or a
-   relation, as on the page), cells with the row's marks, any column sorts,
-   a new fact is a new column. Enter narrows it back to the list with the
-   page. Recommended: yes, in the first build (about 2 days); the other answer
-   is "not yet". Weighed and not drawn: a table on each type's own page (it
-   repeats the list beside it and needs its own narrowing).
+6. **Yes: the table, as a second drawing of the narrowed list, in the first
+   build.** A List | Table switch in Everything. The table is the same
+   narrowed list drawn wide: one line per thing, a column per label the shown
+   things carry (a property, or a relation with its arrow, as on the page),
+   the most common first; cells keep the row's marks (lock, suggested, "No why
+   yet"); any column sorts; empty cells are the gaps. The + at the end adds a
+   fact by name: a new name makes a new property or relation, a column here
+   and a row on each page. Enter narrows the table back to the list with the
+   page beside it, Esc widens it again; the chosen thing and the narrowing are
+   shared. Read-only in the first build (a fact is changed on the thing's
+   page). The phone keeps the list; the switch is not shown there.
+   - *Rejected:* "not yet" (list only until a real case asks). Weighed and not
+     drawn: a table on each type's own page (it repeats the list beside it and
+     needs its own narrowing).
 
 ## Tokens to add to the app
 
@@ -55,7 +61,6 @@ Arabic in `--font-ui`. Every component in the kit is a first draft.
 
 ## Open
 
-- Decision 6, above.
 - Effect UI now ships inside `effect` (≥ 4.2.0, `effect/ui`, experimental);
   kb pins effect 4.1.5, so the prototype moves that pin.
 - K2d: an Effect UI phone app on the React Native host (`@effect/ui-native`,

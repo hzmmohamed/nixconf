@@ -1165,10 +1165,15 @@ def P(*names):
     return "".join(f'<span class="rv-principle">{n}</span>' for n in names)
 
 
-# Round 1, picked by the owner on 2026-12-07. Decision 6 (round 2) is open until PICKS has it.
-PICKS = {1: "1A", 2: "2A", 3: "3A", 4: "4A", 5: "5A"}
+# Picked by the owner on 2026-12-07: round 1 (1 to 5), then the table of round 2 (6).
+PICKS = {1: "1A", 2: "2A", 3: "3A", 4: "4A", 5: "5A", 6: "6yes"}
 NAMES = {v[0]: v[2] for v in VARIANTS}
 RECS = {v[0] for v in VARIANTS if v[5]}
+
+
+def answer(vid):
+    """A pick as the owner types it: "1A", "6:yes"."""
+    return f"{vid[0]}:{vid[1:]}" if vid[1:] in ("yes", "no") else vid
 
 
 def label(vid):
@@ -1203,8 +1208,8 @@ def view(v):
 
 
 # ---------- the words: Decide, Compare, Appendix ----------
-LEDE = ("Round 1 is picked: 1A 2A 3A 4A 5A. You said the table is still interesting, so here it is inside those picks, "
-        "as a second drawing of the same narrowed list.")
+LEDE = ("Everything is picked: 1A 2A 3A 4A 5A, and the table comes along as a second drawing of the same narrowed list (6: yes). "
+        "This page is now the reference for the first build.")
 
 # The one open decision of round 2: a confirmation, yes or no.
 Q6 = ("Confirm: the table as a second drawing of the narrowed list, in the first build?",
@@ -1284,13 +1289,16 @@ MATRICES = {
 }
 
 
+OPEN = [n for n in MATRICES if n not in PICKS]
+
+
 def compare():
     out = '<section class="rv-view" id="compare">\n'
     for n in [k for k in MATRICES if k not in PICKS] + [k for k in MATRICES if k in PICKS]:
         title, cols, rows = MATRICES[n]
-        if n == 1:
+        if n == 1 and OPEN:
             out += "<h2>Picked in round 1</h2>\n"
-        out += f'<h2>{n} · {title}{" · picked " + PICKS[n] if n in PICKS else ""}</h2>\n<div class="rv-strip" data-strip="{n}"></div>\n'
+        out += f'<h2>{n} · {title}{" · picked " + answer(PICKS[n]) if n in PICKS else ""}</h2>\n<div class="rv-strip" data-strip="{n}"></div>\n'
         if n == 1:
             figs = "".join(f'<figure><a href="#{vid}/phone">{fr}</a><figcaption>{vid} on the phone</figcaption></figure>'
                            for vid, fr in (("1A", ph_tray()), ("1B", ph_today()), ("1C", ph_map())))
@@ -1373,14 +1381,6 @@ APPENDIX = ('<section class="rv-view" id="appendix">\n'
             "<li>Fetching posts and pages, captions, summaries, and a model that suggests links (sub-project 4). The suggested links in the frames are sample data.</li>"
             "<li>Making types, properties and relations by hand beyond the “add a fact” row; the phone's second unlock; search results; devices and sync screens.</li></ul></details>\n"
             "</section>\n")
-
-OPEN = [n for n in MATRICES if n not in PICKS]
-
-
-def answer(vid):
-    """A pick as the owner types it: "1A", "6:yes"."""
-    return f"{vid[0]}:{vid[1:]}" if vid[1:] in ("yes", "no") else vid
-
 
 nav = '<a href="#decide">Decide</a><a href="#compare">Compare</a>' + "".join(
     f'<a href="#{v[0]}"{" class=" + chr(34) + "rec" + chr(34) if v[5] and v[1] not in PICKS else ""}>{label(v[0])}{" ✓" if PICKS.get(v[1]) == v[0] else ""}</a>'
