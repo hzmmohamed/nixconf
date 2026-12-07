@@ -47,7 +47,8 @@ class Base(unittest.TestCase):
 class DiscoverTests(Base):
     def test_discover_user_sites_drives_lists(self):
         self.g.route("GET", f"/sites?search=*&$select=id,displayName,webUrl", {"value": [
-            site("A", "Alpha Site"), site("P", "Pat", "personal/pat")]})
+            site("A", "Alpha Site"), site("P", "Pat", "personal/pat"),
+            site("W", "My workspace", "contentstorage/x")]})
         self.site_routes("A", drives=[
             {"id": "D1", "name": "Documents", "webUrl": "https://t/d1", "quota": {"used": 42}},
             {"id": "D2", "name": "preservation hold library", "webUrl": "https://t/d2"}],

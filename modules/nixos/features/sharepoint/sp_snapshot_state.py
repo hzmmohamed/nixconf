@@ -134,6 +134,7 @@ NOT_INCLUDED = [
     "site pages as pages",
     "Teams chat and channel messages",
     "OneDrives",
+    "Loop workspaces (My workspace)",
     "list item attachments",
     "permissions and sharing",
     "the Preservation Hold Library",
