@@ -17,14 +17,23 @@ class SpeechTest {
     @Test
     fun plays_every_chunk_in_order_and_measures() = runBlocking {
         var now = 1_000L
+        // Later chunks wait for the first play, so the fake clock reads 1100 there.
+        val firstPlayed = CountDownLatch(1)
         val stats = speakChunks(
             chunks = listOf("a", "bb", "ccc"),
             sampleRate = 10,
             startedMs = 900,
             loadMs = 50,
             // Each chunk takes 100 ms of "synthesis" and gives 10 samples per letter (1 s per letter).
-            synth = { text -> now += 100; FloatArray(10 * text.length) },
-            play = { events += "play ${it.size}" },
+            synth = { text ->
+                if (text != "a") firstPlayed.await(5, TimeUnit.SECONDS)
+                now += 100
+                FloatArray(10 * text.length)
+            },
+            play = {
+                events += "play ${it.size}"
+                firstPlayed.countDown()
+            },
             clock = { now },
         )
         assertEquals(listOf("play 10", "play 20", "play 30"), events)
