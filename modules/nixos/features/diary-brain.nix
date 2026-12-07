@@ -43,9 +43,9 @@
     present = builtins.pathExists sopsFile;
     tailnetName = (self.hosts.${hostName} or {}).tailnetName or hostName;
 
-    # Same CUDA package set as ai-server (same nixpkgs rev, cudaSupport, default
-    # config otherwise), so faster-whisper/CTranslate2 come from the same
-    # cache.nixos-cuda.org paths.
+    # The system's nixpkgs with cudaSupport, default config otherwise, so
+    # faster-whisper/CTranslate2 come from cache.nixos-cuda.org. (ai-server's
+    # CUDA set is 26.05, for llama.cpp only.)
     pkgsCuda = import inputs.nixpkgs {
       inherit (pkgs.stdenv.hostPlatform) system;
       config = {
