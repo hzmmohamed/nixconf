@@ -7,6 +7,7 @@ import android.speech.tts.SynthesisRequest
 import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
 import android.speech.tts.Voice
+import android.util.Log
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.runBlocking
@@ -54,7 +55,17 @@ class PollenTtsService : TextToSpeechService() {
         stopped = true
     }
 
+    // A failure is reported to the caller and logged, never a dead `:tts` process.
     override fun onSynthesizeText(request: SynthesisRequest, callback: SynthesisCallback) {
+        try {
+            synthesize(request, callback)
+        } catch (e: Throwable) {
+            Log.e(TAG, "synthesis failed", e)
+            callback.error(TextToSpeech.ERROR_SYNTHESIS)
+        }
+    }
+
+    private fun synthesize(request: SynthesisRequest, callback: SynthesisCallback) {
         stopped = false
         val startedMs = SystemClock.elapsedRealtime()
         val chunks = TextPrep.chunks(request.charSequenceText?.toString().orEmpty())
@@ -122,6 +133,8 @@ class PollenTtsService : TextToSpeechService() {
     private fun isEnglish(lang: String?) = lang != null && (lang.equals(LANGUAGE, true) || lang.equals("en", true))
 
     companion object {
+        private const val TAG = "PollenSpeak"
+
         // ISO 639-2 / 3166-1 alpha-3, as TextToSpeechService speaks them.
         private const val LANGUAGE = "eng"
         private const val COUNTRY = "USA"

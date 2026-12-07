@@ -103,6 +103,16 @@ class VoiceDownloadTest {
     }
 
     @Test
+    fun unpacking_reports_the_archive_read_to_the_end() {
+        files["/mirror/k.tar.bz2"] = archive
+        val seen = mutableListOf<Pair<Long, Long>>()
+        runBlocking { downloader.download(model(), keep, unpacking = { d, t -> seen += d to t }) { _, _ -> } }.getOrThrow()
+        assertTrue(seen.isNotEmpty())
+        assertEquals(seen.map { it.first }.sorted(), seen.map { it.first })
+        assertEquals(archive.size.toLong() to archive.size.toLong(), seen.last())
+    }
+
+    @Test
     fun falls_through_to_the_next_url() {
         files["/upstream/k.tar.bz2"] = archive
         download(model(archive, "/mirror/k.tar.bz2", "/upstream/k.tar.bz2")).getOrThrow()

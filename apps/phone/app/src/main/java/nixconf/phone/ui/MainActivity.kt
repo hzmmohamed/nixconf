@@ -251,10 +251,10 @@ class MainActivity : ComponentActivity() {
             is ModelStatus.Downloading -> {
                 val mb = { b: Long -> b / 1_000_000 }
                 Text(
-                    if (status.done < status.total) {
-                        "Downloading $voice ${mb(status.done)} / ${mb(status.total)} MB"
-                    } else {
-                        "Unpacking $voice…"
+                    when {
+                        status.unpacking -> "Unpacking $voice ${100 * status.done / status.total.coerceAtLeast(1)}% · keep Pollen open"
+                        status.done < status.total -> "Downloading $voice ${mb(status.done)} / ${mb(status.total)} MB"
+                        else -> "Checking $voice…"
                     },
                 )
                 val total = status.total.coerceAtLeast(1)

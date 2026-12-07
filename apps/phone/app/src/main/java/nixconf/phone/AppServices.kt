@@ -49,7 +49,8 @@ sealed interface ModelStatus {
     data object NoProfile : ModelStatus
     data object Ready : ModelStatus
     data class Missing(val error: String?) : ModelStatus
-    data class Downloading(val done: Long, val total: Long) : ModelStatus
+    /** [unpacking]: the archive is fetched and [done] counts it being unpacked. */
+    data class Downloading(val done: Long, val total: Long, val unpacking: Boolean = false) : ModelStatus
 }
 
 /**
@@ -277,7 +278,12 @@ class AppServices private constructor(context: Context) {
         if (voiceJob?.isActive == true) return
         voiceJob = scope.launch {
             mutableVoiceStatus.value = ModelStatus.Downloading(0, voice.size)
-            val result = models.download(voice, KokoroVoice.FILES, force) { done, total ->
+            val result = models.download(
+                voice,
+                KokoroVoice.FILES,
+                force,
+                unpacking = { done, total -> mutableVoiceStatus.value = ModelStatus.Downloading(done, total, unpacking = true) },
+            ) { done, total ->
                 mutableVoiceStatus.value = ModelStatus.Downloading(done, total)
             }
             mutableVoiceStatus.value = result.fold({ ModelStatus.Ready }, { ModelStatus.Missing(it.message) })

@@ -16,8 +16,10 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,7 +73,15 @@ class SpeakService : Service() {
         val previous = job
         job = scope.launch {
             previous?.cancelAndJoin()
-            speak(text, startedMs)
+            try {
+                speak(text, startedMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Shown and logged: a crash here would end the process before any toast.
+                Log.e(TAG, "Speak failed", e)
+                toast("Speak failed: ${e.message ?: e.javaClass.simpleName}")
+            }
         }.also { j -> j.invokeOnCompletion { if (job === j) stopSpeaking() } }
         return START_NOT_STICKY
     }
@@ -183,6 +193,7 @@ class SpeakService : Service() {
     }
 
     companion object {
+        private const val TAG = "PollenSpeak"
         private const val CHANNEL = "speak"
         private const val ID = 3
         private const val ACTION_SPEAK = "nixconf.phone.speak.SPEAK"

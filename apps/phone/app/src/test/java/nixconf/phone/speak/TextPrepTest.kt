@@ -63,4 +63,22 @@ class TextPrepTest {
     }
 
     @Test fun cleansFirst() = assertEquals(listOf("Hi there."), TextPrep.chunks("**Hi** there."))
+
+    // --- Android ---
+
+    // Android compiles regexes with ICU, which rejects the U flag (Pattern.UNICODE_CHARACTER_CLASS)
+    // that the JVM accepts: Speak's process died on its first selection.
+    @Test fun patternsCompileOnAndroid() {
+        val patterns = TextPrep::class.java.declaredFields
+            .filter { it.type == Regex::class.java }
+            .map { f -> f.isAccessible = true; (f.get(TextPrep) as Regex).toPattern() }
+        assertTrue(patterns.size >= 10)
+        for (p in patterns) {
+            assertTrue(p.pattern(), !Regex("""\(\?[a-zA-Z]*U""").containsMatchIn(p.pattern()))
+            assertEquals(p.pattern(), 0, p.flags() and java.util.regex.Pattern.UNICODE_CHARACTER_CLASS)
+        }
+    }
+
+    // A line of non-ASCII letters is words (Python's Unicode \w), not punctuation to drop.
+    @Test fun nonAsciiLineKept() = assertEquals("Привет.", TextPrep.clean("Привет"))
 }

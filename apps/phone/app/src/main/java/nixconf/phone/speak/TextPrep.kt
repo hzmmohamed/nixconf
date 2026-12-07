@@ -15,11 +15,13 @@ object TextPrep {
     const val MAX_CHARS = 400
     const val CODE_CUE = "Code block."
 
-    // (?U): \w and \b are Unicode, as in Python 3. Patterns starting with ^ match
-    // at the start of the line only, like Python's re.match.
-    private val FENCE = Regex("""(?Usm)^\s*(```|~~~).*?^\s*\1[^\n]*$""")
+    // Python 3's Unicode \w, spelled out: Android's ICU regex rejects the U flag
+    // (UNICODE_CHARACTER_CLASS) and the JVM's plain \w is ASCII-only. Patterns
+    // starting with ^ match at the start of the line only, like Python's re.match.
+    private const val W = """[\p{L}\p{M}\p{N}_]"""
+    private val FENCE = Regex("""(?sm)^\s*(```|~~~).*?^\s*\1[^\n]*$""")
     private val MD_LINK = Regex("""!?\[([^\]]*)\]\([^)]*\)""")
-    private val URL = Regex("""(?U)\b(?:https?|ftp)://(?:www\.)?([^/\s:]+)\S*""")
+    private val URL = Regex("""(?<!$W)(?:https?|ftp)://(?:www\.)?([^/\s:]+)\S*""")
     private val TABLE_RULE = Regex("""^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$""")
     private val LIST = Regex("""^\s*(?:[-*+•]|\d+[.)])\s+""")
     private val HEADING = Regex("""^\s*#{1,6}\s+""")
@@ -30,7 +32,7 @@ object TextPrep {
     private val CLAUSE = Regex("""(?<=[,;:—])\s+""")
     private val SPACES = Regex("""\s+""")
     private val HASH_PIPE = Regex("""[#|]+""")
-    private val WORD = Regex("""(?U)\w""")
+    private val WORD = Regex(W)
 
     private fun lineEnds(line: String) = if (SENT_END.containsMatchIn(line)) line else "$line."
 
