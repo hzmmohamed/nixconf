@@ -280,7 +280,7 @@ class AppServices private constructor(context: Context) {
             mutableVoiceStatus.value = ModelStatus.Downloading(0, voice.size)
             val result = models.download(
                 voice,
-                KokoroVoice.FILES,
+                KokoroVoice.files(voice),
                 force,
                 unpacking = { done, total -> mutableVoiceStatus.value = ModelStatus.Downloading(done, total, unpacking = true) },
             ) { done, total ->

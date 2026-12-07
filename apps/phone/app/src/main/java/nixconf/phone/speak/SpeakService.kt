@@ -87,7 +87,7 @@ class SpeakService : Service() {
     }
 
     private suspend fun speak(text: String, startedMs: Long) {
-        val chunks = TextPrep.chunks(text)
+        val chunks = TextPrep.ramp(TextPrep.chunks(text))
         if (chunks.isEmpty()) return toast("Nothing to read")
         val voice = KokoroVoice.of(this)
         // Loading reads ~100 MB of model: off the main thread.

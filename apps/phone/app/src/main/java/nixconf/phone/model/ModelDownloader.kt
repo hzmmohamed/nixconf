@@ -225,7 +225,7 @@ class ModelDownloader(
 
     // The name becomes a directory under [dir] that is replaced whole: never "." or a path.
     private fun safeVoiceName(model: TtsModel) =
-        SAFE_NAME.matches(model.name) && model.name != "." && ".." !in model.name
+        listOf(model.name, model.model).all { SAFE_NAME.matches(it) && it != "." && ".." !in it }
 
     private suspend fun fetchVoiceArchive(model: TtsModel, progress: (Long, Long) -> Unit): File {
         if (!dir.mkdirs() && !dir.isDirectory) throw IOException("cannot create $dir")
@@ -296,6 +296,8 @@ class ModelDownloader(
         val out = voiceDir(model)
         out.deleteRecursively()
         if (!staging.renameTo(out)) throw IOException("cannot rename $staging")
+        // A voice from an earlier pin (another name) is never loaded again: free its space.
+        dir.listFiles()?.filter { it != out && File(it, VOICE_RECORD).isFile }?.forEach { it.deleteRecursively() }
     }
 
     // Names come from the profile and become paths under [dir]: plain file

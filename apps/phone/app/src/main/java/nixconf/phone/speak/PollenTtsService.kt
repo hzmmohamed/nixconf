@@ -68,7 +68,7 @@ class PollenTtsService : TextToSpeechService() {
     private fun synthesize(request: SynthesisRequest, callback: SynthesisCallback) {
         stopped = false
         val startedMs = SystemClock.elapsedRealtime()
-        val chunks = TextPrep.chunks(request.charSequenceText?.toString().orEmpty())
+        val chunks = TextPrep.ramp(TextPrep.chunks(request.charSequenceText?.toString().orEmpty()))
         val session = voice.open()
         if (session == null) {
             callback.error(TextToSpeech.ERROR_NOT_INSTALLED_YET)

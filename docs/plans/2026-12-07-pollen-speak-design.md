@@ -106,3 +106,26 @@ not a quiet change.
 
 butternut (its phone profile gains `tts` and serves the archive). The app
 itself ships through the phone-app/alpha APK path, not a host.
+
+## Revision (2026-12-07, after the first phone run): fp32 and a chunk ramp
+
+Measured on wildflower (Xiaomi 11T, Dimensity 1200) with sherpa-onnx 1.12.38,
+same text, speaker 8:
+
+| model | threads | RTF |
+|---|---|---|
+| int8 (`kokoro-int8-multi-lang-v1_0`) | 2 / 4 / 6 | 1.25 / 1.11 / 1.14 |
+| fp32 (`kokoro-multi-lang-v1_0`) | 4 / 8 | **0.78** / 0.93 |
+
+int8 is slower than real time there (gaps between chunks), so the phone
+takes the fp32 export of the same release: the same `voices.bin`, so the
+same af_river. The pin is `self.ttsModels.phone` (laptops stay on int8). The
+profile's `tts.model` names the ONNX file, and Pollen deletes the voice of
+an earlier pin once the new one is in place. The archive is ~350 MB, ~390 MB
+unpacked.
+
+Synthesis there costs ~0.3 s + 0.66 × the audio's length a chunk, so
+`TextPrep.ramp` (phone only, not in textprep.py) re-cuts the chunks:
+first 6 words (~1.5 s to the first sound once the model is loaded), then at
+most 1.6 × the previous chunk's words, so each chunk is ready before the
+one playing ends. A cold start adds the ~2 s model load.

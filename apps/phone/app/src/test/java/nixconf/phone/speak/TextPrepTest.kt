@@ -81,4 +81,28 @@ class TextPrepTest {
 
     // A line of non-ASCII letters is words (Python's Unicode \w), not punctuation to drop.
     @Test fun nonAsciiLineKept() = assertEquals("Привет.", TextPrep.clean("Привет"))
+
+    // --- ramp (phone only) ---
+
+    private fun words(n: Int, from: Int = 0) = (from until from + n).joinToString(" ") { "w$it" }
+
+    @Test fun rampStartsShortAndGrows() {
+        val out = TextPrep.ramp(listOf(words(40) + "."))
+        assertEquals(listOf(6, 9, 14, 11), out.map { it.split(" ").size })
+        assertEquals(words(40) + ".", out.joinToString(" "))
+    }
+
+    @Test fun rampCutsAfterAClause() =
+        assertEquals(listOf("w0 w1 w2 w3,", "w4 w5 w6 w7."), TextPrep.ramp(listOf("w0 w1 w2 w3, w4 w5 w6 w7.")))
+
+    @Test fun rampIgnoresAnEarlyClause() =
+        assertEquals("w0, w1 w2 w3 w4 w5", TextPrep.ramp(listOf("w0, w1 w2 w3 w4 w5 w6 w7."))[0])
+
+    @Test fun rampLimitFollowsTheChunkBefore() {
+        // After a 2-word sentence the next may have only the first chunk's 6 words.
+        val out = TextPrep.ramp(listOf("Hi there.", words(10) + "."))
+        assertEquals(listOf(2, 6, 4), out.map { it.split(" ").size })
+    }
+
+    @Test fun rampKeepsShortChunks() = assertEquals(listOf("One.", "Two."), TextPrep.ramp(listOf("One.", "Two.")))
 }

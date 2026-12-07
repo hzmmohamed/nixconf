@@ -70,7 +70,9 @@ data class Archive(val url: String, val sha256: String)
  * [sha256], tried at each of [urls] in order (butternut's copy first, then
  * upstream: the same file), unpacked into a directory named [name].
  * [speaker] is the voice's id in the model and [voice] its name; both come
- * from the flake (`self.ttsModels`), never from the app.
+ * from the flake (`self.ttsModels`), never from the app. [model] is the ONNX
+ * file in the archive (int8 on older profiles, fp32 since the phone's CPU
+ * proved too slow for int8).
  */
 @Serializable
 data class TtsModel(
@@ -80,6 +82,7 @@ data class TtsModel(
     val size: Long,
     val sha256: String,
     val urls: List<String>,
+    val model: String = "model.int8.onnx",
 )
 
 class UnsupportedProfile(version: Int) :

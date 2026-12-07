@@ -132,6 +132,8 @@ else:
         errors.append(f"$.tts.speaker: {tts.get('speaker')!r}")
     if not tts.get("urls"):
         errors.append("$.tts.urls: empty")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+\.onnx", str(tts.get("model"))):
+        errors.append(f"$.tts.model: {tts.get('model')!r} is not an .onnx file name")
 for h in hexes:
     if not re.fullmatch(r"[0-9a-f]{64}", str(h)):
         errors.append(f"sha256 {h!r} is not 64 hex digits")

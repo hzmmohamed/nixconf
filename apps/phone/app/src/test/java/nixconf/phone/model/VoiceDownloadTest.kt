@@ -113,6 +113,19 @@ class VoiceDownloadTest {
     }
 
     @Test
+    fun a_voice_under_a_new_name_removes_the_old_one() {
+        files["/mirror/k.tar.bz2"] = archive
+        download(model()).getOrThrow()
+        val fp32 = tarBz2(listOf("k/model.onnx" to ByteArray(10), "k/tokens.txt" to ByteArray(1), "k/espeak-ng-data/x" to ByteArray(1)))
+        files["/mirror/k.tar.bz2"] = fp32
+        val m2 = model(fp32).copy(name = "kokoro-fp32", model = "model.onnx")
+        runBlocking { downloader.download(m2, setOf("model.onnx", "tokens.txt", "espeak-ng-data")) { _, _ -> } }.getOrThrow()
+        assertTrue(downloader.isReady(m2))
+        assertTrue(File(tmp.root, "kokoro-fp32/model.onnx").isFile)
+        assertEquals(listOf("kokoro-fp32"), tmp.root.list()!!.toList())
+    }
+
+    @Test
     fun falls_through_to_the_next_url() {
         files["/upstream/k.tar.bz2"] = archive
         download(model(archive, "/mirror/k.tar.bz2", "/upstream/k.tar.bz2")).getOrThrow()
@@ -182,6 +195,7 @@ class VoiceDownloadTest {
         for (bad in listOf(".", "..", "../x", "a/b", "")) {
             assertTrue(bad, download(model().copy(name = bad)).exceptionOrNull() is UnsafeName)
         }
+        assertTrue(download(model().copy(model = "../model.onnx")).exceptionOrNull() is UnsafeName)
         assertEquals(0, server.requestCount)
     }
 }
