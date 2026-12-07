@@ -168,7 +168,8 @@ class TestReport(StateCase):
         for s in ["Not included:", "older file versions", "site pages as pages",
                   "Teams chat and channel messages", "OneDrives", "list item attachments",
                   "permissions and sharing", "Preservation Hold Library",
-                  "full-width look-alikes (：？＊＂＜＞｜＼)", "This drive is not encrypted."]:
+                  "full-width look-alikes (：？＊＂＜＞｜＼)", "This drive is not encrypted.",
+                  "older versions and the recycle bin"]:
             self.assertIn(s, text)
 
     def test_readme_crlf(self):

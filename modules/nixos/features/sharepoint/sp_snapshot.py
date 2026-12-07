@@ -111,8 +111,9 @@ def _plan_site(state, s, folder):
     for d in s["drives"]:
         key = f"lib:{sid}:{d['id']}"
         sub = state.folder_for(key, d["name"], parent=folder)
+        # d["bytes"] is the site's storage (quota.used), not this library's size
         state.upsert(key, kind="library", name=d["name"], web_url=d["web_url"],
-                     upstream_bytes=d["bytes"], folder=f"{folder}/{sub}", **common)
+                     upstream_bytes=None, folder=f"{folder}/{sub}", **common)
     lists_folder = f"{folder}/_lists"
     if s["lists_access"] == "not-accessible":
         row = state.upsert(f"lists:{sid}", kind="list", name="(lists)", folder=lists_folder, **common)
@@ -124,6 +125,33 @@ def _plan_site(state, s, folder):
         sub = state.folder_for(key, x["name"], parent=lists_folder)
         state.upsert(key, kind="list", name=x["name"], web_url=x["web_url"],
                      upstream_bytes=None, folder=f"{lists_folder}/{sub}", **common)
+
+
+def _root(by_id, s):
+    """The top site of s's site collection (subsites share its storage)."""
+    seen = {s["id"]}
+    while s["parent_id"] in by_id and s["parent_id"] not in seen:
+        s = by_id[s["parent_id"]]
+        seen.add(s["id"])
+    return s["id"]
+
+
+def _bound(state, by_id, chosen):
+    """Per site collection of the chosen sites: (root, upper bound, bytes done).
+    Every library of a collection reports the collection's storage
+    (quota.used, versions and recycle bin included), so the bound is its
+    largest figure, counted once."""
+    upper, done = {}, {}
+    for s in chosen:
+        r = _root(by_id, s)
+        upper[r] = max([upper.get(r, 0), *(d["bytes"] for d in s["drives"])])
+    ids = {s["id"] for s in chosen}
+    for k, row in state.rows.items():
+        sid = k.split(":")[1]
+        if row.get("status") == "done" and sid in ids:
+            r = _root(by_id, by_id[sid])
+            done[r] = done.get(r, 0) + (row.get("bytes") or 0)
+    return [(r, upper[r], done.get(r, 0)) for r in upper]
 
 
 def plan(dest, auth, g, only=None):
@@ -142,14 +170,16 @@ def _plan(dest, auth, g, only):
     state = state_mod.State.load(dest)
     for s in sites:  # every site gets its rows, so a run limited by `only` never reads as complete
         _plan_site(state, s, _site_folder(state, by_id, s))
-    ids = {s["id"] for s in chosen}
-    done = sum(r.get("bytes") or 0 for k, r in state.rows.items()
-               if r.get("status") == "done" and k.split(":")[1] in ids)
-    upper = sum(d["bytes"] for s in chosen for d in s["drives"])
+    colls = sorted(({"root": r, "folder": state.folders.get(f"site:{r}", ""), "upper_bound_bytes": u,
+                     "copied_bytes": d} for r, u, d in _bound(state, by_id, chosen)),
+                   key=lambda c: c["folder"])
+    to_copy = sum(max(0, c["upper_bound_bytes"] - c["copied_bytes"]) for c in colls)
     free = shutil.disk_usage(dest).free
     out = {"sites": len(chosen), "libraries": sum(len(s["drives"]) for s in chosen),
-           "lists": sum(len(s["lists"]) for s in chosen), "upper_bound_bytes": upper,
-           "already_copied_bytes": done, "free_bytes": free, "fits": upper - done <= free}
+           "lists": sum(len(s["lists"]) for s in chosen),
+           "upper_bound_bytes": sum(c["upper_bound_bytes"] for c in colls),
+           "already_copied_bytes": sum(c["copied_bytes"] for c in colls), "to_copy_bytes": to_copy,
+           "free_bytes": free, "fits": to_copy <= free, "site_collections": colls}
     (dest / state_mod.SNAP).mkdir(parents=True, exist_ok=True)
     core.write_atomic(str(dest / state_mod.SNAP / "plan.json"), json.dumps(out, indent=1) + "\n")
     state.save()
@@ -275,7 +305,23 @@ def _verify(row, spec, target, dest, auth, allow_not_mount):
     if missing:
         row.update(status="failed", error_class="missing", errors=[f"missing: {m}" for m in missing])
     else:
-        row.update(status="done", error_class=None)
+        files, size = _local_totals(target)  # the whole copy, not just this attempt's transfers
+        row.update(status="done", error_class=None, files=files, bytes=size)
+
+
+def _local_totals(target):
+    """(files, bytes) under target, leaving out rclone's unfinished .partial files."""
+    files = size = 0
+    for root, _, names in os.walk(target):
+        for n in names:
+            if n.endswith(".partial"):
+                continue
+            try:
+                size += os.lstat(os.path.join(root, n)).st_size
+            except FileNotFoundError:
+                continue
+            files += 1
+    return files, size
 
 
 def _run_library(key, row, dest, auth, allow_not_mount):
@@ -341,7 +387,7 @@ def _body(dest, auth, only, force_space, allow_not_mount, g, box):
         print(f"Could not list the sites ({e}); nothing changed, run the same command again.", flush=True)
         return 1
     if not out["fits"] and not force_space:
-        print(f"Does not fit: up to {out['upper_bound_bytes'] - out['already_copied_bytes']} bytes to copy, "
+        print(f"Does not fit: up to {out['to_copy_bytes']} bytes to copy, "
               f"{out['free_bytes']} free. Use a bigger drive or narrow with --only.", flush=True)
         return 3
     state = box["state"] = state_mod.State.load(dest)
@@ -439,7 +485,9 @@ def _core_argv():
 
 def _print_plan(out):
     print(f"{out['sites']} sites, {out['libraries']} libraries, {out['lists']} lists")
-    print(f"Upper bound: {_gib(out['upper_bound_bytes'])} (already copied {_gib(out['already_copied_bytes'])})")
+    print(f"Upper bound: {_gib(out['upper_bound_bytes'])} (site storage, counted once per site collection; "
+          "includes older versions and the recycle bin, so the files alone are less)")
+    print(f"Already copied: {_gib(out['already_copied_bytes'])}; to copy: up to {_gib(out['to_copy_bytes'])}")
     print(f"Free: {_gib(out['free_bytes'])}")
     print("It fits." if out["fits"] else "It does not fit: use a bigger drive or narrow with --only.")
 

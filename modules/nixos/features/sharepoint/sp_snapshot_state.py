@@ -181,6 +181,8 @@ def render_readme(state):
         f"Sign-in modes used: {', '.join(sorted(auths)) or '-'}",
         f"Sites: {len(sites)}, libraries: {len(libs)}, lists: {len(lists)}",
         f"Files: {_sum(libs, 'files')}, bytes copied: {_sum(libs, 'bytes')}",
+        "The size estimate in _snapshot/plan.json is each site's storage, counted once per site "
+        "collection: it includes older versions and the recycle bin, so the files here are less.",
         "", "Not included:", *[f"- {s}" for s in NOT_INCLUDED], "",
         "File names: characters exFAT cannot store (: ? * \" < > | \\) were replaced "
         "with full-width look-alikes (：？＊＂＜＞｜＼).",

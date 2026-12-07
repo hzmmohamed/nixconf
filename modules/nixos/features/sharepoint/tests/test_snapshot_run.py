@@ -152,14 +152,14 @@ class PlanTests(unittest.TestCase):
     def test_plan_writes_plan_and_rows(self):
         out = self.plan(self.sites())
         self.assertEqual((out["sites"], out["libraries"], out["lists"], out["upper_bound_bytes"], out["fits"]),
-                         (3, 2, 1, 150, True))
+                         (3, 2, 1, 100, True))
         self.assertEqual(json.loads((self.dest / "_snapshot" / "plan.json").read_text()), out)
         rows = self.state().rows
         self.assertEqual(rows["lib:A:D1"]["folder"], "Alpha Site/Documents")
         self.assertEqual(rows["lib:S:D2"]["folder"], "Alpha Site/_subsites/Sub/Documents")
         self.assertEqual(rows["list:A:L1"]["folder"], "Alpha Site/_lists/Tasks")
         self.assertEqual((rows["lib:A:D1"]["status"], rows["lib:A:D1"]["site"], rows["lib:A:D1"]["upstream_bytes"],
-                          rows["lib:A:D1"]["kind"]), ("pending", "Alpha Site", 100, "library"))
+                          rows["lib:A:D1"]["kind"]), ("pending", "Alpha Site", None, "library"))
         self.assertEqual((rows["site:B"]["kind"], rows["site:B"]["status"], rows["site:B"]["folder"]),
                          ("site", "not-accessible", "Beta Site"))
         self.assertNotIn("lists:B", rows)
@@ -172,7 +172,7 @@ class PlanTests(unittest.TestCase):
 
     def test_plan_only_filter(self):
         out = self.plan(self.sites(), only="alpha")
-        self.assertEqual((out["sites"], out["libraries"], out["upper_bound_bytes"]), (2, 2, 150))
+        self.assertEqual((out["sites"], out["libraries"], out["upper_bound_bytes"]), (2, 2, 100))
         rows = self.state().rows  # every discovered site is planned; `only` limits counts and runs
         self.assertEqual(rows["site:B"]["status"], "not-accessible")
         self.assertEqual(rows["lib:A:D1"]["status"], "pending")
@@ -191,6 +191,32 @@ class PlanTests(unittest.TestCase):
         self.free = 60
         out = self.plan(self.sites())
         self.assertEqual((out["already_copied_bytes"], out["fits"]), (100, True))
+
+    def test_plan_bound_counts_a_site_once(self):
+        # quota.used is the site's storage: the same on every library of the site
+        out = self.plan([_site("A", "Alpha Site", drives=[("D1", "Documents", 100), ("D2", "Wiki", 100)])])
+        self.assertEqual(out["upper_bound_bytes"], 100)
+
+    def test_plan_bound_subsite_shares_its_collection(self):
+        out = self.plan([_site("A", "Alpha Site", drives=[("D1", "Documents", 100)]),
+                         _site("S", "Sub", parent="A", drives=[("D2", "Documents", 100)]),
+                         _site("T", "Subsub", parent="S", drives=[("D3", "Documents", 100)]),
+                         _site("B", "Beta Site", drives=[("D4", "Documents", 30)])])
+        self.assertEqual(out["upper_bound_bytes"], 130)
+        self.assertEqual(out["site_collections"], [
+            {"root": "A", "folder": "Alpha Site", "upper_bound_bytes": 100, "copied_bytes": 0},
+            {"root": "B", "folder": "Beta Site", "upper_bound_bytes": 30, "copied_bytes": 0}])
+
+    def test_plan_fits_per_collection(self):
+        self.plan([_site("A", "Alpha Site", drives=[("D1", "Documents", 100)]),
+                   _site("B", "Beta Site", drives=[("D2", "Documents", 100)])])
+        st = self.state()
+        st.rows["lib:A:D1"].update(status="done", bytes=150)  # more than A's bound: no credit for B
+        st.save()
+        self.free = 60
+        out = self.plan([_site("A", "Alpha Site", drives=[("D1", "Documents", 100)]),
+                         _site("B", "Beta Site", drives=[("D2", "Documents", 100)])])
+        self.assertEqual((out["already_copied_bytes"], out["to_copy_bytes"], out["fits"]), (150, 100, False))
 
     def test_plan_preserves_folders_on_rerun(self):
         first = [_site("A", "Same", drives=[("D1", "Documents", 1)]), _site("B", "same", drives=[("D1", "Documents", 1)])]
@@ -307,6 +333,18 @@ class RunTests(unittest.TestCase):
         self.assertEqual([(r["auth"], r["exit"]) for r in state.runs], [("user", 0)])
         self.assertTrue((self.dest / "_snapshot" / "manifest.csv").exists())
         self.assertIn("Alpha Site/Documents", self.out)
+
+    def test_run_done_counts_the_local_copy(self):
+        target = self.dest / "Alpha Site" / "Documents"
+        (target / "sub").mkdir(parents=True)
+        (target / "a.txt").write_bytes(b"abc")  # copied by an earlier, interrupted attempt
+        (target / "sub" / "b.txt").write_bytes(b"defg")
+        (target / "c.txt.1a2b.partial").write_bytes(b"x" * 50)
+        body = json.dumps({"level": "notice", "msg": "x", "stats": {"transfers": 0, "bytes": 0, "errors": 0}})
+        self.env(FAKE_LOG_D1=body + "\n")
+        self.assertEqual(self.run_snap(), 0)
+        row = self.rows()["lib:A:D1"]
+        self.assertEqual((row["files"], row["bytes"]), (2, 7))
 
     def test_run_starts_each_attempt_with_a_fresh_log(self):
         logs = self.dest / "_snapshot" / "logs"
@@ -579,7 +617,7 @@ class SnapshotCliCase(unittest.TestCase):
 
     def test_cli_plan_output_and_exit(self):
         out = {"sites": 3, "libraries": 5, "lists": 7, "upper_bound_bytes": 3 * 2**30,
-               "already_copied_bytes": 0, "free_bytes": 10 * 2**30, "fits": True}
+               "already_copied_bytes": 0, "to_copy_bytes": 3 * 2**30, "free_bytes": 10 * 2**30, "fits": True}
         with mock.patch.object(snap.discover, "graph_for", return_value=object()), \
                 mock.patch.object(snap, "plan", return_value=out):
             code, text, _ = self.cli("snapshot", str(self.dest), "--plan", "--allow-not-mount")
