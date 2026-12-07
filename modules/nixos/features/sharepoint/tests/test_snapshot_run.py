@@ -508,5 +508,172 @@ class RunTests(unittest.TestCase):
         self.assertEqual(st.State.load(self.dest).runs[-1]["exit"], 130)
 
 
+class SnapshotCliCase(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.addCleanup(self._t.cleanup)
+        self.tmp = Path(self._t.name)
+        self.fb = FakeBin(self.tmp / "fb")
+        self.dest = self.tmp / "drive"
+        self.dest.mkdir()
+        self.fb.add("systemd-run")
+        self.env_patch = mock.patch.dict(os.environ, self.fb.env(SHAREPOINT_ACCOUNT_REMOTE="acct"), clear=True)
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+
+    def cli(self, *argv):
+        import sharepoint_core as core
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = core.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_cli_detaches_via_systemd_run(self):
+        self.fb.add("systemctl", stdout="inactive\n", exit=3)
+        code, out, _ = self.cli("snapshot", str(self.dest), "--allow-not-mount", "--only", "Alpha")
+        self.assertEqual(code, 0)
+        argv = self.fb.calls("systemd-run")[0][1:]
+        self.assertEqual(argv[:3], ["--user", "--unit", "sharepoint-snapshot"])
+        self.assertEqual(argv[-1], "--foreground")
+        self.assertIn("--property=KillMode=mixed", argv)
+        self.assertIn("--setenv=SHAREPOINT_ACCOUNT_REMOTE=acct", argv)
+        self.assertTrue(any(a.startswith("--setenv=PATH=") for a in argv))
+        i = argv.index("snapshot")
+        self.assertEqual(argv[i + 1], str(self.dest))
+        self.assertIn("--allow-not-mount", argv)
+        self.assertEqual(argv[argv.index("--only") + 1], "Alpha")
+        self.assertIn("snapshot-status", out)
+        self.assertIn("journalctl --user -u sharepoint-snapshot -f", out)
+
+    def test_cli_refuses_when_unit_active(self):
+        self.fb.add("systemctl", stdout="active\n")
+        code, out, _ = self.cli("snapshot", str(self.dest), "--allow-not-mount")
+        self.assertEqual(code, 5)
+        self.assertEqual(self.fb.calls("systemd-run"), [])
+
+    def test_cli_foreground_runs(self):
+        with mock.patch.object(snap, "run", return_value=1) as run:
+            code, _, _ = self.cli("snapshot", str(self.dest), "--foreground", "--allow-not-mount", "--auth", "app")
+        self.assertEqual(code, 1)
+        self.assertEqual(run.call_args.args[:5], (str(self.dest), "app", None, False, True))
+        self.assertEqual(self.fb.calls("systemd-run"), [])
+
+    def test_cli_foreground_oserror_one_line(self):
+        with mock.patch.object(snap, "run", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            code, _, err = self.cli("snapshot", str(self.dest), "--foreground", "--allow-not-mount")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertNotIn("Traceback", err)
+
+    def test_cli_plan_output_and_exit(self):
+        out = {"sites": 3, "libraries": 5, "lists": 7, "upper_bound_bytes": 3 * 2**30,
+               "already_copied_bytes": 0, "free_bytes": 10 * 2**30, "fits": True}
+        with mock.patch.object(snap.discover, "graph_for", return_value=object()), \
+                mock.patch.object(snap, "plan", return_value=out):
+            code, text, _ = self.cli("snapshot", str(self.dest), "--plan", "--allow-not-mount")
+            self.assertEqual(code, 0)
+            for word in ("3 sites", "5 libraries", "7 lists", "3.0 GiB", "10.0 GiB", "fits"):
+                self.assertIn(word, text)
+            out.update(fits=False, free_bytes=2**30)
+            code, text, _ = self.cli("snapshot", str(self.dest), "--plan", "--allow-not-mount")
+            self.assertEqual(code, 3)
+            self.assertIn("does not fit", text)
+        self.assertEqual(self.fb.calls("systemd-run"), [])
+
+    def test_cli_plan_not_mount_and_signin(self):
+        code, _, _ = self.cli("snapshot", str(self.dest), "--plan")
+        self.assertEqual(code, 4)
+        with mock.patch.object(snap.discover, "graph_for", return_value=object()), \
+                mock.patch.object(snap, "plan", side_effect=sp_graph.SignInError("read")):
+            code, text, err = self.cli("snapshot", str(self.dest), "--plan", "--allow-not-mount")
+        self.assertEqual(code, 6)
+        with mock.patch.object(snap.discover, "graph_for", return_value=object()), \
+                mock.patch.object(snap, "plan", side_effect=sp_graph.GraphError("down")):
+            code, _, _ = self.cli("snapshot", str(self.dest), "--plan", "--allow-not-mount")
+        self.assertEqual(code, 1)
+
+    def test_status_json_counts(self):
+        self.fb.add("systemctl", stdout="active\n")
+        state = st.State(self.dest)
+        state.rows = {
+            "lib:A:1": {"status": "done", "bytes": 100, "folder": "A/One"},
+            "lib:A:2": {"status": "copying", "folder": "A/Two"},
+            "lib:A:3": {"status": "pending", "folder": "A/Three"},
+            **{f"lib:B:{i}": {"status": "failed", "folder": f"B/F{i}", "error_class": "network",
+                              "last_attempt": f"2026-12-0{i}T00:00:00+00:00"} for i in range(1, 7)}}
+        state.save()
+        (self.dest / "_snapshot" / "plan.json").write_text(json.dumps({"upper_bound_bytes": 999}))
+        code, out, _ = self.cli("snapshot-status", str(self.dest), "--json")
+        self.assertEqual(code, 0)
+        j = json.loads(out)
+        self.assertEqual(j["counts"], {"done": 1, "copying": 1, "pending": 1, "failed": 6})
+        self.assertEqual(j["bytes_copied"], 100)
+        self.assertEqual(j["upper_bound_bytes"], 999)
+        self.assertEqual(j["copying"], "A/Two")
+        self.assertEqual(len(j["failures"]), 5)
+        self.assertEqual(j["failures"][0]["folder"], "B/F6")
+        self.assertEqual(set(j["failures"][0]), {"folder", "status", "error_class", "last_attempt"})
+        self.assertTrue(j["unit_active"])
+        code, out, _ = self.cli("snapshot-status", str(self.dest))
+        self.assertEqual(code, 0)
+        self.assertIn("failed", out)
+
+    def test_status_without_state(self):
+        self.fb.add("systemctl", stdout="inactive\n", exit=3)
+        code, out, _ = self.cli("snapshot-status", str(self.dest), "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["counts"], {})
+        self.assertFalse(json.loads(out)["unit_active"])
+
+    def app_setup(self, tty=True, token_error=None):
+        script = self.fb.bin_dir / "rclone"
+        script.write_text(f"#!{sys.executable}\n"
+                          "import json, sys\n"
+                          f"open({str(self.fb.calls_dir / 'rclone.jsonl')!r}, 'a').write(json.dumps(sys.argv + [sys.stdin.read() if sys.argv[1] == 'obscure' else '']) + chr(10))\n"
+                          "if sys.argv[1] == 'obscure': print('OBSCURED123')\n")
+        script.chmod(0o755)
+
+        class G:
+            def ensure_token(self, *a, **k):
+                if token_error:
+                    raise token_error
+
+            def get(self, path):
+                G.path = path
+                return 200, {}, {"value": [{"id": "x"}]}
+
+        answers = iter(["contoso.example", "11111111-2222"])
+        with mock.patch.object(snap.discover, "AppGraph", G), \
+                mock.patch("sys.stdin.isatty", return_value=tty), \
+                mock.patch("getpass.getpass", return_value="PLAINSECRET"), \
+                mock.patch("builtins.input", lambda *_: next(answers)):
+            return self.cli("snapshot-app-setup"), G
+
+    def test_app_setup_never_puts_secret_on_argv(self):
+        (code, out, _), G = self.app_setup()
+        self.assertEqual(code, 0)
+        calls = self.fb.calls("rclone")
+        self.assertEqual(calls[0][1:3], ["obscure", "-"])
+        self.assertEqual(calls[0][3], "PLAINSECRET")  # on stdin only
+        cfg = calls[1]
+        self.assertEqual(cfg[1:5], ["config", "create", "sharepoint-app", "onedrive"])
+        for kv in ("client_credentials=true", "tenant=contoso.example", "client_id=11111111-2222",
+                   "client_secret=OBSCURED123", "drive_type=business", "config_refresh_token=false"):
+            self.assertIn(kv, cfg)
+        self.assertIn("--no-obscure", cfg)
+        self.assertIn("--non-interactive", cfg)
+        for argv in calls:
+            self.assertFalse(any("PLAINSECRET" in a for a in argv[:-1]), argv)
+        self.assertNotIn("PLAINSECRET", out)
+        self.assertEqual(G.path, "/sites/getAllSites?$top=1")
+
+    def test_app_setup_needs_terminal_and_reports_signin(self):
+        (code, _, _), _ = self.app_setup(tty=False)
+        self.assertEqual(code, 2)
+        self.assertEqual(self.fb.calls("rclone"), [])
+        (code, out, err), _ = self.app_setup(token_error=sp_graph.SignInError("app"))
+        self.assertEqual(code, 6)
+
+
 if __name__ == "__main__":
     unittest.main()

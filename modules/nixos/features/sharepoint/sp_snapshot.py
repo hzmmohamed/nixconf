@@ -4,12 +4,14 @@ rclone copy only ever adds to the destination: never sync, nothing is deleted.
 """
 import errno
 import fcntl
+import getpass
 import json
 import os
 import re
 import shutil
 import signal
 import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -410,3 +412,186 @@ def run(dest, auth, only, force_space, allow_not_mount, g=None):
         sig.restore()
         lock.close()
     return code
+
+
+# --- the command ----------------------------------------------------------
+
+UNIT = "sharepoint-snapshot"
+GIB = 2**30
+
+
+def _gib(n):
+    return f"{n / GIB:.1f} GiB"
+
+
+def _unit_active():
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-active", UNIT], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.stdout.strip() == "active"
+
+
+def _core_argv():
+    exe = os.environ.get("SHAREPOINT_CORE")
+    return [exe] if exe else [sys.executable, os.path.abspath(core.__file__)]
+
+
+def _print_plan(out):
+    print(f"{out['sites']} sites, {out['libraries']} libraries, {out['lists']} lists")
+    print(f"Upper bound: {_gib(out['upper_bound_bytes'])} (already copied {_gib(out['already_copied_bytes'])})")
+    print(f"Free: {_gib(out['free_bytes'])}")
+    print("It fits." if out["fits"] else "It does not fit: use a bigger drive or narrow with --only.")
+
+
+def _cmd_plan(a, dest):
+    if not _dest_ok(dest, a.allow_not_mount):
+        print(f"{dest} does not exist or is not a mount point.", file=sys.stderr)
+        return 4
+    try:
+        out = plan(dest, a.auth, discover.graph_for(a.auth), a.only)
+    except sp_graph.SignInError as e:
+        print(f"{e} Then run the same command again.", file=sys.stderr)
+        return 6
+    except sp_graph.GraphError as e:
+        print(f"Could not list the sites: {e}", file=sys.stderr)
+        return 1
+    _print_plan(out)
+    return 0 if out["fits"] else 3
+
+
+def _detach(a, dest):
+    if not _dest_ok(dest, a.allow_not_mount):
+        print(f"{dest} does not exist or is not a mount point.", file=sys.stderr)
+        return 4
+    if _unit_active():
+        print(f"{UNIT} is already running: follow it with `sharepoint snapshot-status {dest}`.", file=sys.stderr)
+        return 5
+    env = ["SHAREPOINT_ACCOUNT_REMOTE", "SHAREPOINT_APP_REMOTE", "PATH"]
+    setenv = [f"--setenv={k}={os.environ[k]}" for k in env if os.environ.get(k)]
+    argv = ["systemd-run", "--user", "--unit", UNIT, "--collect", "--property=KillMode=mixed", *setenv,
+            *_core_argv(), "snapshot", str(dest), "--auth", a.auth]
+    if a.only:
+        argv += ["--only", a.only]
+    for flag, on in (("--force-space", a.force_space), ("--allow-not-mount", a.allow_not_mount)):
+        if on:
+            argv.append(flag)
+    argv.append("--foreground")
+    r = subprocess.run(argv, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"systemd-run failed ({r.returncode}): {(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        return 1
+    print(f"Started {UNIT}. Follow it with:\n  sharepoint snapshot-status {dest}\n"
+          f"  journalctl --user -u {UNIT} -f")
+    return 0
+
+
+def cmd_snapshot(a):
+    dest = Path(os.path.abspath(a.dest))
+    if a.plan:
+        return _cmd_plan(a, dest)
+    if not a.foreground:
+        return _detach(a, dest)
+    try:
+        return run(str(dest), a.auth, a.only, a.force_space, a.allow_not_mount)
+    except OSError as e:
+        print(f"snapshot stopped: {e.strerror or e}", file=sys.stderr)
+        return 1
+
+
+def cmd_snapshot_status(a):
+    dest = Path(a.dest)
+    state = state_mod.State.load(dest)
+    counts, copied, failures, copying = {}, 0, [], None
+    for r in state.rows.values():
+        status = r.get("status", "pending")
+        counts[status] = counts.get(status, 0) + 1
+        if status == "done":
+            copied += r.get("bytes") or 0
+        if status == "copying":
+            copying = r.get("folder")
+        if status == "failed":
+            failures.append({"folder": r.get("folder"), "status": status,
+                             "error_class": r.get("error_class"), "last_attempt": r.get("last_attempt")})
+    failures.sort(key=lambda f: f["last_attempt"] or "", reverse=True)
+    try:
+        upper = json.loads((dest / state_mod.SNAP / "plan.json").read_text(encoding="utf-8"))["upper_bound_bytes"]
+    except (OSError, ValueError, KeyError):
+        upper = None
+    out = {"counts": counts, "bytes_copied": copied, "upper_bound_bytes": upper, "copying": copying,
+           "failures": failures[:5], "unit_active": _unit_active()}
+    if a.json:
+        print(json.dumps(out, indent=1))
+        return 0
+    print(f"{UNIT}: {'running' if out['unit_active'] else 'not running'}")
+    print("Rows: " + (", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "none yet"))
+    print(f"Copied: {_gib(copied)}" + (f" of up to {_gib(upper)}" if upper else ""))
+    if copying:
+        print(f"Copying: {copying}")
+    for f in out["failures"]:
+        print(f"Failed: {f['folder']} ({f['error_class']}), last tried {f['last_attempt']}")
+    return 0
+
+
+def cmd_snapshot_app_setup(a):
+    if not sys.stdin.isatty():
+        print("snapshot-app-setup asks for the client secret: run it in a terminal.", file=sys.stderr)
+        return 2
+    tenant = input("Tenant (directory) id or domain: ").strip()
+    client_id = input("Application (client) id: ").strip()
+    secret = getpass.getpass("Client secret (not shown): ").strip()
+    if not (tenant and client_id and secret):
+        print("Tenant, client id and secret are all needed.", file=sys.stderr)
+        return 2
+    remote = discover.app_remote()
+    try:
+        ob = subprocess.run(["rclone", "obscure", "-"], input=secret, capture_output=True, text=True)
+        if ob.returncode != 0 or not ob.stdout.strip():
+            print("rclone obscure failed.", file=sys.stderr)
+            return 1
+        cr = subprocess.run(["rclone", "config", "create", remote, "onedrive", "client_credentials=true",
+                             f"tenant={tenant}", f"client_id={client_id}", f"client_secret={ob.stdout.strip()}",
+                             "drive_type=business", "config_refresh_token=false", "--non-interactive",
+                             "--no-obscure"], capture_output=True, text=True)
+    except OSError as e:
+        print(f"rclone: {e}", file=sys.stderr)
+        return 1
+    if cr.returncode != 0:
+        print(f"rclone config create failed: {cr.stderr.strip()[:200]}", file=sys.stderr)
+        return 1
+    print(f"Remote {remote} written. Testing the sign-in...")
+    try:
+        g = discover.AppGraph()
+        g.ensure_token()
+        status, _, body = g.get("/sites/getAllSites?$top=1")
+    except sp_graph.SignInError as e:
+        print(f"{e} Check the tenant, client id and secret, and that the app has Sites.Read.All.", file=sys.stderr)
+        return 6
+    except sp_graph.GraphError as e:
+        print(f"Could not reach Graph: {e}", file=sys.stderr)
+        return 1
+    if not 200 <= status < 300:
+        print(f"The token works but /sites/getAllSites answered {status}: the app needs Sites.Read.All "
+              "with admin consent.", file=sys.stderr)
+        return 1
+    seen = len(body.get("value") or []) if isinstance(body, dict) else 0
+    print(f"App sign-in works; it can see sites ({seen} in the first page). Use `--auth app`.")
+    return 0
+
+
+def register(sub):
+    q = sub.add_parser("snapshot", help="copy every site onto a drive, resumable (a transient user unit)")
+    q.add_argument("dest")
+    q.add_argument("--auth", choices=("user", "app"), default="user")
+    q.add_argument("--plan", action="store_true", help="only print sizes against the free space")
+    q.add_argument("--only", metavar="S", help="only sites whose name contains S")
+    q.add_argument("--force-space", action="store_true")
+    q.add_argument("--allow-not-mount", action="store_true")
+    q.add_argument("--foreground", action="store_true", help="run here, not as a unit")
+    q.set_defaults(fn=cmd_snapshot)
+    q = sub.add_parser("snapshot-status", help="progress of a snapshot")
+    q.add_argument("dest")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(fn=cmd_snapshot_status)
+    q = sub.add_parser("snapshot-app-setup", help="store the app-only credentials and test them")
+    q.set_defaults(fn=cmd_snapshot_app_setup)

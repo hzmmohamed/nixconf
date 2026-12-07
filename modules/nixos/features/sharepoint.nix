@@ -806,6 +806,16 @@ in {
                                           allowed folder and deleted), and --word, a save
                                           while the file is open in Word for the web
                                           (needs a terminal); results in doctor.json
+          snapshot <dest> [--auth user|app] [--plan] [--only <site>] [--force-space]
+                   [--allow-not-mount] [--foreground]
+                                          copy every site onto a drive, resumable, as the
+                                          unit sharepoint-snapshot (--plan: sizes and free
+                                          space only; exit 3 when it won't fit, 5 when
+                                          already running, 6 sign-in missing)
+          snapshot-status <dest> [--json] counts per status, bytes, current row, last
+                                          failures, whether the unit runs
+          snapshot-app-setup              store the app-only credentials (asks for the
+                                          secret on a terminal) and test them
           add [remote] [site] [library]   pick a site, then a library, and connect it
           open <link|path|name> [--print|--json] [--connect]
                                           the local file of a pasted SharePoint link
@@ -993,7 +1003,7 @@ in {
             # Working copies (sp_drafts.py): allow-list checked in the core.
             exec sharepoint-core "$@"
             ;;
-          open | search | doctor)
+          open | search | doctor | snapshot | snapshot-status | snapshot-app-setup)
             verb=$1
             shift
             exec sharepoint-core "$verb" "$@"
