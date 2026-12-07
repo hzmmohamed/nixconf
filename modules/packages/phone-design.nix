@@ -96,7 +96,7 @@ in {
       plex_mono_regular = "IBMPlexMono-Regular";
     };
     # The release zips carry the OFL text; the font package doesn't install it.
-    licence = "${(pkgs.ibm-plex.override {families = ["sans-arabic"];}).src}/LICENSE.txt";
+    licence = "${pkgs.ibm-plex.sans-arabic.src}/LICENSE.txt";
 
     render =
       pkgs.runCommand "phone-design-render" {

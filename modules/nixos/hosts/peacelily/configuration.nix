@@ -105,10 +105,10 @@
     # the first CUDA call, nvidia-smi answers instantly).
     hardware.nvidia.nvidiaPersistenced = true;
 
-    services.journald.extraConfig = ''
-      SystemMaxUse=1G
-      MaxRetentionSec=1month
-    '';
+    services.journald.settings.Journal = {
+      SystemMaxUse = "1G";
+      MaxRetentionSec = "1month";
+    };
 
     # Woken with `wake peacelily` from butternut or maple (same LAN), so it
     # can power itself off when unused. After a power cut the firmware's

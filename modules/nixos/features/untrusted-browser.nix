@@ -22,15 +22,16 @@
   #   firewall drops guest traffic to private/CGNAT ranges (LAN, tailnet,
   #   docker, the host itself) in the raw table, before Docker's or
   #   Tailscale's FORWARD chains get a say. No IPv6.
-  # - Files out: ~/Untrusted is the guest's Downloads (9p, mapped-xattr, so
-  #   guest file modes never reach the host: no exec bit on the host side).
+  # - Files out: ~/Untrusted is the guest's Downloads (virtiofs since 26.11
+  #   dropped 9p on Linux hosts; unlike 9p mapped-xattr, guest file modes,
+  #   exec bit included, now reach the host).
   # - Display: virtio-vga without GL (no virglrenderer), no clipboard sharing,
   #   output-only audio (no microphone).
   tap = "tap-untrusted";
   hostIp = "10.231.0.1";
   guestIp = "10.231.0.2";
   outbox = "Untrusted";
-  guestUid = 1000; # 9p shows the share root with the host owner's uid
+  guestUid = 1000; # the share root shows up with the host owner's uid
   urlFile = "/run/untrusted-url";
 in {
   flake.nixosConfigurations.untrusted-vm = inputs.nixpkgs.lib.nixosSystem {
@@ -95,7 +96,7 @@ in {
             outbox = {
               source = ''"$HOME"/${outbox}'';
               target = "/home/browser/Downloads";
-              securityModel = "mapped-xattr";
+              writable = true;
             };
           };
           qemu.networkingOptions = lib.mkForce [

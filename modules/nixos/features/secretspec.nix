@@ -25,7 +25,7 @@
 # required values), `secretspec set NAME`, `secretspec run -- <cmd>`.
 # The config is a read-only store link: change it here, not with
 # `secretspec config global …`.
-{inputs, ...}: {
+{...}: {
   flake.nixosModules.secretspec = {
     config,
     lib,
@@ -36,10 +36,8 @@
     user = config.preferences.user.name;
     home = config.users.users.${user}.home;
     desktop = config.preferences.desktop.enable;
-    system = pkgs.stdenv.hostPlatform.system;
-    # nixos-26.05 has 0.10.1 (no file/kdbx providers, no aliases); the
-    # nixpkgs locked by llm-agents builds 0.21.x.
-    package = inputs.llm-agents.inputs.nixpkgs.legacyPackages.${system}.secretspec;
+    # >= 0.21 for the file/kdbx providers and aliases (26.11 ships 0.21.1).
+    package = pkgs.secretspec;
 
     # sops-nix default secret root (not an option there).
     fileRoot = "/run/secrets/secretspec";

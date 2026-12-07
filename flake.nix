@@ -1,9 +1,10 @@
 {
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
-    # Single packages/modules newer than 26.05 ships (features/immich.nix: Immich
-    # 3.x). Not followed by anything; drop when no feature needs it.
-    nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
+    # llama.cpp b9190 for peacelily only (features/ai-server.nix): 26.11's
+    # 1.0.0 is in the MTP + --fit crash range. Pinned to the 26.05 rev peacelily
+    # last ran, so its llama-cpp store path stays the one already built.
+    nixpkgs-2605.url = "github:nixos/nixpkgs/b349185bb79c7cf7ad8ea8c097931730bf473c71";
 
     flake-parts.url = "github:hercules-ci/flake-parts";
     import-tree.url = "github:vic/import-tree";
@@ -24,7 +25,7 @@
     wrapper-modules.url = "github:BirdeeHub/nix-wrapper-modules";
 
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 

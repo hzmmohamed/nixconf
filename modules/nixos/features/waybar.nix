@@ -775,6 +775,12 @@
       home-manager.users.${user} = {
         programs.waybar = {
           enable = true;
+          # 0.16 left-aligns custom modules' text in this vertical bar (label
+          # now packed at the start of an icon+label box); upstream has no fix
+          # yet. Drop the patch once a release centres it again.
+          package = pkgs.waybar.overrideAttrs (old: {
+            patches = (old.patches or []) ++ [./waybar-label-fill.patch];
+          });
           systemd.enable = true;
           settings = lib.recursiveUpdate waybarSettings {mainBar = serverModeModule;};
           style = waybarStyle + serverModeStyle;

@@ -18,7 +18,7 @@
 #                 (internal panel connectors ignored); a DRM hotplug starts it.
 #   notify        "I'm up" ntfy push with tailnet/LAN IPs and power state.
 #
-# Requires systemd stage 1 (`boot.initrd.systemd.enable`, default on 26.05).
+# Uses systemd stage 1 (the only initrd since 26.11).
 {self, ...}: {
   flake.nixosModules.headless-boot = {
     config,
@@ -246,10 +246,6 @@
     config = lib.mkIf cfg.enable (lib.mkMerge [
       {
         assertions = [
-          {
-            assertion = (on cfg.usbKeyfile || on cfg.initrdSsh) -> config.boot.initrd.systemd.enable;
-            message = "preferences.headlessBoot: usbKeyfile/initrdSsh need systemd stage 1 (boot.initrd.systemd.enable).";
-          }
           {
             assertion = on cfg.usbKeyfile -> cfg.usbKeyfile.deviceUuid != null;
             message = "preferences.headlessBoot.usbKeyfile.deviceUuid must be set (filesystem UUID of the key stick).";

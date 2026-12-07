@@ -9,24 +9,24 @@
     tailscaleIf = config.services.tailscale.interfaceName;
     librechatSecrets = ../../.. + "/secrets/${config.networking.hostName}/librechat.yaml";
 
-    # CUDA builds of the AI packages only (docs/plans/2026-11-24-peacelily-bring-up.md,
-    # "CUDA package set"): the same nixpkgs rev with cudaSupport, so nothing
-    # else in the system changes. Default config on purpose (no
-    # cudaCapabilities etc.): any deviation changes the store paths and
-    # misses cache.nixos-cuda.org, which builds exactly this. That cache only
-    # substitutes once its hydra has built our rev: check before a flake
-    # update, or torch/CTranslate2/onnxruntime build from source (hours).
-    pkgsCuda = import inputs.nixpkgs {
+    # CUDA build of llama.cpp (docs/plans/2026-11-24-peacelily-bring-up.md,
+    # "CUDA package set"): nixpkgs with cudaSupport, so nothing else in the
+    # system changes. Default config on purpose (no cudaCapabilities etc.):
+    # any deviation changes the store paths and misses cache.nixos-cuda.org,
+    # which builds exactly this.
+    #
+    # From input nixpkgs-2605, not the system's 26.11: llama.cpp stays on
+    # 26.05's b9190 (2026-05-16). It already has MTP (#22673), and 26.11's
+    # 1.0.0 is built against CUDA 13.5 and is past the MTP + --fit crash
+    # range (#24117, b9503+). CUDA 12.9 runs on the 620 driver. See
+    # docs/plans/2026-11-29-local-ai-on-nixos.md.
+    pkgsCuda = import inputs.nixpkgs-2605 {
       inherit (pkgs.stdenv.hostPlatform) system;
       config = {
         allowUnfree = true;
         cudaSupport = true;
       };
     };
-
-    # Stays on 26.05's b9190 (2026-05-16): it already has MTP (#22673), and
-    # unstable's 1.0.0 is built against CUDA 13.5 and is past the MTP + --fit
-    # crash range (#24117, b9503+). See docs/plans/2026-11-29-local-ai-on-nixos.md.
     #
     # Rebuilt (on peacelily, buildOnTarget) instead of substituted:
     #   - CPU: with GGML_NATIVE off and SOURCE_DATE_EPOCH set (every Nix
@@ -52,11 +52,6 @@
         ++ map (isa: lib.cmakeBool "GGML_${isa}" true) ["AVX" "AVX2" "FMA" "F16C" "BMI2" "AVX_VNNI"];
     });
     llama-server = lib.getExe' llama-cpp-cuda "llama-server";
-
-    # Pure Go, no CUDA: unstable's 268 vs 26.05's 224 (Prometheus /metrics,
-    # peers, -validate). The 26.05 module passes only --listen/--config, and
-    # settings is freeform, so the newer binary drops in.
-    unstable = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system};
 
     # One flag per list element, joined with spaces: rules out the
     # `--no-mmproj--ctx-size` class of bug. Fixed ports instead of llama-swap's
@@ -191,7 +186,7 @@
       # (concurrent requests queue instead of splitting the KV cache).
       services.llama-swap = {
         enable = true;
-        package = unstable.llama-swap;
+        # 26.11's 268 (Prometheus /metrics, peers, -validate).
         listenAddress = "0.0.0.0";
         port = 9292;
         openFirewall = false;
@@ -334,16 +329,15 @@
         };
       };
 
-      # Give llama-server child processes a writable cache for HF model downloads
       systemd.services.llama-swap = {
         # The startup preload fetches models with -hf: without the network
         # up, every resident model failed to start at boot (2026-11-29).
         wants = ["network-online.target"];
         after = ["network-online.target"];
-        environment = {
-          XDG_CACHE_HOME = "/var/cache/llama.cpp";
-        };
-        serviceConfig.CacheDirectory = "llama.cpp";
+        # HF model downloads. The 26.11 module derives XDG_CACHE_HOME and
+        # LLAMA_CACHE from CacheDirectory; keep the pre-26.11 directory so
+        # models already downloaded on peacelily stay put.
+        serviceConfig.CacheDirectory = lib.mkForce "llama.cpp";
       };
 
       # No speech-to-text here: Pollen/Grove and the dictate clients transcribe

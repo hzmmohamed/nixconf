@@ -571,7 +571,7 @@
           # so ~/.claude.json is untouched. (The VSCodium extension runs its
           # own bundled binary and does not see these.)
           enableMcpIntegration = true;
-          plugins = ["${inputs.superpowers}"];
+          plugins.superpowers = "${inputs.superpowers}";
           skills = lib.genAttrs anthropicSkills (n: "${inputs.anthropic-skills}/skills/${n}");
         };
 
