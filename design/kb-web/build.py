@@ -2,7 +2,8 @@
 """Build design/kb-web/kb-web.html: round 1 of kb's web experience (mockups, no app code).
 
 Usage: python3 design/kb-web/build.py <repo root> <ui-mockups template.html>
-Then, for the chat card's pictures: python3 <ui-mockups>/thumbs.py design/kb-web/kb-web.html 320
+Then, for the chat card's pictures: python3 <ui-mockups>/thumbs.py design/kb-web/kb-web.html 720
+(the card uses the open decision's two; the others can be deleted)
 (the build also writes design/kb-web/card.html, whose pictures are named by absolute path for T3).
 
 Frames are built from design/_kit/kb.css (the generated kb tokens plus first-draft components).
@@ -1028,7 +1029,7 @@ def paper_table():
 
 def v6no():
     lst = div("list", div("bar", span("h2", "Everything"), GROW, span("meta muted", "23 of 248")) + facets(cls="") + div("lrows", near_rows()))
-    return [("list", "As picked", frame(desk(rail("all"), lst, page_question()), key=True, crop="208,0,800,620"))]
+    return [("list", "As picked", frame(desk(rail("all"), lst, page_question()), key=True, crop="208,0,1232,640"))]
 
 
 def v6yes():
@@ -1037,7 +1038,7 @@ def v6yes():
         "row", *chips(KIND_CHIPS, "paper"), GROW, span("sec", "Near"), div("field", i("search", "sm"), span(None, "any thing"), style="min-height:28px;width:200px"),
         *[span("chip dash", x) for x in ("has a period", "private", "no why")], style="gap:6px;margin-top:8px"), style="padding:0 16px 10px")
     foot = p("cap", "11 papers · 4 with highlights · " + span("warn", "1 without a why") + " · 2 linked to nothing yet", style="padding:12px 12px 4px")
-    papers = frame(desk(rail("all"), table_main("11 of 248 · sorted by year", fac, paper_table(), foot), cls="two"), key=True, crop="208,0,800,620")
+    papers = frame(desk(rail("all"), table_main("11 of 248 · sorted by year", fac, paper_table(), foot), cls="two"), key=True, crop="208,0,1232,640")
 
     # a type you made gets its table by itself; a new fact is a new column
     vfac = div(None, div("row", *chips(TYPES, "Venue"), GROW, lock("Venue is a type you made: private until you share it"), style="gap:6px"), style="padding:0 16px 10px")
@@ -1397,7 +1398,8 @@ out = root / "design/kb-web/kb-web.html"
 out.write_text(page_html)
 print(out, len(page_html) // 1024, "KB")
 
-# ---------- the chat card: the open decision, smaller (pictures: the skill's thumbs.py, width 320) ----------
+# ---------- the chat card: the open decision, smaller. The owner asked to see the table, so its two
+# pictures are stacked at the reply's full width (the skill's thumbs.py, width 720). ----------
 card_tpl = (pathlib.Path(sys.argv[2]).parent / "decision-card.html").read_text()
 
 
@@ -1405,7 +1407,7 @@ def thumb(vid):
     return out.parent.resolve() / "thumbs" / (vid + ".png")
 
 
-card = re.search(r"<style>[\s\S]*?</style>", card_tpl).group(0) + '\n<div class="dc">\n'
+card = re.search(r"<style>[\s\S]*?</style>", card_tpl).group(0).replace("</style>", "  .dc-strip { grid-auto-flow: row; }\n</style>") + '\n<div class="dc">\n'
 card += (f'<div class="dc-q{" dc-picked" if 6 in PICKS else ""}" data-q="6"><h3><b>6</b>{Q6[0]}</h3><div class="dc-strip">'
          f'<figure><img src="{thumb("6no")}" alt="6 no"><figcaption>List only, as picked</figcaption></figure>'
          f'<figure class="rec"><img src="{thumb("6yes")}" alt="6 yes"><figcaption>With the table</figcaption></figure></div>'
