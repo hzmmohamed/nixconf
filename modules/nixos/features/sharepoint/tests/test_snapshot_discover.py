@@ -84,7 +84,9 @@ class DiscoverTests(Base):
         self.site_routes("A", drives=[{"id": "D", "name": "Documents", "webUrl": "u"}], lists_status=403)
         out = {s["id"]: s for s in disc.discover(sp_graph.Graph("read"), "user")}
         self.assertEqual((out["B"]["access"], out["B"]["drives"], out["B"]["lists"]), ("not-accessible", [], []))
-        self.assertEqual((out["A"]["access"], out["A"]["lists"]), ("ok", []))
+        self.assertEqual((out["A"]["access"], out["A"]["lists"], out["A"]["lists_access"]),
+                         ("ok", [], "not-accessible"))
+        self.assertEqual(out["B"]["lists_access"], "not-accessible")
         self.assertEqual(len(out["A"]["drives"]), 1)
 
     def test_discover_app_uses_get_all_sites(self):
@@ -164,6 +166,12 @@ class AppTests(Base):
             disc.graph_for("app").ensure_token()
         self.assertEqual(cm.exception.kind, "app")
         self.assertIn("sharepoint snapshot-app-setup", str(cm.exception))
+
+    def test_app_reveal_failure_signin_error(self):
+        fake_rclone(self.fb, self.dump)  # no reveal table: `rclone reveal` exits 1
+        with self.assertRaises(sp_graph.SignInError) as cm:
+            disc.graph_for("app").ensure_token()
+        self.assertEqual(cm.exception.kind, "app")
 
     def test_app_token_rejected_signin_error(self):
         self.g.route("POST", "/tid/oauth2/v2.0/token", {"error": "invalid_client"}, 401)

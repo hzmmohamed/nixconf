@@ -145,7 +145,7 @@ def _is_personal(s):
 
 def _site(raw, parent_id):
     return {"id": raw["id"], "name": raw.get("displayName") or raw["id"], "web_url": raw.get("webUrl") or "",
-            "parent_id": parent_id, "access": "ok", "drives": [], "lists": []}
+            "parent_id": parent_id, "access": "ok", "lists_access": "ok", "drives": [], "lists": []}
 
 
 def _drives(raw):
@@ -171,7 +171,8 @@ def _lists(raw):
 def discover(g, auth):
     """Every non-personal site (and, recursively, its subsites) with its
     libraries and lists. A site whose drives answer 403/404 is
-    "not-accessible" with no libraries or lists."""
+    "not-accessible" with no libraries or lists; unreadable lists on an
+    otherwise accessible site show as lists_access "not-accessible"."""
     sel = "$select=id,displayName,webUrl"
     path = f"/sites/getAllSites?{sel}" if auth == "app" else f"/sites?search=*&{sel}"
     status, top = get_all(g, path)
@@ -197,12 +198,14 @@ def discover(g, auth):
                 queue.append(raw["id"])
         status, drives = get_all(g, f"/sites/{sid}/drives?$select=id,name,webUrl,quota")
         if status in (403, 404):
-            s["access"] = "not-accessible"
+            s["access"] = s["lists_access"] = "not-accessible"
             continue
         _must(status, f"libraries of {sid}")
         s["drives"] = _drives(drives)
         status, lists = get_all(g, f"/sites/{sid}/lists?$select=id,displayName,webUrl,list")
-        if status not in (403, 404):
+        if status in (403, 404):
+            s["lists_access"] = "not-accessible"
+        else:
             _must(status, f"lists of {sid}")
             s["lists"] = _lists(lists)
     return list(sites.values())
