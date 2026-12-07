@@ -21,7 +21,7 @@ DEFAULT_BASE = "https://graph.microsoft.com/v1.0"
 class SignInError(Exception):
     def __init__(self, kind="read"):
         self.kind = kind
-        cmd = "sharepoint login --write" if kind == "write" else "sharepoint login"
+        cmd = {"write": "sharepoint login --write", "app": "sharepoint snapshot-app-setup"}.get(kind, "sharepoint login")
         super().__init__(f"The {kind} sign-in is missing or expired: the user runs `{cmd}`.")
 
 
@@ -132,6 +132,12 @@ class Graph:
         if self._token is None:
             self._token = token(self.kind, timeout, deadline)
         return self._token
+
+    def refresh(self):
+        """Forget the cached token: the next request fetches a current one
+        (a user token lasts about an hour; rclone renews it on the next
+        token() call)."""
+        self._token = None
 
     def url(self, path_or_url):
         u = path_or_url if "://" in path_or_url else self.base + path_or_url
