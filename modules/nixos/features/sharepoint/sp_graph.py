@@ -133,6 +133,12 @@ class Graph:
             self._token = token(self.kind, timeout, deadline)
         return self._token
 
+    def refresh(self):
+        """Forget the cached token: the next request fetches a current one
+        (a user token lasts about an hour; rclone renews it on the next
+        token() call)."""
+        self._token = None
+
     def url(self, path_or_url):
         u = path_or_url if "://" in path_or_url else self.base + path_or_url
         # Callers quote path segments; this only makes the rest (spaces,

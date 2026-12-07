@@ -109,11 +109,17 @@ def _wait_of(headers):
 
 
 def _get_retrying(g, url, sleep):
-    for i in range(MAX_TRIES):
+    tries, renewed = 0, False
+    while True:
         status, headers, body = g.get(url)
         if status == 401:
-            raise sp_graph.SignInError(g.kind)
-        if status not in (429, 503) or i == MAX_TRIES - 1:
+            if renewed:  # a fresh token was refused too: the sign-in is really gone
+                raise sp_graph.SignInError(g.kind)
+            g.refresh()  # the cached token expired (a run lasts days); not a try
+            renewed = True
+            continue
+        tries += 1
+        if status not in (429, 503) or tries == MAX_TRIES:
             return status, body
         sleep(_wait_of(headers))
 

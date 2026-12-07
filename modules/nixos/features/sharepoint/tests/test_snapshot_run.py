@@ -19,6 +19,7 @@ import sp_graph  # noqa: E402
 import sp_snapshot as snap  # noqa: E402
 import sp_snapshot_state as st  # noqa: E402
 from fakebin import FakeBin  # noqa: E402
+from fakegraph import FakeGraph  # noqa: E402
 
 FAKE = """#!{py}
 import json, os, sys
@@ -448,6 +449,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.run_snap(), 6)
         row = self.rows()["list:A:L1"]
         self.assertEqual((row["status"], row["error_class"]), ("failed", "signin"))
+
+    def test_run_renews_expired_user_token(self):
+        fg = self.enterContext(FakeGraph())
+        self.env(SHAREPOINT_GRAPH_URL=fg.url)
+        fg.route_seq("GET", ITEMS, [(401, {}), (200, {"value": [{"id": "1", "fields": {"Title": "One"}}]})])
+        self.sites[0]["drives"] = []
+        self.g = sp_graph.Graph("read")
+        with mock.patch.object(sp_graph, "token", side_effect=["T1", "T2"]):
+            self.assertEqual(self.run_snap(), 0)
+        self.assertEqual(self.rows()["list:A:L1"]["status"], "done")
+        self.assertEqual([c[2]["Authorization"] for c in fg.calls], ["Bearer T1", "Bearer T2"])
 
     def test_run_only_first_run_is_incomplete(self):
         self.sites.append(_site("B", "Beta Site", drives=[("D3", "Documents", 5)]))

@@ -124,6 +124,20 @@ class GetAllTests(Base):
         self.assertEqual(cm.exception.kind, "read")
 
 
+    def test_get_all_renews_user_token_once_on_401(self):
+        self.g.route_seq("GET", "/x", [(401, {}), (200, {"value": [1]})])
+        with mock.patch.object(sp_graph, "token", side_effect=["T1", "T2"]):
+            self.assertEqual(disc.get_all(sp_graph.Graph("read"), "/x"), (200, [1]))
+        self.assertEqual([c[2]["Authorization"] for c in self.g.calls], ["Bearer T1", "Bearer T2"])
+
+    def test_get_all_second_401_is_signin(self):
+        self.g.route("GET", "/x", {}, 401)
+        with mock.patch.object(sp_graph, "token", side_effect=["T1", "T2"]), \
+                self.assertRaises(sp_graph.SignInError):
+            disc.get_all(sp_graph.Graph("read"), "/x")
+        self.assertEqual(len(self.g.calls), 2)
+
+
 class AppTests(Base):
     def setUp(self):
         super().setUp()
