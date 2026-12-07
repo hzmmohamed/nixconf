@@ -134,9 +134,17 @@ def get_all(g, path, sleep=time.sleep):
     return 200, values
 
 
+class HttpError(sp_graph.GraphError):
+    """Graph answered, but not 200: `status` tells 403/404 from the rest."""
+
+    def __init__(self, status, what):
+        self.status = status
+        super().__init__(f"{what}: HTTP {status}")
+
+
 def _must(status, what):
     if status != 200:
-        raise sp_graph.GraphError(f"{what}: HTTP {status}")
+        raise HttpError(status, what)
 
 
 def _is_personal(s):
@@ -229,7 +237,7 @@ def export_list(g, site_id, list_id, out_base):
     for it in items:
         f = it.get("fields") or {}
         w.writerow([_cell(it.get("id")), *(_cell(f.get(n)) for n in names)])
-    base = Path(out_base)
-    core.write_atomic(str(base.with_suffix(".json")), json.dumps(items, indent=2, ensure_ascii=False) + "\n")
-    core.write_atomic(str(base.with_suffix(".csv")), buf.getvalue())
+    base = Path(out_base)  # appended, not with_suffix: a list may be called "v1.2 Plan"
+    core.write_atomic(str(base.with_name(base.name + ".json")), json.dumps(items, indent=2, ensure_ascii=False) + "\n")
+    core.write_atomic(str(base.with_name(base.name + ".csv")), buf.getvalue())
     return {"items": len(items), "attachments": any((it.get("fields") or {}).get("Attachments") for it in items)}

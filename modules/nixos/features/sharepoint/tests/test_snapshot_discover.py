@@ -206,6 +206,15 @@ class ExportListTests(Base):
         with self.assertRaises(sp_graph.GraphError):
             disc.export_list(sp_graph.Graph("read"), "S", "NOPE", Path(self.tmp.name) / "U")
 
+    def test_export_list_http_status_and_dotted_name(self):
+        self.g.route("GET", "/sites/S/lists/L/items?$expand=fields", {"value": []})
+        base = Path(self.tmp.name) / "v1.2 Plan"
+        disc.export_list(sp_graph.Graph("read"), "S", "L", base)
+        self.assertEqual(sorted(p.name for p in base.parent.glob("v1*")), ["v1.2 Plan.csv", "v1.2 Plan.json"])
+        with self.assertRaises(disc.HttpError) as cm:
+            disc.export_list(sp_graph.Graph("read"), "S", "NOPE", Path(self.tmp.name) / "U")
+        self.assertEqual(cm.exception.status, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

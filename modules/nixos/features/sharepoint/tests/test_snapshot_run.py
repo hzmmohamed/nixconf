@@ -1,5 +1,10 @@
+import contextlib
+import errno
+import fcntl
+import io
 import json
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -10,7 +15,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
+import sp_graph  # noqa: E402
 import sp_snapshot as snap  # noqa: E402
+import sp_snapshot_state as st  # noqa: E402
 from fakebin import FakeBin  # noqa: E402
 
 FAKE = """#!{py}
@@ -20,10 +27,11 @@ with open({calls!r}, 'a') as f:
 a = sys.argv[1:]
 if a[0] == 'copy':
     log = a[a.index('--log-file') + 1]
-    body = os.environ.get('FAKE_LOG')
+    did = a[1].split('drive_id=')[1].split(',')[0] if 'drive_id=' in a[1] else ''
+    body = os.environ.get('FAKE_LOG_' + did, os.environ.get('FAKE_LOG'))
     if body is not None:
         open(log, 'w').write(body)
-    sys.exit(int(os.environ.get('FAKE_EXIT', '0')))
+    sys.exit(int(os.environ.get('FAKE_EXIT_' + did, os.environ.get('FAKE_EXIT', '0'))))
 if a[0] == 'lsf':
     if os.environ.get('FAKE_LSF_FAIL'):
         sys.exit(1)
@@ -216,6 +224,256 @@ class PlanTests(unittest.TestCase):
         self.plan(self.sites())
         self.plan([_site("B", "Beta Site", drives=[("D3", "Docs", 5)])], only="alpha")
         self.assertIn("site:B", self.state().rows)
+
+
+ITEMS = "/sites/A/lists/L1/items?$expand=fields"
+SIGNIN_LOG = json.dumps({"level": "error", "msg": "couldn't get token: invalid_grant"}) + "\n"
+
+
+class StubGraph:
+    """Graph.get stand-in for export_list: canned (status, headers, body) per path."""
+
+    def __init__(self, routes=None):
+        self.kind = "read"
+        self.routes = routes if routes is not None else {
+            ITEMS: (200, {}, {"value": [{"id": "1", "fields": {"Title": "One"}}]})}
+
+    def get(self, path):
+        r = self.routes.get(path, (404, {}, {"error": {"code": "itemNotFound"}}))
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.addCleanup(self._t.cleanup)
+        self.tmp = Path(self._t.name)
+        self.dest = self.tmp / "drive"
+        self.dest.mkdir()
+        self.fb = FakeBin(self.tmp / "fb")
+        rclone = self.fb.bin_dir / "rclone"
+        rclone.write_text(FAKE.format(py=sys.executable, calls=str(self.fb.calls_dir / "rclone.jsonl")))
+        rclone.chmod(0o755)
+        self.env()
+        self.sites = [_site("A", "Alpha Site", drives=[("D1", "Documents", 100), ("D2", "Wiki", 50)],
+                            lists=[("L1", "Tasks")])]
+        self.g = StubGraph()
+
+    def env(self, **kw):
+        self.enterContext(mock.patch.dict(os.environ, self.fb.env(SHAREPOINT_ACCOUNT_REMOTE="acct", **kw),
+                                          clear=True))
+
+    def run_snap(self, auth="user", only=None, force_space=False, allow_not_mount=True, discover=None):
+        out = io.StringIO()
+        disc = mock.patch.object(snap.discover, "discover",
+                                 **({"side_effect": discover} if discover else {"return_value": self.sites}))
+        with disc, contextlib.redirect_stdout(out):
+            code = snap.run(self.dest, auth, only, force_space, allow_not_mount, g=self.g)
+        self.out = out.getvalue()
+        return code
+
+    def copies(self):
+        return [c for c in self.fb.calls("rclone") if c[1] == "copy"]
+
+    def rows(self):
+        return st.State.load(self.dest).rows
+
+    def readme(self):
+        return (self.dest / "README.txt").read_text(encoding="utf-8")
+
+    def test_run_happy_path(self):
+        self.assertEqual(self.run_snap(), 0)
+        rows = self.rows()
+        self.assertEqual({k: r["status"] for k, r in rows.items()},
+                         {"lib:A:D1": "done", "lib:A:D2": "done", "list:A:L1": "done"})
+        self.assertEqual(len(self.copies()), 2)
+        self.assertTrue(self.readme().startswith("Complete for what the account used could see"))
+        lst = rows["list:A:L1"]
+        self.assertEqual((lst["files"], lst["attachments"], lst["auth"]), (1, False, "user"))
+        self.assertTrue((self.dest / "Alpha Site" / "_lists" / "Tasks.json").exists())
+        self.assertTrue((self.dest / "Alpha Site" / "Wiki").is_dir())
+        log = self.copies()[0][self.copies()[0].index("--log-file") + 1]
+        self.assertEqual(log, str(self.dest / "_snapshot" / "logs" / "Alpha Site--Documents.jsonl"))
+        state = st.State.load(self.dest)
+        self.assertTrue(state.started)
+        self.assertEqual([(r["auth"], r["exit"]) for r in state.runs], [("user", 0)])
+        self.assertTrue((self.dest / "_snapshot" / "manifest.csv").exists())
+        self.assertIn("Alpha Site/Documents", self.out)
+
+    def test_run_starts_each_attempt_with_a_fresh_log(self):
+        logs = self.dest / "_snapshot" / "logs"
+        logs.mkdir(parents=True)
+        (logs / "Alpha Site--Documents.jsonl").write_text(SIGNIN_LOG)  # left over from a failed attempt
+        self.assertEqual(self.run_snap(), 0)
+        self.assertEqual(self.rows()["lib:A:D1"]["status"], "done")
+
+    def test_run_resume_skips_done(self):
+        self.assertEqual(self.run_snap(), 0)
+        n = len(self.copies())
+        self.assertEqual(self.run_snap(), 0)
+        self.assertEqual(len(self.copies()), n)
+        self.assertEqual(len(st.State.load(self.dest).runs), 2)
+
+    def test_run_app_reruns_user_done(self):
+        self.assertEqual(self.run_snap(), 0)
+        self.assertEqual(self.run_snap(auth="app"), 0)
+        app = [c for c in self.copies() if c[2].startswith("sharepoint-app,")]
+        self.assertEqual(len(app), 2)
+        self.assertTrue(all(r["auth"] == "app" for r in self.rows().values()))
+        self.assertTrue(self.readme().startswith("Complete: every site"))
+        self.assertEqual(self.run_snap(auth="app"), 0)
+        self.assertEqual(len(self.copies()), 4)
+
+    def test_run_signin_stops(self):
+        self.env(FAKE_LOG_D1=SIGNIN_LOG, FAKE_EXIT_D1="1")
+        self.assertEqual(self.run_snap(), 6)
+        rows = self.rows()
+        self.assertEqual((rows["lib:A:D1"]["status"], rows["lib:A:D1"]["error_class"]), ("failed", "signin"))
+        self.assertEqual(rows["lib:A:D2"]["status"], "pending")
+        self.assertEqual(rows["list:A:L1"]["status"], "pending")
+        self.assertEqual(len(self.copies()), 1)
+        self.assertTrue(self.readme().startswith("INCOMPLETE"))
+        self.assertTrue((self.dest / "_snapshot" / "manifest.csv").exists())
+        self.assertIn("sharepoint login", self.out)
+        self.assertEqual(st.State.load(self.dest).runs[-1]["exit"], 6)
+
+    def test_run_dest_gone(self):
+        self.env(FAKE_EXIT_D1="1")
+        mounted = lambda p: not self.copies()  # noqa: E731 - the drive vanishes during the first copy
+        with mock.patch("os.path.ismount", side_effect=mounted):
+            self.assertEqual(self.run_snap(allow_not_mount=False), 4)
+        rows = self.rows()
+        self.assertEqual(rows["lib:A:D1"]["status"], "copying")
+        self.assertEqual(rows["lib:A:D2"]["status"], "pending")
+        self.assertEqual(len(self.copies()), 1)
+        self.assertNotIn("Traceback", self.out)
+
+    def test_run_dest_oserror_eio(self):
+        def boom(*a, **kw):
+            raise OSError(errno.EIO, "Input/output error", str(self.dest / "Alpha Site" / "Documents"))
+        with mock.patch.object(snap, "copy_library", side_effect=boom):
+            self.assertEqual(self.run_snap(), 4)
+        self.assertEqual(self.rows()["lib:A:D1"]["status"], "copying")
+
+    def test_run_not_a_mount_point(self):
+        with mock.patch("os.path.ismount", return_value=False):
+            self.assertEqual(self.run_snap(allow_not_mount=False), 4)
+        self.assertFalse((self.dest / "_snapshot").exists())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(snap.run(self.tmp / "nope", "user", None, False, True, g=self.g), 4)
+
+    def test_run_already_running(self):
+        self.assertEqual(self.run_snap(), 0)
+        state = self.dest / "_snapshot" / "state.json"
+        before = (state.stat().st_mtime_ns, state.read_bytes(), (self.dest / "README.txt").read_bytes())
+        with open(self.dest / "_snapshot" / "lock", "a+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.write("pid 4242 started 2026-12-07T00:00:00+00:00\n")
+            held.flush()
+            self.assertEqual(self.run_snap(), 5)
+        self.assertEqual((state.stat().st_mtime_ns, state.read_bytes(), (self.dest / "README.txt").read_bytes()),
+                         before)
+        self.assertIn("4242", self.out)
+        self.assertEqual(len(self.copies()), 2)
+
+    def test_run_refuses_when_not_fitting(self):
+        with mock.patch.object(snap.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            self.assertEqual(self.run_snap(), 3)
+        self.assertEqual(self.copies(), [])
+        with mock.patch.object(snap.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            self.assertEqual(self.run_snap(force_space=True), 0)
+        self.assertEqual(len(self.copies()), 2)
+
+    def test_run_verify_missing_marks_failed(self):
+        self.env(FAKE_UP="a.txt\nb.txt\n", FAKE_LOCAL="a.txt\n")
+        self.assertEqual(self.run_snap(), 1)
+        row = self.rows()["lib:A:D1"]
+        self.assertEqual((row["status"], row["error_class"]), ("failed", "missing"))
+        self.assertIn("b.txt", " ".join(row["errors"]))
+        self.assertEqual(self.rows()["list:A:L1"]["status"], "done")
+        self.assertTrue(self.readme().startswith("INCOMPLETE"))
+
+    def test_run_copy_errors_fail_and_continue(self):
+        self.env(FAKE_LOG_D1="".join(json.dumps({"level": "error", "msg": f"boom {i}"}) + "\n" for i in range(30)),
+                 FAKE_EXIT_D1="1")
+        self.assertEqual(self.run_snap(), 1)
+        rows = self.rows()
+        self.assertEqual((rows["lib:A:D1"]["status"], rows["lib:A:D1"]["error_class"]), ("failed", "other"))
+        self.assertEqual(len(rows["lib:A:D1"]["errors"]), 20)
+        self.assertEqual(rows["lib:A:D2"]["status"], "done")
+
+    def test_run_library_access_denied(self):
+        self.env(FAKE_LOG_D1=json.dumps({"level": "error", "msg": "couldn't list files: accessDenied: 403 Forbidden"})
+                 + "\n", FAKE_EXIT_D1="1")
+        self.assertEqual(self.run_snap(), 1)
+        rows = self.rows()
+        self.assertEqual(rows["lib:A:D1"]["status"], "not-accessible")
+        self.assertEqual(rows["lib:A:D2"]["status"], "done")
+
+    def test_run_graph_error_in_plan(self):
+        self.assertEqual(self.run_snap(), 0)
+        before = self.rows()
+        self.assertEqual(self.run_snap(discover=sp_graph.GraphError("GET /sites: no such host")), 1)
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(st.State.load(self.dest).runs[-1]["exit"], 1)
+        self.assertTrue((self.dest / "_snapshot" / "manifest.csv").exists())
+
+    def test_run_signin_in_plan(self):
+        self.assertEqual(self.run_snap(discover=sp_graph.SignInError("read")), 6)
+        self.assertIn("sharepoint login", self.out)
+        self.assertTrue(self.readme().startswith("INCOMPLETE"))
+
+    def test_run_list_403_not_accessible(self):
+        self.g = StubGraph({ITEMS: (403, {}, {"error": {"code": "accessDenied"}})})
+        self.assertEqual(self.run_snap(), 1)
+        self.assertEqual(self.rows()["list:A:L1"]["status"], "not-accessible")
+
+    def test_run_list_network_error_fails_row(self):
+        self.g = StubGraph({ITEMS: sp_graph.GraphError("GET items: no such host")})
+        self.assertEqual(self.run_snap(), 1)
+        row = self.rows()["list:A:L1"]
+        self.assertEqual((row["status"], row["error_class"]), ("failed", "network"))
+        self.assertEqual(self.rows()["lib:A:D1"]["status"], "done")
+
+    def test_run_list_signin_stops(self):
+        self.g = StubGraph({ITEMS: sp_graph.SignInError("read")})
+        self.sites[0]["drives"] = []
+        self.assertEqual(self.run_snap(), 6)
+        row = self.rows()["list:A:L1"]
+        self.assertEqual((row["status"], row["error_class"]), ("failed", "signin"))
+
+    def test_run_only_selects_sites(self):
+        self.sites.append(_site("B", "Beta Site", drives=[("D3", "Documents", 5)]))
+        self.assertEqual(self.run_snap(only="beta"), 0)
+        self.assertEqual([c[2] for c in self.copies()], ["acct,drive_id=D3,drive_type=documentLibrary:"])
+
+    def test_run_sigterm_leaves_row_copying(self):
+        child = mock.Mock()
+        before = signal.getsignal(signal.SIGTERM)
+
+        def copy(*a, **kw):
+            snap.CURRENT_CHILD = child
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+        with mock.patch.object(snap, "copy_library", side_effect=copy):
+            self.assertEqual(self.run_snap(), 143)
+        child.terminate.assert_called_once()
+        child.wait.assert_called()
+        self.assertEqual(self.rows()["lib:A:D1"]["status"], "copying")
+        self.assertEqual(self.rows()["lib:A:D2"]["status"], "pending")
+        self.assertTrue((self.dest / "_snapshot" / "manifest.csv").exists())
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+        snap.CURRENT_CHILD = None
+
+    def test_run_sigint_exit_130(self):
+        def copy(*a, **kw):
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+
+        with mock.patch.object(snap, "copy_library", side_effect=copy):
+            self.assertEqual(self.run_snap(), 130)
+        self.assertEqual(st.State.load(self.dest).runs[-1]["exit"], 130)
 
 
 if __name__ == "__main__":
