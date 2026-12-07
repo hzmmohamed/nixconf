@@ -172,7 +172,9 @@ class PlanTests(unittest.TestCase):
     def test_plan_only_filter(self):
         out = self.plan(self.sites(), only="alpha")
         self.assertEqual((out["sites"], out["libraries"], out["upper_bound_bytes"]), (2, 2, 150))
-        self.assertNotIn("site:B", self.state().rows)
+        rows = self.state().rows  # every discovered site is planned; `only` limits counts and runs
+        self.assertEqual(rows["site:B"]["status"], "not-accessible")
+        self.assertEqual(rows["lib:A:D1"]["status"], "pending")
         out = self.plan(self.sites(), only="beta")
         self.assertEqual((out["sites"], out["libraries"]), (1, 0))
 
@@ -220,10 +222,13 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((row["kind"], row["name"], row["status"], row["folder"], row["site"]),
                          ("list", "(lists)", "not-accessible", "Alpha Site/_lists", "Alpha Site"))
 
-    def test_plan_stale_rows_outside_only_untouched(self):
+    def test_plan_stale_markers_cleaned_outside_only(self):
         self.plan(self.sites())
-        self.plan([_site("B", "Beta Site", drives=[("D3", "Docs", 5)])], only="alpha")
-        self.assertIn("site:B", self.state().rows)
+        out = self.plan([_site("B", "Beta Site", drives=[("D3", "Docs", 5)])], only="alpha")
+        rows = self.state().rows
+        self.assertNotIn("site:B", rows)
+        self.assertEqual((rows["lib:B:D3"]["status"], rows["lib:B:D3"]["folder"]), ("pending", "Beta Site/Docs"))
+        self.assertEqual((out["sites"], out["libraries"]), (0, 0))
 
 
 ITEMS = "/sites/A/lists/L1/items?$expand=fields"
@@ -444,10 +449,37 @@ class RunTests(unittest.TestCase):
         row = self.rows()["list:A:L1"]
         self.assertEqual((row["status"], row["error_class"]), ("failed", "signin"))
 
-    def test_run_only_selects_sites(self):
+    def test_run_only_first_run_is_incomplete(self):
         self.sites.append(_site("B", "Beta Site", drives=[("D3", "Documents", 5)]))
-        self.assertEqual(self.run_snap(only="beta"), 0)
+        self.assertEqual(self.run_snap(only="beta"), 1)
         self.assertEqual([c[2] for c in self.copies()], ["acct,drive_id=D3,drive_type=documentLibrary:"])
+        rows = self.rows()
+        self.assertEqual(rows["lib:B:D3"]["status"], "done")
+        self.assertEqual({rows[k]["status"] for k in ("lib:A:D1", "lib:A:D2", "list:A:L1")}, {"pending"})
+        self.assertTrue(self.readme().startswith("INCOMPLETE"))
+
+    def test_run_second_signal_while_stopping(self):
+        child = mock.Mock()
+        child.wait.side_effect = lambda **kw: signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+
+        def copy(*a, **kw):
+            snap.CURRENT_CHILD = child
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+        with mock.patch.object(snap, "copy_library", side_effect=copy):
+            self.assertEqual(self.run_snap(), 143)
+        snap.CURRENT_CHILD = None
+        child.terminate.assert_called_once()
+        self.assertEqual(st.State.load(self.dest).runs[-1]["exit"], 143)
+
+    def test_run_oserror_on_sibling_path_is_not_drive_gone(self):
+        sibling = self.dest.parent / (self.dest.name + "-old") / "x"
+
+        def boom(*a, **kw):
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(sibling))
+
+        with mock.patch.object(snap, "copy_library", side_effect=boom), self.assertRaises(FileNotFoundError):
+            self.run_snap()
 
     def test_run_sigterm_leaves_row_copying(self):
         child = mock.Mock()

@@ -138,7 +138,7 @@ def _plan(dest, auth, g, only):
     by_id = {s["id"]: s for s in sites}
     chosen = _selected(sites, only)
     state = state_mod.State.load(dest)
-    for s in chosen:
+    for s in sites:  # every site gets its rows, so a run limited by `only` never reads as complete
         _plan_site(state, s, _site_folder(state, by_id, s))
     ids = {s["id"] for s in chosen}
     done = sum(r.get("bytes") or 0 for k, r in state.rows.items()
@@ -206,15 +206,29 @@ def _lock(dest):
     return f
 
 
-def _signals():
-    """SIGTERM/SIGINT stop the copy and end the run; returns the old handlers."""
-    def handler(signum, _frame):
+class _Signals:
+    """SIGTERM/SIGINT stop the copy and end the run, once: while stopping
+    (reaping the child, writing the manifest) further signals do nothing."""
+
+    def __init__(self):
+        self.stopping = False
+        self.old = {}
+
+    def install(self):
+        self.old = {s: signal.signal(s, self._handler) for s in (signal.SIGTERM, signal.SIGINT)}
+
+    def restore(self):
+        for s, h in self.old.items():
+            signal.signal(s, h)
+
+    def _handler(self, signum, _frame):
+        if self.stopping:
+            return
+        self.stopping = True
         child = CURRENT_CHILD
         if child is not None:
             child.terminate()  # reaped by run(): wait() here could deadlock with copy_library's
         raise _Stop(143 if signum == signal.SIGTERM else 130, child)
-
-    return {s: signal.signal(s, handler) for s in (signal.SIGTERM, signal.SIGINT)}
 
 
 def _reap(child):
@@ -350,8 +364,14 @@ def _finish(dest, auth, allow_not_mount, box, code):
         pass  # the drive went away meanwhile: nothing left to describe it on
 
 
+def _under(path, dest):
+    if not isinstance(path, (str, bytes, os.PathLike)):
+        return False
+    return Path(os.path.abspath(os.fsdecode(path))).is_relative_to(os.path.abspath(dest))
+
+
 def _drive_gone(e, dest, allow_not_mount):
-    on_dest = str(e.filename or "").startswith(str(dest))
+    on_dest = _under(e.filename, dest)
     return e.errno in DEST_GONE and (on_dest or not _dest_ok(dest, allow_not_mount))
 
 
@@ -372,9 +392,9 @@ def run(dest, auth, only, force_space, allow_not_mount, g=None):
         raise
     if lock is None:
         return 5
-    box, code, old = {"state": None, "started": _now()}, 1, {}
+    box, code, sig = {"state": None, "started": _now()}, 1, _Signals()
     try:
-        old = _signals()
+        sig.install()
         code = _body(dest, auth, only, force_space, allow_not_mount, g or discover.graph_for(auth), box)
     except _Stop as e:
         _reap(e.child)
@@ -385,8 +405,8 @@ def run(dest, auth, only, force_space, allow_not_mount, g=None):
         print(f"{dest}: {e.strerror}; plug the drive in and run the same command again.", flush=True)
         code = 4
     finally:
-        for s, h in old.items():
-            signal.signal(s, h)
+        sig.stopping = True
         _finish(dest, auth, allow_not_mount, box, code)
+        sig.restore()
         lock.close()
     return code
