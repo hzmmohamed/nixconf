@@ -112,3 +112,82 @@ def verdict(state, auth_modes):
     if all(r.get("auth") == "app" for r in state.rows.values()):
         return "complete", []
     return "complete-visible", []
+
+
+MANIFEST_COLUMNS = [
+    "site", "site_url", "kind", "name", "folder", "upstream_bytes",
+    "files_or_items", "bytes", "status", "error_class", "auth", "last_attempt",
+]
+
+NOT_INCLUDED = [
+    "older file versions",
+    "site pages as pages",
+    "Teams chat and channel messages",
+    "OneDrives",
+    "list item attachments",
+    "permissions and sharing",
+    "the Preservation Hold Library",
+]
+
+
+def _manifest_row(r):
+    site_only = r.get("kind") == "site"  # a site that could not be accessed has no counts
+    return [r.get("site", ""), r.get("site_url", ""), r.get("kind", ""), r.get("name", ""),
+            r.get("folder", ""), r.get("upstream_bytes", ""),
+            "" if site_only else r.get("files", ""), "" if site_only else r.get("bytes", ""),
+            r.get("status", ""), r.get("error_class", ""), r.get("auth", ""),
+            r.get("last_attempt", "")]
+
+
+def write_manifest(dest, state):
+    buf = io.StringIO(newline="")
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(MANIFEST_COLUMNS)
+    for r in sorted(state.rows.values(), key=lambda r: r.get("folder", "")):
+        w.writerow(_manifest_row(r))
+    path = Path(dest) / SNAP / "manifest.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomic(path, buf.getvalue(), encoding="utf-8", newline="")
+
+
+def _sum(rows, field):
+    return sum(r.get(field) or 0 for r in rows)
+
+
+def render_readme(state):
+    rows = list(state.rows.values())
+    auths = {r.get("auth") for r in rows if r.get("auth")}
+    v, bad = verdict(state, auths)
+    sites = {r.get("site") for r in rows if r.get("site")}
+    libs = [r for r in rows if r.get("kind") == "library"]
+    lists = [r for r in rows if r.get("kind") == "list"]
+    if v == "incomplete":
+        first = (f"INCOMPLETE: {len(bad)} of {len(rows)} items were not copied "
+                 "(see the list below and _snapshot/manifest.csv).")
+    elif v == "complete-visible":
+        first = (f"Complete for what the account used could see ({len(sites)} sites). "
+                 "Sites and folders it cannot see are not included.")
+    else:
+        first = "Complete: every site in the tenant, as seen by the backup app."
+    ends = [r.get("ended") for r in state.runs if r.get("ended")]
+    lines = [
+        first, "",
+        f"First run: {state.started or '-'}",
+        f"Last run: {ends[-1] if ends else '-'}",
+        f"Sign-in modes used: {', '.join(sorted(auths)) or '-'}",
+        f"Sites: {len(sites)}, libraries: {len(libs)}, lists: {len(lists)}",
+        f"Files: {_sum(libs, 'files')}, bytes copied: {_sum(libs, 'bytes')}",
+        "", "Not included:", *[f"- {s}" for s in NOT_INCLUDED], "",
+        "File names: characters exFAT cannot store (: ? * \" < > | \\) were replaced "
+        "with full-width look-alikes (：？＊＂＜＞｜＼).",
+        "", "This drive is not encrypted.",
+    ]
+    if bad:
+        lines += ["", "Not copied:"]
+        lines += [f"{r.get('folder', '')} — {r.get('status', '')} — {r.get('error_class', '')}"
+                  for r in sorted(bad, key=lambda r: r.get("folder", ""))]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def write_readme(dest, state):
+    _write_atomic(Path(dest) / "README.txt", render_readme(state), encoding="utf-8", newline="")

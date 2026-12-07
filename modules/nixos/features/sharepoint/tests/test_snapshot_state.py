@@ -114,5 +114,59 @@ class TestState(StateCase):
         self.assertEqual(ss.State.load(self.dest).runs, st.runs)
 
 
+class TestReport(StateCase):
+    def readme(self, st):
+        return ss.render_readme(st)
+
+    def test_manifest_columns_and_order(self):
+        st = self.state([
+            row(folder="Beta Site/Docs", name="Docs"),
+            row(folder="Alpha Site/Docs", name="Docs"),
+        ])
+        st.rows["site:s9"] = {"kind": "site", "site": "s9", "site_url": "u", "name": "Gamma",
+                              "folder": "Gamma", "status": "not-accessible",
+                              "error_class": "forbidden", "auth": "app"}
+        ss.write_manifest(self.dest, st)
+        p = self.dest / "_snapshot" / "manifest.csv"
+        with p.open(newline="", encoding="utf-8") as f:
+            rows = list(csv.reader(f))
+        self.assertEqual(",".join(rows[0]), "site,site_url,kind,name,folder,upstream_bytes,"
+                         "files_or_items,bytes,status,error_class,auth,last_attempt")
+        self.assertEqual([r[4] for r in rows[1:]], ["Alpha Site/Docs", "Beta Site/Docs", "Gamma"])
+        self.assertEqual(rows[3][6], "")
+        self.assertFalse(list(p.parent.glob("*.tmp")))
+
+    def test_readme_incomplete_first_line(self):
+        st = self.state([row(), row(), row(status="failed", error_class="net", folder="Alpha Site/Bad")])
+        text = self.readme(st)
+        self.assertTrue(text.startswith(
+            "INCOMPLETE: 1 of 3 items were not copied (see the list below and _snapshot/manifest.csv)."))
+        self.assertIn("Alpha Site/Bad — failed — net", text)
+
+    def test_readme_complete_app(self):
+        text = self.readme(self.state([row()]))
+        self.assertTrue(text.startswith("Complete: every site in the tenant, as seen by the backup app."))
+
+    def test_readme_visible_never_says_complete_tenant(self):
+        text = self.readme(self.state([row(auth="user")]))
+        self.assertIn("Complete for what the account used could see (1 sites).", text)
+        self.assertNotIn("every site in the tenant", text)
+
+    def test_readme_lists_exclusions(self):
+        text = self.readme(self.state([row()]))
+        for s in ["Not included:", "older file versions", "site pages as pages",
+                  "Teams chat and channel messages", "OneDrives", "list item attachments",
+                  "permissions and sharing", "Preservation Hold Library",
+                  "full-width look-alikes (：？＊＂＜＞｜＼)", "This drive is not encrypted."]:
+            self.assertIn(s, text)
+
+    def test_readme_crlf(self):
+        st = self.state([row()])
+        ss.write_readme(self.dest, st)
+        raw = (self.dest / "README.txt").read_bytes()
+        self.assertIn(b"\r\n", raw)
+        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))
+
+
 if __name__ == "__main__":
     unittest.main()
