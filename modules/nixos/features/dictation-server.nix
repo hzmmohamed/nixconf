@@ -28,10 +28,15 @@
 #                     values; mode), when a recording without speech stops
 #                     itself (noSpeechSec), which apps are work tier (workApps),
 #                     the training lab inbox drafts go to (lab, unsentDays)
+#                     and Speak's voice (tts: Kokoro af_river from
+#                     self.ttsModels, one pinned archive and its size)
 #                     (`phone.profile`; its shape is checked
 #                     against the app by checks.phone-profile)
 #   models/parakeet/  the Parakeet int8 files (self.dictationModels, the same
 #                     pins as the laptops)
+#   models/kokoro-int8-multi-lang-v1_0.tar.bz2
+#                     Speak's voice archive, byte for byte upstream's
+#                     (self.ttsModels.kokoroArchive), ~130 MB
 #   app.json, app/    the published release APK, written by
 #                     `nix run .#phone-app -- publish` as the user (no redeploy)
 #   power.json        {"onBattery": bool}: whether this host runs on battery
@@ -55,6 +60,11 @@
     inherit (cfg) phone;
     user = config.preferences.user.name;
     models = self.dictationModels pkgs;
+    tts = self.ttsModels pkgs;
+    # Speak's voice for the phone: the upstream tarball itself, so butternut's
+    # copy and upstream's are one file under one hash (2026-12-07-pollen-speak-design.md).
+    ttsName = "kokoro-int8-multi-lang-v1_0";
+    ttsArchive = pkgs.fetchurl tts.kokoroArchive;
     backendPort = cfg.port + 1;
     idle = cfg.idleStopSec != null;
     listenPort =
@@ -126,6 +136,7 @@
         modelDir = models.parakeet;
         modelFiles = parakeetFiles;
         modelUrl = "${phoneUrl}/models/parakeet";
+        inherit ttsArchive;
         base = builtins.toJSON {
           version = 1;
           inherit (phone) servers defaultLanguage languages prompt keepDays pauseMs maxSegmentSec mode noSpeechSec power workApps lab unsentDays;
@@ -141,6 +152,16 @@
             };
           };
           appUrl = "${phoneUrl}/app.json";
+          tts = {
+            name = ttsName;
+            voice = tts.voice.name;
+            inherit (tts.voice) speaker;
+            sha256 = builtins.convertHash {
+              inherit (tts.kokoroArchive) hash;
+              toHashFormat = "base16";
+            };
+            urls = ["${phoneUrl}/models/${ttsName}.tar.bz2" tts.kokoroArchive.url];
+          };
         };
       } ''
         bash ${./dictation/phone-profile.sh}
@@ -150,6 +171,10 @@
       {
         name = "parakeet";
         path = models.parakeet;
+      }
+      {
+        name = "${ttsName}.tar.bz2";
+        path = ttsArchive;
       }
     ];
 

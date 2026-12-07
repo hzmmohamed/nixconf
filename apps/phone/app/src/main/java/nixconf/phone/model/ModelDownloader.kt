@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import nixconf.phone.profile.Archive
 import nixconf.phone.profile.LocalModel
 import nixconf.phone.profile.ModelFile
+import nixconf.phone.profile.TtsModel
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
@@ -33,6 +34,11 @@ class HashMismatch(what: String) : IOException("$what: sha256 mismatch")
 // of the verified file, so isReady() never hashes 600 MB and a `.part` file is
 // never loaded. When the per-file URLs (butternut) fail, the upstream release
 // archive is fetched and the files extracted from it.
+//
+// The Speak voice ([TtsModel]) is a whole tree (espeak-ng-data/, dict/, …):
+// one archive, checked against its sha256 and unpacked into
+// `<name>.unpack/`, which is renamed to `<name>/` with a `.archive.sha256`
+// record once complete; a new pin replaces the old tree the same way.
 class ModelDownloader(
     private val http: OkHttpClient,
     private val dir: File,
@@ -179,6 +185,103 @@ class ModelDownloader(
         whole.delete()
     }
 
+    fun voiceDir(model: TtsModel) = File(dir, model.name)
+
+    fun isReady(model: TtsModel): Boolean = safeVoiceName(model) && try {
+        File(voiceDir(model), VOICE_RECORD).readText().trim() == model.sha256.lowercase()
+    } catch (e: IOException) {
+        false
+    }
+
+    /**
+     * The voice directory once the archive is verified and [keep] (top-level
+     * names inside the archive's top directory) unpacked. Each URL is tried
+     * in order; the same gates as [download] for a [LocalModel].
+     */
+    suspend fun download(
+        model: TtsModel,
+        keep: Set<String>,
+        force: Boolean = false,
+        progress: (Long, Long) -> Unit,
+    ): Result<File> {
+        if (!safeVoiceName(model)) return Result.failure(UnsafeName(model.name))
+        if (isReady(model)) return Result.success(voiceDir(model))
+        if (!force && !isUnmetered()) return Result.failure(NotOnWifi())
+        return try {
+            withContext(Dispatchers.IO) {
+                val archive = fetchVoiceArchive(model, progress)
+                unpackVoice(model, archive, keep)
+                archive.delete()
+            }
+            Result.success(voiceDir(model))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // The name becomes a directory under [dir] that is replaced whole: never "." or a path.
+    private fun safeVoiceName(model: TtsModel) =
+        SAFE_NAME.matches(model.name) && model.name != "." && ".." !in model.name
+
+    private suspend fun fetchVoiceArchive(model: TtsModel, progress: (Long, Long) -> Unit): File {
+        if (!dir.mkdirs() && !dir.isDirectory) throw IOException("cannot create $dir")
+        val sha = model.sha256.lowercase()
+        val whole = File(dir, "${model.name}.tar.bz2")
+        if (whole.isFile && sha256(whole) == sha) return whole
+        whole.delete()
+        // One file behind every URL (same hash), so a part from one resumes from the next.
+        val part = File(dir, "${model.name}.tar.bz2.part")
+        var failure: IOException? = null
+        for (url in model.urls) {
+            try {
+                fetch(url, part) { n, _ -> progress(n, model.size) }
+                if (sha256(part) != sha) {
+                    part.delete()
+                    throw HashMismatch(url)
+                }
+                if (!part.renameTo(whole)) throw IOException("cannot rename $part")
+                return whole
+            } catch (e: IOException) {
+                failure?.let(e::addSuppressed)
+                failure = e
+            }
+        }
+        throw failure ?: IOException("${model.name}: no URL in the profile")
+    }
+
+    private suspend fun unpackVoice(model: TtsModel, archive: File, keep: Set<String>) {
+        val staging = File(dir, "${model.name}.unpack")
+        staging.deleteRecursively()
+        if (!staging.mkdirs()) throw IOException("cannot create $staging")
+        TarArchiveInputStream(BZip2CompressorInputStream(archive.inputStream().buffered())).use { tar ->
+            while (true) {
+                val entry = tar.nextEntry ?: break
+                // "<top>/<path>": the release tarball's top directory is dropped.
+                val parts = entry.name.trimEnd('/').split('/').drop(1)
+                if (parts.isEmpty() || parts[0] !in keep) continue
+                if (parts.any { it.isEmpty() || it == "." || it == ".." }) throw UnsafeName(entry.name)
+                coroutineContext.ensureActive()
+                val target = File(staging, parts.joinToString("/"))
+                when {
+                    entry.isDirectory -> if (!target.mkdirs() && !target.isDirectory) throw IOException("cannot create $target")
+                    entry.isFile -> {
+                        target.parentFile?.mkdirs()
+                        FileOutputStream(target).use { tar.copyTo(it) }
+                    }
+                    else -> throw UnsafeName(entry.name) // links, devices: never in the pinned archive
+                }
+            }
+        }
+        val missing = keep.filterNot { File(staging, it).exists() }
+        if (missing.isNotEmpty()) throw IOException("archive lacks ${missing.joinToString()}")
+        File(staging, VOICE_RECORD).writeText("${model.sha256.lowercase()}\n")
+        val out = voiceDir(model)
+        out.deleteRecursively()
+        if (!staging.renameTo(out)) throw IOException("cannot rename $staging")
+    }
+
     // Names come from the profile and become paths under [dir]: plain file
     // names only, no separators, no "." / "..".
     private fun unsafeName(model: LocalModel): String? =
@@ -212,5 +315,6 @@ class ModelDownloader(
 
     private companion object {
         val SAFE_NAME = Regex("[A-Za-z0-9._-]+")
+        const val VOICE_RECORD = ".archive.sha256"
     }
 }

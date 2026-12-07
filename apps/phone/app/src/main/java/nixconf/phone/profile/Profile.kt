@@ -13,7 +13,9 @@ import kotlinx.serialization.json.jsonPrimitive
 // speech stops itself (noSpeechSec; 0: never), where to read whether a
 // server's host runs on battery (power) and which apps' dictation is
 // work tier (workApps, package names; training lab) and where delivered
-// drafts go (lab, the training lab's inbox; unsentDays). Fields added later
+// drafts go (lab, the training lab's inbox; unsentDays), and the Speak voice
+// (tts: one pinned archive, voice and speaker from the flake's ttsModels).
+// Fields added later
 // have defaults: a profile without them still parses, and an older app
 // ignores them (ignoreUnknownKeys), so they need no version bump.
 const val PROFILE_VERSION = 1
@@ -42,6 +44,7 @@ data class Profile(
     val workApps: List<String> = emptyList(),
     val lab: String? = null,
     val unsentDays: Int = 30,
+    val tts: TtsModel? = null,
 )
 
 /** Where [server]'s host publishes whether it runs on battery (Auto passes it over then). */
@@ -61,6 +64,23 @@ data class ModelFile(val name: String, val size: Long, val sha256: String, val u
 
 @Serializable
 data class Archive(val url: String, val sha256: String)
+
+/**
+ * The Speak voice (Kokoro, sherpa-onnx): one archive of [size] bytes and
+ * [sha256], tried at each of [urls] in order (butternut's copy first, then
+ * upstream: the same file), unpacked into a directory named [name].
+ * [speaker] is the voice's id in the model and [voice] its name; both come
+ * from the flake (`self.ttsModels`), never from the app.
+ */
+@Serializable
+data class TtsModel(
+    val name: String,
+    val voice: String,
+    val speaker: Int,
+    val size: Long,
+    val sha256: String,
+    val urls: List<String>,
+)
 
 class UnsupportedProfile(version: Int) :
     Exception("profile version $version is newer than this app supports ($PROFILE_VERSION)")

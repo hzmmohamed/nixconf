@@ -5,4 +5,6 @@
     <string name="butternut_tile_label">Butternut</string>
     <string name="butternut_notice_channel">Butternut over mobile data</string>
     <string name="butternut_notice_title">Butternut over mobile data</string>
+    <string name="speak_label">Speak</string>
+    <string name="speak_channel">Speak</string>
 </resources>

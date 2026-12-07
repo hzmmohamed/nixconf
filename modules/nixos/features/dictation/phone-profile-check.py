@@ -6,7 +6,8 @@ Reads the `data class` declarations of Profile.kt and walks the JSON from
 `Profile`: every object must carry exactly the class's fields (the app
 ignores unknown keys, so a misspelt key in Nix would silently fall back to
 the app's default), with matching JSON types. Then the values the app
-relies on: version 1, servers, four model files with hex sha256, a mode
+relies on: version 1, servers, four model files with hex sha256, Speak's
+voice (tts: hex sha256, a size, a speaker id, butternut's URL first), a mode
 the app knows (MODE_* in Profile.kt), and fully qualified hosts in its own
 URLs (servers, model files, appUrl): the phone's resolver may not search
 the tailnet domain, so a short name fails.
@@ -120,6 +121,17 @@ if len(files) != 4:
 hexes = [f.get("sha256", "") for f in files] + [
     (model.get("archive") or {}).get("sha256", "")
 ]
+tts = profile.get("tts")
+if not tts:
+    errors.append("$.tts: missing (Speak's voice)")
+else:
+    hexes.append(tts.get("sha256", ""))
+    if not isinstance(tts.get("size"), int) or tts["size"] <= 0:
+        errors.append(f"$.tts.size: {tts.get('size')!r}")
+    if not isinstance(tts.get("speaker"), int) or tts["speaker"] < 0:
+        errors.append(f"$.tts.speaker: {tts.get('speaker')!r}")
+    if not tts.get("urls"):
+        errors.append("$.tts.urls: empty")
 for h in hexes:
     if not re.fullmatch(r"[0-9a-f]{64}", str(h)):
         errors.append(f"sha256 {h!r} is not 64 hex digits")
@@ -130,6 +142,8 @@ for f in files:
 own_urls = [("$.servers", u) for u in profile.get("servers", [])]
 own_urls += [(f"$.localModel.files {f.get('name')}", f.get("url", "")) for f in files]
 own_urls.append(("$.appUrl", profile.get("appUrl") or ""))
+if tts and tts.get("urls"):
+    own_urls.append(("$.tts.urls[0]", tts["urls"][0]))
 own_urls += [("$.power", s.get("url", "")) for s in profile.get("power", [])]
 for s in profile.get("power", []):
     if s.get("server") not in profile.get("servers", []):

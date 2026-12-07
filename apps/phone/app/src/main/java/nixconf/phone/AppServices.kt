@@ -37,6 +37,9 @@ import nixconf.phone.profile.Profile
 import nixconf.phone.profile.ProfileStore
 import nixconf.phone.session.DictationSession
 import nixconf.phone.session.SessionState
+import nixconf.phone.speak.KokoroVoice
+import nixconf.phone.speak.SpeakLog
+import nixconf.phone.speak.SpeakRun
 import nixconf.phone.update.Updater
 import nixconf.phone.update.installApk
 import okhttp3.OkHttpClient
@@ -154,8 +157,19 @@ class AppServices private constructor(context: Context) {
     private val mutableModelStatus = MutableStateFlow<ModelStatus>(ModelStatus.NoProfile)
     val modelStatus: StateFlow<ModelStatus> = mutableModelStatus.asStateFlow()
 
+    private val mutableVoiceStatus = MutableStateFlow<ModelStatus>(ModelStatus.NoProfile)
+
+    /** Speak's voice (profile `tts`), fetched like the on-phone model and used by the `:tts` process. */
+    val voiceStatus: StateFlow<ModelStatus> = mutableVoiceStatus.asStateFlow()
+
+    /** The last finished Speak, measured (written by the `:tts` process). */
+    private val speakLog = SpeakLog(File(context.filesDir, "speak"))
+
+    fun lastSpeak(): SpeakRun? = speakLog.last()
+
     private var openJob: Job? = null
     private var downloadJob: Job? = null
+    private var voiceJob: Job? = null
 
     init {
         // Re-check the tailnet route to butternut on every network change (8C).
@@ -183,6 +197,8 @@ class AppServices private constructor(context: Context) {
             withContext(Dispatchers.IO) { drafts.prune(p?.keepDays ?: 7, p?.unsentDays?.takeIf { p.lab != null }) }
             refreshModelStatus()
             if (mutableModelStatus.value is ModelStatus.Missing) downloadModel(force = false)
+            refreshVoiceStatus()
+            if (mutableVoiceStatus.value is ModelStatus.Missing) downloadVoice(force = false)
             loadPending()
             uploadToLab()
             // Not part of this job: Test waits for the profile, not for transcriptions.
@@ -252,6 +268,29 @@ class AppServices private constructor(context: Context) {
                 mutableModelStatus.value = ModelStatus.Downloading(done, total)
             }
             mutableModelStatus.value = result.fold({ ModelStatus.Ready }, { ModelStatus.Missing(it.message) })
+        }
+    }
+
+    /** Fetches Speak's voice; [force] also on mobile data. */
+    fun downloadVoice(force: Boolean) {
+        val voice = profile.value?.tts ?: return
+        if (voiceJob?.isActive == true) return
+        voiceJob = scope.launch {
+            mutableVoiceStatus.value = ModelStatus.Downloading(0, voice.size)
+            val result = models.download(voice, KokoroVoice.FILES, force) { done, total ->
+                mutableVoiceStatus.value = ModelStatus.Downloading(done, total)
+            }
+            mutableVoiceStatus.value = result.fold({ ModelStatus.Ready }, { ModelStatus.Missing(it.message) })
+        }
+    }
+
+    private suspend fun refreshVoiceStatus() {
+        if (voiceJob?.isActive == true) return
+        val voice = profile.value?.tts
+        mutableVoiceStatus.value = when {
+            voice == null -> ModelStatus.NoProfile
+            withContext(Dispatchers.IO) { models.isReady(voice) } -> ModelStatus.Ready
+            else -> (mutableVoiceStatus.value as? ModelStatus.Missing) ?: ModelStatus.Missing(null)
         }
     }
 
