@@ -675,7 +675,7 @@ def v3A():
     ending = frame(desk(rail("proj"), project_list(0), page_project(menu=True)))
     typ = frame(desk(rail("all"), venue_list(), page_type()))
     phones = div("rv-row", ph_project(), ph_project(locked=True)) + p(
-        "rv-cap", "Left: the same rows in one column, marks under the value. Right: the phone before its second unlock; sealed text and private rows are counted, not shown.")
+        "rv-cap", "Left: the same rows in one column, marks under the value. Right: before the second unlock, sealed text is locked and links to locked things are counted.")
     return [("project", "A project", key), ("ending", "Ending a link", ending), ("type", "A type's page", typ), ("phone", "Phone", phones)]
 
 
