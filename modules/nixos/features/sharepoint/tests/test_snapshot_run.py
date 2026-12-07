@@ -71,6 +71,28 @@ class SnapshotRunCase(unittest.TestCase):
         self.assertNotIn("--log-file", snap.COPY_FLAGS)
         self.assertIsNone(snap.CURRENT_CHILD)
 
+    def test_progress_line(self):
+        stat = lambda **k: {"level": "notice", "msg": "x", "stats": k}  # noqa: E731
+        self.assertIsNone(snap.progress_line([{"level": "error", "msg": "x"}]))
+        self.assertEqual(snap.progress_line([stat(transfers=1, bytes=0),
+                                             stat(transfers=12, bytes=3 * 2**20, totalBytes=10 * 2**20)]),
+                         "12 files, 3.0 MiB of 10.0 MiB so far")
+        self.assertEqual(snap.progress_line([stat(transfers=2, bytes=2**20, totalBytes=2**20)]),
+                         "2 files, 1.0 MiB so far")
+
+    def test_copy_prints_progress_while_waiting(self):
+        import subprocess
+        stats = {"level": "notice", "msg": "x", "stats": {"transfers": 5, "bytes": 2**20}}
+        self.log.write_text(json.dumps(stats) + "\n")
+        child = mock.Mock()
+        child.wait.side_effect = [subprocess.TimeoutExpired("rclone", 60), subprocess.TimeoutExpired("rclone", 60), 0]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r = snap.copy_library(SPEC, self.dir, self.log, popen=lambda *a, **k: child)
+        self.assertEqual(out.getvalue(), "    5 files, 1.0 MiB so far\n")  # unchanged stats print once
+        self.assertEqual(r["exit"], 0)
+        child.wait.assert_called_with(timeout=snap.PROGRESS_EVERY)
+
     def test_copy_parses_stats(self):
         body = json.dumps({"level": "notice", "msg": "x", "stats": {"transfers": 3, "bytes": 1234, "errors": 0}})
         self.env(FAKE_LOG=body + "\n")
