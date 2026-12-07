@@ -110,5 +110,113 @@ class SnapshotRunCase(unittest.TestCase):
             self.assertTrue(snap.remote_spec("app", "d").startswith("ap,drive_id=d,"))
 
 
+
+def _site(i, name, parent=None, drives=(), lists=(), access="ok", lists_access="ok"):
+    return {"id": i, "name": name, "web_url": f"https://t/{i}", "parent_id": parent, "access": access,
+            "lists_access": lists_access,
+            "drives": [{"id": d, "name": n, "web_url": "u", "bytes": b} for d, n, b in drives],
+            "lists": [{"id": d, "name": n, "web_url": "u"} for d, n in lists]}
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.addCleanup(self._t.cleanup)
+        self.dest = Path(self._t.name)
+        self.free = 10**12
+
+    def plan(self, sites, only=None):
+        usage = mock.Mock(free=self.free)
+        with mock.patch.object(snap.discover, "discover", return_value=sites), \
+                mock.patch.object(snap.shutil, "disk_usage", return_value=usage):
+            return snap.plan(self.dest, "user", None, only)
+
+    def state(self):
+        import sp_snapshot_state as st
+        return st.State.load(self.dest)
+
+    def sites(self):
+        return [_site("A", "Alpha Site", drives=[("D1", "Documents", 100)], lists=[("L1", "Tasks")]),
+                _site("S", "Sub", parent="A", drives=[("D2", "Documents", 50)]),
+                _site("B", "Beta Site", access="not-accessible", lists_access="not-accessible")]
+
+    def test_plan_writes_plan_and_rows(self):
+        out = self.plan(self.sites())
+        self.assertEqual((out["sites"], out["libraries"], out["lists"], out["upper_bound_bytes"], out["fits"]),
+                         (3, 2, 1, 150, True))
+        self.assertEqual(json.loads((self.dest / "_snapshot" / "plan.json").read_text()), out)
+        rows = self.state().rows
+        self.assertEqual(rows["lib:A:D1"]["folder"], "Alpha Site/Documents")
+        self.assertEqual(rows["lib:S:D2"]["folder"], "Alpha Site/_subsites/Sub/Documents")
+        self.assertEqual(rows["list:A:L1"]["folder"], "Alpha Site/_lists/Tasks")
+        self.assertEqual((rows["lib:A:D1"]["status"], rows["lib:A:D1"]["site"], rows["lib:A:D1"]["upstream_bytes"],
+                          rows["lib:A:D1"]["kind"]), ("pending", "Alpha Site", 100, "library"))
+        self.assertEqual((rows["site:B"]["kind"], rows["site:B"]["status"], rows["site:B"]["folder"]),
+                         ("site", "not-accessible", "Beta Site"))
+        self.assertNotIn("lists:B", rows)
+        self.assertEqual(self.state().started, "")
+
+    def test_plan_children_before_parents_in_discovery(self):
+        out = self.plan(list(reversed(self.sites())))
+        self.assertEqual(self.state().rows["lib:S:D2"]["folder"], "Alpha Site/_subsites/Sub/Documents")
+        self.assertEqual(out["sites"], 3)
+
+    def test_plan_only_filter(self):
+        out = self.plan(self.sites(), only="alpha")
+        self.assertEqual((out["sites"], out["libraries"], out["upper_bound_bytes"]), (2, 2, 150))
+        self.assertNotIn("site:B", self.state().rows)
+        out = self.plan(self.sites(), only="beta")
+        self.assertEqual((out["sites"], out["libraries"]), (1, 0))
+
+    def test_plan_fits_false(self):
+        self.free = 10
+        self.assertFalse(self.plan(self.sites())["fits"])
+
+    def test_plan_fits_counts_done_bytes(self):
+        self.plan(self.sites())
+        st = self.state()
+        st.rows["lib:A:D1"].update(status="done", bytes=100)
+        st.save()
+        self.free = 60
+        out = self.plan(self.sites())
+        self.assertEqual((out["already_copied_bytes"], out["fits"]), (100, True))
+
+    def test_plan_preserves_folders_on_rerun(self):
+        first = [_site("A", "Same", drives=[("D1", "Documents", 1)]), _site("B", "same", drives=[("D1", "Documents", 1)])]
+        self.plan(first)
+        before = {k: r["folder"] for k, r in self.state().rows.items()}
+        self.assertEqual(len(set(before.values())), 2)
+        self.plan([_site("0", "Aaa", drives=[("D1", "Documents", 1)])] + first)
+        rows = self.state().rows
+        self.assertEqual({k: rows[k]["folder"] for k in before}, before)
+        self.assertEqual(rows["lib:0:D1"]["folder"], "Aaa/Documents")
+
+    def test_plan_keeps_status_and_clears_stale_access_rows(self):
+        self.plan(self.sites())
+        st = self.state()
+        st.rows["lib:A:D1"]["status"] = "failed"
+        st.rows["lists:A"] = {"status": "not-accessible", "kind": "list"}
+        st.save()
+        fixed = self.sites()
+        fixed[2] = _site("B", "Beta Site", drives=[("D3", "Docs", 5)])
+        self.plan(fixed)
+        rows = self.state().rows
+        self.assertNotIn("site:B", rows)
+        self.assertNotIn("lists:A", rows)
+        self.assertEqual(rows["lib:A:D1"]["status"], "failed")
+        self.assertEqual(rows["lib:B:D3"]["folder"], "Beta Site/Docs")
+
+    def test_plan_lists_not_accessible_row(self):
+        self.plan([_site("A", "Alpha Site", lists_access="not-accessible")])
+        row = self.state().rows["lists:A"]
+        self.assertEqual((row["kind"], row["name"], row["status"], row["folder"], row["site"]),
+                         ("list", "(lists)", "not-accessible", "Alpha Site/_lists", "Alpha Site"))
+
+    def test_plan_stale_rows_outside_only_untouched(self):
+        self.plan(self.sites())
+        self.plan([_site("B", "Beta Site", drives=[("D3", "Docs", 5)])], only="alpha")
+        self.assertIn("site:B", self.state().rows)
+
+
 if __name__ == "__main__":
     unittest.main()
