@@ -106,6 +106,8 @@ def next_action(row, auth):
 
 
 def verdict(state, auth_modes):
+    if not state.rows:  # nothing discovered: all([]) would otherwise claim completeness
+        return "incomplete", []
     bad = [r for r in state.rows.values() if r.get("status") != "done"]
     if bad:
         return "incomplete", bad
@@ -161,7 +163,9 @@ def render_readme(state):
     sites = {r.get("site") for r in rows if r.get("site")}
     libs = [r for r in rows if r.get("kind") == "library"]
     lists = [r for r in rows if r.get("kind") == "list"]
-    if v == "incomplete":
+    if not rows:
+        first = "INCOMPLETE: nothing was discovered or copied (see _snapshot/manifest.csv)."
+    elif v == "incomplete":
         first = (f"INCOMPLETE: {len(bad)} of {len(rows)} items were not copied "
                  "(see the list below and _snapshot/manifest.csv).")
     elif v == "complete-visible":

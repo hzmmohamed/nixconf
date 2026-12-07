@@ -102,6 +102,10 @@ class TestState(StateCase):
         self.assertEqual(v, "incomplete")
         self.assertEqual(rows, [bad])
 
+    def test_verdict_empty_is_incomplete(self):
+        st = self.state([])
+        self.assertEqual(ss.verdict(st, set()), ("incomplete", []))
+
     def test_save_atomic(self):
         st = ss.State.load(self.dest)
         st.started = "2026-12-07"
@@ -142,6 +146,13 @@ class TestReport(StateCase):
         self.assertTrue(text.startswith(
             "INCOMPLETE: 1 of 3 items were not copied (see the list below and _snapshot/manifest.csv)."))
         self.assertIn("Alpha Site/Bad — failed — net", text)
+
+    def test_readme_empty_state_is_incomplete(self):
+        text = self.readme(self.state([]))
+        first = text.split("\r\n", 1)[0]
+        self.assertTrue(first.startswith("INCOMPLETE:"))
+        self.assertIn("nothing was discovered or copied", first)
+        self.assertNotIn("Complete", text)
 
     def test_readme_complete_app(self):
         text = self.readme(self.state([row()]))
