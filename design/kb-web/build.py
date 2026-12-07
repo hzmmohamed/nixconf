@@ -1061,17 +1061,20 @@ def P(*names):
     return "".join(f'<span class="rv-principle">{n}</span>' for n in names)
 
 
+PICKS = {1: "A", 2: "A", 3: "A", 4: "B", 5: "A"}  # owner, 2026-12-07; 4: tables and facets as secondary views
+
+
 def q(n, question, why, gives_up, nots):
     opts = ""
     for vid, dec, name, idea, cost, rec, fn, notes in VARIANTS:
         if dec != n:
             continue
         tag = '<span class="rv-tag">Recommended</span>' if rec else ""
-        opts += (f'<label{" class=" + chr(34) + "rec" + chr(34) if rec else ""}><input type="radio" name="q{n}" value="{vid[1:]}">'
+        opts += (f'<label{" class=" + chr(34) + "rec" + chr(34) if rec else ""}><input type="radio" name="q{n}" value="{vid[1:]}"{" checked" if PICKS.get(n) == vid[1:] else ""}>'
                  f"<span><b>{vid}</b> {name} <small>· {cost}</small></span>{tag}</label>")
     rec_id = next(v[0] for v in VARIANTS if v[1] == n and v[5])
     lis = f"<li><b>{rec_id} gives up:</b> {gives_up}</li>" + "".join(f"<li><b>Not {k}:</b> {t}</li>" for k, t in nots)
-    return (f'<article class="rv-q" data-q="{n}" data-status="open">\n<h3><b>{n}</b>{question}</h3>\n<div class="rv-opts">{opts}</div>\n'
+    return (f'<article class="rv-q" data-q="{n}" data-status="{"decided" if n in PICKS else "open"}">\n<h3><b>{n}</b>{question}</h3>\n<div class="rv-opts">{opts}</div>\n'
             f'<p class="rv-why" data-why>{why}</p>\n'
             f'<details><summary>What {rec_id} gives up, and why not the others</summary><ul class="rv-notes">{lis}</ul></details>\n</article>\n')
 
