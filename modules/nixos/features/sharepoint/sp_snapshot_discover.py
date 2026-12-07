@@ -108,10 +108,25 @@ def _wait_of(headers):
     return min(max(n, 0), MAX_WAIT)
 
 
+THROTTLED = (429, 503)  # wait Retry-After, else DEFAULT_WAIT
+SERVER_ERRORS = (500, 502, 504)  # back off: Retry-After, else 10 s doubling up to MAX_WAIT
+
+
+def _backoff(tries):
+    return min(DEFAULT_WAIT * 2 ** (tries - 1), MAX_WAIT)
+
+
 def _get_retrying(g, url, sleep):
     tries, renewed = 0, False
     while True:
-        status, headers, body = g.get(url)
+        try:
+            status, headers, body = g.get(url)
+        except sp_graph.GraphError:  # no answer at all (offline, DNS, reset): transient too
+            tries += 1
+            if tries == MAX_TRIES:
+                raise
+            sleep(_backoff(tries))
+            continue
         if status == 401:
             if renewed:  # a fresh token was refused too: the sign-in is really gone
                 raise sp_graph.SignInError(g.kind)
@@ -119,18 +134,27 @@ def _get_retrying(g, url, sleep):
             renewed = True
             continue
         tries += 1
-        if status not in (429, 503) or tries == MAX_TRIES:
+        if status not in THROTTLED + SERVER_ERRORS or tries == MAX_TRIES:
             return status, body
-        sleep(_wait_of(headers))
+        if status in THROTTLED or headers.get("retry-after"):
+            sleep(_wait_of(headers))
+        else:
+            sleep(_backoff(tries))
 
 
-def get_all(g, path, sleep=time.sleep):
+def _sleep(seconds):
+    time.sleep(seconds)  # a seam: tests replace it
+
+
+def get_all(g, path, sleep=None):
     """(status, values) of a collection, following @odata.nextLink. 429/503
-    wait Retry-After (default 10 s, at most 120 s), 8 tries per page; a
-    failing page gives (its status, [])."""
+    wait Retry-After (default 10 s, at most 120 s); 500/502/504 and network
+    failures back off (10 s doubling, at most 120 s); 8 tries per page. A
+    failing page gives (its status, []); a network failure on the last try
+    raises GraphError. A 401 renews the token once (not a try)."""
     values, url = [], path
     while url:
-        status, body = _get_retrying(g, url, sleep)
+        status, body = _get_retrying(g, url, sleep or _sleep)
         if not 200 <= status < 300:
             return status, []
         if not isinstance(body, dict):
@@ -159,7 +183,8 @@ def _is_personal(s):
 
 def _site(raw, parent_id):
     return {"id": raw["id"], "name": raw.get("displayName") or raw["id"], "web_url": raw.get("webUrl") or "",
-            "parent_id": parent_id, "access": "ok", "lists_access": "ok", "drives": [], "lists": []}
+            "parent_id": parent_id, "access": "ok", "lists_access": "ok", "subsites_access": "ok",
+            "error_class": None, "drives": [], "lists": []}
 
 
 def _drives(raw):
@@ -182,14 +207,17 @@ def _lists(raw):
     return out
 
 
-def discover(g, auth):
+def discover(g, auth, sleep=None):
     """Every non-personal site (and, recursively, its subsites) with its
     libraries and lists. A site whose drives answer 403/404 is
-    "not-accessible" with no libraries or lists; unreadable lists on an
-    otherwise accessible site show as lists_access "not-accessible"."""
+    "not-accessible" with no libraries or lists; unreadable lists or
+    subsites of an otherwise accessible site show as lists_access /
+    subsites_access "not-accessible". Any other failure on one site
+    (after the retries) makes that site access "failed" (error_class
+    "network" or "other"); only failing to list the sites raises."""
     sel = "$select=id,displayName,webUrl"
     path = f"/sites/getAllSites?{sel}" if auth == "app" else f"/sites?search=*&{sel}"
-    status, top = get_all(g, path)
+    status, top = get_all(g, path, sleep)
     _must(status, "list sites")
     sites = {}
     for raw in top:
@@ -199,30 +227,41 @@ def discover(g, auth):
     while queue:
         sid = queue.pop(0)
         s = sites[sid]
-        status, subs = get_all(g, f"/sites/{sid}/sites?{sel}")
-        if status not in (403, 404):
-            _must(status, f"subsites of {sid}")
-        for raw in subs if status == 200 else []:
-            if not raw.get("id") or raw["id"] == sid or _is_personal(raw):
-                continue
-            if raw["id"] in sites:
-                sites[raw["id"]]["parent_id"] = sites[raw["id"]]["parent_id"] or sid
-            else:
-                sites[raw["id"]] = _site(raw, sid)
-                queue.append(raw["id"])
-        status, drives = get_all(g, f"/sites/{sid}/drives?$select=id,name,webUrl,quota")
-        if status in (403, 404):
-            s["access"] = s["lists_access"] = "not-accessible"
-            continue
-        _must(status, f"libraries of {sid}")
-        s["drives"] = _drives(drives)
-        status, lists = get_all(g, f"/sites/{sid}/lists?$select=id,displayName,webUrl,list")
-        if status in (403, 404):
-            s["lists_access"] = "not-accessible"
-        else:
-            _must(status, f"lists of {sid}")
-            s["lists"] = _lists(lists)
+        try:
+            _fill_site(g, s, sites, queue, sel, sleep)
+        except sp_graph.GraphError as e:
+            s.update(access="failed", error_class="other" if isinstance(e, HttpError) else "network",
+                     drives=[], lists=[])
     return list(sites.values())
+
+
+def _fill_site(g, s, sites, queue, sel, sleep):
+    sid = s["id"]
+    status, subs = get_all(g, f"/sites/{sid}/sites?{sel}", sleep)
+    if status in (403, 404):
+        s["subsites_access"] = "not-accessible"
+    else:
+        _must(status, f"subsites of {sid}")
+    for raw in subs if status == 200 else []:
+        if not raw.get("id") or raw["id"] == sid or _is_personal(raw):
+            continue
+        if raw["id"] in sites:
+            sites[raw["id"]]["parent_id"] = sites[raw["id"]]["parent_id"] or sid
+        else:
+            sites[raw["id"]] = _site(raw, sid)
+            queue.append(raw["id"])
+    status, drives = get_all(g, f"/sites/{sid}/drives?$select=id,name,webUrl,quota", sleep)
+    if status in (403, 404):
+        s["access"] = s["lists_access"] = "not-accessible"
+        return
+    _must(status, f"libraries of {sid}")
+    s["drives"] = _drives(drives)
+    status, lists = get_all(g, f"/sites/{sid}/lists?$select=id,displayName,webUrl,list", sleep)
+    if status in (403, 404):
+        s["lists_access"] = "not-accessible"
+    else:
+        _must(status, f"lists of {sid}")
+        s["lists"] = _lists(lists)
 
 
 def _cell(v):

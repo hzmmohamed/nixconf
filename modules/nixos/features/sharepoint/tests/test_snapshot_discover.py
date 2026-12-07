@@ -37,9 +37,9 @@ class Base(unittest.TestCase):
             "XDG_STATE_HOME": str(Path(self.tmp.name) / "state")}))
         fake_rclone(self.fb, {"acct": {"type": "onedrive", "token": json.dumps({"access_token": "R"})}})
 
-    def site_routes(self, sid, drives=(), lists=(), subs=(), drives_status=200, lists_status=200):
+    def site_routes(self, sid, drives=(), lists=(), subs=(), drives_status=200, lists_status=200, subs_status=200):
         r = self.g.route
-        r("GET", f"/sites/{sid}/sites{SITE_SEL}", {"value": list(subs)})
+        r("GET", f"/sites/{sid}/sites{SITE_SEL}", {"value": list(subs)}, subs_status)
         r("GET", f"/sites/{sid}/drives{DRIVE_SEL}", {"value": list(drives)}, drives_status)
         r("GET", f"/sites/{sid}/lists{LIST_SEL}", {"value": list(lists)}, lists_status)
 
@@ -89,6 +89,38 @@ class DiscoverTests(Base):
         self.assertEqual(out["B"]["lists_access"], "not-accessible")
         self.assertEqual(len(out["A"]["drives"]), 1)
 
+    def test_discover_site_failure_marks_only_that_site(self):
+        self.g.route("GET", f"/sites?search=*&$select=id,displayName,webUrl", {"value": [
+            site("A", "Alpha Site"), site("B", "Beta Site"), site("C", "Gamma Site")]})
+        self.site_routes("A", drives_status=500)
+        self.site_routes("B", drives=[{"id": "D", "name": "Documents", "webUrl": "u"}])
+        self.site_routes("C")
+        g = sp_graph.Graph("read")
+        real = g.get
+
+        def get(path):
+            if path.startswith("/sites/C/drives"):
+                raise sp_graph.GraphError("GET drives: no such host")
+            return real(path)
+
+        with mock.patch.object(g, "get", side_effect=get):
+            out = {s["id"]: s for s in disc.discover(g, "user", sleep=lambda _: None)}
+        self.assertEqual((out["A"]["access"], out["A"]["error_class"], out["A"]["drives"]), ("failed", "other", []))
+        self.assertEqual((out["C"]["access"], out["C"]["error_class"]), ("failed", "network"))
+        self.assertEqual((out["B"]["access"], len(out["B"]["drives"])), ("ok", 1))
+
+    def test_discover_top_listing_failure_raises(self):
+        self.g.route("GET", f"/sites?search=*&$select=id,displayName,webUrl", {}, 500)
+        with self.assertRaises(sp_graph.GraphError):
+            disc.discover(sp_graph.Graph("read"), "user", sleep=lambda _: None)
+
+    def test_discover_subsites_denied_is_marked(self):
+        self.g.route("GET", "/sites/getAllSites?$select=id,displayName,webUrl", {"value": [site("A", "Alpha Site")]})
+        self.site_routes("A", drives=[{"id": "D", "name": "Documents", "webUrl": "u"}], subs_status=403)
+        out = disc.discover(sp_graph.Graph("read"), "app")
+        self.assertEqual((out[0]["access"], out[0]["subsites_access"], len(out[0]["drives"])),
+                         ("ok", "not-accessible", 1))
+
     def test_discover_app_uses_get_all_sites(self):
         self.g.route("GET", "/sites/getAllSites?$select=id,displayName,webUrl", {"value": [site("A", "Alpha Site")]})
         self.site_routes("A")
@@ -109,6 +141,32 @@ class GetAllTests(Base):
         self.assertEqual(disc.get_all(sp_graph.Graph("read"), "/x", sleep=sleeps.append), (429, []))
         self.assertEqual(sleeps, [10] + [120] * 6)
         self.assertEqual(len(self.g.paths()), 8)
+
+    def test_get_all_retries_server_errors_with_backoff(self):
+        self.g.route_seq("GET", "/x", [(500, {}), (502, {}), (504, {}), (200, {"value": [1]})])
+        sleeps = []
+        self.assertEqual(disc.get_all(sp_graph.Graph("read"), "/x", sleep=sleeps.append), (200, [1]))
+        self.assertEqual(sleeps, [10, 20, 40])
+
+    def test_get_all_retries_network_errors(self):
+        answers = [sp_graph.GraphError("no such host"), (200, {}, {"value": [1]})]
+
+        class G:
+            kind = "read"
+
+            def get(self, url):
+                a = answers.pop(0)
+                if isinstance(a, Exception):
+                    raise a
+                return a
+
+        sleeps = []
+        self.assertEqual(disc.get_all(G(), "/x", sleep=sleeps.append), (200, [1]))
+        self.assertEqual(sleeps, [10])
+        answers[:] = [sp_graph.GraphError("down")] * 8
+        with self.assertRaises(sp_graph.GraphError):
+            disc.get_all(G(), "/x", sleep=sleeps.append)
+        self.assertEqual(sleeps[1:], [10, 20, 40, 80, 120, 120, 120])
 
     def test_get_all_pagination(self):
         self.g.route("GET", "/x", {"value": [1], "@odata.nextLink": self.g.url + "/x?page=2"})

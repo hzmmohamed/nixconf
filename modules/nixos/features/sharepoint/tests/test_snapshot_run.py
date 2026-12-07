@@ -120,9 +120,10 @@ class SnapshotRunCase(unittest.TestCase):
 
 
 
-def _site(i, name, parent=None, drives=(), lists=(), access="ok", lists_access="ok"):
+def _site(i, name, parent=None, drives=(), lists=(), access="ok", lists_access="ok", subsites_access="ok",
+          error_class=None):
     return {"id": i, "name": name, "web_url": f"https://t/{i}", "parent_id": parent, "access": access,
-            "lists_access": lists_access,
+            "lists_access": lists_access, "subsites_access": subsites_access, "error_class": error_class,
             "drives": [{"id": d, "name": n, "web_url": "u", "bytes": b} for d, n, b in drives],
             "lists": [{"id": d, "name": n, "web_url": "u"} for d, n in lists]}
 
@@ -134,11 +135,11 @@ class PlanTests(unittest.TestCase):
         self.dest = Path(self._t.name)
         self.free = 10**12
 
-    def plan(self, sites, only=None):
+    def plan(self, sites, only=None, auth="user"):
         usage = mock.Mock(free=self.free)
         with mock.patch.object(snap.discover, "discover", return_value=sites), \
                 mock.patch.object(snap.shutil, "disk_usage", return_value=usage):
-            return snap.plan(self.dest, "user", None, only)
+            return snap.plan(self.dest, auth, None, only)
 
     def state(self):
         import sp_snapshot_state as st
@@ -249,6 +250,33 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((row["kind"], row["name"], row["status"], row["folder"], row["site"]),
                          ("list", "(lists)", "not-accessible", "Alpha Site/_lists", "Alpha Site"))
 
+    def test_plan_failed_site_row_until_it_discovers(self):
+        self.plan(self.sites())
+        st = self.state()
+        st.rows["lib:B:D3"] = {"status": "done", "folder": "Beta Site/Docs", "kind": "library"}
+        st.save()
+        failing = self.sites()
+        failing[2] = _site("B", "Beta Site", access="failed", error_class="network")
+        self.plan(failing)
+        rows = self.state().rows
+        self.assertEqual((rows["site:B"]["kind"], rows["site:B"]["status"], rows["site:B"]["error_class"],
+                          rows["site:B"]["folder"]), ("site", "failed", "network", "Beta Site"))
+        self.assertEqual(rows["lib:B:D3"]["status"], "done")
+        fixed = self.sites()
+        fixed[2] = _site("B", "Beta Site", drives=[("D3", "Docs", 5)])
+        self.plan(fixed)
+        self.assertNotIn("site:B", self.state().rows)
+
+    def test_plan_subsites_marker_under_app(self):
+        denied = [_site("A", "Alpha Site", drives=[("D1", "Documents", 1)], subsites_access="not-accessible")]
+        self.plan(denied, auth="user")
+        self.assertNotIn("subsites:A", self.state().rows)
+        self.plan(denied, auth="app")
+        row = self.state().rows["subsites:A"]
+        self.assertEqual((row["kind"], row["status"], row["folder"]), ("site", "not-accessible", "Alpha Site/_subsites"))
+        self.plan([_site("A", "Alpha Site", drives=[("D1", "Documents", 1)])], auth="app")
+        self.assertNotIn("subsites:A", self.state().rows)
+
     def test_plan_stale_markers_cleaned_outside_only(self):
         self.plan(self.sites())
         out = self.plan([_site("B", "Beta Site", drives=[("D3", "Docs", 5)])], only="alpha")
@@ -289,6 +317,7 @@ class RunTests(unittest.TestCase):
         rclone.write_text(FAKE.format(py=sys.executable, calls=str(self.fb.calls_dir / "rclone.jsonl")))
         rclone.chmod(0o755)
         self.env()
+        self.enterContext(mock.patch.object(snap.discover, "_sleep"))  # retries never wait in tests
         self.sites = [_site("A", "Alpha Site", drives=[("D1", "Documents", 100), ("D2", "Wiki", 50)],
                             lists=[("L1", "Tasks")])]
         self.g = StubGraph()

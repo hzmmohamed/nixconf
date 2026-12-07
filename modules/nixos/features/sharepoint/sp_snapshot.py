@@ -100,14 +100,30 @@ def _site_folder(state, by_id, s, seen=()):
     return state.folders[key]
 
 
-def _plan_site(state, s, folder):
+def _marker(state, key, status, **fields):
+    """A row standing for something discovery could not read: never done."""
+    row = state.upsert(key, **fields)
+    row["status"] = status
+    return row
+
+
+def _plan_site(state, s, folder, auth):
     sid, name = s["id"], s["name"]
     common = {"site": name, "site_url": s["web_url"]}
     if s["access"] == "not-accessible":
-        row = state.upsert(f"site:{sid}", kind="site", name=name, folder=folder, **common)
-        row["status"] = "not-accessible"
+        _marker(state, f"site:{sid}", "not-accessible", kind="site", name=name, folder=folder, **common)
+        return
+    if s["access"] == "failed":  # transient: rediscovered (and the row dropped) on the next run
+        _marker(state, f"site:{sid}", "failed", kind="site", name=name, folder=folder,
+                error_class=s.get("error_class") or "other", **common)
         return
     state.rows.pop(f"site:{sid}", None)
+    if s.get("subsites_access") == "not-accessible":
+        if auth == "app":  # under user auth, sites the account can't see are excluded by design
+            _marker(state, f"subsites:{sid}", "not-accessible", kind="site", name="(subsites)",
+                    folder=f"{folder}/_subsites", **common)
+    else:
+        state.rows.pop(f"subsites:{sid}", None)
     for d in s["drives"]:
         key = f"lib:{sid}:{d['id']}"
         sub = state.folder_for(key, d["name"], parent=folder)
@@ -116,8 +132,8 @@ def _plan_site(state, s, folder):
                      upstream_bytes=None, folder=f"{folder}/{sub}", **common)
     lists_folder = f"{folder}/_lists"
     if s["lists_access"] == "not-accessible":
-        row = state.upsert(f"lists:{sid}", kind="list", name="(lists)", folder=lists_folder, **common)
-        row["status"] = "not-accessible"
+        _marker(state, f"lists:{sid}", "not-accessible", kind="list", name="(lists)", folder=lists_folder,
+                **common)
     else:
         state.rows.pop(f"lists:{sid}", None)
     for x in s["lists"]:
@@ -169,7 +185,7 @@ def _plan(dest, auth, g, only):
     chosen = _selected(sites, only)
     state = state_mod.State.load(dest)
     for s in sites:  # every site gets its rows, so a run limited by `only` never reads as complete
-        _plan_site(state, s, _site_folder(state, by_id, s))
+        _plan_site(state, s, _site_folder(state, by_id, s), auth)
     colls = sorted(({"root": r, "folder": state.folders.get(f"site:{r}", ""), "upper_bound_bytes": u,
                      "copied_bytes": d} for r, u, d in _bound(state, by_id, chosen)),
                    key=lambda c: c["folder"])
