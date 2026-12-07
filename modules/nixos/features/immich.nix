@@ -6,20 +6,15 @@
   # Immich (photo/video library, phone backup), on loopback.
   # Design: docs/plans/2026-11-22-photos-immich-design.md.
   #
-  # Why nixpkgs-unstable: 26.05 ships Immich 2.7.5; the phone app is 3.x and a
-  # v2 library would need a v2→v3 migration later. The module *and* the
-  # package come from unstable (the 26.05 module lags 3.x). Postgres, its
-  # pgvector/VectorChord extensions and Redis stay on 26.05's packages, as the
-  # module wires them: Postgres 17, VectorChord 1.1.1, pgvector 0.8.2 sit
-  # inside Immich 3.4's accepted ranges (>=14, >=0.3 <2, >=0.5 <1). The ML
-  # service runs `cfg.package.machine-learning`, so it follows the package.
-  # `cuda` swaps only that ML package's onnxruntime for unstable's CUDA build
-  # (default config, so it substitutes from cache.nixos-cuda.org; checked for
-  # the locked rev 2026-11-29: python and C onnxruntime 1.27.1 both there,
-  # only six small python packages build). Immich ML picks the
-  # CUDAExecutionProvider on its own when onnxruntime offers it.
-  # Drop the override (disabledModules, imports, package) once the release
-  # branch ships >= 3.x (26.11).
+  # Immich 3.x (the phone app is 3.x) from the release branch since 26.11;
+  # 26.05 needed module + package from nixpkgs-unstable. Postgres, its
+  # pgvector/VectorChord extensions and Redis come as the module wires them:
+  # Postgres 17, VectorChord 1.1.1, pgvector 0.8.2 sit inside Immich 3.4's
+  # accepted ranges (>=14, >=0.3 <2, >=0.5 <1). The ML service runs
+  # `cfg.package.machine-learning`, so it follows the package. `cuda` swaps
+  # only that ML package's onnxruntime for the CUDA build of the same nixpkgs
+  # (default config, so it substitutes from cache.nixos-cuda.org). Immich ML
+  # picks the CUDAExecutionProvider on its own when onnxruntime offers it.
   #
   # Media stays plain files under `mediaLocation` (lock-in guard: the storage
   # template below gives library/<user>/2026/2026-11-22/IMG_….jpg). Settings
@@ -33,8 +28,7 @@
     ...
   }: let
     cfg = config.preferences.immich;
-    unstable = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system};
-    unstableCuda = import inputs.nixpkgs-unstable {
+    pkgsCuda = import inputs.nixpkgs {
       inherit (pkgs.stdenv.hostPlatform) system;
       config = {
         allowUnfree = true;
@@ -42,13 +36,13 @@
       };
     };
     # passthru only: the server's store path stays the cached one.
-    immichCuda = unstable.immich.overrideAttrs (old: {
+    immichCuda = pkgs.immich.overrideAttrs (old: {
       passthru =
         old.passthru
         // {
           machine-learning = old.passthru.machine-learning.override {
-            python3 = unstable.python3.override {
-              packageOverrides = _: _: {inherit (unstableCuda.python3Packages) onnxruntime;};
+            python3 = pkgs.python3.override {
+              packageOverrides = _: _: {inherit (pkgsCuda.python3Packages) onnxruntime;};
             };
           };
         };
@@ -60,9 +54,6 @@
       "https://${tailnetName}.${self.tailnet.domain}"
       + lib.optionalString (cfg.tailscaleServePort != 443) ":${toString cfg.tailscaleServePort}";
   in {
-    disabledModules = ["services/web-apps/immich.nix"];
-    imports = ["${inputs.nixpkgs-unstable}/nixos/modules/services/web-apps/immich.nix"];
-
     options.preferences.immich = {
       mediaLocation = lib.mkOption {
         type = lib.types.path;
@@ -93,7 +84,7 @@
         package =
           if cfg.cuda
           then immichCuda
-          else unstable.immich;
+          else pkgs.immich;
         # Server and ML units both: PrivateDevices off, these allowed (the
         # NVIDIA set ai-server admits for Piper).
         accelerationDevices = lib.mkIf cfg.cuda [

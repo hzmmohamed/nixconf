@@ -15,7 +15,7 @@
 #
 # Mutable by design: <homeDir>/settings/cli.json (Kiro rewrites it; the
 # managed keys are merged on activation) and the sign-in data.
-{inputs, ...}: {
+{...}: {
   flake.nixosModules.agent-kiro = {
     config,
     lib,
@@ -25,15 +25,9 @@
     cfg = config.preferences.agents.kiro;
     user = config.preferences.user.name;
     userBin = "/etc/profiles/per-user/${user}/bin";
-    system = pkgs.stdenv.hostPlatform.system;
 
-    # 26.05 has kiro-cli 2.3.0; T3's driver needs ≥ 2.27 (ACP v3 engine).
-    kiroPkg =
-      (import inputs.nixpkgs-unstable {
-        inherit system;
-        config.allowUnfree = true;
-      })
-      .kiro-cli;
+    # T3's driver needs ≥ 2.27 (ACP v3 engine); 26.11 has 3.5.0 (unfree).
+    kiroPkg = pkgs.kiro-cli;
     kiroBin = lib.getExe' kiroPkg "kiro-cli";
 
     kiroAccount =
@@ -99,7 +93,7 @@
         type = lib.types.package;
         readOnly = true;
         default = kiroPkg;
-        description = "kiro-cli from nixpkgs-unstable (unfree).";
+        description = "kiro-cli from nixpkgs (unfree).";
       };
       settingsMerge = lib.mkOption {
         type = lib.types.package;
