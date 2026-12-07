@@ -282,6 +282,18 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(rows["lib:A:D1"]["status"], "failed")
         self.assertEqual(rows["lib:B:D3"]["folder"], "Beta Site/Docs")
 
+    def test_plan_drops_marker_of_site_no_longer_listed(self):
+        self.plan(self.sites())
+        self.assertEqual(self.state().rows["site:B"]["status"], "not-accessible")
+        self.plan(self.sites()[:2])  # e.g. a Loop workspace, now filtered out by discovery
+        rows = self.state().rows
+        self.assertNotIn("site:B", rows)
+        self.assertIn("lib:A:D1", rows)
+
+    def test_gib_small_sizes_in_mib(self):
+        self.assertEqual(snap._gib(30964436), "29.5 MiB")
+        self.assertEqual(snap._gib(3 * 2**30), "3.0 GiB")
+
     def test_plan_lists_not_accessible_row(self):
         self.plan([_site("A", "Alpha Site", lists_access="not-accessible")])
         row = self.state().rows["lists:A"]

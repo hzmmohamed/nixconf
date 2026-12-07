@@ -178,7 +178,10 @@ def _must(status, what):
 
 
 def _is_personal(s):
-    return "/personal/" in (s.get("webUrl") or "")
+    """OneDrives (/personal/) and Loop workspaces (/contentstorage/, shown as
+    "My workspace"): not sites, and their drives refuse the site API."""
+    url = s.get("webUrl") or ""
+    return "/personal/" in url or "/contentstorage/" in url
 
 
 def _site(raw, parent_id):

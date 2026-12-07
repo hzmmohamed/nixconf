@@ -219,6 +219,9 @@ def _plan(dest, auth, g, only):
     by_id = {s["id"]: s for s in sites}
     chosen = _selected(sites, only)
     state = state_mod.State.load(dest)
+    for key in [k for k, r in state.rows.items()  # a marker for a site discovery no longer returns
+                if k.startswith("site:") and k[5:] not in by_id and r.get("status") != "done"]:
+        del state.rows[key]
     for s in sites:  # every site gets its rows, so a run limited by `only` never reads as complete
         _plan_site(state, s, _site_folder(state, by_id, s), auth)
     colls = sorted(({"root": r, "folder": state.folders.get(f"site:{r}", ""), "upper_bound_bytes": u,
@@ -598,7 +601,7 @@ GIB = 2**30
 
 
 def _gib(n):
-    return f"{n / GIB:.1f} GiB"
+    return f"{n / GIB:.1f} GiB" if n >= GIB else f"{n / 2**20:.1f} MiB"
 
 
 def _unit_active():
