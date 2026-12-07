@@ -1,10 +1,10 @@
 # kb web experience: decision (2026-12-07)
 
-Reference page: `design/kb-web/kb-web.html` (round 1). Picked by the owner:
-`1A 2A 3A 4B 5A` (5A by default: the question said it stays unless named).
-On 4 the owner added: "facets and tables a secondary view". Read as: the
-Desk's list stays the main way through many things; a table (4B) and facets
-(4A) are views you switch to. Correct this line if it meant otherwise.
+Reference page: `design/kb-web/kb-web.html` (round 2, built by `build.py`). Picked by the
+owner: `1A 2A 3A 4A 5A`, then `6:yes`. An earlier version of this file recorded 4 as 4B,
+reading the owner's note "facets and tables a secondary view" that way; the owner then gave
+the pick as 4A and added that the table view is still interesting. The table became its own
+decision, 6: a second drawing of the same list, drawn in round 2 and confirmed.
 
 Scope, from the conversation: one UX shared by phone and desktop, built on
 Effect UI; a web experience first, to get a feel for the app and for what the
@@ -27,17 +27,31 @@ graph core makes possible.
    layout.
    - *Rejected:* 3B Document (facts hidden in a side box), 3C Neighbours (links
      shown, properties and periods lost).
-4. **4B Table, as a secondary view, with 4A Facets.** One type at a time, a
-   column per property, reached from the Desk's list; facets narrow the list by
-   type, kind and what is near a thing. Both are views over the same list, not
-   separate places.
-   - *Not taken as primary:* 4C Map (neighbourhood drawing, costly, little use
+4. **4A Facets.** The Desk's list, narrowed by type, kind and what is near a
+   thing (one or two links away), with counts. Looking through many things is
+   that list, not a separate place.
+   - *Rejected:* 4B Table as a screen of its own (it comes back in 6 as a
+     drawing of this list), 4C Map (neighbourhood drawing, costly, little use
      daily), 4D Trail (columns that follow links; revisit if browsing by links
      proves common).
 5. **5A On the row.** Two versions of a value are settled on its own row; "as
    of a day" and "what agents see" are lenses over the whole app.
    - *Rejected:* 5B Side log (every write in a column: noise), 5C Tray cards
      (conflicts compete with the daily sort).
+6. **Yes: the table, as a second drawing of the narrowed list, in the first
+   build.** A List | Table switch in Everything. The table is the same
+   narrowed list drawn wide: one line per thing, a column per label the shown
+   things carry (a property, or a relation with its arrow, as on the page),
+   the most common first; cells keep the row's marks (lock, suggested, "No why
+   yet"); any column sorts; empty cells are the gaps. The + at the end adds a
+   fact by name: a new name makes a new property or relation, a column here
+   and a row on each page. Enter narrows the table back to the list with the
+   page beside it, Esc widens it again; the chosen thing and the narrowing are
+   shared. Read-only in the first build (a fact is changed on the thing's
+   page). The phone keeps the list; the switch is not shown there.
+   - *Rejected:* "not yet" (list only until a real case asks). Weighed and not
+     drawn: a table on each type's own page (it repeats the list beside it and
+     needs its own narrowing).
 
 ## Tokens to add to the app
 
