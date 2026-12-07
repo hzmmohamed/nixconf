@@ -32,6 +32,14 @@ vocabulary from objects, prompt linking, agent lookup), 4 fetch and
 enrichment, 5 questions, inboxes, reflections, chat. The core must make
 2–5 possible without rework; it builds none of their UIs.
 
+**Decided (user, 2026-12-07):** sub-project 2 covers phone and desktop
+with one shared experience, both built with Effect UI (`effect/ui`), and
+a web experience comes first, to try the experience and the graph before
+any phone work. Round 1 of its mockups: `design/kb-web/kb-web.html`.
+K2d (§5.6, §7) is unchanged by this; what Effect UI on the phone would
+mean for its shell is stated in that page's appendix and left to the
+user.
+
 ## 2. Goals, non-goals, anti-goals
 
 **Goals**
@@ -702,6 +710,9 @@ Decided by the user (2026-12-06, K2 revision §8, all as recommended):
 - **D4**: start a fresh log after K2a and re-add what matters.
 - **D5**: the phone's second factor is a biometric-bound key with no
   screen-lock fallback.
+
+Decided by the user (2026-12-07): sub-project 2 is one shared experience
+for phone and desktop on Effect UI, a web experience first (§1).
 
 Claude's calls added by the K2 revision (not yet reviewed): links stay
 links, and no statement primitive; the subject rule for link properties;
