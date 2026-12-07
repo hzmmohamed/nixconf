@@ -2,4 +2,5 @@
 <resources>
     <!-- CI test builds (build type alpha), told apart from the real Pollen. -->
     <string name="app_name">Pollen α</string>
+    <string name="speak_label">Speak α</string>
 </resources>

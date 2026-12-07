@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pollen as a system TTS engine (speak/PollenTtsService): its settings are the app screen. -->
+<tts-engine xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="nixconf.phone.ui.MainActivity" />

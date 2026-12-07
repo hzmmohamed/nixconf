@@ -60,6 +60,8 @@ import nixconf.phone.ime.draftEngineLabel
 import nixconf.phone.lab.describe
 import nixconf.phone.model.NotOnWifi
 import nixconf.phone.profile.Profile
+import nixconf.phone.speak.SpeakRun
+import nixconf.phone.speak.describe
 import nixconf.phone.update.AppRelease
 
 /**
@@ -74,6 +76,9 @@ class MainActivity : ComponentActivity() {
     private var notifyGranted by mutableStateOf(false)
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { notifyGranted = it }
 
+    // Written by the :tts process; read again on every resume.
+    private var lastSpeak by mutableStateOf<SpeakRun?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = AppServices.of(this)
@@ -85,12 +90,14 @@ class MainActivity : ComponentActivity() {
         micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         notifyGranted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         app.onOpen()
+        lastSpeak = app.lastSpeak()
     }
 
     @Composable
     private fun Screen() {
         val profile by app.profile.collectAsState()
         val model by app.modelStatus.collectAsState()
+        val voice by app.voiceStatus.collectAsState()
         val pending by app.pending.collectAsState()
         val lab by app.lab.collectAsState()
         Surface(Modifier.fillMaxSize()) {
@@ -102,6 +109,7 @@ class MainActivity : ComponentActivity() {
                 item { KeyboardSection() }
                 item { ProfileSection(profile) }
                 item { ModelSection(model) }
+                profile?.tts?.let { item { SpeakSection(voice, it.voice) } }
                 profile?.appUrl?.let { item { UpdateSection(it) } }
                 profile?.lab?.let { item { LabSection(lab) } }
                 drafts(pending)
@@ -205,6 +213,50 @@ class MainActivity : ComponentActivity() {
             is ModelStatus.Downloading -> {
                 val mb = { b: Long -> b / 1_000_000 }
                 Text("Downloading ${mb(status.done)} / ${mb(status.total)} MB")
+                val total = status.total.coerceAtLeast(1)
+                LinearProgressIndicator(progress = { status.done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+
+    // Speak (speak/): the voice download, how to use it, and the last run's numbers
+    // (the acceptance check: first audio within 2 s, RTF below 1).
+    @Composable
+    private fun SpeakSection(status: ModelStatus, voice: String) = Section("Speak") {
+        when (status) {
+            ModelStatus.NoProfile -> Text("Waiting for the profile")
+            ModelStatus.Ready -> {
+                Text("$voice ready (English, offline)")
+                Text(
+                    "Select text in any app, then Speak in the selection menu, or share text to Speak.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                lastSpeak?.let { run ->
+                    Text(
+                        "Last (${if (run.via == "engine") "system voice" else "Speak"}, ${run.voice}): ${run.stats.describe()}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                OutlinedButton(onClick = { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }) {
+                    Text("System voice settings")
+                }
+            }
+            is ModelStatus.Missing -> {
+                Text("Waiting for Wi-Fi · about 130 MB")
+                status.error?.takeIf { it != NotOnWifi.MESSAGE }?.let {
+                    Text("Last try: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                Button(onClick = { app.downloadVoice(force = true) }) { Text("Download on mobile data") }
+            }
+            is ModelStatus.Downloading -> {
+                val mb = { b: Long -> b / 1_000_000 }
+                Text(
+                    if (status.done < status.total) {
+                        "Downloading $voice ${mb(status.done)} / ${mb(status.total)} MB"
+                    } else {
+                        "Unpacking $voice…"
+                    },
+                )
                 val total = status.total.coerceAtLeast(1)
                 LinearProgressIndicator(progress = { status.done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
             }
