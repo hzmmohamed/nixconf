@@ -60,6 +60,7 @@ import nixconf.phone.ime.draftEngineLabel
 import nixconf.phone.lab.describe
 import nixconf.phone.model.NotOnWifi
 import nixconf.phone.profile.Profile
+import nixconf.phone.profile.TtsModel
 import nixconf.phone.speak.SpeakRun
 import nixconf.phone.speak.describe
 import nixconf.phone.update.AppRelease
@@ -109,7 +110,7 @@ class MainActivity : ComponentActivity() {
                 item { KeyboardSection() }
                 item { ProfileSection(profile) }
                 item { ModelSection(model) }
-                profile?.tts?.let { item { SpeakSection(voice, it.voice) } }
+                profile?.tts?.let { item { SpeakSection(voice, it) } }
                 profile?.appUrl?.let { item { UpdateSection(it) } }
                 profile?.lab?.let { item { LabSection(lab) } }
                 drafts(pending)
@@ -222,7 +223,8 @@ class MainActivity : ComponentActivity() {
     // Speak (speak/): the voice download, how to use it, and the last run's numbers
     // (the acceptance check: first audio within 2 s, RTF below 1).
     @Composable
-    private fun SpeakSection(status: ModelStatus, voice: String) = Section("Speak") {
+    private fun SpeakSection(status: ModelStatus, model: TtsModel) = Section("Speak") {
+        val voice = model.voice
         when (status) {
             ModelStatus.NoProfile -> Text("Waiting for the profile")
             ModelStatus.Ready -> {
@@ -242,7 +244,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             is ModelStatus.Missing -> {
-                Text("Waiting for Wi-Fi · about 130 MB")
+                Text("Waiting for Wi-Fi · about ${model.size / 1_000_000} MB")
                 status.error?.takeIf { it != NotOnWifi.MESSAGE }?.let {
                     Text("Last try: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
@@ -251,10 +253,10 @@ class MainActivity : ComponentActivity() {
             is ModelStatus.Downloading -> {
                 val mb = { b: Long -> b / 1_000_000 }
                 Text(
-                    if (status.done < status.total) {
-                        "Downloading $voice ${mb(status.done)} / ${mb(status.total)} MB"
-                    } else {
-                        "Unpacking $voice…"
+                    when {
+                        status.unpacking -> "Unpacking $voice ${100 * status.done / status.total.coerceAtLeast(1)}% · keep Pollen open"
+                        status.done < status.total -> "Downloading $voice ${mb(status.done)} / ${mb(status.total)} MB"
+                        else -> "Checking $voice…"
                     },
                 )
                 val total = status.total.coerceAtLeast(1)

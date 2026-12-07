@@ -47,17 +47,17 @@ class KokoroVoice private constructor(context: Context) {
         val dir = models.voiceDir(model)
         handler.removeCallbacks(releaser)
         val t0 = SystemClock.elapsedRealtime()
-        val engine = tts.takeIf { loadedFrom == dir || users > 0 } ?: load(dir)
+        val engine = tts.takeIf { loadedFrom == dir || users > 0 } ?: load(dir, model)
         users++
         Session(engine, model, SystemClock.elapsedRealtime() - t0)
     }
 
-    private fun load(dir: File): OfflineTts {
+    private fun load(dir: File, model: TtsModel): OfflineTts {
         releaseLocked()
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 kokoro = OfflineTtsKokoroModelConfig(
-                    model = File(dir, "model.int8.onnx").path,
+                    model = File(dir, model.model).path,
                     voices = File(dir, "voices.bin").path,
                     tokens = File(dir, "tokens.txt").path,
                     dataDir = File(dir, "espeak-ng-data").path,
@@ -101,8 +101,8 @@ class KokoroVoice private constructor(context: Context) {
     }
 
     companion object {
-        /** The tree Speak loads: what the Nix derivation copies (modules/tts-models.nix). */
-        val FILES = setOf("model.int8.onnx", "voices.bin", "tokens.txt", "espeak-ng-data", "lexicon-us-en.txt", "dict")
+        /** The tree Speak loads from [model]'s archive (as the laptops' derivation copies, modules/tts-models.nix). */
+        fun files(model: TtsModel) = setOf(model.model, "voices.bin", "tokens.txt", "espeak-ng-data", "lexicon-us-en.txt", "dict")
 
         /** As on the laptops (preferences.speak-selection.threads). */
         const val THREADS = 4

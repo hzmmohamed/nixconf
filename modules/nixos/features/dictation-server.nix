@@ -29,14 +29,15 @@
 #                     itself (noSpeechSec), which apps are work tier (workApps),
 #                     the training lab inbox drafts go to (lab, unsentDays)
 #                     and Speak's voice (tts: Kokoro af_river from
-#                     self.ttsModels, one pinned archive and its size)
+#                     self.ttsModels.phone, one pinned archive, its size and model file)
 #                     (`phone.profile`; its shape is checked
 #                     against the app by checks.phone-profile)
 #   models/parakeet/  the Parakeet int8 files (self.dictationModels, the same
 #                     pins as the laptops)
-#   models/kokoro-int8-multi-lang-v1_0.tar.bz2
+#   models/kokoro-multi-lang-v1_0.tar.bz2
 #                     Speak's voice archive, byte for byte upstream's
-#                     (self.ttsModels.kokoroArchive), ~130 MB
+#                     (self.ttsModels.phone: fp32, the phone's CPU is too
+#                     slow for int8), ~350 MB
 #   app.json, app/    the published release APK, written by
 #                     `nix run .#phone-app -- publish` as the user (no redeploy)
 #   power.json        {"onBattery": bool}: whether this host runs on battery
@@ -63,8 +64,8 @@
     tts = self.ttsModels pkgs;
     # Speak's voice for the phone: the upstream tarball itself, so butternut's
     # copy and upstream's are one file under one hash (2026-12-07-pollen-speak-design.md).
-    ttsName = "kokoro-int8-multi-lang-v1_0";
-    ttsArchive = pkgs.fetchurl tts.kokoroArchive;
+    ttsName = tts.phone.name;
+    ttsArchive = pkgs.fetchurl tts.phone.archive;
     backendPort = cfg.port + 1;
     idle = cfg.idleStopSec != null;
     listenPort =
@@ -154,13 +155,14 @@
           appUrl = "${phoneUrl}/app.json";
           tts = {
             name = ttsName;
+            inherit (tts.phone) model;
             voice = tts.voice.name;
             inherit (tts.voice) speaker;
             sha256 = builtins.convertHash {
-              inherit (tts.kokoroArchive) hash;
+              inherit (tts.phone.archive) hash;
               toHashFormat = "base16";
             };
-            urls = ["${phoneUrl}/models/${ttsName}.tar.bz2" tts.kokoroArchive.url];
+            urls = ["${phoneUrl}/models/${ttsName}.tar.bz2" tts.phone.archive.url];
           };
         };
       } ''

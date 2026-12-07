@@ -16,8 +16,10 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,13 +73,21 @@ class SpeakService : Service() {
         val previous = job
         job = scope.launch {
             previous?.cancelAndJoin()
-            speak(text, startedMs)
+            try {
+                speak(text, startedMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Shown and logged: a crash here would end the process before any toast.
+                Log.e(TAG, "Speak failed", e)
+                toast("Speak failed: ${e.message ?: e.javaClass.simpleName}")
+            }
         }.also { j -> j.invokeOnCompletion { if (job === j) stopSpeaking() } }
         return START_NOT_STICKY
     }
 
     private suspend fun speak(text: String, startedMs: Long) {
-        val chunks = TextPrep.chunks(text)
+        val chunks = TextPrep.ramp(TextPrep.chunks(text))
         if (chunks.isEmpty()) return toast("Nothing to read")
         val voice = KokoroVoice.of(this)
         // Loading reads ~100 MB of model: off the main thread.
@@ -95,12 +105,19 @@ class SpeakService : Service() {
                 sampleRate = session.sampleRate,
                 startedMs = startedMs,
                 loadMs = session.loadMs,
-                synth = { session.generate(it) },
+                synth = { chunk ->
+                    val t0 = SystemClock.elapsedRealtime()
+                    session.generate(chunk).also {
+                        val ms = SystemClock.elapsedRealtime() - t0
+                        Log.d(TAG, "chunk ${chunk.length} chars: ${ms} ms for ${it.size * 1000L / session.sampleRate} ms of audio")
+                    }
+                },
                 play = { samples -> write(track, samples) },
                 clock = SystemClock::elapsedRealtime,
             )
             // Let the last chunk's buffered audio play out before stopping the track.
             withContext(Dispatchers.IO) { drain(track, stats.audioSec) }
+            Log.i(TAG, "Speak (${session.model.voice}): ${stats.describe()}")
             SpeakLog(File(filesDir, "speak")).record(SpeakRun(System.currentTimeMillis(), "speak", session.model.voice, stats))
         } finally {
             track.pause()
@@ -183,6 +200,7 @@ class SpeakService : Service() {
     }
 
     companion object {
+        private const val TAG = "PollenSpeak"
         private const val CHANNEL = "speak"
         private const val ID = 3
         private const val ACTION_SPEAK = "nixconf.phone.speak.SPEAK"

@@ -1,6 +1,7 @@
 package nixconf.phone.model
 
 import java.io.File
+import java.io.FilterInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
@@ -202,6 +203,7 @@ class ModelDownloader(
         model: TtsModel,
         keep: Set<String>,
         force: Boolean = false,
+        unpacking: (Long, Long) -> Unit = { _, _ -> },
         progress: (Long, Long) -> Unit,
     ): Result<File> {
         if (!safeVoiceName(model)) return Result.failure(UnsafeName(model.name))
@@ -210,7 +212,7 @@ class ModelDownloader(
         return try {
             withContext(Dispatchers.IO) {
                 val archive = fetchVoiceArchive(model, progress)
-                unpackVoice(model, archive, keep)
+                unpackVoice(model, archive, keep, unpacking)
                 archive.delete()
             }
             Result.success(voiceDir(model))
@@ -223,7 +225,7 @@ class ModelDownloader(
 
     // The name becomes a directory under [dir] that is replaced whole: never "." or a path.
     private fun safeVoiceName(model: TtsModel) =
-        SAFE_NAME.matches(model.name) && model.name != "." && ".." !in model.name
+        listOf(model.name, model.model).all { SAFE_NAME.matches(it) && it != "." && ".." !in it }
 
     private suspend fun fetchVoiceArchive(model: TtsModel, progress: (Long, Long) -> Unit): File {
         if (!dir.mkdirs() && !dir.isDirectory) throw IOException("cannot create $dir")
@@ -251,11 +253,25 @@ class ModelDownloader(
         throw failure ?: IOException("${model.name}: no URL in the profile")
     }
 
-    private suspend fun unpackVoice(model: TtsModel, archive: File, keep: Set<String>) {
+    // [unpacking] gets archive bytes read of its length: bzip2 is slow on a phone (a minute
+    // or more, far longer in the background), so the screen shows it moving.
+    private suspend fun unpackVoice(model: TtsModel, archive: File, keep: Set<String>, unpacking: (Long, Long) -> Unit) {
         val staging = File(dir, "${model.name}.unpack")
         staging.deleteRecursively()
         if (!staging.mkdirs()) throw IOException("cannot create $staging")
-        TarArchiveInputStream(BZip2CompressorInputStream(archive.inputStream().buffered())).use { tar ->
+        val total = archive.length()
+        var read = 0L
+        val counted = object : FilterInputStream(archive.inputStream()) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                val n = super.read(b, off, len)
+                if (n > 0) {
+                    read += n
+                    unpacking(read, total)
+                }
+                return n
+            }
+        }
+        TarArchiveInputStream(BZip2CompressorInputStream(counted.buffered(1 shl 16))).use { tar ->
             while (true) {
                 val entry = tar.nextEntry ?: break
                 // "<top>/<path>": the release tarball's top directory is dropped.
@@ -280,6 +296,8 @@ class ModelDownloader(
         val out = voiceDir(model)
         out.deleteRecursively()
         if (!staging.renameTo(out)) throw IOException("cannot rename $staging")
+        // A voice from an earlier pin (another name) is never loaded again: free its space.
+        dir.listFiles()?.filter { it != out && File(it, VOICE_RECORD).isFile }?.forEach { it.deleteRecursively() }
     }
 
     // Names come from the profile and become paths under [dir]: plain file
