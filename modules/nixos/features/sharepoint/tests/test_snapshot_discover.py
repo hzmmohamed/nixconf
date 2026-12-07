@@ -77,6 +77,16 @@ class DiscoverTests(Base):
         self.assertEqual(out["A1"]["parent_id"], "A")
         self.assertEqual(out["A2"]["parent_id"], "A1")
 
+    def test_discover_reports_progress(self):
+        self.g.route("GET", f"/sites?search=*&$select=id,displayName,webUrl", {"value": [
+            site("A", "Alpha Site"), site("A1", "Alpha Sub")]})
+        self.site_routes("A")
+        self.site_routes("A1", subs=[site("A2", "Alpha Subsub")])
+        self.site_routes("A2")
+        calls = []
+        disc.discover(sp_graph.Graph("read"), "user", progress=lambda d, t: calls.append((d, t)))
+        self.assertEqual(calls, [(1, 2), (2, 3), (3, 3)])  # the total grows as subsites turn up
+
     def test_discover_403_site_not_accessible(self):
         self.g.route("GET", f"/sites?search=*&$select=id,displayName,webUrl", {"value": [
             site("B", "Beta Site"), site("A", "Alpha Site")]})

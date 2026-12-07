@@ -26,7 +26,8 @@ COPY_FLAGS = [
     "--local-encoding", LOCAL_ENCODING, "--ignore-size", "--ignore-checksum", "--modify-window", "1s",
     "--transfers", "4", "--tpslimit", "8", "--retries", "5", "--low-level-retries", "20",
     "--onedrive-expose-onenote-files", "--use-json-log", "--log-level", "NOTICE",
-    "--stats", "24h", "--stats-log-level", "NOTICE"]
+    "--stats", "1m", "--stats-log-level", "NOTICE"]
+PROGRESS_EVERY = 60  # seconds between progress lines while one library copies
 MAX_SHOWN = 20  # the row cap for error messages and missing names
 
 CURRENT_CHILD = None  # the running rclone copy, for a SIGTERM handler to terminate
@@ -42,7 +43,12 @@ def copy_library(spec, dest_dir, log, popen=subprocess.Popen):
     argv = ["rclone", "copy", spec, str(dest_dir), *COPY_FLAGS, "--log-file", str(log)]
     CURRENT_CHILD = popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        code = CURRENT_CHILD.wait()
+        code, shown = None, None
+        while code is None:
+            try:
+                code = CURRENT_CHILD.wait(timeout=PROGRESS_EVERY)
+            except subprocess.TimeoutExpired:
+                shown = _show_progress(log, shown)
     finally:
         CURRENT_CHILD = None
     lines = core.read_log(log)
@@ -53,6 +59,27 @@ def copy_library(spec, dest_dir, log, popen=subprocess.Popen):
         error_class = "other"
     return {"exit": code, "files": stats["transferred"], "bytes": stats["bytes"],
             "error_class": error_class, "errors": errors[:MAX_SHOWN]}
+
+
+def _mib(n):
+    return f"{n / 2**20:.1f} MiB"
+
+
+def progress_line(log_lines):
+    """'12 files, 30.9 MiB of 120.0 MiB so far' from rclone's latest stats line, or None."""
+    s = next((x["stats"] for x in reversed(log_lines) if isinstance(x.get("stats"), dict)), None)
+    if s is None:
+        return None
+    done, total = int(s.get("bytes", 0)), int(s.get("totalBytes", 0))
+    size = f"{_mib(done)} of {_mib(total)}" if total > done else _mib(done)
+    return f"{int(s.get('transfers', 0))} files, {size} so far"
+
+
+def _show_progress(log, shown):
+    line = progress_line(core.read_log(log))
+    if line and line != shown:
+        print(f"    {line}", flush=True)
+    return line or shown
 
 
 def _lsf(target, *extra):
@@ -171,6 +198,11 @@ def _bound(state, by_id, chosen):
     return [(r, upper[r], done.get(r, 0)) for r in upper]
 
 
+def _listing_progress(done, total):
+    if done % 10 == 0 and done < total:
+        print(f"    {done} of {total} sites listed", flush=True)
+
+
 def plan(dest, auth, g, only=None):
     """Discover, assign stable folders, upsert state rows, write
     _snapshot/plan.json and save state. Never touches row status except
@@ -181,7 +213,9 @@ def plan(dest, auth, g, only=None):
 def _plan(dest, auth, g, only):
     """plan(), plus the keys of the library and list rows this discovery found."""
     dest = Path(dest)
-    sites = discover.discover(g, auth)
+    print("Listing the sites (a few minutes; every site is listed, even with --only)...", flush=True)
+    sites = discover.discover(g, auth, progress=_listing_progress)
+    print(f"Listed {len(sites)} sites.", flush=True)
     by_id = {s["id"]: s for s in sites}
     chosen = _selected(sites, only)
     state = state_mod.State.load(dest)

@@ -207,14 +207,16 @@ def _lists(raw):
     return out
 
 
-def discover(g, auth, sleep=None):
+def discover(g, auth, sleep=None, progress=None):
     """Every non-personal site (and, recursively, its subsites) with its
     libraries and lists. A site whose drives answer 403/404 is
     "not-accessible" with no libraries or lists; unreadable lists or
     subsites of an otherwise accessible site show as lists_access /
     subsites_access "not-accessible". Any other failure on one site
     (after the retries) makes that site access "failed" (error_class
-    "network" or "other"); only failing to list the sites raises."""
+    "network" or "other"); only failing to list the sites raises.
+    `progress(done, total)` is called after each site (total grows as
+    subsites turn up)."""
     sel = "$select=id,displayName,webUrl"
     path = f"/sites/getAllSites?{sel}" if auth == "app" else f"/sites?search=*&{sel}"
     status, top = get_all(g, path, sleep)
@@ -232,6 +234,8 @@ def discover(g, auth, sleep=None):
         except sp_graph.GraphError as e:
             s.update(access="failed", error_class="other" if isinstance(e, HttpError) else "network",
                      drives=[], lists=[])
+        if progress:
+            progress(len(sites) - len(queue), len(sites))
     return list(sites.values())
 
 
