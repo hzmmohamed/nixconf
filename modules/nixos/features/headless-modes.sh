@@ -3,7 +3,8 @@
 # headless-modes.nix; headless-modes-test.sh runs it on a fake sysfs tree).
 #
 #   detect             print "<mode> display=<0|1> ac=<0|1> override=<o>"
-#   apply              mute/unmute built-in inputs, set CPU limits + profile
+#   apply              mute/unmute built-in inputs and Bluetooth, set CPU
+#                      limits + profile
 #   hot-check          one hot-alert sample (timer, every 30 s)
 #   set-override MODE  auto | bag | full (power tier only; /run, so a reboot
 #                      returns to auto)
@@ -85,6 +86,28 @@ apply_inputs() { # <0|1>
   done
 }
 
+# Bluetooth radios (rfkill soft block) follow the display too, so paired
+# headsets don't connect to a machine nobody sits at. Unblock only what this
+# script blocked, or at the first apply after boot (systemd-rfkill restores
+# the block saved at shutdown): a block set by hand at the desk stays.
+apply_bluetooth() { # <0|1>
+  local k
+  [ "${HM_BLOCK_BLUETOOTH:-0}" = 1 ] || return 0
+  if [ "$1" = 1 ]; then
+    for k in "$SYS"/class/rfkill/rfkill*; do
+      [ "$(cat "$k/type" 2>/dev/null)" = bluetooth ] || continue
+      write_if_diff "$k/soft" 1
+    done
+    touch "$RUN/bluetooth-blocked"
+  elif [ -e "$RUN/bluetooth-blocked" ] || [ ! -e "$RUN/mode" ]; then
+    for k in "$SYS"/class/rfkill/rfkill*; do
+      [ "$(cat "$k/type" 2>/dev/null)" = bluetooth ] || continue
+      write_if_diff "$k/soft" 0
+    done
+    rm -f "$RUN/bluetooth-blocked"
+  fi
+}
+
 # Package RAPL zones (intel-rapl:N, intel-rapl-mmio:N): constraint 0 is the
 # long-term limit, 1 the short-term one. The first cap saves the original
 # values; leaving bag restores them.
@@ -116,7 +139,13 @@ apply() {
   d=${line#*display=}
   d=${d%% *}
   log "mode: $line"
-  if [ "$d" = 1 ]; then apply_inputs 0; else apply_inputs 1; fi
+  if [ "$d" = 1 ]; then
+    apply_inputs 0
+    apply_bluetooth 0
+  else
+    apply_inputs 1
+    apply_bluetooth 1
+  fi
   if [ "$mode" = bag ]; then tier=bag; else tier=full; fi
   apply_rapl $tier
   if [ -n "${HM_PPD:-}" ]; then

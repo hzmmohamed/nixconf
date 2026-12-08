@@ -3,7 +3,8 @@
 # re-checked on DRM hotplug, AC plug/unplug, new input devices and at boot:
 #
 #   desk      external display connected      everything as configured
-#   headless  no display, on AC               built-in keyboard/touchpad muted
+#   headless  no display, on AC               built-in keyboard/touchpad muted,
+#                                             Bluetooth blocked
 #   bag       no display, on battery          muted + power-saver + CPU cap
 #
 # Power key (every mode): short press ignored, long press powers off. Hot
@@ -33,6 +34,10 @@
 
     env = {
       HM_INPUT_REGEX = cfg.inputRegex;
+      HM_BLOCK_BLUETOOTH =
+        if cfg.blockBluetooth
+        then "1"
+        else "0";
       HM_IGNORE_CONNECTORS = lib.concatStringsSep " " cfg.ignoreConnectors;
       HM_BAG_LONG_W = toString cfg.bag.longWatts;
       HM_BAG_SHORT_W = toString cfg.bag.shortWatts;
@@ -96,13 +101,18 @@
     options.preferences.headlessModes = {
       enable = lib.mkEnableOption ''
         desk / headless / bag modes from "external display?" and "on AC?":
-        built-in keyboard muted when headless, CPU capped on battery, power
+        built-in keyboard and Bluetooth off when headless, CPU capped on battery, power
         key needs a long press, hot alert'';
 
       inputRegex = lib.mkOption {
         type = lib.types.str;
         default = "^(AT Translated Set 2 keyboard|Asus WMI hotkeys|.*Touchpad)$";
         description = "Bash regex of /sys/class/input/*/name values muted when headless (USB keyboards must not match).";
+      };
+      blockBluetooth = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Soft-block Bluetooth (rfkill) without a display, so paired headsets don't connect; unblocked when a display returns.";
       };
       ignoreConnectors = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -182,6 +192,7 @@
           ACTION=="change", SUBSYSTEM=="power_supply", ATTR{type}=="Mains", RUN+="${restart}"
           ACTION=="change", SUBSYSTEM=="power_supply", ATTR{type}=="USB", RUN+="${restart}"
           ACTION=="add", SUBSYSTEM=="input", KERNEL=="input[0-9]*", RUN+="${restart}"
+          ACTION=="add", SUBSYSTEM=="rfkill", RUN+="${restart}"
         '';
 
         environment.systemPackages =

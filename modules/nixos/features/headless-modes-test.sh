@@ -29,6 +29,11 @@ reset() {
   mk_input input0 "AT Translated Set 2 keyboard"
   mk_input input12 "ASUP1205:00 093A:2003 Touchpad"
   mk_input input30 "Logitech USB Keyboard"
+  mkdir -p "$S/class/rfkill/rfkill0" "$S/class/rfkill/rfkill1"
+  echo bluetooth >"$S/class/rfkill/rfkill0/type"
+  echo wlan >"$S/class/rfkill/rfkill1/type"
+  echo 0 >"$S/class/rfkill/rfkill0/soft"
+  echo 0 >"$S/class/rfkill/rfkill1/soft"
   echo 45000000 >"$S/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"
   echo 95000000 >"$S/class/powercap/intel-rapl:0/constraint_1_power_limit_uw"
   echo x86_pkg_temp >"$S/class/thermal/thermal_zone3/type"
@@ -42,6 +47,8 @@ mk_input() {
 hdmi() { echo "$1" >"$S/class/drm/card1-HDMI-A-1/status"; }
 ac() { echo "$1" >"$S/class/power_supply/ACAD/online"; }
 inh() { cat "$S/class/input/$1/inhibited"; }
+bt() { cat "$S/class/rfkill/rfkill0/soft"; }
+wifi() { cat "$S/class/rfkill/rfkill1/soft"; }
 rapl() { echo "$(cat "$S/class/powercap/intel-rapl:0/constraint_0_power_limit_uw")/$(cat "$S/class/powercap/intel-rapl:0/constraint_1_power_limit_uw")"; }
 last_ppd() { grep '^ppd' "$T/calls" | tail -n1; }
 
@@ -61,6 +68,7 @@ chmod +x "$T/ppd" "$T/curl"
 export HM_SYS="$T/sys" HM_RUN="$T/run" HM_PPD="$T/ppd" HM_CURL="$T/curl"
 export HM_INPUT_REGEX='^(AT Translated Set 2 keyboard|Asus WMI hotkeys|.*Touchpad)$'
 export HM_IGNORE_CONNECTORS='eDP-* LVDS-* DSI-*'
+export HM_BLOCK_BLUETOOTH=1
 export HM_BAG_LONG_W=15 HM_BAG_SHORT_W=25 HM_FULL_PROFILE=performance
 export HM_HOT_C=90 HM_HOT_COUNT=2 HM_HOT_COOLDOWN=900
 echo topic >"$T/topic"
@@ -136,6 +144,26 @@ echo junk >"$T/run/override"
 eq "6 junk → auto" "desk display=1 ac=0 override=auto" "$(run detect)"
 run set-override auto
 eq "6 auto clears" auto "$(run detect | sed 's/.*override=//')"
+
+echo "== 7a: bluetooth follows the display"
+reset
+ac 1
+run apply >/dev/null
+eq "7a headless: bluetooth blocked" 1 "$(bt)"
+eq "7a headless: wifi untouched" 0 "$(wifi)"
+hdmi connected
+run apply >/dev/null
+eq "7a desk: bluetooth back" 0 "$(bt)"
+echo 1 >"$S/class/rfkill/rfkill0/soft"
+run apply >/dev/null
+eq "7a desk: a block set by hand stays" 1 "$(bt)"
+rm -rf "$T/run"
+run apply >/dev/null
+eq "7a desk, first apply after boot: restored block cleared" 0 "$(bt)"
+reset
+ac 1
+HM_BLOCK_BLUETOOTH=0 run apply >/dev/null
+eq "7a disabled: bluetooth untouched" 0 "$(bt)"
 
 echo "== 7: bare tree (no rapl/thermal/inputs) applies cleanly"
 reset
