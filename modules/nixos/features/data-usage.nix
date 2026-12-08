@@ -11,7 +11,10 @@
   #                         the trusted networks for the phone's tile
   #   data-usage-refresh    user timer (5 min): Claude tokens, T3 thread
   #                         titles, ~/.local/state/data-usage/report.html,
-  #                         over-pace / 80 % / 95 % notifications
+  #                         over-pace / 80 % / 95 % notifications, and a
+  #                         sample of each Claude login's 5-hour / weekly
+  #                         usage % (limits.py: the account's usage endpoint,
+  #                         with Claude Code's own OAuth token, never stored)
   #   data-usage            CLI and the waybar cell (GB today + verdict)
   #
   # Private settings (reset day, quota, butternut's share, top-ups) live only

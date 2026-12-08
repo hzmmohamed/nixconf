@@ -5,6 +5,11 @@ Claude Code writes one line per content block of a response, all carrying the
 same message id and usage, so consecutive lines with the same id count once.
 Shared by the user DB (~/.claude*, userdb.py) and the root collector
 (isolation-mode agents under /var/lib/agents/*/claude).
+
+Two tables from the same lines: per (session, day), for the thread views, and
+per (config dir, UTC hour, model), for `data-usage limits` (tokens against
+the subscription's usage %). The hourly one only fills from lines read after
+it was added: no backfill, the usage % it is compared with starts then too.
 """
 import json
 import os
@@ -20,14 +25,23 @@ CREATE TABLE IF NOT EXISTS {tokens} (
   cache_write INTEGER, output INTEGER, cwd TEXT, PRIMARY KEY (session_id, day)
 );
 CREATE TABLE IF NOT EXISTS {offsets} (file TEXT PRIMARY KEY, pos INTEGER, last_id TEXT);
+CREATE TABLE IF NOT EXISTS {hourly} (
+  src TEXT, hour INTEGER, model TEXT, input INTEGER, cache_read INTEGER,
+  cache_write INTEGER, output INTEGER, PRIMARY KEY (src, hour, model)
+);
 """
+HOURLY = {"tokens": "tokens_hourly", "tokens_root": "tokens_root_hourly"}
 
 
-def _day(ts: str) -> str:
+def _when(ts: str):
+    """(local day, UTC hour start in epoch seconds) of a transcript timestamp."""
     try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().date().isoformat()
+        t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.astimezone()
     except (ValueError, AttributeError):
-        return datetime.now().date().isoformat()
+        t = datetime.now().astimezone()
+    return t.astimezone().date().isoformat(), int(t.timestamp()) // 3600 * 3600
 
 
 CAP = 16 * 1024 * 1024  # bytes read per file per pass: a huge or sparse file can't exhaust memory
@@ -55,7 +69,7 @@ def _read(path: Path, pos: int, cap: int):
 
 
 def iter_usage(path: Path, pos: int, last_id, cap: int = CAP):
-    """([(session, day, input, cache_read, cache_write, output, cwd)], new pos, last id).
+    """([(session, day, input, cache_read, cache_write, output, cwd, hour, model)], new pos, last id).
     Malformed lines are skipped; types are checked (the files are untrusted)."""
     data = _read(path, pos, cap)
     if not data:
@@ -77,8 +91,10 @@ def iter_usage(path: Path, pos: int, last_id, cap: int = CAP):
         if mid and mid == last_id:
             continue
         last_id = mid
-        out.append((_str(ev.get("sessionId")) or path.stem, _day(_str(ev.get("timestamp"))),
-                    *(_int(usage.get(k)) for k in FIELDS), _str(ev.get("cwd"))))
+        day, hour = _when(_str(ev.get("timestamp")))
+        out.append((_str(ev.get("sessionId")) or path.stem, day,
+                    *(_int(usage.get(k)) for k in FIELDS), _str(ev.get("cwd")),
+                    hour, _str(msg.get("model")) or "unknown"))
     return out, pos + end, last_id
 
 
@@ -99,8 +115,10 @@ def scan(db, roots, tokens="tokens", offsets="offsets"):
     """Scan every transcript under `roots` into `db` (sqlite3 connection).
     Reads and parses outside the write transaction; one short commit per
     changed file, so the collector's own writes never wait long."""
-    db.executescript(SCHEMA.format(tokens=tokens, offsets=offsets))
+    hourly = HOURLY[tokens]
+    db.executescript(SCHEMA.format(tokens=tokens, offsets=offsets, hourly=hourly))
     for root in roots:
+        src = str(root)
         base = Path(root) / "projects"
         if not base.is_dir():
             continue
@@ -124,7 +142,14 @@ def scan(db, roots, tokens="tokens", offsets="offsets"):
                             f"INSERT INTO {tokens} (session_id, day, input, cache_read, cache_write, output, cwd) "
                             "VALUES (?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET input = input + excluded.input, "
                             "cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, "
-                            "output = output + excluded.output, cwd = coalesce(excluded.cwd, cwd)", rec)
+                            "output = output + excluded.output, cwd = coalesce(excluded.cwd, cwd)", rec[:7])
+                        if not any(rec[2:6]):
+                            continue  # e.g. "<synthetic>" messages: nothing used
+                        db.execute(
+                            f"INSERT INTO {hourly} (src, hour, model, input, cache_read, cache_write, output) "
+                            "VALUES (?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET input = input + excluded.input, "
+                            "cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, "
+                            "output = output + excluded.output", (src, rec[7], rec[8], *rec[2:6]))
                     db.execute(f"INSERT OR REPLACE INTO {offsets} (file, pos, last_id) VALUES (?,?,?)",
                                (key, pos, last_id))
             except Exception:  # noqa: BLE001 - `with db` rolled back; next file

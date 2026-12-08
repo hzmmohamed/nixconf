@@ -16,6 +16,10 @@ CREATE TABLE IF NOT EXISTS threads (
   thread_id TEXT PRIMARY KEY, title TEXT, parent_id TEXT, project TEXT, branch TEXT
 );
 CREATE TABLE IF NOT EXISTS notified (cycle_start TEXT, level TEXT, PRIMARY KEY (cycle_start, level));
+CREATE TABLE IF NOT EXISTS limit_samples (
+  ts INTEGER, account TEXT, kind TEXT, utilization REAL, resets_at INTEGER,
+  PRIMARY KEY (ts, account, kind)
+);
 """
 
 
@@ -38,7 +42,7 @@ class UserDB:
             self.db = sqlite3.connect(path, timeout=10)
         finally:
             os.umask(old)
-        self.db.executescript(SCHEMA + tokens.SCHEMA.format(tokens="tokens", offsets="offsets"))
+        self.db.executescript(SCHEMA + tokens.SCHEMA.format(tokens="tokens", offsets="offsets", hourly="tokens_hourly"))
         if "fetched_at" not in {c[1] for c in self.db.execute("PRAGMA table_info(threads)")}:
             self.db.execute("ALTER TABLE threads ADD COLUMN fetched_at INTEGER")
         self.db.commit()

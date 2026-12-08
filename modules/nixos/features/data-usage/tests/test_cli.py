@@ -81,10 +81,28 @@ class CliTest(unittest.TestCase):
 
     def test_agent_refusal(self):
         for var in ("T3CODE_THREAD_ID", "CLAUDECODE", "AGENT_DEVSHELL"):
-            for cmd in (["today"], ["bar"], ["threads"], ["report"]):
+            for cmd in (["today"], ["bar"], ["threads"], ["report"], ["limits"], ["refresh"]):
                 code, out, err = self.f.run(*cmd, env={var: "1"})
                 self.assertEqual((code, out), (3, ""), (var, cmd))
                 self.assertEqual(err.strip(), "data-usage: usage data is not shown to agents")
+
+    def test_limits(self):
+        code, out, err = self.f.run("limits")
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("no five_hour samples", err)
+        now, src = at(TODAY, 15), str(Path(self.f.env["HOME"]) / ".claude")
+        end = now - now % 3600 + 3600
+        self.f.udb.db.executemany("INSERT INTO limit_samples VALUES (?, '.claude', 'five_hour', ?, ?)",
+                                  [(end - 18000 + 300 * i, i * 0.5, end) for i in range(60)])
+        self.f.udb.db.executemany("INSERT INTO tokens_hourly VALUES (?, ?, 'claude-opus-5-5', 0, 1000000, 0, 0)",
+                                  [(src, end - 3600 * h) for h in range(1, 6)])
+        self.f.udb.db.commit()
+        code, out, _ = self.f.run("limits", "--json")
+        rep = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(rep["windows"][0]["cache_read"], 5_000_000)
+        code, out, _ = self.f.run("limits", "--with-agents")
+        self.assertIn("by weekday (local)", out)
 
     def test_bar_shape(self):
         code, out, _ = self.f.run("bar")

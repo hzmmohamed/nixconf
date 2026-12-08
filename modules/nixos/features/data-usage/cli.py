@@ -6,7 +6,10 @@
     data-usage threads [--today|--cycle] [--network all|quota|NAME] [--json]
     data-usage set reset-day N | quota GB | share PCT
     data-usage topup GB [--date YYYY-MM-DD]
-    data-usage refresh                  tokens, T3 threads, report page, warnings
+    data-usage limits [--account .claude] [--limit five_hour|seven_day] [--days N] [--with-agents] [--json]
+                                        Claude tokens per 1 % of a subscription limit, by window,
+                                        weekday and hour of day
+    data-usage refresh                  tokens, usage limits, T3 threads, report page, warnings
     data-usage routes [--json]          tailnet route per peer (no usage figures)
 
 Usage data never reaches an agent: inside an agent session every command
@@ -33,7 +36,7 @@ NO_ACCESS = ("No access to the usage history (/var/lib/data-usage). A deploy gra
              "if it persists: doas systemd-tmpfiles --create")
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 SPARK = "▁▂▃▄▅▆▇█"
-FIGURES = {"bar", "today", "report", "threads", "refresh"}
+FIGURES = {"bar", "today", "report", "threads", "refresh", "limits"}
 
 
 class Ctx:
@@ -239,6 +242,28 @@ def cmd_report(ctx, args):
     return 0
 
 
+def cmd_limits(ctx, args):
+    import limits
+    home = Path(ctx.env.get("HOME", str(Path.home())))
+    since = int(ctx.now.timestamp()) - args.days * 86400
+    samples = ctx.udb.db.execute(
+        "SELECT ts, utilization, resets_at FROM limit_samples WHERE account = ? AND kind = ? AND ts >= ?",
+        (args.account, args.limit, since)).fetchall()
+    sources = [(ctx.udb.db, "tokens_hourly", str(home / args.account))]
+    if args.with_agents and ctx.db_path.exists():
+        sources.append((ctx.store.db, "tokens_root_hourly", "%"))
+    rep = limits.report(samples, limits.hourly_tokens(sources), limits.LENGTH[args.limit])
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return 0
+    if not samples:
+        print(f"data-usage: no {args.limit} samples for {args.account} yet: `data-usage refresh` takes them "
+              "every 5 minutes while Claude Code is logged in there", file=sys.stderr)
+        return 0
+    print(limits.text(rep, args.limit))
+    return 0
+
+
 # ---------------------------------------------------------------- settings
 
 def cmd_set(ctx, args):
@@ -300,6 +325,13 @@ def parser():
     p = sub.add_parser("topup")
     p.add_argument("gb")
     p.add_argument("--date")
+    p = sub.add_parser("limits")
+    p.add_argument("--account", default=".claude", help="Claude config dir under $HOME whose login is sampled")
+    p.add_argument("--limit", choices=["five_hour", "seven_day"], default="five_hour")
+    p.add_argument("--days", type=int, default=28)
+    p.add_argument("--with-agents", action="store_true",
+                   help="also count isolation agents' tokens (only if they log in to the same account)")
+    p.add_argument("--json", action="store_true")
     sub.add_parser("refresh")
     p = sub.add_parser("routes")
     p.add_argument("--json", action="store_true")
@@ -307,7 +339,7 @@ def parser():
 
 
 COMMANDS = {"bar": cmd_bar, "today": cmd_today, "report": cmd_report, "threads": cmd_threads,
-            "set": cmd_set, "topup": cmd_topup}
+            "set": cmd_set, "topup": cmd_topup, "limits": cmd_limits}
 
 
 def main(argv=None, env=None) -> int:
