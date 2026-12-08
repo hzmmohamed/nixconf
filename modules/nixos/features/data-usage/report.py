@@ -231,6 +231,8 @@ def warning_body(f: core.Forecast, today_gb: float, top: str, host: str) -> str:
 def refresh(ctx) -> int:
     udb = ctx.udb
     userdb.scan_transcripts(udb, userdb.claude_roots())
+    import limits
+    limits.sample(udb.db, userdb.claude_roots(), ctx.now.timestamp())
     if not ctx.db_path.exists():
         print("data-usage: no data yet (is data-usage-collector running?)", file=sys.stderr)
         return 0

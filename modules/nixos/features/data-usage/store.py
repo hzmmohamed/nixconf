@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS tokens_root (
   cache_write INTEGER, output INTEGER, cwd TEXT, PRIMARY KEY (session_id, day)
 );
 CREATE TABLE IF NOT EXISTS offsets_root (file TEXT PRIMARY KEY, pos INTEGER, last_id TEXT);
+CREATE TABLE IF NOT EXISTS tokens_root_hourly (
+  src TEXT, hour INTEGER, model TEXT, input INTEGER, cache_read INTEGER,
+  cache_write INTEGER, output INTEGER, PRIMARY KEY (src, hour, model)
+);
 """
 
 

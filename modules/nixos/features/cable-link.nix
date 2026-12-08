@@ -110,7 +110,7 @@
 
     cableMode = pkgs.writeShellApplication {
       name = "cable-mode";
-      runtimeInputs = [nm pkgs.openssh pkgs.iproute2 pkgs.iputils pkgs.coreutils pkgs.gnugrep];
+      runtimeInputs = [nm pkgs.openssh pkgs.iproute2 pkgs.iputils pkgs.coreutils pkgs.gnugrep pkgs.gawk pkgs.ethtool];
       text = ''
         usage() {
           echo "usage: cable-mode link|lan|auto|${shareMine}|${sharePeer}|status" >&2
@@ -129,6 +129,17 @@
             ip -4 -br addr show${lib.optionalString (cfg.interface != null) " dev ${cfg.interface}"} | grep -v '^lo ' || true
             for f in /run/trusted-networks/*; do
               [ -e "$f" ] && echo "trusted: ''${f##*/} ($(cat "$f"))"
+            done
+            # Negotiated speed. Both NICs are gigabit: a link below that is a
+            # PHY downshift (a cable/jack with a dead pair; r8169 logs
+            # "Downshift occurred ... check cabling!"), not configuration.
+            for dev in $(nmcli -t -f DEVICE,TYPE,STATE device | awk -F: '$2 == "ethernet" && $3 == "connected" { print $1 }'); do
+              speed=$(cat "/sys/class/net/$dev/speed" 2>/dev/null || echo -1)
+              case $speed in *[!0-9]* | "") continue ;; esac
+              echo "link: $dev $speed Mb/s"
+              if [ "$speed" -lt 1000 ] && ethtool "$dev" 2>/dev/null | grep -q '1000baseT/Full'; then
+                echo "!! $dev is gigabit-capable but linked at $speed Mb/s: check the cable and both jacks (journalctl -k | grep -i downshift)" >&2
+              fi
             done
             exit 0
             ;;
