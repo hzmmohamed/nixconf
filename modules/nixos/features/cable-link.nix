@@ -130,13 +130,16 @@
             for f in /run/trusted-networks/*; do
               [ -e "$f" ] && echo "trusted: ''${f##*/} ($(cat "$f"))"
             done
-            # Negotiated speed. Both NICs are gigabit: a link below that is a
-            # PHY downshift (a cable/jack with a dead pair; r8169 logs
-            # "Downshift occurred ... check cabling!"), not configuration.
+            # Negotiated speed. On the laptop-to-laptop profiles both NICs are
+            # gigabit: below that is a PHY downshift (a cable/jack with a dead
+            # pair; r8169 logs "Downshift occurred ... check cabling!"), not
+            # configuration. Not on `lan`: the home router's ports are 100 Mb/s.
             for dev in $(nmcli -t -f DEVICE,TYPE,STATE device | awk -F: '$2 == "ethernet" && $3 == "connected" { print $1 }'); do
+              profile=$(nmcli -g GENERAL.CONNECTION device show "$dev")
               speed=$(cat "/sys/class/net/$dev/speed" 2>/dev/null || echo -1)
               case $speed in *[!0-9]* | "") continue ;; esac
-              echo "link: $dev $speed Mb/s"
+              echo "link: $dev ($profile) $speed Mb/s"
+              [ "$profile" = lan ] && continue
               if [ "$speed" -lt 1000 ] && ethtool "$dev" 2>/dev/null | grep -q '1000baseT/Full'; then
                 echo "!! $dev is gigabit-capable but linked at $speed Mb/s: check the cable and both jacks (journalctl -k | grep -i downshift)" >&2
               fi
