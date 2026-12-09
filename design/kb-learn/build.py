@@ -710,13 +710,16 @@ views.append(section("5C", "5", "<b>5C Below</b> · canvas on top, the lists in 
     "<li>Simplest; the lists are out of sight whenever the canvas is in use.</li>"))
 
 
+PICKS = {"1": "A", "2": "A", "3": "A", "4": "A", "5": "A"}  # owner, 2026-12-09
+
+
 def q(n, text, opts, why, principles, details):
     o = ""
     for vid, name, cost, rec in opts:
-        o += (f'<label{" class=\"rec\"" if rec else ""}><input type="radio" name="q{n}" value="{vid[-1]}"><span><b>{vid}</b> {name} <small>· {cost}</small></span>'
+        o += (f'<label{" class=\"rec\"" if rec else ""}><input type="radio" name="q{n}" value="{vid[-1]}"{" checked" if PICKS.get(str(n)) == vid[-1] else ""}><span><b>{vid}</b> {name} <small>· {cost}</small></span>'
               + ('<span class="rv-tag">Recommended</span>' if rec else "") + "</label>")
     pr = "".join(f'<span class="rv-principle">{x}</span>' for x in principles)
-    return (f'<article class="rv-q" data-q="{n}" data-status="open"><h3><b>{n}</b>{text}</h3><div class="rv-opts">{o}</div>'
+    return (f'<article class="rv-q" data-q="{n}" data-status="{"decided" if str(n) in PICKS else "open"}"><h3><b>{n}</b>{text}</h3><div class="rv-opts">{o}</div>'
             f'<p class="rv-why" data-why>{why} {pr}</p><details><summary>What it gives up, and why not the others</summary><ul class="rv-notes">{details}</ul></details></article>')
 
 
