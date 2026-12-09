@@ -410,18 +410,22 @@ views.append(section("5C", "5", "<b>5C Hue marks only</b> · areas stay grey; th
     "<li>A small step from round 2; the canvas itself stays almost colourless.</li>", demo=v(hue="mark")))
 
 
+PICKS = {"1": "A", "2": "A", "3": "A", "4": "A", "5": "B"}  # owner, 2026-12-09
+
+
 def q(n, text, opts, why, principles, details):
     o = ""
     for vid, name, cost, rec in opts:
-        o += (f'<label{" class=\"rec\"" if rec else ""}><input type="radio" name="q{n}" value="{vid[-1]}"><span><b>{vid}</b> {name} <small>· {cost}</small></span>'
+        o += (f'<label{" class=\"rec\"" if rec else ""}><input type="radio" name="q{n}" value="{vid[-1]}"{" checked" if PICKS.get(str(n)) == vid[-1] else ""}><span><b>{vid}</b> {name} <small>· {cost}</small></span>'
               + ('<span class="rv-tag">Recommended</span>' if rec else "") + "</label>")
     pr = "".join(f'<span class="rv-principle">{x}</span>' for x in principles)
-    return (f'<article class="rv-q" data-q="{n}" data-status="open"><h3><b>{n}</b>{text}</h3><div class="rv-opts">{o}</div>'
+    return (f'<article class="rv-q" data-q="{n}" data-status="{"decided" if str(n) in PICKS else "open"}"><h3><b>{n}</b>{text}</h3><div class="rv-opts">{o}</div>'
             f'<p class="rv-why" data-why>{why} {pr}</p><details><summary>What it gives up, and why not the others</summary><ul class="rv-notes">{details}</ul></details></article>')
 
 
 decide = ('<section class="rv-view" id="decide"><p class="rv-lede">The canvas itself: zooming and moving, knowing where you are, what reads at each zoom, '
-          'how it moves on its own, and colour. Every frame works: pinch, scroll, drag, press keys.</p>'
+          'how it moves on its own, and colour. Every frame works: pinch, scroll, drag, press keys. '
+          'Decided by the owner on 2026-12-09: 1A 2A 3A 4A 5B (decision.md).</p>'
           + q(1, "How do you zoom and move around the canvas?",
               [("1A", "Canvas rules", "2 d", True), ("1B", "Map rules", "1.5 d", False), ("1C", "Zoom stops", "3 d", False)],
               "<b>Why 1A:</b> pinch and two-finger scroll work as in every whiteboard, so your trackpad zooms the canvas, never the page.",
@@ -559,7 +563,7 @@ nav = ('<nav class="rv-nav"><a href="#decide">Decide</a><a href="#compare">Compa
 world_tpl = f'<template id="cvx-world">{world_html()}</template>'
 CANVAS_JS = (pathlib.Path(__file__).parent / "canvas.js").read_text()
 body_html = (f'<body>\n<header class="rv-top"><div class="rv-wrap"><div class="rv-title"><h1>kb learning: the canvas</h1>'
-             f'<span>Round 3 · 5 decisions open · design system: design/_kit/kb.css</span></div>{nav}</div></header>\n'
+             f'<span>Round 3 · decided 2026-12-09 (1A 2A 3A 4A 5B) · design system: design/_kit/kb.css</span></div>{nav}</div></header>\n'
              f'<main class="rv-wrap">{decide}{compare}{"".join(views)}{appendix}</main>\n{script}\n'
              f"<script>\n{CANVAS_JS}</script>\n</body>\n</html>\n")
 
