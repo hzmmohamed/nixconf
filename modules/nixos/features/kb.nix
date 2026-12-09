@@ -1,10 +1,12 @@
-# kb, the knowledge base (github:hzmmohamed/kb, private): the `kb` CLI and
-# `kb-learn`, the Learn page server (127.0.0.1:5175, env PORT). Install only:
-# no unit, the owner starts `kb-learn` by hand when studying. The tutor runs
+# kb, the knowledge base (github:hzmmohamed/kb, private): the `kb` CLI,
+# `kb-learn`, the Learn page server (127.0.0.1:5175, env PORT) and `kb-web`,
+# the main web app on the same data (127.0.0.1:5174; `--demo` for sample
+# data). Install only:
+# no units, the owner starts the servers by hand. The tutor runs
 # the `claude` on PATH (env KB_CLAUDE overrides); kb's package leaves out the
 # Agent SDK's bundled binaries on purpose.
 #
-# No launcher entry: kb-learn is a terminal-started local server, not a GUI
+# No launcher entry: both are terminal-started local servers, not a GUI
 # app; open the printed URL in the browser.
 #
 # The remote: kb's `dir` remote at ~/kb-remote (`kb remote set dir
@@ -30,7 +32,7 @@
     };
 
     config = {
-      home-manager.users.${user}.home.packages = [kb.kb kb.kb-learn];
+      home-manager.users.${user}.home.packages = [kb.kb kb.kb-learn kb.kb-web];
 
       services.syncthing.settings.folders.kb-remote = lib.mkIf (config.preferences.kb.remoteDevices != []) {
         path = "${home}/kb-remote";
