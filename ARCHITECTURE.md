@@ -79,6 +79,7 @@ Each file exports one `flake.nixosModules.<name>`. Hosts pick which ones to impo
 | `gaming` | Steam, Lutris, Heroic, Proton GE, DXVK, MangoHUD | |
 | `vr` | WiVRn, OpenXR, xrizer, OpenVR paths | |
 | `phone-status` | Root timer (1 min) writing `/run/phone-status/status.json`: agents waiting (every user's agent-status files), server mode, the quota verdict (`data-usage today` as the user); butternut's `/routes` passes the counts on (verdict to the registry's phones only) for Moss's hints | |
+| `ntfy` | Tailnet-only ntfy server (port/topic from the host's registry service `ntfy`, no firewall port: tailscale0 only). `agent-notify` (T3/Claude done or waiting), headless-boot and hot-CPU alerts publish to it (`preferences.agents.ntfy.url`, derived from the registry); desktop hosts run `agent-ntfy-listen` (pushes from other hosts → notifications); the phone subscribes | |
 | `pipewire` | Audio: PipeWire + ALSA + PulseAudio + JACK + DeepFilter | |
 | `powersave` | power-profiles-daemon, thermald, LACT for AMD GPU | |
 | `impermanence` | Ephemeral root with btrfs + tmpfs | `extra_impermanence` |

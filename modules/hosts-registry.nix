@@ -95,6 +95,13 @@ in {
           port = 7655;
           path = "/battery";
         }
+        # features/ntfy.nix: agent "done / needs input" pushes (agent-notify
+        # publishes here, hazel and the phone subscribe). Tailnet only.
+        {
+          name = "ntfy";
+          port = 2586;
+          path = "/agents";
+        }
         # TODO(user): butternut's T3 is not served on the tailnet yet; add a `t3`
         # entry once it is (Moss then opens it from the "waiting" hint).
       ];

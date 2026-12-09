@@ -23,7 +23,11 @@
 # (allow rules, agent-notify / agent-status hooks) into the existing file,
 # for every Claude account dir (`preferences.agents.claudeAccounts`: ~/.claude
 # personal, ~/.claude-work work, with a `claude-work` wrapper).
-{inputs, ...}: {
+{
+  inputs,
+  self,
+  ...
+}: {
   flake.nixosModules.agent-common = {
     config,
     lib,
@@ -47,6 +51,20 @@
       "webapp-testing"
       "frontend-design"
     ];
+
+    # The tailnet ntfy topic: the registry service named "ntfy" (hosts-registry.nix),
+    # URL as the phone builds it. null when no host serves one.
+    ntfyUrl = let
+      hits = lib.concatMap (n:
+        map (s: {inherit n s;})
+        (lib.filter (s: s.name == "ntfy") (self.hosts.${n}.services or [])))
+      (lib.attrNames self.hosts);
+    in
+      if hits == []
+      then null
+      else let
+        inherit (lib.head hits) n s;
+      in "${s.scheme or "http"}://${self.hosts.${n}.tailnetName or n}.${self.tailnet.domain}:${toString s.port}${s.path or "/"}";
 
     # "Claude done" only for turns that took at least this long (seconds).
     notifyDoneAfter = 45;
@@ -108,10 +126,46 @@
             http://* | https://*) url=$topic ;;
             *) url="https://ntfy.sh/$topic" ;;
           esac
+          # The host tag lets a subscriber skip its own pushes (agent-ntfy-listen).
           curl -fsS --max-time 10 -H "Title: $title" -H "Priority: $prio" \
-            -H "Tags: robot" -d "$body" "$url" >/dev/null 2>&1 || true
+            -H "Tags: robot,$host" -d "$body" "$url" >/dev/null 2>&1 || true
         fi
         exit 0
+      '';
+    };
+
+    # Desktop side of the ntfy topic: every push from the other hosts (a T3
+    # thread done or waiting on butternut, its "I'm up", a hot-CPU alert) as
+    # a notification here. Pushes tagged with this host are skipped: its own
+    # agent-notify already showed them. On (re)connect it asks for the last
+    # 10 minutes and skips ids it has seen, so a suspend or a network
+    # change loses nothing recent and repeats nothing. No data for 2 minutes
+    # (ntfy sends a keepalive every 45 s) = a dead link after resume: exit,
+    # and systemd reconnects.
+    agentNtfyListen = pkgs.writeShellApplication {
+      name = "agent-ntfy-listen";
+      runtimeInputs = [pkgs.curl pkgs.jq pkgs.libnotify pkgs.coreutils pkgs.gnugrep];
+      text = ''
+        url=$1
+        host=$(uname -n)
+        seen="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agent-ntfy-listen.seen"
+        touch "$seen"
+        curl -fsSN --speed-limit 1 --speed-time 120 "$url/json?since=10m" |
+          while IFS= read -r line; do
+            # One jq per message: id, own-host flag, urgency, title, body.
+            fields=$(jq -r --arg h "$host" '
+              select(.event == "message")
+              | [.id, any((.tags // [])[]; . == $h),
+                 (if (.priority // 3) >= 5 then "critical" elif (.priority // 3) <= 2 then "low" else "normal" end),
+                 (.title // "Agents"), (.message // "")]
+              | map(tostring | gsub("[\t\n]"; " ")) | join("\t")' <<<"$line" 2>/dev/null || true)
+            [ -n "$fields" ] || continue
+            IFS=$'\t' read -r id own urgency title body <<<"$fields"
+            grep -qxF -- "$id" "$seen" && continue
+            { tail -n 99 "$seen"; printf '%s\n' "$id"; } >"$seen.tmp" && mv -f "$seen.tmp" "$seen"
+            [ "$own" = true ] && continue
+            notify-send -a "Agents" -u "$urgency" "$title" "$body" || true
+          done
       '';
     };
 
@@ -385,18 +439,24 @@
       };
 
       ntfy = {
-        enable = lib.mkEnableOption ''
-          ntfy push notifications from agent hooks. The topic (name or full
-          URL) is read from sops: secrets/shared/agents.yaml, key `ntfy-topic`
-        '';
+        url = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = ntfyUrl;
+          defaultText = lib.literalExpression ''"http://<host>.<tailnet>:<port>/<topic>" of the registry's "ntfy" service, else null'';
+          description = ''
+            ntfy topic URL agent hooks (and headless-boot / headless-modes
+            alerts) publish to. The server is tailnet-only (features/ntfy.nix),
+            so the URL is not a secret. null = desktop notifications only.
+          '';
+        };
         topicFile = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default =
-            if cfg.ntfy.enable
-            then config.sops.secrets."agents-ntfy-topic".path
+            if cfg.ntfy.url != null
+            then toString (pkgs.writeText "ntfy-topic" cfg.ntfy.url)
             else null;
-          defaultText = lib.literalExpression ''sops secret path when ntfy.enable, else null'';
-          description = "File holding the ntfy topic (or URL). null = desktop notifications only.";
+          defaultText = lib.literalExpression ''a store file holding ntfy.url, null without one'';
+          description = "File holding the ntfy topic (or full URL), read by every publisher. null = desktop notifications only.";
         };
       };
 
@@ -548,12 +608,6 @@
         mode = "0444";
       };
 
-      sops.secrets."agents-ntfy-topic" = lib.mkIf cfg.ntfy.enable {
-        sopsFile = ../../.. + "/secrets/shared/agents.yaml";
-        key = "ntfy-topic";
-        owner = user;
-      };
-
       home-manager.users.${user} = {
         programs.mcp = {
           enable = true;
@@ -583,6 +637,20 @@
             run ${lib.getExe claudeAccountDirs}
             run ${lib.getExe claudeSettingsMerge}
           '';
+        };
+
+        systemd.user.services.agent-ntfy-listen = lib.mkIf (config.preferences.desktop.enable && cfg.ntfy.url != null) {
+          Unit = {
+            Description = "Agent pushes from the other hosts (ntfy) as notifications";
+            After = ["graphical-session.target"];
+            PartOf = ["graphical-session.target"];
+          };
+          Service = {
+            ExecStart = "${lib.getExe agentNtfyListen} ${lib.escapeShellArg cfg.ntfy.url}";
+            Restart = "always";
+            RestartSec = 15;
+          };
+          Install.WantedBy = ["graphical-session.target"];
         };
 
         xdg.configFile."herdr/config.toml".source = herdrConfig;
