@@ -430,14 +430,17 @@ DECISIONS = [  # n, question, [(id, name, cost)], rec, why, principles, gives up
 ]
 
 
+PICKS = {"1": "A", "2": "A", "3": "A", "4": "A"}  # owner, 2026-12-09
+
+
 def q(n, text, opts, rec, why, prin, gives, nots):
     labels = "".join(
-        f'<label{" class=\"rec\"" if vid == rec else ""}><input type="radio" name="q{n}" value="{vid[-1]}"><span><b>{vid}</b> {name} <small>· {cost}</small></span>'
+        f'<label{" class=\"rec\"" if vid == rec else ""}><input type="radio" name="q{n}" value="{vid[-1]}"{" checked" if PICKS.get(str(n)) == vid[-1] else ""}><span><b>{vid}</b> {name} <small>· {cost}</small></span>'
         + ('<span class="rv-tag">Recommended</span>' if vid == rec else "") + "</label>" for vid, name, cost in opts)
     pr = "".join(f'<span class="rv-principle">{x}</span>' for x in prin)
     det = f'<details><summary>What {rec} gives up, and why not the others</summary><ul class="rv-notes"><li><b>{rec} gives up:</b> {gives}</li>' + "".join(
         f"<li><b>Not {x.split(':')[0]}:</b>{x.split(':', 1)[1]}</li>" for x in nots) + "</ul></details>"
-    return (f'<article class="rv-q" data-q="{n}" data-status="open"><h3><b>{n}</b>{text}</h3><div class="rv-opts">{labels}</div>'
+    return (f'<article class="rv-q" data-q="{n}" data-status="{"decided" if str(n) in PICKS else "open"}"><h3><b>{n}</b>{text}</h3><div class="rv-opts">{labels}</div>'
             f'<p class="rv-why" data-why><b>Why {rec}:</b> {why} {pr}</p>{det}</article>')
 
 
@@ -472,7 +475,8 @@ MATRIX = {
 }
 
 decide = ('<section class="rv-view" id="decide"><p class="rv-lede">Learn felt crude: a wordy outline, a talk that reads like a log, '
-          "nothing moves well. Four choices on the side columns and the look; the canvas is the other round’s.</p>"
+          "nothing moves well. Four choices on the side columns and the look; the canvas is the other round’s. "
+          "Decided by the owner on 2026-12-09: 1A 2A 3A 4A (decision.md).</p>"
           + "".join(q(*d) for d in DECISIONS)
           + '<details><summary>Already decided (5, round 2)</summary><ul class="rv-notes"><li>1A Areas · 2A Session lens · 3A Side talk · 4A Sheets · 5A Outline column. This round restyles 3A and 5A.</li></ul></details>'
           '<div class="rv-answer"><output id="rv-answer">Pick above, then paste this in the chat</output><button id="rv-copy">Copy</button></div></section>')
@@ -512,7 +516,7 @@ loops = """<script>
   document.querySelectorAll("[data-loop]").forEach(t => setInterval(() => t.classList.toggle("on"), +t.dataset.loop));
 })();
 </script>"""
-title = '<div class="rv-title"><h1>kb Learn — the look</h1><span>Round 3 · 4 decisions open · design system: design/_kit/kb.css (+ kb-learn-look block)</span></div>'
+title = '<div class="rv-title"><h1>kb Learn — the look</h1><span>Round 3 · decided 2026-12-09 (1A 2A 3A 4A) · design system: design/_kit/kb.css (+ kb-learn-look block)</span></div>'
 page = (head + "<body>\n" + f'<header class="rv-top"><div class="rv-wrap">{title}<nav class="rv-nav">{nav}</nav></div></header>'
         + '<main class="rv-wrap">' + decide + compare + OUT + APPX + "</main>\n" + script + loops + "\n</body>\n</html>\n")
 (here / "kb-learn-look.html").write_text(page)
