@@ -44,6 +44,7 @@
       self.nixosModules.rbw
       self.nixosModules.vault
       self.nixosModules.attn
+      self.nixosModules.kb
       self.nixosModules.kdeconnect
       self.nixosModules.shared-zotero
       self.nixosModules.gimp
