@@ -251,6 +251,18 @@
       # claude-agent (Claude subscription via the installed `claude`, Agent
       # SDK) and anthropic (API key) are built in. claude-agent is an
       # unofficial route: enabled for the trial, see the spec §3.1.
+
+      # SovereignEG (OpenAI-compatible, hosted in Egypt). No key here: run
+      # `opencode auth login sovereigneg` once per machine; the credential
+      # stays in ~/.local/share/opencode, which the service, TUIs and T3 share.
+      providers.sovereigneg = {
+        name = "SovereignEG";
+        package = "@opencode/ai/providers/openai-compatible";
+        settings.baseURL = "https://backend.sovereigneg.com/v1";
+        # Ids from GET /v1/models. Context under the Student/Developer Pack
+        # prompt cap (100k), so OpenCode compacts before it is refused.
+        models."SovereignEG/Qwen3.8-27B-FP8" = model "Qwen3.8 27B FP8 (SovereignEG)" 92000 8192 true;
+      };
       providers.peacelily = {
         name = "peacelily (llama-swap)";
         package = "@opencode/ai/providers/openai-compatible";
