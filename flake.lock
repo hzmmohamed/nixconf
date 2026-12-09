@@ -775,11 +775,11 @@
         "nixpkgs": "nixpkgs_6"
       },
       "locked": {
-        "lastModified": 1796829670,
-        "narHash": "sha256-scaB0/EMnka8Hcw7hphFfcb08+LqzJ6rMPW7IvFplJE=",
+        "lastModified": 1796849662,
+        "narHash": "sha256-OubzPonLrDz98/xppUDBX8FyKyO/M3DFDS7qPzUJoeA=",
         "ref": "refs/heads/main",
-        "rev": "8e1a164cfe08308e6799c9a607f2b6cf8525bea6",
-        "revCount": 161,
+        "rev": "0d3612abb71ae480bef190e6298a101f5652fb8f",
+        "revCount": 219,
         "type": "git",
         "url": "ssh://git@github.com/hzmmohamed/kb"
       },
