@@ -36,6 +36,27 @@
   }: let
     cfg = config.preferences.agents;
     user = config.preferences.user.name;
+
+    # glab in file mode still calls the Secret Service on every token write
+    # (login, and the save after each OAuth refresh): it deletes any keyring
+    # copy (syncKeyring in glab's internal/config/config.go). On a locked
+    # keyring that call waits forever for an unlock prompt; T3 kills glab
+    # after 30 s, after GitLab has already rotated the refresh token, so the
+    # stored one dies (`invalid_grant`). Without a session bus the delete
+    # fails at once and glab carries on.
+    glab =
+      if cfg.glabTokenInFile
+      then
+        pkgs.symlinkJoin {
+          name = "glab-${pkgs.glab.version}";
+          paths = [pkgs.glab];
+          nativeBuildInputs = [pkgs.makeWrapper];
+          postBuild = ''
+            wrapProgram $out/bin/glab --set DBUS_SESSION_BUS_ADDRESS unix:path=/nonexistent
+          '';
+          meta.mainProgram = "glab";
+        }
+      else pkgs.glab;
     system = pkgs.stdenv.hostPlatform.system;
     llm = inputs.llm-agents.packages.${system};
 
@@ -408,6 +429,19 @@
     };
   in {
     options.preferences.agents = {
+      glabTokenInFile = lib.mkOption {
+        type = lib.types.bool;
+        default = !config.preferences.desktop.enable;
+        defaultText = lib.literalExpression "!config.preferences.desktop.enable";
+        description = ''
+          glab keeps its token in ~/.config/glab-cli/config.yml and never
+          talks to the Secret Service (glab runs without a session bus): for
+          hosts used without a graphical session, whose keyring is locked.
+          Log in with `glab auth login --hostname gitlab.com --device
+          --insecure-storage`.
+        '';
+      };
+
       skillDirs = lib.mkOption {
         type = lib.types.attrsOf lib.types.path;
         default = {};
@@ -670,7 +704,7 @@
             pkgs.sox
             # GitLab CLI: both work projects live on GitLab (T3 Code uses it to
             # browse merge requests; agents use it for MRs/issues/CI).
-            pkgs.glab
+            glab
             # Bare interpreter (no libraries): agents script edits and data
             # wrangling in Python. Agent shells don't load project dev shells,
             # so it lives here rather than in each devshell.

@@ -28,6 +28,9 @@
     # Reached over SSH without a session (keyring locked): gh keeps its token
     # in ~/.config/gh/hosts.yml (features/github.nix).
     preferences.github.tokenInFile = true;
+    # Same for glab (features/agent-common.nix): no session bus, or every
+    # token refresh hangs on the locked keyring and kills the login.
+    preferences.agents.glabTokenInFile = true;
 
     # Agents here also run headless (no login → gnome-keyring stays locked),
     # so project dev secrets come from sops files like on fern:
