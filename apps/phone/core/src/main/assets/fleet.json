@@ -18,6 +18,10 @@
         {
           "name": "battery",
           "url": "http://butternut.tail1a9f7c.ts.net:7655/battery"
+        },
+        {
+          "name": "ntfy",
+          "url": "http://butternut.tail1a9f7c.ts.net:2586/agents"
         }
       ],
       "tailnetName": "butternut"

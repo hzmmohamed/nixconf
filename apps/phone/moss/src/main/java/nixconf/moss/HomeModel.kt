@@ -30,6 +30,7 @@ import nixconf.core.fleet.BatteryClient
 import nixconf.core.fleet.Fleet
 import nixconf.core.fleet.RouteClient
 import nixconf.core.fleet.load
+import nixconf.moss.data.AgentPushService
 import nixconf.moss.data.Apps
 import nixconf.moss.data.Brightness
 import nixconf.moss.data.Files
@@ -486,6 +487,31 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         weatherOnHome = m
         prefs.weatherOnHome = m
         recomputeAmbient()
+    }
+
+    /** Agent notifications (AgentPushService): the Settings toggle. */
+    var agentPushes by mutableStateOf(prefs.agentPushes)
+        private set
+
+    fun chooseAgentPushes(on: Boolean) {
+        agentPushes = on
+        prefs.agentPushes = on
+        if (on) AgentPushService.start(context) else AgentPushService.stop(context)
+    }
+
+    fun batteryExempt() = AgentPushService.batteryExempt(context)
+
+    /** Asks to lift battery optimisation; once lifted, app info (HyperOS's Autostart lives there). */
+    fun askBatteryExempt() {
+        if (batteryExempt()) {
+            openAppDetails()
+        } else {
+            try {
+                context.startActivity(AgentPushService.batteryIntent(context))
+            } catch (_: ActivityNotFoundException) {
+                openSystem(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            }
+        }
     }
 
     fun chooseSunPaper(on: Boolean) {

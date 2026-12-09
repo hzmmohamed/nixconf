@@ -93,6 +93,8 @@
       self.nixosModules.data-usage
       # Counts for the phone launcher's hints, passed on by /routes (features/phone-status.nix).
       self.nixosModules.phone-status
+      # Tailnet push server for agent "done / needs input" (features/ntfy.nix).
+      self.nixosModules.ntfy
 
       self.nixosModules.powersave
 

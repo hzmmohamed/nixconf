@@ -1150,6 +1150,10 @@ PR's CI run, the branch's pre-release `moss-alpha-<branch>` holds "Moss α".
   (full-screen gestures only work with its own launcher); accept that.
 - [ ] **Keep it alive**: Settings → Apps → Moss α → Battery saver → No
   restrictions; in recents, long-press Moss α → lock.
+- [ ] **Agent notifications** (on by default): Moss settings → Agent
+  notifications → allow notifications, tap "Keep listening in the
+  background" and allow; Settings → Apps → Moss α → Autostart → on. Check:
+  after an hour idle, a "Claude done" push arrives and its tap opens T3.
 - [ ] **Termux** (for `ssh b`, `ssh p`, `ssh m`), in Termux:
 
   ```bash

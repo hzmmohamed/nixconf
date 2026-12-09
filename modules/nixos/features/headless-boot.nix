@@ -264,7 +264,7 @@
           }
           {
             assertion = on cfg.notify -> cfg.notify.topicFile != null;
-            message = "preferences.headlessBoot.notify needs notify.topicFile (or preferences.agents.ntfy.enable).";
+            message = "preferences.headlessBoot.notify needs notify.topicFile (or preferences.agents.ntfy.url).";
           }
         ];
       }
