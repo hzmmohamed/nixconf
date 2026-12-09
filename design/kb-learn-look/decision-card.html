@@ -1,0 +1,50 @@
+<!-- kb Learn, the look (round 3): decision card. Page: design/kb-learn-look/kb-learn-look.html. -->
+<style>
+  .dc { display: grid; gap: 10px; font-size: 14px; line-height: 1.4; }
+  .dc-q { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; background: var(--card); }
+  .dc-q h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .dc-q h3 b { color: var(--muted-foreground); margin-inline-end: 6px; }
+  .dc-strip { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin: 0 0 8px; }
+  .dc-strip figure { margin: 0; }
+  .dc-strip img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); }
+  .dc-strip figcaption { font-size: 11px; color: var(--muted-foreground); padding-top: 2px; }
+  .dc-strip figure.rec img { border-color: var(--success); box-shadow: 0 0 0 1px var(--success); }
+  .dc-picked { border-style: dashed; }
+  .dc-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dc-opts label { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+  .dc-opts input { accent-color: var(--primary); margin: 0; }
+  .dc-opts label:has(input:checked) { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+  .dc-opts small { color: var(--muted-foreground); }
+  .dc-rec { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--success); }
+  .dc-why { margin: 8px 0 0; color: var(--muted-foreground); }
+  .dc-why i { font-style: normal; white-space: nowrap; border: 1px solid var(--border); border-radius: 99px; padding: 0 7px; font-size: 12px; }
+  .dc-answer { display: flex; gap: 8px; align-items: center; border: 1px dashed var(--border); border-radius: var(--radius); padding: 8px 10px; }
+  .dc-answer output { flex: 1; font-family: var(--font-mono); user-select: all; }
+  .dc-answer button { font: inherit; padding: 6px 12px; border: 0; border-radius: var(--radius); background: var(--primary); color: var(--primary-foreground); cursor: pointer; }
+</style>
+<div class="dc">
+<div class="dc-q" data-q="1"><h3><b>1</b>How much should the outline column show?</h3><div class="dc-strip"><figure><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/Now-1.webp" alt="Now"><figcaption>Now</figcaption></figure><figure class="rec"><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/1A.webp" alt="1A"><figcaption>1A Quiet tree</figcaption></figure><figure><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/1B.webp" alt="1B"><figcaption>1B One list at a time</figcaption></figure><figure><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/1C.webp" alt="1C"><figcaption>1C Today first</figcaption></figure></div><div class="dc-opts"><label><input type="radio" name="q1" value="A"><span><b>1A</b> Quiet tree <small>1 d</small></span><span class="dc-rec">Rec</span></label><label><input type="radio" name="q1" value="B"><span><b>1B</b> One list <small>1 d</small></span></label><label><input type="radio" name="q1" value="C"><span><b>1C</b> Today first <small>1.5 d</small></span></label></div><p class="dc-why">One line a question, relations on hover: 164 words become 49. <i>Progressive disclosure</i></p></div>
+<div class="dc-q" data-q="2"><h3><b>2</b>How should the talk read while the tutor writes?</h3><div class="dc-strip"><figure><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/Now-2.webp" alt="Now"><figcaption>Now</figcaption></figure><figure class="rec"><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/2A.webp" alt="2A"><figcaption>2A Chat</figcaption></figure><figure><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/2B.webp" alt="2B"><figcaption>2B Transcript</figcaption></figure><figure><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/2C.webp" alt="2C"><figcaption>2C Turn cards</figcaption></figure></div><div class="dc-opts"><label><input type="radio" name="q2" value="A"><span><b>2A</b> Chat <small>2 d</small></span><span class="dc-rec">Rec</span></label><label><input type="radio" name="q2" value="B"><span><b>2B</b> Transcript <small>1.5 d</small></span></label><label><input type="radio" name="q2" value="C"><span><b>2C</b> Turn cards <small>2 d</small></span></label></div><p class="dc-why">Your turns as bubbles, prose full width, words fade in where they land. <i>Jakob’s law</i></p></div>
+<div class="dc-q" data-q="3"><h3><b>3</b>Which overall look for Learn?</h3><div class="dc-strip"><figure><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/Now-3.webp" alt="Now"><figcaption>Now</figcaption></figure><figure class="rec"><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/3A.webp" alt="3A"><figcaption>3A Calm paper</figcaption></figure><figure><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/3B.webp" alt="3B"><figcaption>3B Dense tool</figcaption></figure><figure><img src="/home/hfahmi/.t3/worktrees/nixconf/t3-4498700d-a5b5ab025d41b579/design/kb-learn-look/thumbs/3C.webp" alt="3C"><figcaption>3C Kind colours</figcaption></figure></div><div class="dc-opts"><label><input type="radio" name="q3" value="A"><span><b>3A</b> Calm paper <small>with 1A+2A</small></span><span class="dc-rec">Rec</span></label><label><input type="radio" name="q3" value="B"><span><b>3B</b> Dense tool <small>0.5 d</small></span></label><label><input type="radio" name="q3" value="C"><span><b>3C</b> Kind colours <small>1 d</small></span></label></div><p class="dc-why">Fewer rules, one ink, an ink wash instead of black plates. <i>Signal over noise</i></p></div>
+<div class="dc-q" data-q="4"><h3><b>4</b>How much should things move?</h3><div class="dc-opts"><label><input type="radio" name="q4" value="A"><span><b>4A</b> Quiet tiers <small>0.5 d</small></span><span class="dc-rec">Rec</span></label><label><input type="radio" name="q4" value="B"><span><b>4B</b> Still <small>0.2 d</small></span></label><label><input type="radio" name="q4" value="C"><span><b>4C</b> Expressive <small>1 d</small></span></label></div><p class="dc-why">kb’s 90/170/210 ms, fades and small moves; reduced motion keeps fades. <i>Feedback within 400 ms</i></p></div>
+<div class="dc-answer"><output id="dc-out">Tap your picks, then paste this as your reply</output><button id="dc-copy">Copy</button></div>
+</div>
+<script>
+(() => {
+  const out = document.getElementById("dc-out");
+  const qs = [...document.querySelectorAll(".dc-q")];
+  const picked = new Map(qs.map(q => [q, q.querySelector("input:checked")?.value]));
+  const compose = () => {
+    const parts = qs.map(q => {
+      const c = q.querySelector("input:checked"); if (!c || c.value === picked.get(q)) return null; // unchanged agent picks are not answers
+      return /^[A-Z]$/.test(c.value) ? q.dataset.q + c.value : `${q.dataset.q}:${c.value}`;
+    }).filter(Boolean);
+    if (parts.length) out.textContent = parts.join(" ");
+  };
+  qs.forEach(q => q.querySelectorAll("input").forEach(i => i.onchange = compose));
+  document.getElementById("dc-copy").onclick = e => {
+    navigator.clipboard?.writeText(out.textContent).then(() => { e.target.textContent = "Copied"; }, () => {});
+    getSelection().selectAllChildren(out);
+  };
+})();
+</script>
