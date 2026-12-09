@@ -74,6 +74,7 @@
       self.nixosModules.dictation-lab
       self.nixosModules.openrgb
       self.nixosModules.attn
+      self.nixosModules.kb
       self.nixosModules.spotify
       self.nixosModules.gis
       self.nixosModules.gaming

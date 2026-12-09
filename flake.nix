@@ -76,6 +76,11 @@
     # nixpkgs: attn's own package keeps the store path attn's CI builds, so a
     # cache it pushes to can serve deploys.
     attn.url = "git+ssh://git@github.com/hzmmohamed/attn";
+    # kb, the knowledge base CLI and its Learn page server (features/kb.nix).
+    # Private, fetched like attn over the owner's GitHub SSH key, and for the
+    # same reason NOT following our nixpkgs: kb's own store paths stay
+    # cacheable.
+    kb.url = "git+ssh://git@github.com/hzmmohamed/kb";
   };
 
   outputs = inputs: inputs.flake-parts.lib.mkFlake {inherit inputs;} (inputs.import-tree ./modules);

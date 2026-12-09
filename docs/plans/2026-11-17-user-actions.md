@@ -1060,6 +1060,35 @@ see it). The key only passes through `/tmp`:
       butternut now show OK in the job summary, and `attn-wiring`, `phone-profile`,
       `immich-peacelily-config` run.
 
+## CI: kb deploy key (GitHub Actions, once)
+
+Same as the attn key above, for the private kb input (`features/kb.nix`, hazel and
+butternut). Until it exists those hosts stay skipped in CI. A second key is needed:
+GitHub won't add one deploy key to two repos. CI gives it to `ssh` only for
+`hzmmohamed/kb` (`.github/actions/nix-setup`).
+
+- [ ] Create, install and delete the local copy:
+
+  ```fish
+  ssh-keygen -t ed25519 -N '' -C nixconf-ci-kb -f /tmp/nixconf-ci-kb
+  gh repo deploy-key add /tmp/nixconf-ci-kb.pub -R hzmmohamed/kb --title nixconf-ci
+  gh secret set KB_DEPLOY_KEY -R hzmmohamed/nixconf < /tmp/nixconf-ci-kb
+  rm /tmp/nixconf-ci-kb /tmp/nixconf-ci-kb.pub
+  ```
+
+- [ ] With both keys set, re-run the latest `ci` run: hazel and butternut show OK.
+      If they fail fetching kb instead, report it (the per-repo `ssh` wrapper in
+      nix-setup is the suspect).
+
+## kb: first deploy (hazel, butternut)
+
+`kb` and `kb-learn` are installed for your user, no service. After
+`just deploy butternut` / `just deploy hazel`:
+
+- [ ] `kb --help` works; `kb-learn` serves the Learn page on
+      <http://127.0.0.1:5175> (`PORT=… kb-learn` for another port). The tutor runs
+      the `claude` on PATH (`KB_CLAUDE=<path>` to override).
+
 ## attn: one-week local test (hazel + butternut, no cloud)
 
 Segments go to `/var/lib/attn-sink` (group `attn-sink`, synced by Syncthing between

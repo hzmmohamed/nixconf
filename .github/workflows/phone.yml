@@ -44,11 +44,13 @@ jobs:
         with:
           # versionCode is the commit count.
           fetch-depth: 0
-      # Nix + the GitHub cache, and the private attn input: phone-app reads the
-      # dictation server's URL from the host configs, which import attn.
+      # Nix + the GitHub cache, and the private attn and kb inputs: phone-app
+      # reads the dictation server's URL from the host configs, which import
+      # them.
       - uses: ./.github/actions/nix-setup
         with:
           attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
+          kb-key: ${{ secrets.KB_DEPLOY_KEY }}
       - name: Gradle cache (AGP, Kotlin, AndroidX from Maven)
         uses: actions/cache@v4
         with:
