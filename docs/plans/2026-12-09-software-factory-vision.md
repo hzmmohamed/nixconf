@@ -11,6 +11,9 @@ HEAD `9c70bbf07`) or in this repo; **[t3]** read in the T3 Code source at
 `~/experiments/t3code` (HEAD `b3803e53f3`); **[doc]** a web page, cited; **[A]** my judgement.
 Nothing in routelab or T3 was built, run or changed.
 
+Concept frames (the owner's morning, a change page, the team page, the in-app report sheet),
+drawn with the generated system tokens: `design/factory-vision/index.html`.
+
 Outline:
 
 0. The idea in one paragraph, and the name
