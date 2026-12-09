@@ -56,6 +56,19 @@ class Prefs(context: Context) {
         get() = p.getInt("brightnessMax", 0)
         set(v) = p.edit().putInt("brightnessMax", v).apply()
 
+    /** Agent notifications (AgentPushService): on by default. */
+    var agentPushes: Boolean
+        get() = p.getBoolean("agentPushes", true)
+        set(v) = p.edit().putBoolean("agentPushes", v).apply()
+
+    /** The listener's memory: the last ntfy message ids shown, and the server time read through. */
+    var pushSeen: List<String>
+        get() = p.getString("pushSeen", null)?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
+        set(v) = p.edit().putString("pushSeen", v.joinToString("\n")).apply()
+    var pushThrough: Long?
+        get() = p.getLong("pushThrough", -1L).takeIf { it >= 0 }
+        set(v) = p.edit().putLong("pushThrough", v ?: -1L).apply()
+
     var syncthingKey: String
         get() = p.getString("syncthingKey", "")!!
         set(v) = p.edit().putString("syncthingKey", v.trim()).apply()

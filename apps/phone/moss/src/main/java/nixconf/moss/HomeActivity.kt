@@ -81,6 +81,8 @@ class HomeActivity : ComponentActivity() {
         super.onResume()
         model.onShown()
         model.media.resume()
+        // Agent notifications: back up if HyperOS stopped the listener (no-op when running).
+        nixconf.moss.data.AgentPushService.start(this)
     }
 
     override fun onPause() {

@@ -13,6 +13,11 @@ Swipe up anywhere for every app A to Z with search on top (only apps unless Sett
   background: butternut's `/routes` and battery, peacelily's llama-swap,
   Syncthing-Fork on the phone. Hosts and links come from `core`'s generated
   `assets/fleet.json` (`nix run .#phone-fleet`).
+- Agent notifications, the one background job: `data/AgentPushService`, a foreground
+  service holding butternut's ntfy stream (registry service `ntfy`; the protocol of
+  `agent-ntfy-listen` in `agent-common.nix`). Needs input / done / host alerts on their
+  own channels, one notification per project; tap opens T3. Settings → Agent
+  notifications turns it off and asks for the battery exemption HyperOS needs.
 - Logic with JVM tests: `src/main/java/nixconf/moss/model/` (ranking, hints,
   devices, gestures, day clock, commands). Fixtures only: no real usage data.
 - Build and test: `nix run .#phone-app -- test`, `nix run .#phone-app -- build --alpha moss`.

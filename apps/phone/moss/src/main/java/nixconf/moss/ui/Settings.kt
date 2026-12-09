@@ -104,6 +104,11 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
         calendar = granted
         if (granted) m.refreshAmbient(net = false) else m.openAppDetails()
     }
+    var notify by remember(m.page) { mutableStateOf(context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) }
+    val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notify = granted
+        if (!granted) m.openAppDetails()
+    }
     Screen(topBar = { TopBar("Moss", nav = NavIcon.Back, navLabel = "Back", onNav = { m.page = Page.Home }) }) {
         tick.let {}
         Section("Setup")
@@ -158,6 +163,44 @@ fun SettingsScreen(m: HomeModel, onBecomeHome: () -> Unit, onPickImage: () -> Un
             }
         }
         SettingsRow("How Moss works", trailing = SettingsTrailing.Chevron) { m.page = Page.Help }
+
+        Section("Agent notifications")
+        SettingsRow(
+            "Agent notifications",
+            supporting = if (m.agentPushes) {
+                "On: a T3 / Claude thread on any host needs input or is done, a host is up or hot. Over the tailnet, from butternut"
+            } else {
+                "Off: Moss doesn't listen"
+            },
+            trailing = SettingsTrailing.Toggle(m.agentPushes) { on ->
+                m.chooseAgentPushes(on)
+                if (on && !notify) askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            },
+        )
+        if (m.agentPushes) {
+            if (!notify) {
+                SettingsRow(
+                    "Allow notifications",
+                    supporting = "Not allowed yet: tap to allow, or Moss listens and shows nothing",
+                    supportingColor = GroveTheme.colors.warning,
+                    trailing = SettingsTrailing.Chevron,
+                ) { askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+            }
+            val exempt = remember(tick, m.page) { m.batteryExempt() }
+            SettingsRow(
+                "Keep listening in the background",
+                supporting = if (exempt) {
+                    "Allowed. On HyperOS also keep Autostart on in Moss's app info (tap)"
+                } else {
+                    "HyperOS stops the listener after a while, so pushes stop when the phone is idle: tap to let Moss run (battery optimisation off)"
+                },
+                supportingColor = if (exempt) Color.Unspecified else GroveTheme.colors.warning,
+                trailing = SettingsTrailing.Chevron,
+            ) {
+                m.askBatteryExempt()
+                tick++
+            }
+        }
 
         Section("Home")
         SettingsRow("Apps on home and hidden", supporting = "${m.favouriteEntries.size} of 6 on home · ${m.hidden.size} hidden", trailing = SettingsTrailing.Chevron) { m.page = Page.Apps }

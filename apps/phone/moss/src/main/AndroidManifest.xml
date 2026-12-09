@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Moss: the phone's home screen. Default home app (HOME category); HyperOS then uses
-     three-button navigation (design §3). Status is pulled when home shows. One service:
-     MossListener, a notification listener the system binds once the user grants notification
+     three-button navigation (design §3). Status is pulled when home shows. Two services:
+     AgentPushService (agent notifications, below) and MossListener, a notification listener the system binds once the user grants notification
      access (Settings → Now playing; off until then). Moss does no work in it and ignores
      notification contents: it exists only because MediaSessionManager.getActiveSessions needs
      a listener owned by the caller. Players' sessions are watched only while home is resumed. -->
@@ -32,6 +32,14 @@
          signing key (Moss α and Grove α share the alpha key). -->
     <uses-permission android:name="nixconf.grove.permission.DIARY_STATE" />
     <uses-permission android:name="nixconf.grove.alpha.permission.DIARY_STATE" />
+    <!-- Agent notifications (AgentPushService): a foreground service holding butternut's ntfy
+         stream over the tailnet, back after a reboot or an update, and allowed to keep running
+         on HyperOS once the user lifts battery optimisation (Settings → Agent notifications). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Search lists every launchable activity; the apps the commands open by package. -->
     <queries>
@@ -95,6 +103,25 @@
         <receiver
             android:name=".data.TermuxResultReceiver"
             android:exported="false" />
+
+        <!-- Agent notifications: specialUse, as no other type fits a long-lived push stream
+             (dataSync is capped at 6 h a day and can't start at boot). -->
+        <service
+            android:name=".data.AgentPushService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Holds a connection to the user's own ntfy server for agent notifications" />
+        </service>
+        <receiver
+            android:name=".data.AgentPushBoot"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Now playing (design/moss-media): the access getActiveSessions needs. Bound by the
              system only after the user grants notification access. -->
