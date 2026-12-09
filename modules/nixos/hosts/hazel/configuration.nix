@@ -75,6 +75,7 @@
       self.nixosModules.remote-deploy
       self.nixosModules.wifi-home
       self.nixosModules.syncthing
+      self.nixosModules.sharepoint
 
       self.nixosModules.powersave
       self.nixosModules.battery-notify
@@ -118,6 +119,13 @@
     time.timeZone = "Africa/Cairo";
 
     preferences.bibata-cursor.enable = true;
+
+    # SharePoint (TfC), same layout as butternut (features/sharepoint.nix).
+    # Sign in once here (`sharepoint login`), then `sharepoint add-project
+    # <link>`. Scheduled copies pause on metered links (pauseOnMetered).
+    preferences.sharepoint.mountDir = "work/tfc/sharepoint";
+    preferences.sharepoint.projectsDir = "work/tfc";
+    preferences.sharepoint.bookmark = "TfC projects";
 
     # Swap behind zram; small, the disk is 256 GB.
     preferences.memoryGuard.swapfileSize = 8 * 1024;
