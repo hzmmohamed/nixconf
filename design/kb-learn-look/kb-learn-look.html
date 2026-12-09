@@ -683,6 +683,201 @@
   .app .lk-fold .chev { transition: none; }
 }
 
+/* NEW: kb-learn-canvas (2026-12-09, design/kb-learn-canvas): the canvas's camera, zoom dock, map, trail, signposts,
+   levels of detail, question hues and motion. All NEW. Motion follows kb's three tiers (--motion-fast/base/slow) and
+   Fluid Functionalism's rules: springs, not tweens, for enters (an interrupted move turns from where it is); exits are
+   tweens one tier quicker; the bigger the thing that moves, the slower its spring, so the camera gets its own tier;
+   only transform and opacity move. Reduced motion keeps fades and colour, drops travel. Hues are the chart palette's
+   (--data-*), used as an identity per question branch, never for status. */
+.app {
+  --motion-camera: 320ms; --motion-exit: 120ms;
+  --ease-spring: linear(0, 0.049, 0.156, 0.283, 0.408, 0.522, 0.620, 0.702, 0.769, 0.822, 0.864, 0.897, 0.922, 0.941, 0.956,
+    0.967, 0.976, 0.982, 0.987, 0.990, 1);
+  --ease-exit: cubic-bezier(.4, 0, 1, 1);
+  --map-w: 216px; --inv: 1; --inv1: 1;
+}
+.app .i-minus { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8h9'/%3E%3C/svg%3E"); }
+.app .i-fit { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10'/%3E%3C/svg%3E"); }
+.app .i-map { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4l3.5-1.5 4 1.5 3.5-1.5v9.5L10 13.5 6 12l-3.5 1.5zM6 2.5V12M10 4v9.5'/%3E%3C/svg%3E"); }
+.app .i-keys { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4h11a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4.5 7h.5M7 7h.5M9.5 7h.5M12 7h.5M5 9.5h6'/%3E%3C/svg%3E"); }
+.app .i-arrow { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8h10M9 4l4 4-4 4'/%3E%3C/svg%3E"); }
+.app .i-play { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 3.5v9l7-4.5z'/%3E%3C/svg%3E"); }
+.app .i-pause { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 3.5v9M10.5 3.5v9'/%3E%3C/svg%3E"); }
+
+/* the canvas: it takes every press, wheel and pinch inside it; the page never scrolls or zooms from here */
+.app .cvx { touch-action: none; overscroll-behavior: contain; cursor: grab; outline: none; user-select: none; -webkit-user-select: none; }
+.app .cvx.panning { cursor: grabbing; }
+.app .cvx:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+.app .cvx .world { will-change: transform; }
+.app .cvx .pc { cursor: default; }
+.app .cvx .pc:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.app .cvx .pc.pending { display: none; }
+.app .cvx .pc.in { animation: cvx-in var(--motion-slow) var(--ease-spring) both; }
+.app .cvx .rg.flash { animation: cvx-flash 1400ms var(--ease-exit) both; }
+.app .cvx .rg { transition: background-color var(--motion-base), border-color var(--motion-base); }
+@keyframes cvx-in { from { opacity: 0; transform: translateY(12px) scale(.98); } }
+@keyframes cvx-fade { from { opacity: 0; } }
+@keyframes cvx-flash { 0%, 35% { box-shadow: 0 0 0 3px var(--focus); } 100% { box-shadow: 0 0 0 3px transparent; } }
+.app .cvx.rm .pc.in { animation-name: cvx-fade; animation-duration: var(--motion-base); }
+@media (prefers-reduced-motion: reduce) { .app .cvx .pc.in { animation-name: cvx-fade; animation-duration: var(--motion-base); } }
+.app .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* the zoom dock: a toolbar on the canvas's bottom start corner. Buttons 32 px (40 on the phone), tooltips name the key */
+.app .dock { position: absolute; left: 16px; bottom: 16px; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 4px;
+  background: var(--surface-container-low); border: 1px solid var(--hairline-strong); border-radius: var(--radius-panel); }
+.app .db { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 32px; height: 32px;
+  padding: 0 6px; border: 0; border-radius: var(--radius-control); background: none; color: var(--fg); font: 500 13px/16px var(--font-ui);
+  cursor: pointer; transition: background-color var(--motion-fast); font-variant-numeric: tabular-nums; }
+.app .db:hover { background: var(--tint10); }
+.app .db:active { background: var(--tint16); }
+.app .db:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.app .db[aria-pressed="true"], .app .db.on { background: var(--inverse-surface); color: var(--on-inverse-surface); }
+.app .db.pct { min-width: 60px; }
+.app .dock-sep { width: 1px; height: 20px; margin: 0 4px; background: var(--hairline); }
+.app .ph .dock, .app.ph .dock { left: 12px; bottom: 28px; }
+.app.ph .db { min-width: 40px; height: 40px; }
+.app .tip { position: absolute; left: 50%; bottom: calc(100% + 10px); z-index: 4; display: inline-flex; align-items: center; gap: 8px;
+  padding: 4px 8px; border-radius: var(--radius-control); background: var(--inverse-surface); color: var(--on-inverse-surface);
+  font: 500 12px/16px var(--font-ui); white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 2px);
+  transition: opacity var(--motion-exit) var(--ease-exit), transform var(--motion-exit) var(--ease-exit); }
+.app .tip .kbd { background: color-mix(in srgb, var(--on-inverse-surface) 18%, transparent); color: inherit; }
+.app .db:hover .tip, .app .db:focus-visible .tip { opacity: 1; transform: translate(-50%, 0);
+  transition: opacity var(--motion-fast) var(--ease-spring) 350ms, transform var(--motion-fast) var(--ease-spring) 350ms; }
+.app .dock .seg { border: 0; gap: 2px; }
+.app .zmenu { left: 16px; bottom: 60px; min-width: 220px; }
+.app .zmenu .mi { cursor: pointer; }
+.app .zmenu .mi:hover, .app .zmenu .mi:focus-visible { background: var(--tint10); outline: none; }
+.app .zmenu .mi .kbd { margin-inline-start: auto; }
+
+/* the map: the whole inquiry in miniature, the view as a frame; click or drag it to travel */
+.app .mmap { position: absolute; right: 16px; bottom: 16px; z-index: 3; width: var(--map-w); padding: 4px 6px 6px;
+  background: var(--surface-container-low); border: 1px solid var(--hairline-strong); border-radius: var(--radius-panel); }
+.app .mmap-h { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 0 2px 2px; font: 500 12px/16px var(--font-ui); color: var(--fg-muted); }
+.app .mmap-h .db { min-width: 24px; height: 24px; padding: 0 4px; color: var(--fg-muted); }
+.app .mmap svg { display: block; width: 100%; height: auto; border-radius: 4px; background: var(--surface); cursor: pointer; touch-action: none; }
+.app .mm-rg { fill: var(--surface-container-high); stroke: var(--hairline-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.app .mm-rg.open { fill: none; stroke-dasharray: 3 2; }
+.app .mm-pc { fill: var(--hairline); }
+.app .mm-pc.now { fill: var(--outline); }
+.app .mm-dim { fill: color-mix(in srgb, var(--surface) 50%, transparent); fill-rule: evenodd; }
+.app .mm-vp { fill: none; stroke: var(--fg); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.app .mm-ping { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0; }
+.app .mm-ping.on { animation: cvx-ping 1100ms var(--ease-exit) 3; }
+.app .cvx.rm .mm-ping.on { animation: cvx-blink 1100ms linear 3; }
+@media (prefers-reduced-motion: reduce) { .app .mm-ping.on { animation-name: cvx-blink; } }
+@keyframes cvx-ping { from { opacity: 1; transform: scale(.2); } to { opacity: 0; transform: scale(1.6); } }
+@keyframes cvx-blink { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+.app .mm-ping { transform-box: fill-box; transform-origin: center; }
+.app .mmap.transient { left: 16px; right: auto; bottom: 64px; opacity: 0; transform: translateY(6px); pointer-events: none;
+  transition: opacity var(--motion-exit) var(--ease-exit), transform var(--motion-exit) var(--ease-exit); }
+.app .cvx.moving .mmap.transient, .app .mmap.transient.pinned { opacity: 1; transform: none; pointer-events: auto;
+  transition: opacity var(--motion-base) var(--ease-spring), transform var(--motion-base) var(--ease-spring); }
+.app .mmap.off { display: none; }
+.app.ph .mmap { --map-w: 132px; right: 12px; bottom: 28px; }
+.app.ph .mmap-h { display: none; }
+.app.ph .cvx[data-lod="three"][data-level="far"] .rg-h { font-size: calc(12px * var(--inv)); max-width: calc(100% - 4px); padding: calc(2px * var(--inv)) calc(4px * var(--inv)); }
+.app.ph .cvx[data-lod="three"][data-level="far"] .rg-h > span:nth-child(2) { -webkit-line-clamp: 2; }
+
+/* the trail: where the view's centre is, as a path of questions; each step travels there */
+.app .trail { position: absolute; left: 12px; top: 10px; z-index: 2; display: flex; align-items: center; gap: 0; max-width: calc(100% - 24px);
+  padding: 2px; border-radius: var(--radius-control); background: color-mix(in srgb, var(--surface) 90%, transparent); font: 500 13px/20px var(--font-ui); }
+.app .trail button { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 300px; padding: 2px 6px; border: 0; border-radius: var(--radius-control);
+  background: none; color: var(--fg-muted); font: inherit; cursor: pointer; white-space: nowrap; }
+.app .trail button span { overflow: hidden; text-overflow: ellipsis; }
+.app .trail button:last-child { color: var(--fg); }
+.app .trail button:hover { background: var(--tint10); }
+.app .trail button:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+.app .trail .sep { color: var(--fg-faint); padding: 0 1px; }
+.app .trail .hd { width: 8px; height: 8px; flex: none; border-radius: var(--radius-pill); background: var(--h, var(--fg-faint)); }
+.app.ph .trail { font-size: 14px; }
+
+/* signposts: a question or a new piece off screen, pinned to the edge in its direction */
+.app .edges { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.app .ech { position: absolute; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: 6px; height: 28px; max-width: 240px;
+  padding: 0 10px; border: 1px solid var(--hairline-strong); border-radius: var(--radius-pill); background: var(--surface-container-low); color: var(--fg);
+  font: 500 12px/16px var(--font-ui); white-space: nowrap; cursor: pointer; pointer-events: auto; animation: cvx-fade var(--motion-base) both; }
+.app .ech .t { overflow: hidden; text-overflow: ellipsis; }
+.app .ech .i { width: 12px; height: 12px; transform: rotate(var(--a, 0deg)); color: var(--h, var(--fg-muted)); }
+.app .ech.new { border-color: var(--fg); padding-inline-start: 8px; }
+.app .ech.new::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: var(--radius-pill); background: var(--accent); }
+.app .ech:hover { background: var(--surface-container); }
+.app .ech:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* replay caption and the keys panel */
+.app .rcap { position: absolute; left: 50%; bottom: 16px; z-index: 3; transform: translateX(-50%); width: min(520px, calc(100% - 520px));
+  display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; background: var(--surface-container-low); border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-panel); animation: cvx-fade var(--motion-base) both; }
+.app.ph .rcap { width: calc(100% - 24px); bottom: 84px; }
+.app .rcap[hidden], .app .keys[hidden], .app .zmenu[hidden] { display: none; }
+.app .keys { position: absolute; right: 16px; top: 12px; z-index: 4; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; align-items: center;
+  padding: 12px 14px; background: var(--surface-container-low); border: 1px solid var(--hairline-strong); border-radius: var(--radius-panel); font-size: 13px; }
+.app .keys .h2 { grid-column: 1 / -1; font-size: var(--size-body); line-height: 20px; }
+.app .keys .kbd { justify-self: start; }
+
+/* levels of detail: the world scales, the words do not. --inv is 1/zoom; text measured in it keeps its size on screen */
+.app .pc-sum { display: none; position: absolute; inset: 0; flex-direction: column; gap: calc(4px * var(--inv)); overflow: hidden;
+  padding: calc(10px * var(--inv)) calc(12px * var(--inv)); }
+.app .pc-sum .k { font: 500 calc(12px * var(--inv))/1.35 var(--font-ui); color: var(--fg-muted); }
+.app .pc-sum b { font: 500 calc(16px * var(--inv))/1.3 var(--font-ui); color: var(--fg); }
+.app .pc-sum .g { font: 400 calc(14px * var(--inv))/1.35 var(--font-ui); color: var(--fg-muted); }
+.app .pc-t { display: none; }
+.app .wt { position: absolute; left: 32px; bottom: calc(100% - 72px); width: 440px; }
+.app .cvx:not([data-level="near"]) .pc.old, .app .cvx[data-small] .pc.old { opacity: .8; }
+/* three levels (3A): mid = text sheets become their gist, pictures stay under a title strip; far = blocks under question plates */
+.app .cvx[data-lod="three"][data-level="mid"] .pc:not(.pic) > :not(.pc-sum) { visibility: hidden; }
+.app .cvx[data-lod="three"][data-level="mid"] .pc:not(.pic) .pc-sum { display: flex; }
+.app .cvx[data-lod="three"][data-level="mid"] .pc.pic .pc-h { position: absolute; z-index: 1; left: 0; right: 0; top: 0; margin: 0;
+  padding: calc(6px * var(--inv)) calc(10px * var(--inv)); border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+  background: color-mix(in srgb, var(--surface-container-low) 94%, transparent); border-bottom: 1px solid var(--hairline-soft);
+  font-size: calc(14px * var(--inv)); line-height: 1.3; color: var(--fg); gap: calc(6px * var(--inv)); white-space: nowrap; overflow: hidden; }
+.app .cvx[data-lod="three"][data-level="mid"] .pc.pic .pc-h > :not(.pc-t) { display: none; }
+.app .cvx[data-lod="three"][data-level="mid"] .pc.pic .pc-t { display: block; overflow: hidden; text-overflow: ellipsis; }
+.app .cvx[data-lod="three"][data-level="far"] .pc > * { visibility: hidden; }
+.app .cvx[data-lod="three"][data-level="far"] .pc { background: color-mix(in srgb, var(--h, var(--fg-faint)) 26%, var(--surface-container-low));
+  border-color: transparent; opacity: 1; }
+.app .cvx[data-level="far"] .lnt, .app .cvx[data-level="far"] .rg .lbl, .app .cvx[data-level="far"] .wt .meta { display: none; }
+/* cards at a distance (3C): below 60% every sheet, pictures too, becomes its gist */
+.app .cvx[data-lod="cards"][data-level="far"] .pc > :not(.pc-sum) { visibility: hidden; }
+.app .cvx[data-lod="cards"][data-level="far"] .pc .pc-sum { display: flex; }
+/* questions and the inquiry's title keep their size on screen. Midway: one line in the area's head band; far: a plate in the middle */
+.app .cvx:is([data-lod="three"], [data-lod="cards"]):not([data-level="near"]) .rg-h,
+.app .cvx[data-lod="labels"][data-small] .rg-h { inset: calc(8px * var(--inv)) calc(12px * var(--inv)) auto; gap: calc(6px * var(--inv));
+  font-size: min(calc(var(--size-read) * var(--inv)), 34px); line-height: 1.25; white-space: nowrap; }
+.app .cvx:is([data-lod="three"], [data-lod="cards"]):not([data-level="near"]) .rg-h > span:nth-child(2),
+.app .cvx[data-lod="labels"][data-small] .rg-h > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.app .cvx:is([data-lod="three"], [data-lod="cards"]):not([data-level="near"]) .rg-h .i,
+.app .cvx[data-lod="labels"][data-small] .rg-h .i { width: 1em; height: 1em; }
+.app .cvx:is([data-lod="three"], [data-lod="cards"]):not([data-level="near"]) .rg-h .m,
+.app .cvx[data-lod="labels"][data-small] .rg-h .m { display: none; }
+.app .cvx[data-lod="three"][data-level="far"] .rg-h { inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: max-content;
+  max-width: calc(100% - 16px); flex-direction: column; gap: 0; text-align: center; white-space: normal; font-size: calc(14px * var(--inv));
+  padding: calc(4px * var(--inv)) calc(10px * var(--inv)); border-radius: calc(6px * var(--inv));
+  background: color-mix(in srgb, var(--surface-container-low) 92%, transparent); }
+.app .cvx[data-lod="three"][data-level="far"] .rg-h .i { display: none; }
+.app .cvx[data-level="far"] .rg-h { z-index: 2; max-height: calc(100% - 4px); overflow: hidden; }
+.app .cvx[data-lod="three"][data-level="far"] .rg-h > span:nth-child(2) { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; white-space: normal; }
+.app .cvx[data-level="far"] .rg.sub .rg-h { display: none; }
+.app .cvx:is([data-lod="three"], [data-lod="cards"]):not([data-level="near"]) .wt,
+.app .cvx[data-lod="labels"][data-small] .wt { width: calc(440px * var(--inv1)); }
+.app .cvx:is([data-lod="three"], [data-lod="cards"]):not([data-level="near"]) .wt .h1,
+.app .cvx[data-lod="labels"][data-small] .wt .h1 { font-size: calc(var(--size-h1) * var(--inv1)); line-height: 1.25; }
+.app .cvx:is([data-lod="three"], [data-lod="cards"]):not([data-level="near"]) .wt .meta { font-size: calc(12px * var(--inv1)); line-height: 1.4; }
+.app .cvx:is([data-lod="three"], [data-lod="cards"]):not([data-level="near"]) .lnt { font-size: calc(12px * var(--inv)); }
+.app .cvx:not([data-level="near"]) .rg .lbl { font-size: calc(12px * var(--inv)); line-height: 1.3; left: calc(14px * var(--inv)) !important; bottom: calc(10px * var(--inv)) !important; }
+
+/* question hues: one per branch of the question tree, from the chart palette; areas tint, the map and the outline repeat it */
+.app .h-a { --h: var(--data-3); } .app .h-b { --h: var(--data-7); } .app .h-c { --h: var(--data-5); }
+.app .h-d { --h: var(--data-4); } .app .h-e { --h: var(--data-2); }
+.app [data-hue="tint"] .rg[class*="h-"] { background: color-mix(in srgb, var(--h) 9%, var(--surface)); border-color: color-mix(in srgb, var(--h) 45%, var(--hairline)); }
+.app [data-hue="tint"] .rg.sub[class*="h-"] { background: color-mix(in srgb, var(--h) 16%, var(--surface)); }
+.app [data-hue="tint"] .rg.open[class*="h-"] { background: color-mix(in srgb, var(--h) 4%, transparent); }
+.app :is([data-hue="tint"], [data-hue="mark"]) .rg[class*="h-"] .rg-h .i { color: var(--h); }
+.app :is([data-hue="tint"], [data-hue="mark"]) .lrow[class*="h-"] > .i { color: var(--h); }
+.app :is([data-hue="tint"], [data-hue="mark"]) .mm-rg[class*="h-"] { fill: color-mix(in srgb, var(--h) 30%, var(--surface)); stroke: var(--h); }
+.app :is([data-hue="tint"], [data-hue="mark"]) .mm-rg.open[class*="h-"] { fill: none; }
+.app [data-hue="none"] .trail .hd, .app [data-hue="none"] .ech .i { --h: var(--fg-faint); }
+.app [data-hue="none"] .cvx[data-level="far"] .pc { --h: var(--fg-faint); }
+
 /* kit:end */
 
 /* review:start — the review chrome. It is not the app: it uses only --rv-*
