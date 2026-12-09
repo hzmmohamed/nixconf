@@ -107,6 +107,7 @@
     # attn device id: an identifier, not a secret.
     services.attn.device.deviceId = "793382ed-6717-438c-a445-71ae704742c1";
     preferences.attn.sinkDevices = ["hazel" "butternut"];
+    preferences.kb.remoteDevices = ["hazel" "butternut"];
     # The test-week brain (attn device id, not a secret).
     preferences.attn.brain.enable = true;
     services.attn.brain.deviceId = "29717d11-d79a-4c83-8266-e34f58f37979";
