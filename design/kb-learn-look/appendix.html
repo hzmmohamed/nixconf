@@ -1,0 +1,131 @@
+<section class="rv-view" id="appendix">
+<details><summary>Is Effect UI what makes it look crude?</summary><div class="rv-notes">
+<p>No. What you see is styling, not the renderer. Effect UI writes plain DOM, and Pleat writes plain CSS classes. Today's Learn page is crude for three reasons, all in kb's own first-draft kit (<code>packages/web/src/kit/Style.ts</code>, mirrored from <code>design/_kit/kb.css</code>):</p>
+<ul>
+<li>every list row has a hairline and a sub-line;</li>
+<li>a chosen row is a black inverse plate;</li>
+<li>12 px muted text is everywhere.</li>
+</ul>
+<p>Motion is two transitions in the whole app (a piece's opacity and the canvas pan), and nothing honours reduced motion.</p>
+<p>The stack can do everything this page draws:</p>
+<ul>
+<li>CSS transitions and <code>@starting-style</code>.</li>
+<li>Exit animations. The <code>effect/ui/kit</code> transition helper waits on <code>getAnimations()</code> before it unmounts.</li>
+<li>View transitions. The renderer calls <code>document.startViewTransition</code> and skips it under reduced motion (<code>effect/src/ui/html/internal/dom.ts</code>).</li>
+</ul>
+<p>effectcn has 44 polished components on the same renderer, and the Fluid Functionalism port runs on Effect UI too.</p>
+<p>The stack's real limits are youth, not looks:</p>
+<ul>
+<li>effectcn is version 0.0.0, was created on 2 Dec 2026, and declares no licence.</li>
+<li>Neither project ships a streamed chat for Effect UI that is ready to take.</li>
+<li>Pleat's hover and focus states must be written by hand.</li>
+</ul>
+<p>One engineering trap is ours, not the stack's. <code>Session.ts</code> re-splices the whole reply string on every delta, which would restart a per-word fade. A reply must be rendered as keyed chunks, appended and never rebuilt.</p>
+</div></details>
+
+<details><summary>How this round was climbed (rubric and scores)</summary><div class="rv-notes">
+<p>Six rounds, each rendered at 1440×900 and 390×844 and scored 1–5 on legibility, scannability, accessibility, aesthetics, motion and consistency with kb-web (30 max).</p>
+<ul>
+<li>The recommended variants went from 21–24 in round 1 to 24–26 in round 4.</li>
+<li>Now scores 16 for the outline and 16 for the talk.</li>
+<li>Rounds 5 and 6 tested 16 px talk text and a sub-line on the chosen question. Neither gained, so both were reverted and the climb stopped.</li>
+</ul>
+<p>The full log: <a href="https://github.com/hzmmohamed/nixconf/blob/docs/kb-learn-look-design/design/kb-learn-look/climb.md">design/kb-learn-look/climb.md</a>.</p>
+</div></details>
+
+<details><summary>What we take from effectcn, and what we leave</summary><div class="rv-notes">
+<p>effectcn (effectcn.com, github.com/Effect-TS/effectcn) is the Effect team's shadcn-style copy-in registry over <code>effect/ui/kit</code>. It has 44 components, built with Tailwind 4, Inter and Geist. It declares no licence (GitHub reports none, and there is no LICENSE file).</p>
+<ul>
+<li><b>Take, as patterns:</b>
+<ul>
+<li>The headless kit parts it wraps: Tooltip (the relation card in 1A), Collapsible (the folds), Tabs (1B), Scroll Area (the talk log).</li>
+<li>Enter and exit through <code>data-starting-style</code> / <code>data-ending-style</code>.</li>
+<li>Collapsible height from <code>--collapsible-panel-height</code>.</li>
+<li>Tooltip motion: opacity plus scale 0.95, 150 ms.</li>
+<li>A 2 px focus ring with a 2 px offset.</li>
+<li>A base reduced-motion block.</li>
+</ul></li>
+<li><b>Leave:</b>
+<ul>
+<li>The code itself, until it has a licence. We re-implement the patterns in Pleat.</li>
+<li>Tailwind and shadcn's token names, Inter and Geist, and its 16 themes. kb has Linen, Juniper and Plex.</li>
+</ul></li>
+<li><b>Not there:</b> chat, message, stream, composer, tree, sidebar. We build these.</li>
+</ul></div></details>
+
+<details><summary>What we take from Fluid Functionalism, and what we leave</summary><div class="rv-notes">
+<p>Fluid Functionalism is Micka Touillaud's React component set, MIT. fff.timhanlon.com is Tim Hanlon's port of it to Effect UI and Foldkit, also MIT; its README says the port is largely machine-written and not yet reviewed.</p>
+<ul>
+<li><b>Take:</b>
+<ul>
+<li>Three motion tiers, where the bigger the thing, the slower it moves. kb already has 90, 170 and 210 ms, against FFF's roughly 80, 160 and 240.</li>
+<li>Exits run one tier quicker than entrances.</li>
+<li>Only opacity and transform animate.</li>
+<li>Reduced motion means "fewer and gentler, not none".</li>
+<li>One hover highlight that glides between rows.</li>
+<li>Hover and selected states are overlays (6% ink, an 11% accent wash), not new colours.</li>
+<li>Send and Stop swap by cross-fade: blur 4 px, scale 0.6.</li>
+<li>A shimmer on one line before the first word (ThinkingIndicator).</li>
+<li>Its streaming rule: space is added above, and lines are never re-wrapped, so streamed text never shifts what is already on screen.</li>
+<li>The ChatMessage and InputMessage anatomy: the send button sits inside the composer card.</li>
+<li>Two text colours.</li>
+</ul></li>
+<li><b>Leave:</b>
+<ul>
+<li>Its 13 px body. Reading stays 15 px (16 on the phone).</li>
+<li>Inter and its optical-size weight trick. kb is one family: Plex.</li>
+<li>Shadows for elevation. kb has none: hairlines and paper.</li>
+<li>Bouncy springs on large surfaces (shown as 4C, not recommended).</li>
+<li>Its blue accent.</li>
+<li>Any dependency on the port: it pins preview builds and its code is unreviewed. Reference only.</li>
+</ul></li>
+</ul></div></details>
+
+<details><summary>Design system used, and what this round adds</summary><div class="rv-notes">
+<p><code>design/_kit/kb.css</code>: kb's generated tokens (Linen paper, Juniper ink, chart colours, kb's three motion durations), the round 2 learn section, and this round's block at the end, headed <code>/* NEW: kb-learn-look */</code>. No new colours: every tint is <code>color-mix</code> on a kb token.</p>
+<p>All NEW, proposed for <code>packages/web/src/kit</code>:</p>
+<ul>
+<li>Type steps on <code>.lk</code>: ui 14/20, reading 15/24, meta 12/16, a 32 px row, a 16 px indent. Phone: 15, 16 and 13, with 44 px rows.</li>
+<li>Washes: <code>--lk-sel</code> (11% accent on paper), <code>--lk-hover</code> (6% ink), <code>--lk-chip</code> (10% accent).</li>
+<li>Easing: <code>--ease-out</code>, <code>--ease-in</code>, and <code>--ease-spring</code> (4C only).</li>
+<li>Components: the outline (<code>.lk-ol</code>, <code>.lk-row</code>, <code>.lk-dot</code>, <code>.lk-tip</code>, <code>.lk-fold</code>) and the talk (<code>.lk-talk</code>, <code>.lk-me</code>, <code>.lk-ai</code>, <code>.lk-pc</code>, <code>.lk-caret</code>, <code>.lk-think</code>, <code>.lk-comp</code>, <code>.lk-send</code>).</li>
+<li>Glyphs: send, stop, sequence, panel.</li>
+</ul>
+<p>The fonts are not embedded. IBM Plex Sans is named first and is installed on the desktop.</p>
+</div></details>
+
+<details><summary>Contrast (WCAG AA), computed from design/tokens/kb/tokens.json</summary><div class="rv-notes" id="contrast">CONTRAST_TABLE</div></details>
+
+<details><summary>Accessibility</summary><div class="rv-notes"><ul>
+<li><b>Keyboard:</b>
+<ul>
+<li>The outline is an ARIA tree: arrows move, Enter pans the canvas, and focus shows the same relation card as hover.</li>
+<li>Chips are buttons.</li>
+<li>Ctrl+Enter sends and Esc stops.</li>
+<li>O toggles the outline.</li>
+</ul></li>
+<li><b>Focus:</b> a 2 px Juniper ring with a 2 px offset on every control. The composer shows its ring on the card.</li>
+<li><b>Screen readers:</b>
+<ul>
+<li>The talk is an ARIA log, and a reply is announced once, when it ends.</li>
+<li>"Thinking…" is a status.</li>
+<li>Owner and tutor turns carry labels even where the bubble shape carries the meaning.</li>
+</ul></li>
+<li><b>Reduced motion:</b> fades stay; movement, the shimmer and the pulsing dot stop. See the "Reduced motion" state of 4A and 4C.</li>
+<li><b>Size:</b> the smallest text is 12 px (meta), reading text is 15 px, and phone targets are at least 44 px.</li>
+</ul></div></details>
+
+<details><summary>For engineering</summary><div class="rv-notes"><ul>
+<li><b>Streaming:</b>
+<ul>
+<li>Keep the reply as a list of chunks, keyed by offset, and append each delta as a new span. Its CSS animation runs once, on insert, with no timers.</li>
+<li>Chips are spliced in at their anchor and never re-created.</li>
+<li>The caret is a sibling after the last chunk.</li>
+</ul></li>
+<li><b>The relation card:</b> the kit's Tooltip, opened on hover after 300 ms and at once on focus.</li>
+<li><b>Folds:</b> the kit's Collapsible. The hover glide is one absolutely placed element per list, moved with a transform.</li>
+<li><b>Entering a session:</b> a view transition named for the outline and the talk column. The renderer already skips it under reduced motion.</li>
+<li><b>Climb log</b> (the rubric, the scores per round and what changed): <code>design/kb-learn-look/climb.md</code>.</li>
+<li><b>Build:</b> <code>python3 design/kb-learn-look/build.py . ~/.claude-work/skills/ui-mockups/template.html</code>.</li>
+</ul></div></details>
+</section>

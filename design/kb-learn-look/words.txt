@@ -1,0 +1,11 @@
+2A-done	183
+2A-stream	171
+2A-think	103
+2B	169
+2C	179
+ol-0	49
+ol-1	49
+ol-2	49
+ol-3	63
+ol-4	53
+ol-5	79
