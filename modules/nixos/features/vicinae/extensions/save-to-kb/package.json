@@ -1,0 +1,27 @@
+{
+	"name": "save-to-kb",
+	"title": "Save to kb",
+	"description": "Keep a link in kb, the knowledge base: why first, then the link and its name",
+	"icon": "icon.svg",
+	"author": "hfahmi",
+	"license": "MIT",
+	"platforms": ["Linux"],
+	"commands": [
+		{
+			"name": "save-to-kb",
+			"title": "Save to kb",
+			"description": "Save the link on the clipboard to kb, with why it's worth keeping",
+			"mode": "view"
+		}
+	],
+	"scripts": {
+		"build": "vici build",
+		"dev": "vici develop"
+	},
+	"dependencies": {
+		"@vicinae/api": "0.23.2"
+	},
+	"devDependencies": {
+		"@types/node": "^22.10.0"
+	}
+}
