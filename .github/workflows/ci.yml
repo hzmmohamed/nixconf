@@ -6,11 +6,12 @@ name: ci
 # Eval only: no host toplevel is ever built (NVIDIA/CUDA closures, ~14 GB
 # runner disk), and no NixOS VM test runs here (see the checks job).
 #
-# The private attn input (flake.nix) needs the ATTN_DEPLOY_KEY secret, a
-# read-only deploy key on hzmmohamed/attn (setup: docs/plans/2026-11-17-
-# user-actions.md, "CI: attn deploy key"). Without it (fork PRs, or before the
-# owner adds it) whatever needs attn (hazel, butternut, checks reading them)
-# is reported as skipped and everything else still runs.
+# The private inputs (flake.nix) need their secrets: ATTN_DEPLOY_KEY and
+# KB_DEPLOY_KEY, read-only deploy keys on hzmmohamed/attn and hzmmohamed/kb
+# (setup: docs/plans/2026-11-17-user-actions.md, "CI: attn deploy key" and
+# "CI: kb deploy key"). Without one (fork PRs, or before the owner adds it)
+# whatever needs that input (hazel, butternut, checks reading them) is
+# reported as skipped and everything else still runs.
 on:
   pull_request:
     paths: &nix-inputs
@@ -58,7 +59,7 @@ jobs:
         id: list
         run: |
           skip=$(sed -n 's/^skip := "\(.*\)"$/\1/p' justfile)
-          all=$(nix eval --json ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} \
+          all=$(nix eval --json ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} ${KB_STUB:+--override-input kb "path:$KB_STUB"} \
             .#nixosConfigurations --apply builtins.attrNames)
           echo "matrix=$(jq -c --arg skip "$skip" '($skip | split(" ")) as $s | map(select(. as $h | $s | index($h) | not))' <<<"$all")" >> "$GITHUB_OUTPUT"
           echo "skipped=$skip" >> "$GITHUB_OUTPUT"
@@ -77,18 +78,19 @@ jobs:
       - uses: ./.github/actions/nix-setup
         with:
           attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
+          kb-key: ${{ secrets.KB_DEPLOY_KEY }}
       - name: Evaluate the system (drvPath, no build)
         env:
           HOST: ${{ matrix.host }}
         run: |
           mkdir -p results
-          if nix eval --raw ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} \
+          if nix eval --raw ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} ${KB_STUB:+--override-input kb "path:$KB_STUB"} \
             ".#nixosConfigurations.$HOST.config.system.build.toplevel.drvPath" >drv 2>err; then
             echo "OK $HOST: $(cat drv)"
             printf 'OK\t\n' > "results/$HOST"
-          elif grep -q attn-unavailable-in-ci err; then
-            echo "::notice title=eval $HOST skipped::$HOST imports the private attn input and this run has no ATTN_DEPLOY_KEY secret"
-            printf 'SKIP\tneeds attn (no ATTN_DEPLOY_KEY in this run)\n' > "results/$HOST"
+          elif grep -qE "(attn|kb)-unavailable-in-ci" err; then
+            echo "::notice title=eval $HOST skipped::$HOST imports a private input (attn, kb) whose deploy key this run lacks"
+            printf 'SKIP\tneeds attn/kb (no ATTN_DEPLOY_KEY/KB_DEPLOY_KEY in this run)\n' > "results/$HOST"
           else
             cat err
             msg=$(grep -E 'error' err | tail -n 1 | sed 's/^ *//' | cut -c1-300)
@@ -109,7 +111,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/nix-setup
       - name: Formatting (treefmt/alejandra, read-only)
-        run: nix build --no-link -L ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} .#checks.x86_64-linux.treefmt
+        run: nix build --no-link -L ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} ${KB_STUB:+--override-input kb "path:$KB_STUB"} .#checks.x86_64-linux.treefmt
       - name: deadnix (fatal)
         run: nix shell --inputs-from . nixpkgs#deadnix -c deadnix --fail modules
       - name: statix (advisory, config in statix.toml)
@@ -129,10 +131,11 @@ jobs:
       - uses: ./.github/actions/nix-setup
         with:
           attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
+          kb-key: ${{ secrets.KB_DEPLOY_KEY }}
       - name: Evaluate and build the checks
         run: |
           set -uo pipefail
-          stub=(${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"})
+          stub=(${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} ${KB_STUB:+--override-input kb "path:$KB_STUB"})
           # VM tests (they have a `driver`) are left out. A check that fails to
           # evaluate stays in, so the loop below reports it.
           # shellcheck disable=SC2016 # ${n} is Nix, not shell
@@ -147,9 +150,9 @@ jobs:
             esac
             if d=$(nix eval --raw "${stub[@]}" ".#checks.x86_64-linux.$c.drvPath" 2>err); then
               drv[$c]=$d
-            elif grep -q attn-unavailable-in-ci err; then
-              status[$c]="SKIP: needs attn (no ATTN_DEPLOY_KEY in this run)"
-              echo "::notice title=check $c skipped::reads the private attn input (hazel/butternut)"
+            elif grep -qE "(attn|kb)-unavailable-in-ci" err; then
+              status[$c]="SKIP: needs attn/kb (no ATTN_DEPLOY_KEY/KB_DEPLOY_KEY in this run)"
+              echo "::notice title=check $c skipped::reads a private input, attn or kb (hazel/butternut)"
             else
               cat err
               status[$c]="FAIL: eval: $(grep -E 'error' err | tail -n 1 | sed 's/^ *//' | cut -c1-200)"
@@ -225,6 +228,7 @@ jobs:
         uses: ./.github/actions/nix-setup
         with:
           attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
+          kb-key: ${{ secrets.KB_DEPLOY_KEY }}
       # Informational: never fails the run (the eval job owns eval failures).
       - name: Hosts this PR affects (fleet affects origin/main)
         if: github.event_name == 'pull_request'
@@ -233,7 +237,7 @@ jobs:
           ATTN_SKIPPED: ${{ steps.table.outputs.attn_skipped }}
         run: |
           export FLEET_SKIP="$SKIPPED $ATTN_SKIPPED"
-          if out=$(nix run ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} .#fleet -- affects origin/main 2>err); then
+          if out=$(nix run ${ATTN_STUB:+--override-input attn "path:$ATTN_STUB"} ${KB_STUB:+--override-input kb "path:$KB_STUB"} .#fleet -- affects origin/main 2>err); then
             note=""
           else
             note="fleet affects failed; see the step log."
@@ -246,6 +250,6 @@ jobs:
             echo '```'
             echo "$out"
             echo '```'
-            [ -z "$ATTN_SKIPPED" ] || echo "Not compared (need attn, no ATTN_DEPLOY_KEY in this run): $ATTN_SKIPPED."
+            [ -z "$ATTN_SKIPPED" ] || echo "Not compared (need attn/kb, a deploy key missing in this run): $ATTN_SKIPPED."
             [ -z "$note" ] || echo "$note"
           } >> "$GITHUB_STEP_SUMMARY"
