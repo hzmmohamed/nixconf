@@ -8,7 +8,9 @@
 # are user services started on demand by their entry (never at login) and
 # left running; the entry waits for the port, then opens the browser. A
 # device that isn't enrolled yet fails to start: the entry says so in a
-# notification instead of opening an empty tab.
+# notification instead of opening an empty tab. Where vicinae is on, its
+# "Save to kb" extension (vicinae/extensions/save-to-kb) keeps the link on
+# the clipboard: why first, then `kb add Item <name> --url <link> --why -`.
 #
 # The remote: kb's `dir` remote at ~/kb-remote (`kb remote set dir
 # ~/kb-remote`), shared between hosts by Syncthing. It holds only encrypted,
@@ -83,6 +85,23 @@
       home-manager.users.${user} = {
         home.packages = [kb.kb kb.kb-learn kb.kb-web];
 
+        # "Save to kb", built like the other vicinae extensions, with kb's
+        # store path in place of the PATH lookup.
+        imports = [
+          (hm: {
+            programs.vicinae.extensions = lib.mkIf (config.preferences.desktop.enable && hm.config.programs.vicinae.enable) [
+              ((hm.config.lib.vicinae.mkExtension {
+                  name = "save-to-kb";
+                  src = ./vicinae/extensions/save-to-kb;
+                }).overrideAttrs {
+                  postPatch = ''
+                    substituteInPlace src/lib.ts --replace-fail 'KB = "kb"' 'KB = "${kb.kb}/bin/kb"'
+                  '';
+                })
+            ];
+          })
+        ];
+
         xdg.desktopEntries = lib.mkIf config.preferences.desktop.enable {
           kb = {
             name = "kb";
@@ -127,5 +146,14 @@
         ignorePatterns = ["(?d).*"];
       };
     };
+  };
+
+  # The extension's pure logic and its kb call (a fake kb, never the real one).
+  perSystem = {pkgs, ...}: {
+    checks.kb-launcher = pkgs.runCommand "kb-launcher-check" {nativeBuildInputs = [pkgs.nodejs];} ''
+      cd ${./vicinae/extensions/save-to-kb}
+      node --test src/lib.test.ts
+      touch $out
+    '';
   };
 }
