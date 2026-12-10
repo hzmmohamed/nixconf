@@ -2,9 +2,9 @@
 # Gradle, JDK 17 and an androidenv SDK. Gradle itself fetches AGP, Kotlin and
 # AndroidX from Maven/Google (no hermetic APK derivation, by design).
 #
-#   phone-app build [--release | --alpha] [--force] [pollen | grove | prune | moss | moss-lock | all] [-- <gradle args>]
+#   phone-app build [--release | --alpha] [--force] [pollen | grove | prune | moss | moss-lock | kb-gate | all] [-- <gradle args>]
 #   phone-app test [--force] [-- <gradle args>]
-#   phone-app install [pollen | grove | prune | moss | moss-lock] | publish (Pollen)
+#   phone-app install [pollen | grove | prune | moss | moss-lock | kb-gate] | publish (Pollen)
 #
 # Release key and passwords live in ~/.config/phone-app/ (never in git);
 # `publish` writes into /var/lib/phone-profile/, served by dictation-server.
@@ -25,7 +25,11 @@
       (builtins.filter (name: self.nixosConfigurations ? ${name}) (builtins.attrNames self.hosts)));
   profileUrl = "${phoneServer.config.preferences.dictation-server.phone.url}/profile.json";
 in {
-  perSystem = {pkgs, ...}: let
+  perSystem = {
+    pkgs,
+    inputs',
+    ...
+  }: let
     buildToolsVersion = "36.0.0";
     android = pkgs.androidenv.composeAndroidPackages {
       platformVersions = ["36"];
@@ -53,6 +57,10 @@ in {
 
     q = lib.escapeShellArg;
   in {
+    # kb gate's bundle (apps/phone/kb-gate), from kb's flake: `phone-app build kb-gate`
+    # builds it when asked, so nothing else needs the private kb input.
+    packages.kb-phone-gate = inputs'.kb.packages.kb-phone-gate;
+
     packages.phone-app = pkgs.writeShellApplication {
       name = "phone-app";
       runtimeInputs = with pkgs; [gradle git coreutils gnused jq];
