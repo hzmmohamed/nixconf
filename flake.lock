@@ -775,11 +775,11 @@
         "nixpkgs": "nixpkgs_6"
       },
       "locked": {
-        "lastModified": 1796896881,
-        "narHash": "sha256-LIxiM4UF1TNDDytjdB41F9PwNanGa1Av2gqB/j0hBoQ=",
-        "ref": "refs/heads/phone-gate",
-        "rev": "55b356c24bc98d0b18891ce04d3c74feea1c1c1d",
-        "revCount": 230,
+        "lastModified": 1796897913,
+        "narHash": "sha256-eIMnTij8B6iaHzDuNWMoskWuG8ifnJlUpGpOwZa484Y=",
+        "ref": "refs/heads/main",
+        "rev": "e5702fd1ddc2d4714f90af781aa8cb49b3cdf819",
+        "revCount": 242,
         "type": "git",
         "url": "ssh://git@github.com/hzmmohamed/kb"
       },
