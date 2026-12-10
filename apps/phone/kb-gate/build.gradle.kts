@@ -96,3 +96,8 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+// quickjs-kt 1.1.3's AAR asks consumers to compile against Android 37; AGP 8.13 (the newest
+// nixpkgs' Gradle 8.14 runs) stops at 36. The AAR has no resources, only Kotlin and JNI
+// (libquickjs.so), and this app calls none of API 37: the check is skipped here only.
+tasks.matching { it.name.startsWith("check") && it.name.endsWith("AarMetadata") }.configureEach { enabled = false }
