@@ -10,7 +10,8 @@ name: phone
 # (nixconf.moss.alpha), each installing
 # next to its real app; each branch keeps one pre-release per app
 # (pollen-alpha-<branch>, grove-alpha-<branch>, prune-alpha-<branch>,
-# moss-alpha-<branch>) holding its latest alpha APK,
+# moss-alpha-<branch>) holding its latest alpha APK (and "kb gate α",
+# kb-gate-alpha-<branch>, when the KB_DEPLOY_KEY secret is set),
 # replaced on every push, for the phone to download, as
 # <app>-alpha-<yyyymmdd-HHMM>-<sha7>.apk (open the release page for the latest).
 on:
@@ -48,6 +49,7 @@ jobs:
       # reads the dictation server's URL from the host configs, which import
       # them.
       - uses: ./.github/actions/nix-setup
+        id: setup
         with:
           attn-key: ${{ secrets.ATTN_DEPLOY_KEY }}
           kb-key: ${{ secrets.KB_DEPLOY_KEY }}
@@ -59,7 +61,7 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('apps/phone/**/*.gradle.kts', 'apps/phone/gradle/libs.versions.toml') }}
           restore-keys: gradle-
-      - name: JVM tests and lint (app, core, grove, prune, moss, moss-lock)
+      - name: JVM tests and lint (app, core, grove, prune, moss, moss-lock, kb-gate)
         run: nix run .#phone-app -- test
       # One artifact, a folder per module (app/, core/, grove/).
       - if: always()
@@ -108,6 +110,19 @@ jobs:
         with:
           name: moss-lock-alpha-apk
           path: apps/phone/moss-lock/build/outputs/apk/alpha/moss-lock-alpha.apk
+      # kb gate α (apps/phone/kb-gate), the throwaway phone-shell gate: its bundle is built
+      # from the private kb input, so only when KB_DEPLOY_KEY reaches this run.
+      - name: Build kb gate α
+        if: steps.setup.outputs.kb == 'true'
+        run: nix run .#phone-app -- build --alpha kb-gate
+      - name: kb gate α skipped
+        if: steps.setup.outputs.kb != 'true'
+        run: echo "::warning::no KB_DEPLOY_KEY secret: kb gate α not built (on butternut, nix run .#phone-app -- build kb-gate)"
+      - if: steps.setup.outputs.kb == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kb-gate-alpha-apk
+          path: apps/phone/kb-gate/build/outputs/apk/alpha/kb-gate-alpha.apk
       # The real Grove (nixconf.grove), from main only, signed with Grove's own
       # release key (apps/phone/grove/tools/grove-signing-keys.sh). Never built
       # unsigned or with a throwaway key: phones would refuse the next update.
@@ -206,6 +221,11 @@ jobs:
             title: Moss Lock α
             apk: moss-lock-alpha.apk
             installs: "next to Moss Lock (install over adb: Play Protect blocks it from a file)"
+          # Built only when the kb input could be fetched (see the build job).
+          - app: kb-gate
+            title: kb gate α
+            apk: kb-gate-alpha.apk
+            installs: next to kb gate
     # Per-sha test runs finish in any order: without this, an older commit's run
     # finishing last would replace the branch's pre-release with an older APK.
     # One pre-release job per app and branch at a time (a newer one cancels an
@@ -223,9 +243,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
+          APP: ${{ matrix.app }}
         run: |
           head=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
-          if [ "$head" = "$GITHUB_SHA" ]; then
+          if ! gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name' | grep -qx "$APP-alpha-apk"; then
+            echo "::notice::no $APP-alpha-apk in this run: nothing to release"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          elif [ "$head" = "$GITHUB_SHA" ]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::$BRANCH has moved on to ${head::7}: leaving its pre-release to that run"

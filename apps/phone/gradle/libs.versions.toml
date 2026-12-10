@@ -12,6 +12,9 @@ commonsCompress = "1.27.1"
 work = "2.10.5"
 camerax = "1.7.0"
 junit = "4.13.2"
+# kb-gate only (the throwaway phone-shell gate): the WebView asset loader, and QuickJS.
+webkit = "1.14.0"
+quickjs = "1.1.3"
 
 [libraries]
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
@@ -30,6 +33,8 @@ junit = { group = "junit", name = "junit", version.ref = "junit" }
 work-runtime = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
 camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
+quickjs = { group = "io.github.dokar3", name = "quickjs-kt", version.ref = "quickjs" }
 camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
 
 [plugins]
