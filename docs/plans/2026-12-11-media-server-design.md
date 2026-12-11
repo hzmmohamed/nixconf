@@ -305,6 +305,56 @@ policy shortens the exposure but does not remove it.
   server twice (in from the swarm, out to home). On AWS the outbound leg is billed
   egress (~$0.09/GB in eu-central-1) and WireGuard adds ~5 % to the home quota.
 
+## Greenhouse: the server's own look (branding)
+
+Butternut's Jellyfin is branded **Greenhouse** (design and picks: `design/greenhouse/`,
+`decision.md`: 1B Night garden, 2C Leaf-play, 3C everything, Chlorophyll ink). Code:
+`modules/packages/greenhouse.nix` (+ `greenhouse/greenhouse.py`), wired in
+`features/media-server-branding.nix` (`preferences.media-server.branding`, default on).
+Colours come from `design/tokens/greenhouse` (`inks.greenhouse` in theme.nix).
+
+| Piece | What | Reaches |
+|---|---|---|
+| Custom CSS (`greenhouse-css`) | Night garden: Linen dark + Chlorophyll through jellyfin-web's `--jf-palette-*` variables, pill tabs/buttons, focus glow, TV home shows only the focused card's title, the mark as a data URI in the header and on the sign-in page, IBM Plex Sans Arabic (Latin + Arabic, 400/600) embedded as woff2. ~200 KB. Written for the TV's old Chromium (no `color-mix`, `:is`, `:has`). | every jellyfin-web client that loads the server's CSS: browsers, the laptop app window, the Jellyfin Android app (WebView of the server's web client), and the TV app (still to confirm on the TV) |
+| Server name, login disclaimer | "Greenhouse"; "Grown at home on butternut. New here? Ask the gardener for a seat." | every client |
+| Patched web (`greenhouse-web`) | jellyfin-web 12.4's built dist copied with title, manifest, favicon, touch icons, banners and the default page title replaced. No npm rebuild. Jellyfin serves it through `jellyfin-greenhouse` (the stock build, its `--webdir` re-pointed; no dotnet rebuild). | browsers (tab title, favicon, install icon), the Android app |
+| TV app (`greenhouse-tizen`, `greenhouse-tv-install`) | jellyfin-tizen (pinned) built from the patched web, named Greenhouse (package id `Greenhouse`, so it installs beside a stock Jellyfin app), with the leaf tile as its icon | the Samsung TV's app row and everything inside the app |
+
+How it is applied: `media-branding` (oneshot, after `jellyfin-api`) runs `media-setup
+branding`: sets `ServerName`, `CustomCss` and `LoginDisclaimer` when they differ (Nix
+owns them: a dashboard edit is put back on the next run), keeps the rest; never fails a
+deploy; re-runs whenever the CSS, text or script changes. Needs the admin password
+(`media.yaml`), like the other Jellyfin steps. Each user can still turn the CSS off under
+Settings → Display → "Disable server-provided custom CSS".
+
+On a Jellyfin bump the builds fail loudly if a patch target moved (a banner renamed,
+the title literal gone, the `--webdir` flag changed): fix `greenhouse.py`, nothing ships
+half-branded. Then reinstall the TV app (below): it bundles its own copy of the web client.
+
+**TV app signing:** the Tizen CLI is not in nixpkgs; `greenhouse-tv-install` runs it in
+`vitalets/tizen-webos-sdk:3.0` pinned by digest (the image install-jellyfin-tizen builds
+on; ~1.1 GB, pulled on first use). The author certificate is created on the first run in
+`~/.local/share/greenhouse-tv/` (`author.p12` + `password`, mode 700, never in the repo;
+back it up). The TV only accepts an update signed by the same author: with a new
+certificate, uninstall Greenhouse on the TV first. The distributor is the SDK's default
+Tizen one, as for the community builds the TV already accepted.
+
+### Verify (after deploy)
+
+```sh
+doas journalctl -u media-branding --no-pager | tail -5     # "jellyfin branding: server name, custom CSS, login disclaimer"
+doas systemctl restart media-branding; doas journalctl -u media-branding -n 2 --no-pager   # "already in place"
+curl -s localhost:8096/System/Info/Public | jq -r .ServerName   # Greenhouse
+curl -s localhost:8096/Branding/Css | wc -c                     # ~200000
+curl -s localhost:8096/web/ | grep -o '<title>[^<]*'            # <title>Greenhouse
+```
+
+In a browser: dark sign-in page with the leaf mark, green Sign In pill, fireflies, the
+note under the form; tab says Greenhouse. On the phone app: the same after signing in
+again. On the TV: open Greenhouse (new app) → the same sign-in page; home: only the
+focused card shows its title. If the TV shows the mark but stock colours, the Tizen app
+is not loading the server's CSS (the open question): note it here.
+
 ## Clients
 
 - **Phone and laptops:** `https://butternut.tail1a9f7c.ts.net:8446` (Jellyfin) and `:8447`
@@ -577,6 +627,19 @@ Paste-ready (fish; root is `doas`). Also in `2026-11-17-user-actions.md`.
    butternut (discovery); otherwise enter `http://<butternut's LAN IP>:8096`, sign in.
    If the store has no Jellyfin app for this model, sideload `jellyfin-tizen`
    (github.com/jellyfin/jellyfin-tizen, Developer Mode + Tizen CLI) and tell Claude.
+
+   **Greenhouse TV app** (replaces it; redo after every Jellyfin update, once the update
+   is deployed). On butternut (its IP, 192.168.1.12, is the TV's Developer Mode host IP),
+   with the TV (192.168.1.2) on and in Developer Mode:
+
+   ```sh
+   cd ~/nixconf
+   nix run .#greenhouse-tv-install -- 192.168.1.2     # first run pulls the ~1.1 GB Tizen SDK image
+   ```
+
+   Then on the TV: open **Greenhouse**, sign in, and uninstall the old "Jellyfin" app.
+   `--wgt-only` writes `Greenhouse.wgt` without installing. Keep
+   `~/.local/share/greenhouse-tv/` (the signing certificate).
 
 9. **VPN, when the AWS VPN hands over its client config** (`wg.conf`, contract above):
 
