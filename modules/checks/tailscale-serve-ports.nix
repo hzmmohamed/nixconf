@@ -18,7 +18,10 @@
       lib.optionalAttrs ((t3.enable or false) && (t3.tailscaleServe or false)) {t3code = 443;}
       // lib.optionalAttrs (s ? opencode-tailscale-serve) {opencode = c.preferences.agents.opencode.tailscaleServePort;}
       // lib.optionalAttrs (s ? immich-tailscale-serve) {immich = c.preferences.immich.tailscaleServePort;}
-      // lib.optionalAttrs (s ? diary-brain-tailscale-serve) {diary-brain = c.services.diary-brain.tailscaleServePort;};
+      // lib.optionalAttrs (s ? diary-brain-tailscale-serve) {diary-brain = c.services.diary-brain.tailscaleServePort;}
+      // lib.optionalAttrs (s ? media-server-tailscale-serve) {
+        inherit (c.preferences.media-server.tailscaleServe) jellyfin seerr;
+      };
 
     clashes = host: let
       ports = servePorts self.nixosConfigurations.${host}.config;

@@ -31,6 +31,7 @@
       self.nixosModules.blueman
       self.nixosModules.vicinae
       self.nixosModules.photos-client
+      self.nixosModules.media-client
       self.nixosModules.vicinae-wallpapers
       self.nixosModules.swayosd
       self.nixosModules.mime-defaults
@@ -96,6 +97,9 @@
       self.nixosModules.phone-status
       # Tailnet push server for agent "done / needs input" (features/ntfy.nix).
       self.nixosModules.ntfy
+      # Jellyfin + arr stack, Transmission VPN-confined once
+      # secrets/butternut/media-vpn.yaml exists (features/media-server.nix).
+      self.nixosModules.media-server
 
       self.nixosModules.powersave
 

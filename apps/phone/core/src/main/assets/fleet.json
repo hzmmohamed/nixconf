@@ -8,7 +8,8 @@
         "desktop",
         "agent-host",
         "cache",
-        "builder"
+        "builder",
+        "media"
       ],
       "services": [
         {
@@ -22,6 +23,14 @@
         {
           "name": "ntfy",
           "url": "http://butternut.tail1a9f7c.ts.net:2586/agents"
+        },
+        {
+          "name": "jellyfin",
+          "url": "https://butternut.tail1a9f7c.ts.net:8446/"
+        },
+        {
+          "name": "seerr",
+          "url": "https://butternut.tail1a9f7c.ts.net:8447/"
         }
       ],
       "tailnetName": "butternut"

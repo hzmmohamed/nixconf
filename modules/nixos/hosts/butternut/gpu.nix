@@ -28,6 +28,9 @@
       moduleParams.nvidia-drm.fbdev = lib.mkForce 0;
     };
 
+    # Jellyfin transcodes on the RTX 3050 (features/media-server.nix).
+    preferences.media-server.nvenc = true;
+
     # Load i915 early so the iGPU is always the primary framebuffer (fb0).
     boot.initrd.kernelModules = ["i915"];
 

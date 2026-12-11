@@ -31,7 +31,8 @@ in {
   #   userKey      the user's ssh key living on that host (modules/ssh-keys.nix)
   #   syncthingId  Syncthing device ID
   #   roles        free-form, documentation + future generators; `photos` = the Immich
-  #                host the Photos launcher opens (features/photos-client.nix)
+  #                host the Photos launcher opens (features/photos-client.nix); `media` =
+  #                the Jellyfin host the Jellyfin launcher opens (features/media-client.nix)
   #   tags         Tailscale ACL tags (docs/tailscale-policy.hujson). Only advertised
   #                when the host logs in with the OAuth client (tailscale.nix)
   #   created      false for a host that does not exist yet: `fleet status` shows
@@ -80,7 +81,9 @@ in {
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPF8xUY7XvBEex4yjlcG51O8dhXiRFT+yp0LE393WD+J";
       userKey = userKeys.butternut or null;
       syncthingId = "MRJSBVI-MRVAT7V-WHLSZBC-5LX6KFD-VGCYP4E-W265N3K-B5URBIH-RPUTWQK";
-      roles = ["desktop" "agent-host" "cache" "builder"];
+      # media: Jellyfin + arr stack (features/media-server.nix), the server
+      # the Jellyfin launcher opens (features/media-client.nix)
+      roles = ["desktop" "agent-host" "cache" "builder" "media"];
       tags = [];
       alwaysOn = true;
       services = [
@@ -101,6 +104,17 @@ in {
           name = "ntfy";
           port = 2586;
           path = "/agents";
+        }
+        # features/media-server.nix tailscaleServe.{jellyfin,seerr}
+        {
+          name = "jellyfin";
+          port = 8446;
+          scheme = "https";
+        }
+        {
+          name = "seerr";
+          port = 8447;
+          scheme = "https";
         }
         # TODO(user): butternut's T3 is not served on the tailnet yet; add a `t3`
         # entry once it is (Moss then opens it from the "waiting" hint).

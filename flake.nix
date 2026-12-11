@@ -68,6 +68,13 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # Media server (features/media-server.nix): Jellyfin + the arr stack,
+    # torrent client confined to a WireGuard netns (VPN-Confinement).
+    nixarr = {
+      url = "github:rasmus-kirk/nixarr";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     devenv.url = "github:cachix/devenv";
     treefmt-nix.url = "github:numtide/treefmt-nix";
 
