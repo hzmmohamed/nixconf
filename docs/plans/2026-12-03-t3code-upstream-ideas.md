@@ -57,6 +57,29 @@ upstream.
 - **Where:** the server's provider session prompt (`apps/server`); find
   it by searching the bundle for "pull_request_linking".
 
+### 4. Android app: selected chat text gets no app actions (Speak, Translate) — `idea`
+
+- **What goes wrong:** in the T3 Code Android app (2.5.0), selecting text in
+  a message shows only the library's copy items, none of the apps that
+  offer `ACTION_PROCESS_TEXT`: Pollen's Speak, Translate, Claude, etc. The
+  same apps do show in Chrome (Pollen Speak thread, 2026-12-07; Speak
+  appears in the system's PROCESS_TEXT list on the phone).
+- **Cause:** messages render through Software Mansion's
+  `react-native-enriched-markdown`. `EnrichedMarkdown` builds its inner
+  text views itself (`SegmentViewCreators.createTextView` →
+  `EnrichedMarkdownInternalText(context)`) and never gives them an ID.
+  Android adds the text actions only when `TextView.canProcessText()`
+  holds, which starts with `if (getId() == View.NO_ID) return false`
+  (AOSP `frameworks/base/core/java/android/widget/TextView.java`).
+- **Change (upstream: the library):** give each internal text view an ID
+  (`id = View.generateViewId()` in `createTextView`, or in
+  `EnrichedMarkdownInternalText`'s init). The library's selection callback
+  (`utils/text/view/SelectionActionMode.kt`) already keeps the system's
+  items, so nothing else should be needed. T3 then picks it up with a
+  library bump.
+- **Where:** `packages/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/segments/SegmentViewCreators.kt`
+  in software-mansion/react-native-enriched-markdown.
+
 ## Patching locally
 
 T3 comes prebuilt from `llm-agents` (`inputs.llm-agents.packages.<system>.t3code`,
