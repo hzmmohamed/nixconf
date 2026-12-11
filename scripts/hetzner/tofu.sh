@@ -3,7 +3,7 @@
 # docs/plans/2026-12-11-vpn-exit-design.md §9):
 #   bash scripts/hetzner/tofu.sh plan
 #   bash scripts/hetzner/tofu.sh apply      # same plan, y/N, apply
-#   bash scripts/hetzner/tofu.sh output     # ipv4 etc. (terminal only; never commit)
+#   bash scripts/hetzner/tofu.sh output [-raw ipv4]   # terminal only; never commit
 #
 # The Hetzner API token is read from sops (secrets/admin/hetzner.yaml, key
 # hcloud_token) into an UNEXPORTED variable and given to tofu only as a
@@ -47,7 +47,8 @@ tf() { HCLOUD_TOKEN="$hcloud_token" tofu -chdir="$HZ" "$@"; }
 tf init -input=false -backend-config=backend.hcl >/dev/null
 case "$cmd" in
   output)
-    tf output
+    shift
+    tf output "$@"
     exit 0
     ;;
 esac

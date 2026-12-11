@@ -1,6 +1,6 @@
 # VPN exit host: design (2026-12-11)
 
-Status: design, awaiting approval. Branch `feat/aws-vpn-design`.
+Status: approved 2026-12-11, implemented (host, feature, policy, infra/hetzner, scripts); runbook §9 is the user's part. Branch `feat/aws-vpn-design`.
 
 ## 1. Intent
 
@@ -194,7 +194,6 @@ A separate OpenTofu root, its own state key in the existing state bucket
 Address = 10.77.0.2/32, fd77::2/128
 PrivateKey = <butternut-media private key>
 DNS = 9.9.9.9, 2620:fe::fe
-MTU = 1380            # home link may be PPPoE; the builder confirms VPN-Confinement accepts MTU, else drop
 
 [Peer]
 PublicKey = <yarrow wg public key>
@@ -202,6 +201,8 @@ Endpoint = <yarrow ipv4>:51820
 AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 25
 ```
+
+`scripts/hetzner/keys.sh client-conf` writes exactly this. No `MTU` line: VPN-Confinement's default (1420) is fine unless large transfers stall while handshakes work; then add `MTU = 1380` (home link may be PPPoE).
 
 ## 6. Calls made without the user (check these)
 
@@ -234,13 +235,143 @@ From the user, after install (§9.6):
 - Only if forwarding is turned on: the forwarded port is reachable from outside.
 - The phone using yarrow as exit node shows yarrow's IP.
 
-## 9. User actions (paste-ready; filled in fully with the implementation PR)
+## 9. User actions (runbook)
 
-Outline; exact commands land in the PR's runbook section:
-0. Mint a one-time, pre-authorised, `tag:connector` Tailscale auth key (it expires; do this right before step 5).
-1. Hetzner account, API token (read/write, project "vpn") → `sops secrets/admin/hetzner.yaml` (key `hcloud_token`).
-2. `bash scripts/hetzner/tofu.sh plan`, then `apply` with `allow_install_ssh = true`.
-3. Generate the host SSH key locally, derive the age recipient (`ssh-to-age`), add it to `.sops.yaml` (the agent prepares the rule with a placeholder), create `secrets/yarrow/wireguard.yaml` with `wg genkey`, and commit the public keys (the agent edits the files once given the public halves).
-4. `wg genkey` for butternut-media, build the `.conf` from §5.5, `sops secrets/butternut/media-vpn.yaml`.
-5. `nixos-anywhere --flake .#yarrow --build-on remote --extra-files <dir with etc/ssh/ssh_host_ed25519_key and var/lib/tailscale-bootstrap/authkey> root@<ipv4>`, then re-apply with `allow_install_ssh = false`.
-6. `bash scripts/tailscale/apply.sh` (policy), enroll the registry `ts4`/`hostKey`, then `just deploy yarrow`, and the verification commands in §8.
+Run on hazel or butternut, from the repo root of this branch (or main once
+merged), inside the dev shell (`nix develop --impure`, or direnv). Every
+command is single-line, so it works in fish; the multi-step work lives in
+`scripts/hetzner/`. Steps that end in **REPORT BACK**: paste the block to Claude,
+who makes the file edits (or edit them yourself, as described).
+
+### 9.0 What you need
+- An AWS login for the existing state bucket (`AWS_PROFILE`; `infra/aws/backend.hcl` exists).
+- `bash scripts/tailscale/plan.sh` working (admin OAuth client in sops).
+
+### 9.1 Hetzner account and API token
+1. Sign up at Hetzner Cloud, create a project `vpn`. ID verification may be asked.
+2. Project → Security → API tokens → Generate, **Read & Write**.
+3. Store it (the editor opens; add one line `hcloud_token: <token>`):
+   ```
+   sops secrets/admin/hetzner.yaml
+   git add secrets/admin/hetzner.yaml
+   ```
+
+### 9.2 Create the server (install SSH open)
+```
+cp infra/hetzner/yarrow.auto.tfvars.example infra/hetzner/yarrow.auto.tfvars
+```
+Edit it: your two SSH public keys (`modules/ssh-keys.nix`), `allow_install_ssh = true`. Then:
+```
+bash scripts/hetzner/tofu.sh apply
+bash scripts/hetzner/tofu.sh output
+```
+Keep the `ipv4` value in your terminal only (public repo).
+
+### 9.3 Host key, sops rule, server WireGuard key
+```
+mkdir -m 700 ~/yarrow-install
+bash scripts/hetzner/keys.sh host-key ~/yarrow-install
+```
+**REPORT BACK** (age recipient + host key). Claude:
+- puts the recipient in `.sops.yaml` (uncommenting the `&yarrow` anchor and the `secrets/yarrow/` rule);
+- puts the host key in the registry `hostKey`.
+
+Or do it yourself: replace `AGE_RECIPIENT` and uncomment those lines. Then:
+```
+bash scripts/hetzner/keys.sh server-wg
+```
+This writes and git-adds `secrets/yarrow/wireguard.yaml` and prints the server's public key. You need it in 9.4; nothing to commit for it.
+
+### 9.4 Butternut's client config
+```
+bash scripts/hetzner/keys.sh client-conf
+```
+This writes and git-adds `secrets/butternut/media-vpn.yaml` (key `wg_conf`, the full wg-quick config: the media-server design's contract). **REPORT BACK** (client public key): Claude sets `publicKey` of peer `butternut-media` in `modules/nixos/hosts/yarrow/configuration.nix`.
+
+Commit (Claude does this with the edits above):
+```
+git commit -m "yarrow: keys enrolled" -- .sops.yaml modules/hosts-registry.nix modules/nixos/hosts/yarrow/configuration.nix secrets/yarrow/wireguard.yaml secrets/butternut/media-vpn.yaml
+```
+
+### 9.5 Tailnet policy, one-time key, install
+1. Apply the policy (adds the `tag:connector` grants):
+   ```
+   bash scripts/tailscale/plan.sh
+   bash scripts/tailscale/apply.sh
+   ```
+2. Admin console → Settings → Keys → Generate auth key:
+   - **not** reusable, **not** ephemeral, **pre-approved**
+   - tags `tag:connector`
+   - expiry 1 day
+
+   Save it into the install tree (the editor opens; paste the `tskey-auth-…` line):
+   ```
+   install -d -m 700 ~/yarrow-install/var/lib/tailscale-bootstrap
+   nano ~/yarrow-install/var/lib/tailscale-bootstrap/authkey
+   chmod 600 ~/yarrow-install/var/lib/tailscale-bootstrap/authkey
+   ```
+3. Install (wipes the Debian base; builds on the box, so only derivations cross your uplink). Replace `IPV4`:
+   ```
+   nix run github:nix-community/nixos-anywhere -- --flake .#yarrow --build-on remote --extra-files ~/yarrow-install --target-host root@IPV4
+   ```
+4. Close public SSH: set `allow_install_ssh = false` in `infra/hetzner/yarrow.auto.tfvars`, then:
+   ```
+   bash scripts/hetzner/tofu.sh apply
+   ```
+5. Clean up. Keep `~/yarrow-install/etc/ssh/` if you want to be able to reinstall with the same sops recipient; otherwise shred it too:
+   ```
+   shred -u ~/yarrow-install/var/lib/tailscale-bootstrap/authkey
+   ```
+
+### 9.6 Enroll and deploy
+```
+tailscale status | grep yarrow
+```
+**REPORT BACK** (its 100.x address). Claude fills `ts4` and drops `created = false` in the registry. Then, once that is committed:
+```
+ssh yarrow doas rm /var/lib/tailscale-bootstrap/authkey
+just deploy yarrow
+```
+
+### 9.7 Hand over to the media server
+`secrets/butternut/media-vpn.yaml` is all the media-server thread needs: Nixarr's confinement switches on when the file exists. Deploy butternut from that thread's branch once it is merged:
+```
+just deploy butternut
+```
+
+### 9.8 Verify
+On yarrow (handshake from butternut, NAT rules):
+```
+ssh yarrow doas wg show
+ssh yarrow doas iptables -t nat -S
+```
+On butternut, inside Nixarr's namespace (`wg`):
+```
+doas ip netns exec wg curl -s ifconfig.me
+```
+It must print yarrow's IPv4 (`bash scripts/hetzner/tofu.sh output -raw ipv4`), never your home IP.
+
+Leak check: stop the tunnel and expect no answer, then start it again:
+```
+doas systemctl stop wg.service
+doas ip netns exec wg curl -s -m 5 ifconfig.me; or echo "no route: good"
+doas systemctl start wg.service transmission.service
+```
+(If the namespace is gone while stopped, `ip netns exec` errors: that is also no leak.)
+
+Exit node from a laptop (any member device):
+```
+tailscale set --exit-node=yarrow
+curl -s ifconfig.me
+tailscale set --exit-node=
+```
+Phone: Tailscale app → Exit node → yarrow, then open ifconfig.me.
+
+### 9.9 Optional later
+- Incoming torrent peers:
+  - set `forwardPorts = [51413]` on the peer (Claude);
+  - set `forward_ports = [51413]` in `yarrow.auto.tfvars`, then `bash scripts/hetzner/tofu.sh apply`;
+  - `just deploy yarrow`.
+
+  More inbound connections also mean more abuse reports to the Hetzner account.
+- Rotate the client key: delete `secrets/butternut/media-vpn.yaml`, re-run 9.4, deploy yarrow and butternut.

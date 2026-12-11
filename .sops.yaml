@@ -2,6 +2,7 @@ keys:
   - &primary age14uyqw28x64waqk3unet0wnpqvmwpsd880zts6wu0ay3gdtqr24as2het27
   - &fern age1ptg8jrz9mlthvga8hz50gqzz5ctqggaf8f8y2027tpnf4n4ucuaqlrxtdh # fern-age-key (scripts/fern/enroll.sh)
   - &peacelily age1tc6zj2rjk76s9rys955qp8x8dx6gkevwhlcsgqppe68u5a79m39s58x29j # ssh-to-age of peacelily's ed25519 host key
+  # - &yarrow AGE_RECIPIENT # ssh-to-age of yarrow's pre-generated ed25519 host key
 creation_rules:
   # fern (AWS agent host) decrypts with its own SSH host key, never the
   # primary key. Rules are first-match: keep these above the catch-all.
@@ -12,6 +13,15 @@ creation_rules:
     - age:
       - *primary
       - *fern # fern-recipient
+  # yarrow (Hetzner VPN exit, internet-facing) decrypts with its own SSH host
+  # key, never the primary key (docs/plans/2026-12-11-vpn-exit-design.md §9.3).
+  # TODO(user): replace AGE_RECIPIENT with `scripts/hetzner/keys.sh host-key`'s
+  # output, uncomment these five lines and the anchor at the top.
+  # - path_regex: secrets/yarrow/.*\.yaml$
+  #   key_groups:
+  #   - age:
+  #     - *primary
+  #     - *yarrow
   # peacelily decrypts with its own SSH host key, not the primary key
   # (docs/plans/2026-11-24-peacelily-bring-up.md §3.2).
   - path_regex: secrets/peacelily/.*\.yaml$
