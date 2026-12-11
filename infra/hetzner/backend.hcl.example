@@ -1,0 +1,7 @@
+# Written by scripts/hetzner/tofu.sh from infra/aws/backend.hcl: same bucket,
+# region and locking, its own state key. Gitignored.
+bucket       = "REPLACE-state-bucket"
+key          = "hetzner/terraform.tfstate"
+region       = "eu-central-1"
+use_lockfile = true
+encrypt      = true

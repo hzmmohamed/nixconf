@@ -1235,3 +1235,15 @@ PR's CI run, the branch's pre-release `moss-alpha-<branch>` holds "Moss α".
 - [ ] Optional, finicky: the Second Space trick for full-screen gestures with
   a third-party launcher (turn on Second Space, choose Gestures there, switch
   back); recents swipe still needs Fluid Navigation Gestures. Not designed for.
+
+## yarrow: the VPN exit (Hetzner)
+
+Runbook: `docs/plans/2026-12-11-vpn-exit-design.md` §9 (paste-ready; report
+back the three marked blocks to Claude).
+
+- [ ] Hetzner account + API token → `sops secrets/admin/hetzner.yaml` (§9.1)
+- [ ] `bash scripts/hetzner/tofu.sh apply` with `allow_install_ssh = true` (§9.2)
+- [ ] `scripts/hetzner/keys.sh host-key`, `server-wg`, `client-conf` (§9.3–9.4)
+- [ ] Tailnet policy apply, one-time `tag:connector` key, nixos-anywhere, close SSH (§9.5)
+- [ ] Registry enrolment, `just deploy yarrow`, then butternut (§9.6–9.7)
+- [ ] Verify: confined `curl ifconfig.me` = yarrow, leak check, exit node (§9.8)

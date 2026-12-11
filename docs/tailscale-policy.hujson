@@ -13,7 +13,10 @@
 //   tag:phone       OPTIONAL: the Android phone
 //   tag:cloud       fern, the on-demand AWS agent VM (with tag:agent-host; persistent,
 //                   NOT ephemeral: it is stopped, not deleted), cloud Syncthing peer
-//   tag:connector   future app connector / exit node for ISP-blocked sites
+//   tag:connector   yarrow, the Hetzner VPN exit (exit node + WireGuard exit for
+//                   butternut's torrents; docs/plans/2026-12-11-vpn-exit-design.md).
+//                   Internet-facing: no grants FROM it, so it reaches nothing at home.
+//                   Also the future app connector for ISP-blocked sites.
 //
 // Recommendation: tag ONLY maple and peacelily (tag:server, + tag:gpu). Keep
 // butternut, hazel and the phone user-owned (untagged): Taildrop and
@@ -89,6 +92,10 @@
      "ip":  ["tcp:5000", "tcp:22000", "udp:22000"]},
     {"src": ["tag:cloud"], "dst": ["tag:gpu"], "ip": ["tcp:9292"]},
 
+    // You → the VPN exit (yarrow): sshd for deploy, ping. Nothing flows back.
+    {"src": ["autogroup:member"], "dst": ["tag:connector"],
+     "ip":  ["tcp:7654", "icmp:*"]},
+
     // Internet via exit nodes / app connectors (you only).
     {"src": ["autogroup:member"], "dst": ["autogroup:internet"], "ip": ["*"]},
 
@@ -108,7 +115,7 @@
     {"action": "check", "src": ["autogroup:member"], "dst": ["autogroup:self"],
      "users": ["autogroup:nonroot"], "checkPeriod": "12h"},
     {"action": "check", "src": ["autogroup:member"],
-     "dst":   ["tag:server", "tag:agent-host", "tag:client", "tag:cloud"],
+     "dst":   ["tag:server", "tag:agent-host", "tag:client", "tag:cloud", "tag:connector"],
      "users": ["hfahmi"], "checkPeriod": "12h"},
   ],
 
@@ -141,5 +148,6 @@
     {"src": "tag:server", "accept": ["tag:server:22000", "tag:server:7654"], "deny": ["tag:client:7654", "tag:agent-host:7654"]},
     {"src": "tag:client", "accept": ["tag:agent-host:443", "tag:agent-host:7654"], "deny": ["tag:gpu:22"]},
     {"src": "tag:phone",  "accept": ["tag:gpu:8443", "tag:gpu:8444"], "deny": ["tag:gpu:9292"]},
+    {"src": "tag:connector", "deny": ["tag:server:7654", "tag:server:5000", "tag:agent-host:443", "tag:gpu:9292"]},
   ],
 }

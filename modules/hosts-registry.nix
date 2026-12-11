@@ -204,6 +204,25 @@ in {
       buildOnTarget = true;
     };
 
+    # VPN exit on Hetzner Cloud (docs/plans/2026-12-11-vpn-exit-design.md).
+    # Internet-facing: tag:connector only, which the policy lets reach nothing
+    # at home; members reach its sshd for deploy.
+    yarrow = {
+      ts4 = null; # TODO(user): from `tailscale status` after the first boot (runbook §9.6)
+      lan = null;
+      sshPort = 7654;
+      hostKey = null; # TODO(user): the pre-generated host key's .pub (runbook §9.3)
+      userKey = null;
+      syncthingId = null;
+      roles = ["vpn-exit" "cloud"];
+      tags = ["tag:connector"];
+      created = false; # TODO(user): drop once yarrow is installed
+      alwaysOn = true;
+      # Builds itself, substituting from cache.nixos.org on Hetzner's link:
+      # only derivations cross the metered home uplink.
+      buildOnTarget = true;
+    };
+
     # Not a NixOS host: /etc/hosts name only (KDE Connect "add device by IP").
     phone = {
       tailnetName = "wildflower";
