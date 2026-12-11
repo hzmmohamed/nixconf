@@ -162,7 +162,28 @@
       ];
       custom_format_groups.skip = [goldenRuleGroup]; # [Optional] Golden Rule HD
     };
-    radarrRecyclarr = recyclarrProfile "d1d67249d3890e49bc12e275d989a7e9" "dc98083864ea246d05a42df0d05f81cc" "f8bf8eab4617f12dfdbd16303d8da245";
+    radarrBase = recyclarrProfile "d1d67249d3890e49bc12e275d989a7e9" "dc98083864ea246d05a42df0d05f81cc" "f8bf8eab4617f12dfdbd16303d8da245";
+    # TRaSH's "LQ" release-group CF lists YTS/YIFY and scores it -10000, which
+    # rejects exactly the small (~1.5–2.5 GB) 1080p films the quota wants.
+    # Neutral instead: LQ groups are still outranked by every scored release
+    # tier, and "LQ (Release Title)" (upscales, cams …) keeps its -10000.
+    radarrRecyclarr =
+      radarrBase
+      // {
+        custom_formats =
+          radarrBase.custom_formats
+          ++ [
+            {
+              trash_ids = ["90a6f9a284dff5103f6346090e6280c8"]; # LQ
+              assign_scores_to = [
+                {
+                  trash_id = "d1d67249d3890e49bc12e275d989a7e9";
+                  score = 0;
+                }
+              ];
+            }
+          ];
+      };
     sonarrRecyclarr = recyclarrProfile "72dae194fc92bf828f32cde7744e51a1" "47435ece6b99a0b477caf360e79ba0bb" "158188097a58d7687dee647e04af0da3";
 
     setupScript = pkgs.writers.writePython3Bin "media-setup" {
