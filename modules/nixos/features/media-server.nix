@@ -68,6 +68,9 @@
   #                       titles without one), providers, login; Jellyfin
   #                       real-time monitoring, subtitle/metadata languages.
   #                       Never fails; retried daily (media-settings.timer).
+  #                       Phone pushes on ntfy topic `ntfyTopic` (Sonarr/
+  #                       Radarr: imported/upgraded, health errors, manual
+  #                       import needed; Seerr: request failed).
   #   prowlarr-sync-config  Nixarr's: Sonarr/Radarr apps + `indexers`
   #                       (Knaben, YTS, The Pirate Bay); made non-fatal
   #                       here, retried daily.
@@ -117,6 +120,24 @@
       ++ lib.optional ((registry.ts4 or null) != null) registry.ts4
       ++ ["${tailnetName}.${self.tailnet.domain}"]
     );
+    # Phone pushes: the fleet's ntfy server (registry service named "ntfy",
+    # as agent-common finds it), loopback when it runs here. Tailnet only,
+    # so the topic isn't a secret.
+    ntfyHits = lib.concatMap (n:
+      map (s: {inherit n s;})
+      (lib.filter (s: s.name == "ntfy") (self.hosts.${n}.services or [])))
+    (lib.attrNames self.hosts);
+    ntfyHit = lib.findFirst (h: h.n == hostName) (lib.findFirst (_: true) null ntfyHits) ntfyHits;
+    ntfyPublicBase = h: "${h.s.scheme or "http"}://${self.hosts.${h.n}.tailnetName or h.n}.${self.tailnet.domain}:${toString h.s.port}";
+    ntfyOn = cfg.ntfyTopic != null && ntfyHit != null;
+    ntfy = {
+      url =
+        if ntfyHit.n == hostName
+        then "http://127.0.0.1:${toString ntfyHit.s.port}"
+        else ntfyPublicBase ntfyHit;
+      topic = cfg.ntfyTopic;
+    };
+
     # Subtitles: Bazarr profile (ISO 639-1), Jellyfin preferences (639-2).
     subtitleProfile = "Arabic + English";
     subtitleLanguages = ["ar" "en"];
@@ -275,6 +296,10 @@
           jellyfin_host = "127.0.0.1";
           jellyfin_port = jellyfinPort;
           libraries = [{name = "Movies";} {name = "Shows";}];
+          ntfy =
+            if ntfyOn
+            then ntfy
+            else null;
           radarr = {
             hostname = "127.0.0.1";
             port = arrPort "radarr";
@@ -309,6 +334,10 @@
               });
             };
             extra_file_extensions = "srt,ass,ssa,sub,idx";
+            ntfy =
+              if ntfyOn
+              then ntfy // {click_url = serveUrl cfg.tailscaleServe.jellyfin;}
+              else null;
             bazarr = {
               url = "http://127.0.0.1:${toString (arrPort "bazarr")}";
               api_key_file = "${secretsDir}/bazarr.api-key";
@@ -443,6 +472,16 @@
           default = 8447;
           description = "HTTPS port `tailscale serve` publishes Seerr on.";
         };
+      };
+      ntfyTopic = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = "media";
+        description = ''
+          ntfy topic for phone pushes on the fleet's ntfy server (registry
+          service "ntfy"): Sonarr/Radarr "imported/upgraded" (ready to
+          watch), health errors and imports needing manual action; Seerr
+          "request failed". Separate from the agents' topic. null: off.
+        '';
       };
       indexers = lib.mkOption {
         type = lib.types.listOf (lib.types.attrsOf lib.types.anything);

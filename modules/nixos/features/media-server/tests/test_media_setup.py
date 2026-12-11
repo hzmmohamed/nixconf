@@ -689,3 +689,71 @@ class RunSettings(Tmp):
         conf = self.dir / "c.json"
         conf.write_text(json.dumps({"settings": {}}))
         self.assertEqual(ms.main(["settings", "--config", str(conf)]), 0)
+
+
+def ntfy_schema(**kw):
+    n = {
+        "implementation": "Ntfy",
+        "name": "",
+        "includeHealthWarnings": False,
+        "supportsOnGrab": True,
+        "supportsOnDownload": True,
+        "supportsOnUpgrade": True,
+        "supportsOnHealthIssue": True,
+        "supportsOnManualInteractionRequired": True,
+        "supportsOnMovieAdded": True,
+        "fields": [
+            {"name": "serverUrl", "value": None},
+            {"name": "priority", "value": 3},
+            {"name": "topics", "value": []},
+            {"name": "clickUrl", "value": None},
+        ],
+    }
+    n.update(kw)
+    return n
+
+
+class ArrNtfy(unittest.TestCase):
+    def test_adds_ready_and_failures_only(self):
+        fake = Fake({("GET", "/api/v3/notification"): [], ("GET", "/api/v3/notification/schema"): [ntfy_schema()], ("POST", "/api/v3/notification"): {}})
+        ms.ensure_arr_ntfy(ms.Api("http://x", transport=fake), "radarr", "http://127.0.0.1:2586", "media", "https://jf")
+        body = fake.made("POST", "/api/v3/notification")[0][2]
+        fields = {f["name"]: f["value"] for f in body["fields"]}
+        self.assertEqual((fields["serverUrl"], fields["topics"], fields["clickUrl"]), ("http://127.0.0.1:2586", ["media"], "https://jf"))
+        on = sorted(k for k, v in body.items() if k.startswith("on") and v)
+        self.assertEqual(on, ["onDownload", "onHealthIssue", "onManualInteractionRequired", "onUpgrade"])
+        self.assertFalse(body.get("onGrab") or body["includeHealthWarnings"])
+
+    def test_adopts_topic_and_turns_grab_off(self):
+        other = ntfy_schema(id=1, name="agents")
+        other["fields"][2]["value"] = ["agents"]
+        mine = ntfy_schema(id=2, name="phone", onGrab=True, onDownload=True, onUpgrade=True, onHealthIssue=True, onManualInteractionRequired=True)
+        mine["fields"][0]["value"] = "http://127.0.0.1:2586"
+        mine["fields"][2]["value"] = ["media"]
+        fake = Fake({("GET", "/api/v3/notification"): [other, mine], ("PUT", "/api/v3/notification/2"): {}})
+        changed = ms.ensure_arr_ntfy(ms.Api("http://x", transport=fake), "sonarr", "http://127.0.0.1:2586", "media")
+        self.assertEqual(changed, ["onGrab"])
+        self.assertEqual(fake.made("PUT", "/api/v3/notification/1"), [])
+
+    def test_in_place(self):
+        mine = ntfy_schema(id=2, onDownload=True, onUpgrade=True, onHealthIssue=True, onManualInteractionRequired=True)
+        mine["fields"][0]["value"] = "http://127.0.0.1:2586"
+        mine["fields"][2]["value"] = ["media"]
+        fake = Fake({("GET", "/api/v3/notification"): [mine]})
+        self.assertEqual(ms.ensure_arr_ntfy(ms.Api("http://x", transport=fake), "sonarr", "http://127.0.0.1:2586", "media"), [])
+
+
+class SeerrNtfy(unittest.TestCase):
+    def test_enables_failed_keeps_other_types(self):
+        cur = {"enabled": False, "embedPoster": True, "types": 8, "options": {"url": "", "topic": "", "tags": "", "priority": 3, "locale": "en"}}
+        store = {"v": cur}
+
+        def post(body, query):
+            store["v"] = body
+
+        fake = Fake({("GET", "/api/v1/settings/notifications/ntfy"): lambda b, q: json.loads(json.dumps(store["v"])), ("POST", "/api/v1/settings/notifications/ntfy"): post})
+        seerr = ms.Api("http://s", transport=fake)
+        self.assertTrue(ms.ensure_seerr_ntfy(seerr, "http://127.0.0.1:2586", "media"))
+        self.assertEqual(store["v"]["types"], 8 | 16)
+        self.assertEqual((store["v"]["enabled"], store["v"]["options"]["topic"], store["v"]["options"]["locale"]), (True, "media", "en"))
+        self.assertFalse(ms.ensure_seerr_ntfy(seerr, "http://127.0.0.1:2586", "media"))

@@ -7,10 +7,11 @@ Three subcommands, each run by its own oneshot unit:
                 Movies/Shows libraries.
   seerr         Seerr: Jellyfin sign-in as the admin, external URL, library
                 selection, Radarr/Sonarr default servers (on the Recyclarr
-                profiles), "initialized". Never fails: logs a warning, exits 0.
+                profiles), ntfy on "request failed", "initialized".
+                Never fails: logs a warning, exits 0.
   settings      Everything else once set in the web UIs: arr logins and
-                AllowedHosts, Import Extra Files, Jellyfin notifications in
-                Sonarr/Radarr; Bazarr (Sonarr/Radarr connection, language
+                AllowedHosts, Import Extra Files, Jellyfin and ntfy
+                notifications in Sonarr/Radarr; Bazarr (Sonarr/Radarr connection, language
                 profile, providers, login); Jellyfin library/user options.
                 Never fails: logs a warning, exits 0.
   profiles      Quota guard: every movie/series and import list on the
@@ -569,6 +570,8 @@ def run_seerr(cfg, transport=http):
         names = {lib["name"] for lib in s["libraries"]}
         ensure_seerr_libraries(seerr, ids, names)
 
+    if s.get("ntfy"):
+        step("ntfy", lambda: ensure_seerr_ntfy(seerr, s["ntfy"]["url"], s["ntfy"]["topic"]))
     step("external URL", external_url)
     step("libraries", libraries)
     for kind in ("radarr", "sonarr"):
@@ -730,6 +733,76 @@ def ensure_jellyfin_notification(arr, kind, host, port, api_key, name="Jellyfin"
     else:
         log.info("%s: Jellyfin notification '%s' already in place", kind, n.get("name"))
     return changed
+
+
+# Phone pushes (ntfy): "ready to watch" and failures only.
+NTFY_EVENTS = ("onDownload", "onUpgrade", "onHealthIssue", "onManualInteractionRequired")
+
+
+def ensure_arr_ntfy(arr, kind, server_url, topic, click_url=None, name="ntfy"):
+    """An ntfy connection on `topic`: file imported/upgraded, health errors
+    (not warnings) and imports needing manual action; every other event off
+    (no grabs). Adopts an ntfy connection already on the topic (else the
+    first ntfy one)."""
+    ntfys = [n for n in arr.get("/api/v3/notification") or [] if n.get("implementation") == "Ntfy"]
+    on_topic = [n for n in ntfys if topic in (next((f.get("value") for f in n.get("fields") or [] if f.get("name") == "topics"), None) or [])]
+    if on_topic or ntfys:
+        n, new = (on_topic or ntfys)[0], False
+    else:
+        schema = next((x for x in arr.get("/api/v3/notification/schema") or [] if x.get("implementation") == "Ntfy"), None)
+        if schema is None:
+            raise ApiError(0, "no Ntfy notification in the schema")
+        n, new = dict(schema, name=name), True
+    want = {"serverUrl": server_url, "topics": [topic]}
+    if click_url:
+        want["clickUrl"] = click_url
+    changed = []
+    for f in n.get("fields") or []:
+        k = f.get("name")
+        if k in want and f.get("value") != want[k]:
+            f["value"] = want[k]
+            changed.append(k)
+    for key in [k for k in n if k.startswith("supportsOn")]:
+        ev = "on" + key.removeprefix("supportsOn")
+        value = bool(n[key]) and ev in NTFY_EVENTS
+        if n.get(ev, False) != value:
+            n[ev] = value
+            changed.append(ev)
+    if n.get("includeHealthWarnings"):
+        n["includeHealthWarnings"] = False
+        changed.append("includeHealthWarnings")
+    if new:
+        arr.post("/api/v3/notification", n)
+        log.info("%s: added ntfy notification (%s/%s)", kind, server_url, topic)
+        return ["added"]
+    if changed:
+        arr.put(f"/api/v3/notification/{n['id']}", n)
+        log.info("%s: ntfy notification '%s': %s", kind, n.get("name"), ", ".join(changed))
+    else:
+        log.info("%s: ntfy notification '%s' already in place", kind, n.get("name"))
+    return changed
+
+
+SEERR_MEDIA_FAILED = 16
+
+
+def ensure_seerr_ntfy(seerr, server_url, topic):
+    """Seerr's ntfy agent on, posting to `topic`, with "request failed"
+    (adding to Radarr/Sonarr failed) among its types; other types chosen
+    by hand stay."""
+    cur = seerr.get("/api/v1/settings/notifications/ntfy") or {}
+    opts = dict(cur.get("options") or {})
+    want = dict(cur)
+    want["enabled"] = True
+    want["types"] = (cur.get("types") or 0) | SEERR_MEDIA_FAILED
+    opts.update(url=server_url, topic=topic)
+    want["options"] = opts
+    if want == cur:
+        log.info("seerr: ntfy already in place")
+        return False
+    seerr.post("/api/v1/settings/notifications/ntfy", want)
+    log.info("seerr: ntfy -> %s/%s (request failed)", server_url, topic)
+    return True
 
 
 # Bazarr ---------------------------------------------------------------------
@@ -955,6 +1028,11 @@ def run_settings(cfg, transport=http):
                 f"{kind} Jellyfin notification",
                 lambda kind=kind, a=a: ensure_jellyfin_notification(arr_api(a), kind, notify["host"], notify["port"], read_secret(notify["api_key_file"])),
             )
+
+    ntfy = s.get("ntfy")
+    if ntfy:
+        for kind, a in (cfg.get("arr") or {}).items():
+            step(f"{kind} ntfy", lambda kind=kind, a=a: ensure_arr_ntfy(arr_api(a), kind, ntfy["url"], ntfy["topic"], ntfy.get("click_url")))
 
     if s.get("bazarr"):
         step("bazarr", lambda: run_bazarr(s["bazarr"], transport))

@@ -81,6 +81,15 @@ in place" everywhere.
   `127.0.0.1:8096`, the `nixarr-py` API key, update library on import, upgrade, rename
   and (file/series/movie) delete. An existing Emby/Jellyfin connection is adopted. Needs
   `jellyfin_admin_password` (the API key comes from it).
+- **Phone pushes (ntfy)**, topic `preferences.media-server.ntfyTopic` = `media` (null:
+  off) on the fleet's ntfy server (registry service "ntfy": loopback `127.0.0.1:2586`
+  on butternut; tailnet only, so the topic isn't secret; separate from the agents'
+  `/agents`). Only "ready to watch" and failures: Sonarr/Radarr Connect → ntfy with
+  **On Import** (`onDownload`) and **On Upgrade**, **health errors** (warnings off) and
+  **manual interaction required** (a stuck import); every other event off, no grabs.
+  Tapping opens Jellyfin. An ntfy connection already on the topic (else the first one)
+  is adopted. **Seerr** (`media-seerr-setup`): its ntfy agent on with **request
+  failed** (adding to Radarr/Sonarr failed) among its types; types picked by hand stay.
 - **Bazarr**: languages ar + en enabled (others kept); language profile **Arabic +
   English** (ar, en; adopted by name, never rewritten); default for series and movies;
   given to every title without a profile (a hand-picked one stays); providers
@@ -342,7 +351,9 @@ policy shortens the exposure but does not remove it.
   Radarr, Prowlarr 3 and Bazarr 1.6.2: every read parsed and the planned writes were
   the expected ones, but no write was sent (that's the deploy). Jellyfin's steps
   weren't dry-run (its API key file is root-only). Prowlarr's test on save:
-  The Pirate Bay passed, every EZTV mirror failed (Cloudflare).
+  The Pirate Bay passed, every EZTV mirror failed (Cloudflare). The ntfy step was
+  dry-run against the live Sonarr/Radarr too; Seerr's ntfy step wasn't (Seerr's key
+  is root-only), its API shape is from the 3.5.2 dist (`routes/settings/notifications`).
 - Nixarr assigns fixed uids/gids (jellyfin 146, sonarr 274, …, media 169); eval checks
   for clashes, existing files keep their numbers.
 - data-usage with the VPN: Transmission's sockets stay in `transmission.service`; the
@@ -445,7 +456,12 @@ Paste-ready (fish; root is `doas`). Also in `2026-11-17-user-actions.md`.
    ```
 
    Then sign in at `http://butternut:8989` (etc.) from another tailnet machine with the
-   sops password. Optional: Media Management → "Minimum Free Space" = 150000 MB.
+   sops password.
+
+   **Phone pushes:** in the ntfy app, subscribe to topic `media` on server
+   `http://butternut.tail1a9f7c.ts.net:2586` (the same server as the agents' topic;
+   i.e. `http://butternut.tail1a9f7c.ts.net:2586/media`). Test:
+   `curl -d "test" http://127.0.0.1:2586/media` on butternut. Optional: Media Management → "Minimum Free Space" = 150000 MB.
 
 7. **Bazarr** needs nothing by hand any more; more providers can still be enabled in
    its UI (they're kept).

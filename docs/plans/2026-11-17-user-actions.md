@@ -1246,5 +1246,6 @@ automatically.
 - [ ] DHCP reservation for butternut on the orchard router (`ip -br link show wlo1; ip -4 -br addr show wlo1`), address into `butternut.lan` in `modules/hosts-registry.nix`
 - [ ] Jellyfin admin password into sops: `sops secrets/butternut/media.yaml` → `jellyfin_admin_password: <current password>`, `git add` + commit it, `just deploy butternut`; then libraries, arr root folders, Seerr and Recyclarr set themselves up (check: design doc "User actions" 4)
 - [ ] Web-UI password + subtitle accounts into the same sops file: `media_ui_password` (Sonarr/Radarr/Prowlarr/Bazarr logins, users = app names), optional `opensubtitles_username`, `opensubtitles_password`, `subdl_api_key`; `git add` + commit, `just deploy butternut`. Indexers, Bazarr profile/providers, Import Extra Files and Jellyfin notifications then set themselves up (check: design doc "User actions" 6)
+- [ ] Phone: ntfy app → subscribe to `http://butternut.tail1a9f7c.ts.net:2586/media` (imports, upgrades, failures)
 - [ ] TV (Samsung, Tizen 6): Apps → "Jellyfin", server `http://<butternut LAN IP>:8096`
 - [ ] When the AWS VPN hands over `wg.conf`: `sops secrets/butternut/media-vpn.yaml` (key `wg_conf: |` + the whole config indented), `git add` + commit it, `just deploy butternut`, then check `doas ip netns exec wg curl -s https://ifconfig.me` shows the VPN's IP
