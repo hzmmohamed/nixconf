@@ -60,9 +60,25 @@
   #   media-quality-profiles  after every Recyclarr sync (and boot): titles,
   #                       import lists and Seerr servers onto the Recyclarr
   #                       profiles; unused built-in profiles deleted.
-  # The Jellyfin admin password comes from sops (optional-secret pattern):
-  # secrets/<hostname>/media.yaml, key jellyfin_admin_password. Without it
-  # the Jellyfin and Seerr sign-in steps are skipped and eval warns.
+  #   media-settings      what used to be clicked in the web UIs: Sonarr/
+  #                       Radarr/Prowlarr Forms login + AllowedHosts, Import
+  #                       Extra Files (subtitles), Jellyfin notifications in
+  #                       Sonarr/Radarr; Bazarr's Sonarr/Radarr connection,
+  #                       "Arabic + English" profile (default, applied to
+  #                       titles without one), providers, login; Jellyfin
+  #                       real-time monitoring, subtitle/metadata languages.
+  #                       Never fails; retried daily (media-settings.timer).
+  #                       Phone pushes on ntfy topic `ntfyTopic` (Sonarr/
+  #                       Radarr: imported/upgraded, health errors, manual
+  #                       import needed; Seerr: request failed).
+  #   prowlarr-sync-config  Nixarr's: Sonarr/Radarr apps + `indexers`
+  #                       (Knaben, YTS, The Pirate Bay); made non-fatal
+  #                       here, retried daily.
+  # Secrets come from sops (optional-secret pattern, per key):
+  # secrets/<hostname>/media.yaml, keys jellyfin_admin_password (Jellyfin and
+  # Seerr sign-in), media_ui_password (Sonarr/Radarr/Prowlarr/Bazarr web
+  # login), opensubtitles_username + opensubtitles_password, subdl_api_key
+  # (Bazarr providers). A missing key skips its step; eval warns.
   flake.nixosModules.media-server = {
     config,
     lib,
@@ -80,6 +96,52 @@
     mediaFile = ../../../secrets + "/${hostName}/media.yaml";
     jellyfinAdminOn = builtins.pathExists mediaFile;
     jellyfinAdmin = "jellyfin";
+    # sops leaves the YAML keys in clear text: each optional key is detected
+    # at eval, so a missing one skips its step instead of failing activation.
+    mediaKeys = lib.optionalString jellyfinAdminOn ("\n" + builtins.readFile mediaFile);
+    hasMediaKey = key: lib.hasInfix "\n${key}:" mediaKeys;
+    uiPasswordOn = hasMediaKey "media_ui_password";
+    opensubtitlesOn = hasMediaKey "opensubtitles_username" && hasMediaKey "opensubtitles_password";
+    subdlOn = hasMediaKey "subdl_api_key";
+    mediaSecret = key:
+      lib.mkIf (hasMediaKey key) {
+        sopsFile = mediaFile;
+        inherit key;
+        mode = "0400";
+      };
+    secretPath = name: config.sops.secrets.${name}.path;
+
+    # Web UIs: each app's login is its own name; AllowedHosts (required by
+    # Sonarr 5 / Prowlarr 3 unless auth is "Enabled") = every name the
+    # host is reached by.
+    registry = self.hosts.${hostName} or {};
+    allowedHosts = lib.unique (
+      ["localhost" "127.0.0.1" hostName tailnetName]
+      ++ lib.optional ((registry.ts4 or null) != null) registry.ts4
+      ++ ["${tailnetName}.${self.tailnet.domain}"]
+    );
+    # Phone pushes: the fleet's ntfy server (registry service named "ntfy",
+    # as agent-common finds it), loopback when it runs here. Tailnet only,
+    # so the topic isn't a secret.
+    ntfyHits = lib.concatMap (n:
+      map (s: {inherit n s;})
+      (lib.filter (s: s.name == "ntfy") (self.hosts.${n}.services or [])))
+    (lib.attrNames self.hosts);
+    ntfyHit = lib.findFirst (h: h.n == hostName) (lib.findFirst (_: true) null ntfyHits) ntfyHits;
+    ntfyPublicBase = h: "${h.s.scheme or "http"}://${self.hosts.${h.n}.tailnetName or h.n}.${self.tailnet.domain}:${toString h.s.port}";
+    ntfyOn = cfg.ntfyTopic != null && ntfyHit != null;
+    ntfy = {
+      url =
+        if ntfyHit.n == hostName
+        then "http://127.0.0.1:${toString ntfyHit.s.port}"
+        else ntfyPublicBase ntfyHit;
+      topic = cfg.ntfyTopic;
+    };
+
+    # Subtitles: Bazarr profile (ISO 639-1), Jellyfin preferences (639-2).
+    subtitleProfile = "Arabic + English";
+    subtitleLanguages = ["ar" "en"];
+    jellyfinSubtitleLanguages = ["ara" "eng"];
 
     # Recyclarr's guide-backed TRaSH profiles (the names they create).
     radarrProfile = "HD Bluray + WEB";
@@ -234,6 +296,10 @@
           jellyfin_host = "127.0.0.1";
           jellyfin_port = jellyfinPort;
           libraries = [{name = "Movies";} {name = "Shows";}];
+          ntfy =
+            if ntfyOn
+            then ntfy
+            else null;
           radarr = {
             hostname = "127.0.0.1";
             port = arrPort "radarr";
@@ -249,6 +315,81 @@
             profile = sonarrProfile;
           };
         };
+        settings =
+          {
+            auth = {
+              allowed_hosts = allowedHosts;
+              password_file =
+                if uiPasswordOn
+                then secretPath "media-ui-password"
+                else null;
+              apps = lib.genAttrs ["sonarr" "radarr" "prowlarr"] (name: {
+                url = "http://127.0.0.1:${toString (arrPort name)}";
+                api =
+                  if name == "prowlarr"
+                  then "/api/v1"
+                  else "/api/v3";
+                api_key_file = "${secretsDir}/${name}.api-key";
+                username = name;
+              });
+            };
+            extra_file_extensions = "srt,ass,ssa,sub,idx";
+            ntfy =
+              if ntfyOn
+              then ntfy // {click_url = serveUrl cfg.tailscaleServe.jellyfin;}
+              else null;
+            bazarr = {
+              url = "http://127.0.0.1:${toString (arrPort "bazarr")}";
+              api_key_file = "${secretsDir}/bazarr.api-key";
+              sonarr = {
+                ip = "127.0.0.1";
+                port = arrPort "sonarr";
+                api_key_file = "${secretsDir}/sonarr.api-key";
+              };
+              radarr = {
+                ip = "127.0.0.1";
+                port = arrPort "radarr";
+                api_key_file = "${secretsDir}/radarr.api-key";
+              };
+              profile = subtitleProfile;
+              languages = subtitleLanguages;
+              # Embedded Subtitles needs no account; the others only with
+              # their sops keys.
+              providers =
+                ["embeddedsubtitles"]
+                ++ lib.optional opensubtitlesOn "opensubtitlescom"
+                ++ lib.optional subdlOn "subdl";
+              credential_files =
+                lib.optionalAttrs opensubtitlesOn {
+                  "opensubtitlescom-username" = secretPath "media-opensubtitles-username";
+                  "opensubtitlescom-password" = secretPath "media-opensubtitles-password";
+                }
+                // lib.optionalAttrs subdlOn {
+                  "subdl-api_key" = secretPath "media-subdl-api-key";
+                };
+              username = "bazarr";
+              password_file =
+                if uiPasswordOn
+                then secretPath "media-ui-password"
+                else null;
+            };
+          }
+          # Jellyfin's API key exists only with the admin password.
+          // lib.optionalAttrs jellyfinAdminOn {
+            jellyfin_notify = {
+              host = "127.0.0.1";
+              port = jellyfinPort;
+              api_key_file = config.nixarr.jellyfin.api.apiKeyFile;
+            };
+            jellyfin = {
+              url = "http://127.0.0.1:${toString jellyfinPort}";
+              api_key_file = config.nixarr.jellyfin.api.apiKeyFile;
+              library_paths = [libraries.movies libraries.shows];
+              subtitle_languages = jellyfinSubtitleLanguages;
+              metadata_language = "en";
+              metadata_country = "US";
+            };
+          };
       });
 
     apiUnits = ["sonarr-api.service" "radarr-api.service"] ++ lib.optional jellyfinAdminOn "jellyfin-api.service";
@@ -332,6 +473,48 @@
           description = "HTTPS port `tailscale serve` publishes Seerr on.";
         };
       };
+      ntfyTopic = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = "media";
+        description = ''
+          ntfy topic for phone pushes on the fleet's ntfy server (registry
+          service "ntfy"): Sonarr/Radarr "imported/upgraded" (ready to
+          watch), health errors and imports needing manual action; Seerr
+          "request failed". Separate from the agents' topic. null: off.
+        '';
+      };
+      indexers = lib.mkOption {
+        type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+        default = [
+          {
+            sort_name = "knaben";
+            fields = {
+              baseUrl = "https://knaben.org/";
+              # Knaben's .torrent proxy for some sites (1337x) answers 501;
+              # each failure puts Knaben in a back-off in Prowlarr and the
+              # arr apps. Magnets skip that fetch.
+              "torrentBaseSettings.preferMagnetUrl" = true;
+            };
+          }
+          {
+            sort_name = "yts";
+            fields.baseUrl = "https://yts.pw/";
+          }
+          {
+            sort_name = "pirate bay";
+            fields.baseUrl = "https://thepiratebay.org/";
+          }
+        ];
+        description = ''
+          Prowlarr indexers (Nixarr's `prowlarr.settings-sync.indexers`):
+          `sort_name` picks the definition, the name defaults to the
+          definition's ("Knaben", "YTS", "The Pirate Bay"), so indexers added
+          by hand under that name are adopted, not duplicated. Schemas:
+          `doas nixarr show-prowlarr-schemas indexer | jq '.[] | select(.sortName == "eztv")'`.
+          EZTV is left out: every mirror is behind Cloudflare's challenge
+          (needs FlareSolverr).
+        '';
+      };
       torrent = {
         enable = lib.mkOption {
           type = lib.types.bool;
@@ -369,13 +552,20 @@
         lib.optional (cfg.torrent.enable && !vpnOn)
         "media-server: secrets/${hostName}/media-vpn.yaml (key wg_conf) is missing or not git-added; Transmission runs WITHOUT the VPN (home IP visible to the swarm). Add the secret and redeploy to confine it."
         ++ lib.optional (!jellyfinAdminOn)
-        "media-server: secrets/${hostName}/media.yaml (key jellyfin_admin_password) is missing or not git-added; Jellyfin libraries and Seerr's Jellyfin sign-in are not set up declaratively.";
+        "media-server: secrets/${hostName}/media.yaml (key jellyfin_admin_password) is missing or not git-added; Jellyfin libraries and Seerr's Jellyfin sign-in are not set up declaratively."
+        ++ lib.optional (!uiPasswordOn)
+        "media-server: secrets/${hostName}/media.yaml has no media_ui_password; the Sonarr/Radarr/Prowlarr/Bazarr web logins are not set declaratively (AllowedHosts still is).";
 
       sops.secrets.jellyfin-admin-password = lib.mkIf jellyfinAdminOn {
         sopsFile = mediaFile;
         key = "jellyfin_admin_password";
         mode = "0400";
       };
+
+      sops.secrets.media-ui-password = mediaSecret "media_ui_password";
+      sops.secrets.media-opensubtitles-username = mediaSecret "opensubtitles_username";
+      sops.secrets.media-opensubtitles-password = mediaSecret "opensubtitles_password";
+      sops.secrets.media-subdl-api-key = mediaSecret "subdl_api_key";
 
       sops.secrets.media-vpn-wg-conf = lib.mkIf vpnOn {
         sopsFile = vpnFile;
@@ -458,16 +648,19 @@
           enable = true;
           settings-sync.transmission.enable = cfg.torrent.enable;
         };
-        # Registers Sonarr and Radarr as Prowlarr apps (indexers sync to them).
+        # Registers Sonarr and Radarr as Prowlarr apps (indexers sync to
+        # them) and the indexers.
         prowlarr = {
           enable = true;
-          settings-sync.enable-nixarr-apps = true;
+          settings-sync = {
+            enable-nixarr-apps = true;
+            inherit (cfg) indexers;
+          };
         };
-        bazarr = {
-          enable = true;
-          settings-sync.sonarr.enable = true;
-          settings-sync.radarr.enable = true;
-        };
+        # Nixarr's Bazarr settings-sync posts JSON, Bazarr's settings API
+        # reads form data: it "succeeds" without changing anything.
+        # media-settings connects Bazarr to Sonarr/Radarr instead.
+        bazarr.enable = true;
 
         transmission = {
           inherit (cfg.torrent) enable;
@@ -602,6 +795,53 @@
         };
       };
       systemd.services.recyclarr.unitConfig.OnSuccess = ["media-quality-profiles.service"];
+
+      # The web-UI settings (header). Never fails; the timer retries.
+      systemd.services.media-settings = let
+        deps =
+          ["sonarr-api.service" "radarr-api.service" "prowlarr-api.service" "bazarr-api.service" "media-server-setup.service"]
+          ++ lib.optional jellyfinAdminOn "jellyfin.service";
+      in {
+        description = "Media server web-UI settings (logins, subtitles, Jellyfin notifications, Bazarr)";
+        after = deps;
+        wants = deps;
+        wantedBy = ["multi-user.target"];
+        restartTriggers = [setupScript setupConfig];
+        serviceConfig = {
+          Type = "oneshot";
+          UMask = "0077";
+          ExecStart = "${lib.getExe setupScript} settings --config ${setupConfig}";
+        };
+      };
+      systemd.timers.media-settings = {
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "daily";
+          RandomizedDelaySec = "1h";
+          Persistent = true;
+        };
+      };
+
+      # Nixarr's Prowlarr sync (apps, indexers) fails on any indexer Prowlarr
+      # can't reach while saving (it tests each one): exit 1 counts as done
+      # (the traceback stays in the journal), so a mirror being down never
+      # fails a deploy; the daily timer runs it again.
+      systemd.services.prowlarr-sync-config.serviceConfig.SuccessExitStatus = "1";
+      systemd.services.media-prowlarr-sync-retry = {
+        description = "Re-run Nixarr's Prowlarr sync (indexers, apps)";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${pkgs.systemd}/bin/systemctl restart prowlarr-sync-config.service";
+        };
+      };
+      systemd.timers.media-prowlarr-sync-retry = {
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "daily";
+          RandomizedDelaySec = "1h";
+          Persistent = true;
+        };
+      };
 
       systemd.services.media-space-guard = lib.mkIf cfg.torrent.enable {
         description = "Stop Transmission while the media filesystem is low on space";

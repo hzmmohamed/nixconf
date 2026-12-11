@@ -31,6 +31,7 @@
         "prowlarr.servarr.com"
         "indexers.prowlarr.com"
         "thexem.info"
+        "movies-api.accel.li" # YTS's API (yts.* mirrors redirect here)
       ];
     in {
       "104.21.77.62" = names;

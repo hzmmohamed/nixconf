@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import pathlib
 import sys
@@ -383,3 +385,375 @@ class ArrProfiles(Tmp):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- settings ---------------------------------------------------------------
+
+HOSTS = ["localhost", "127.0.0.1", "butternut", "100.105.41.75", "butternut.tail1a9f7c.ts.net"]
+
+
+def login_route(good_password):
+    def login(body, query):
+        form = dict(body)
+        ok = form.get("password") == good_password
+        raise ms.ApiError(302, "redirect", location="/" if ok else "/login?returnUrl=&loginFailed=true")
+
+    return login
+
+
+class ArrAuth(unittest.TestCase):
+    def host(self, **kw):
+        h = {
+            "id": 1,
+            "authenticationMethod": "forms",
+            "authenticationRequired": "disabledForLocalAddresses",
+            "allowedHosts": ", ".join(HOSTS),
+            "username": "sonarr",
+            "password": "********",
+            "passwordConfirmation": "",
+            "bindAddress": "*",
+        }
+        h.update(kw)
+        return h
+
+    def test_in_place_with_matching_password_does_nothing(self):
+        fake = Fake({("GET", "/api/v3/config/host"): self.host(), ("POST", "/login"): login_route("pw")})
+        self.assertEqual(ms.ensure_arr_auth(ms.Api("http://x", transport=fake), "sonarr", "/api/v3", "sonarr", HOSTS, "pw"), [])
+        self.assertEqual(fake.made("PUT", "/api/v3/config/host/1"), [])
+        login = fake.made("POST", "/login")[0][2]
+        self.assertIsInstance(login, ms.Form)
+
+    def test_wrong_password_is_reset_rest_kept(self):
+        fake = Fake({("GET", "/api/v3/config/host"): self.host(), ("POST", "/login"): login_route("old"), ("PUT", "/api/v3/config/host/1"): {}})
+        changed = ms.ensure_arr_auth(ms.Api("http://x", transport=fake), "sonarr", "/api/v3", "sonarr", HOSTS, "new")
+        self.assertEqual(changed, ["password", "passwordConfirmation", "username"])
+        body = fake.made("PUT", "/api/v3/config/host/1")[0][2]
+        self.assertEqual((body["password"], body["passwordConfirmation"], body["bindAddress"]), ("new", "new", "*"))
+
+    def test_allowed_hosts_only_without_password_keeps_masked_password(self):
+        fake = Fake({("GET", "/api/v1/config/host"): self.host(allowedHosts="localhost, 127.0.0.1"), ("PUT", "/api/v1/config/host/1"): {}})
+        changed = ms.ensure_arr_auth(ms.Api("http://x", transport=fake), "prowlarr", "/api/v1", "prowlarr", HOSTS, None)
+        self.assertEqual(changed, ["allowedHosts"])
+        body = fake.made("PUT", "/api/v1/config/host/1")[0][2]
+        self.assertEqual((body["password"], body["passwordConfirmation"]), ("********", ""))
+        self.assertEqual(ms.split_list(body["allowedHosts"]), HOSTS)
+        self.assertEqual(fake.made("POST", "/login"), [])
+
+    def test_allowed_hosts_order_and_spacing_ignored(self):
+        fake = Fake({("GET", "/api/v3/config/host"): self.host(allowedHosts=",".join(reversed(HOSTS)))})
+        self.assertEqual(ms.ensure_arr_auth(ms.Api("http://x", transport=fake), "radarr", "/api/v3", "sonarr", HOSTS, None), [])
+
+    def test_fresh_install_gets_forms_login(self):
+        h = self.host(authenticationMethod="none", username="", password="", allowedHosts="")
+        fake = Fake({("GET", "/api/v3/config/host"): h, ("POST", "/login"): login_route("x"), ("PUT", "/api/v3/config/host/1"): {}})
+        changed = ms.ensure_arr_auth(ms.Api("http://x", transport=fake), "radarr", "/api/v3", "radarr", HOSTS, "pw")
+        self.assertIn("authenticationMethod", changed)
+        body = fake.made("PUT", "/api/v3/config/host/1")[0][2]
+        self.assertEqual((body["authenticationMethod"], body["username"], body["password"]), ("forms", "radarr", "pw"))
+
+
+class MediaManagement(unittest.TestCase):
+    def test_turns_on_extra_files(self):
+        mm = {"id": 1, "importExtraFiles": False, "extraFileExtensions": "srt", "copyUsingHardlinks": True, "other": 5}
+        fake = Fake({("GET", "/api/v3/config/mediamanagement"): mm, ("PUT", "/api/v3/config/mediamanagement/1"): {}})
+        changed = ms.ensure_media_management(ms.Api("http://x", transport=fake), "radarr", "srt,ass,ssa,sub,idx")
+        self.assertEqual(changed, ["extraFileExtensions", "importExtraFiles"])
+        body = fake.made("PUT", "/api/v3/config/mediamanagement/1")[0][2]
+        self.assertEqual((body["importExtraFiles"], body["extraFileExtensions"], body["other"]), (True, "srt,ass,ssa,sub,idx", 5))
+
+    def test_in_place(self):
+        mm = {"id": 1, "importExtraFiles": True, "extraFileExtensions": "srt, ass,ssa,sub,idx", "copyUsingHardlinks": True}
+        fake = Fake({("GET", "/api/v3/config/mediamanagement"): mm})
+        self.assertEqual(ms.ensure_media_management(ms.Api("http://x", transport=fake), "radarr", "srt,ass,ssa,sub,idx"), [])
+
+
+def mediabrowser(**kw):
+    n = {
+        "implementation": "MediaBrowser",
+        "name": "",
+        "supportsOnDownload": True,
+        "supportsOnRename": True,
+        "supportsOnGrab": True,
+        "supportsOnMovieDelete": True,
+        "fields": [
+            {"name": "host", "value": None},
+            {"name": "port", "value": 8096},
+            {"name": "useSsl", "value": False},
+            {"name": "apiKey", "value": None},
+            {"name": "notify", "value": False},
+            {"name": "updateLibrary", "value": True},
+        ],
+    }
+    n.update(kw)
+    return n
+
+
+class JellyfinNotification(unittest.TestCase):
+    def test_adds_from_schema(self):
+        fake = Fake({("GET", "/api/v3/notification"): [], ("GET", "/api/v3/notification/schema"): [{"implementation": "Slack"}, mediabrowser()], ("POST", "/api/v3/notification"): {}})
+        ms.ensure_jellyfin_notification(ms.Api("http://x", transport=fake), "radarr", "127.0.0.1", 8096, "KEY")
+        body = fake.made("POST", "/api/v3/notification")[0][2]
+        fields = {f["name"]: f["value"] for f in body["fields"]}
+        self.assertEqual((body["name"], fields["host"], fields["apiKey"]), ("Jellyfin", "127.0.0.1", "KEY"))
+        self.assertTrue(body["onDownload"] and body["onRename"] and body["onMovieDelete"])
+        self.assertNotIn("onGrab", body)
+
+    def test_adopts_existing_masked_key(self):
+        n = mediabrowser(id=4, name="Emby", onDownload=True, onRename=True, onMovieDelete=True)
+        n["fields"][0]["value"] = "127.0.0.1"
+        n["fields"][3]["value"] = ms.MASK
+        fake = Fake({("GET", "/api/v3/notification"): [n]})
+        self.assertEqual(ms.ensure_jellyfin_notification(ms.Api("http://x", transport=fake), "radarr", "127.0.0.1", 8096, "KEY"), [])
+        self.assertEqual(fake.made("POST", "/api/v3/notification"), [])
+
+    def test_fixes_existing(self):
+        n = mediabrowser(id=4, name="Emby", onDownload=True)
+        fake = Fake({("GET", "/api/v3/notification"): [n], ("PUT", "/api/v3/notification/4"): {}})
+        changed = ms.ensure_jellyfin_notification(ms.Api("http://x", transport=fake), "radarr", "127.0.0.1", 8096, "KEY")
+        self.assertEqual(changed, ["host", "apiKey", "onRename", "onMovieDelete"])
+        self.assertEqual(fake.made("PUT", "/api/v3/notification/4")[0][2]["name"], "Emby")
+
+
+class FakeBazarr:
+    """Just enough of Bazarr's form-data settings API."""
+
+    def __init__(self, settings=None, profiles=None, enabled=(), series=(), movies=()):
+        self.settings = settings or {
+            "general": {"enabled_providers": [], "serie_default_enabled": False, "serie_default_profile": "", "movie_default_enabled": False, "movie_default_profile": "", "use_sonarr": False, "use_radarr": False},
+            "sonarr": {"ip": "127.0.0.1", "port": 8989, "base_url": "/", "ssl": False, "apikey": ""},
+            "radarr": {"ip": None, "port": None, "base_url": None, "ssl": None, "apikey": ""},
+            "auth": {"type": None, "username": "", "password": ""},
+            "opensubtitlescom": {"username": "", "password": ""},
+            "subdl": {"api_key": ""},
+        }
+        self.profiles = list(profiles or [])
+        self.langs = [{"code2": c, "enabled": c in enabled} for c in ("ar", "en", "fr")]
+        self.series = [dict(s) for s in series]
+        self.movies = [dict(m) for m in movies]
+        self.posts = []
+
+    def post_settings(self, body, query):
+        self.posts.append(list(body))
+        form = {}
+        for k, v in body:
+            form.setdefault(k, []).append(v)
+        if "languages-enabled" in form:
+            for lang in self.langs:
+                lang["enabled"] = lang["code2"] in form["languages-enabled"]
+        if "languages-profiles" in form:
+            self.profiles = json.loads(form["languages-profiles"][0])
+        for k, vs in form.items():
+            parts = k.split("-")
+            if parts[0] != "settings":
+                continue
+            v = vs if parts[-1] == "enabled_providers" else vs[0]
+            if v == "true":
+                v = True
+            elif v == "false":
+                v = False
+            if parts[-1] == "password" and parts[1] == "auth":
+                v = hashlib.md5(v.encode()).hexdigest()
+            elif parts[-1] == "port" or parts[-1].endswith("_profile"):
+                v = int(v)
+            self.settings.setdefault(parts[1], {})[parts[2]] = v
+
+    def assign(self, items, key, form_key):
+        def post(body, query):
+            ids = [int(v) for k, v in body if k == form_key]
+            pids = [int(v) for k, v in body if k == "profileid"]
+            for i, p in zip(ids, pids):
+                for item in items:
+                    if item[key] == i:
+                        item["profileId"] = p
+
+        return post
+
+    def routes(self):
+        return {
+            ("GET", "/api/system/settings"): lambda b, q: json.loads(json.dumps(self.settings)),
+            ("POST", "/api/system/settings"): self.post_settings,
+            ("GET", "/api/system/languages"): lambda b, q: [dict(lang) for lang in self.langs],
+            ("GET", "/api/system/languages/profiles"): lambda b, q: json.loads(json.dumps(self.profiles)),
+            ("GET", "/api/series"): lambda b, q: {"data": self.series},
+            ("POST", "/api/series"): self.assign(self.series, "sonarrSeriesId", "seriesid"),
+            ("GET", "/api/movies"): lambda b, q: {"data": self.movies},
+            ("POST", "/api/movies"): self.assign(self.movies, "radarrId", "radarrid"),
+        }
+
+
+class Bazarr(Tmp):
+    def config(self, **kw):
+        c = {
+            "url": "http://bz",
+            "api_key_file": self.secret("bazarr", "BZ"),
+            "sonarr": {"ip": "127.0.0.1", "port": 8989, "api_key_file": self.secret("sonarr", "SK")},
+            "radarr": {"ip": "127.0.0.1", "port": 7878, "api_key_file": self.secret("radarr", "RK")},
+            "profile": "Arabic + English",
+            "languages": ["ar", "en"],
+            "providers": ["embeddedsubtitles"],
+            "username": "bazarr",
+        }
+        c.update(kw)
+        return c
+
+    def sync(self, bz, cfg):
+        fake = Fake(bz.routes())
+        ms.run_bazarr(cfg, fake)
+        return fake
+
+    def test_fresh_then_idempotent(self):
+        bz = FakeBazarr(enabled=["fr"], series=[{"sonarrSeriesId": 7, "profileId": None}], movies=[{"radarrId": 3, "profileId": None}, {"radarrId": 4, "profileId": 9}])
+        bz.profiles = [{"profileId": 9, "name": "French", "cutoff": None, "items": [], "mustContain": [], "mustNotContain": [], "originalFormat": None, "tag": None}]
+        cfg = self.config(password_file=self.secret("ui", "pw"))
+        self.sync(bz, cfg)
+        g = bz.settings["general"]
+        self.assertTrue(g["use_sonarr"] and g["use_radarr"])
+        self.assertEqual((bz.settings["sonarr"]["apikey"], bz.settings["radarr"]["apikey"], bz.settings["radarr"]["port"]), ("SK", "RK", 7878))
+        self.assertEqual({lang["code2"] for lang in bz.langs if lang["enabled"]}, {"ar", "en", "fr"})
+        self.assertEqual([p["name"] for p in bz.profiles], ["French", "Arabic + English"])
+        new = bz.profiles[1]
+        self.assertEqual((new["profileId"], [i["language"] for i in new["items"]]), (10, ["ar", "en"]))
+        self.assertEqual((g["serie_default_enabled"], g["serie_default_profile"], g["movie_default_profile"]), (True, 10, 10))
+        self.assertEqual(g["enabled_providers"], ["embeddedsubtitles"])
+        self.assertEqual(bz.settings["auth"], {"type": "form", "username": "bazarr", "password": hashlib.md5(b"pw").hexdigest()})
+        self.assertEqual([s["profileId"] for s in bz.series], [10])
+        self.assertEqual([m["profileId"] for m in bz.movies], [10, 9])  # a hand-picked profile stays
+
+        bz.posts.clear()
+        fake = self.sync(bz, cfg)
+        self.assertEqual(bz.posts, [])
+        self.assertEqual(fake.made("POST", "/api/series") + fake.made("POST", "/api/movies"), [])
+
+    def test_providers_keep_unmanaged_and_add_accounts(self):
+        bz = FakeBazarr(enabled=["ar", "en"])
+        bz.settings["general"]["enabled_providers"] = ["podnapisi", "opensubtitlescom"]
+        cfg = self.config(
+            providers=["embeddedsubtitles", "subdl"],
+            credential_files={"subdl-api_key": self.secret("subdl", "SD")},
+        )
+        self.sync(bz, cfg)
+        self.assertEqual(bz.settings["general"]["enabled_providers"], ["podnapisi", "embeddedsubtitles", "subdl"])
+        self.assertEqual(bz.settings["subdl"]["api_key"], "SD")
+        self.assertEqual(bz.settings["auth"]["type"], None)  # no password: login untouched
+
+    def test_existing_profile_adopted_not_rewritten(self):
+        prof = {"profileId": 2, "name": "Arabic + English", "cutoff": None, "items": [{"id": 1, "language": "ar"}], "mustContain": [], "mustNotContain": [], "originalFormat": None, "tag": None}
+        bz = FakeBazarr(enabled=["ar", "en"], profiles=[prof])
+        self.sync(bz, self.config())
+        self.assertEqual(bz.profiles, [prof])
+        self.assertEqual(bz.settings["general"]["serie_default_profile"], 2)
+        self.assertFalse(any("languages-profiles" in dict(p) for p in bz.posts))
+
+
+class JellyfinOptions(unittest.TestCase):
+    def test_realtime_and_preferences(self):
+        folders = [
+            {"Name": "Movies", "ItemId": "m", "Locations": ["/srv/media/library/movies"], "LibraryOptions": {"EnableRealtimeMonitor": False, "SubtitleDownloadLanguages": [], "Keep": 1}},
+            {"Name": "Shows", "ItemId": "s", "Locations": ["/srv/media/library/shows"], "LibraryOptions": {"EnableRealtimeMonitor": True, "SubtitleDownloadLanguages": ["eng"]}},
+            {"Name": "Other", "ItemId": "o", "Locations": ["/elsewhere"], "LibraryOptions": {}},
+        ]
+        fake = Fake(
+            {
+                ("GET", "/Library/VirtualFolders"): folders,
+                ("POST", "/Library/VirtualFolders/LibraryOptions"): {},
+                ("GET", "/System/Configuration"): {"PreferredMetadataLanguage": "", "MetadataCountryCode": "US", "X": 1},
+                ("POST", "/System/Configuration"): {},
+                ("GET", "/Users"): [{"Id": "u1", "Name": "a", "Configuration": {"SubtitleLanguagePreference": ""}}, {"Id": "u2", "Name": "b", "Configuration": {"SubtitleLanguagePreference": "fre"}}],
+                ("POST", "/Users/u1/Configuration"): {},
+            }
+        )
+        jf = ms.Api("http://jf", transport=fake)
+        self.assertEqual(ms.ensure_jellyfin_library_options(jf, ["/srv/media/library/movies", "/srv/media/library/shows"], ["ara", "eng"]), ["Movies"])
+        body = fake.made("POST", "/Library/VirtualFolders/LibraryOptions")[0][2]
+        self.assertEqual(body, {"Id": "m", "LibraryOptions": {"EnableRealtimeMonitor": True, "SubtitleDownloadLanguages": ["ara", "eng"], "Keep": 1}})
+        diff, users = ms.ensure_jellyfin_server_options(jf, "en", "US", "ara")
+        self.assertEqual((diff, users), (["PreferredMetadataLanguage"], ["a"]))
+        self.assertEqual(fake.made("POST", "/System/Configuration")[0][2], {"PreferredMetadataLanguage": "en", "MetadataCountryCode": "US", "X": 1})
+        self.assertEqual(fake.made("POST", "/Users/u1/Configuration")[0][2]["SubtitleLanguagePreference"], "ara")
+
+
+class RunSettings(Tmp):
+    def test_failures_are_warnings(self):
+        cfg = {
+            "arr": {"radarr": {"url": "http://r", "api_key_file": self.secret("r", "RK")}},
+            "settings": {
+                "auth": {"allowed_hosts": HOSTS, "apps": {"radarr": {"url": "http://r", "api": "/api/v3", "api_key_file": self.secret("r2", "RK"), "username": "radarr"}}},
+                "extra_file_extensions": "srt",
+                "jellyfin_notify": {"host": "127.0.0.1", "port": 8096, "api_key_file": str(self.dir / "missing")},
+            },
+        }
+        failed = ms.run_settings(cfg, Fake({}))
+        self.assertEqual(failed, ["radarr login", "radarr media management", "radarr Jellyfin notification"])
+
+    def test_main_exits_zero(self):
+        conf = self.dir / "c.json"
+        conf.write_text(json.dumps({"settings": {}}))
+        self.assertEqual(ms.main(["settings", "--config", str(conf)]), 0)
+
+
+def ntfy_schema(**kw):
+    n = {
+        "implementation": "Ntfy",
+        "name": "",
+        "includeHealthWarnings": False,
+        "supportsOnGrab": True,
+        "supportsOnDownload": True,
+        "supportsOnUpgrade": True,
+        "supportsOnHealthIssue": True,
+        "supportsOnManualInteractionRequired": True,
+        "supportsOnMovieAdded": True,
+        "fields": [
+            {"name": "serverUrl", "value": None},
+            {"name": "priority", "value": 3},
+            {"name": "topics", "value": []},
+            {"name": "clickUrl", "value": None},
+        ],
+    }
+    n.update(kw)
+    return n
+
+
+class ArrNtfy(unittest.TestCase):
+    def test_adds_ready_and_failures_only(self):
+        fake = Fake({("GET", "/api/v3/notification"): [], ("GET", "/api/v3/notification/schema"): [ntfy_schema()], ("POST", "/api/v3/notification"): {}})
+        ms.ensure_arr_ntfy(ms.Api("http://x", transport=fake), "radarr", "http://127.0.0.1:2586", "media", "https://jf")
+        body = fake.made("POST", "/api/v3/notification")[0][2]
+        fields = {f["name"]: f["value"] for f in body["fields"]}
+        self.assertEqual((fields["serverUrl"], fields["topics"], fields["clickUrl"]), ("http://127.0.0.1:2586", ["media"], "https://jf"))
+        on = sorted(k for k, v in body.items() if k.startswith("on") and v)
+        self.assertEqual(on, ["onDownload", "onHealthIssue", "onManualInteractionRequired", "onUpgrade"])
+        self.assertFalse(body.get("onGrab") or body["includeHealthWarnings"])
+
+    def test_adopts_topic_and_turns_grab_off(self):
+        other = ntfy_schema(id=1, name="agents")
+        other["fields"][2]["value"] = ["agents"]
+        mine = ntfy_schema(id=2, name="phone", onGrab=True, onDownload=True, onUpgrade=True, onHealthIssue=True, onManualInteractionRequired=True)
+        mine["fields"][0]["value"] = "http://127.0.0.1:2586"
+        mine["fields"][2]["value"] = ["media"]
+        fake = Fake({("GET", "/api/v3/notification"): [other, mine], ("PUT", "/api/v3/notification/2"): {}})
+        changed = ms.ensure_arr_ntfy(ms.Api("http://x", transport=fake), "sonarr", "http://127.0.0.1:2586", "media")
+        self.assertEqual(changed, ["onGrab"])
+        self.assertEqual(fake.made("PUT", "/api/v3/notification/1"), [])
+
+    def test_in_place(self):
+        mine = ntfy_schema(id=2, onDownload=True, onUpgrade=True, onHealthIssue=True, onManualInteractionRequired=True)
+        mine["fields"][0]["value"] = "http://127.0.0.1:2586"
+        mine["fields"][2]["value"] = ["media"]
+        fake = Fake({("GET", "/api/v3/notification"): [mine]})
+        self.assertEqual(ms.ensure_arr_ntfy(ms.Api("http://x", transport=fake), "sonarr", "http://127.0.0.1:2586", "media"), [])
+
+
+class SeerrNtfy(unittest.TestCase):
+    def test_enables_failed_keeps_other_types(self):
+        cur = {"enabled": False, "embedPoster": True, "types": 8, "options": {"url": "", "topic": "", "tags": "", "priority": 3, "locale": "en"}}
+        store = {"v": cur}
+
+        def post(body, query):
+            store["v"] = body
+
+        fake = Fake({("GET", "/api/v1/settings/notifications/ntfy"): lambda b, q: json.loads(json.dumps(store["v"])), ("POST", "/api/v1/settings/notifications/ntfy"): post})
+        seerr = ms.Api("http://s", transport=fake)
+        self.assertTrue(ms.ensure_seerr_ntfy(seerr, "http://127.0.0.1:2586", "media"))
+        self.assertEqual(store["v"]["types"], 8 | 16)
+        self.assertEqual((store["v"]["enabled"], store["v"]["options"]["topic"], store["v"]["options"]["locale"]), (True, "media", "en"))
+        self.assertFalse(ms.ensure_seerr_ntfy(seerr, "http://127.0.0.1:2586", "media"))

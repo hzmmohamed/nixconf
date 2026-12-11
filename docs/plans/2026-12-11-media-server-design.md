@@ -28,8 +28,11 @@ Nixarr was picked over HolyArrs (young, Docker-only) and Nixflix.
   isolated 8443; peacelily: 443/8444/8445), so the server can move to peacelily as is.
   `checks.tailscale-serve-ports` covers them.
 - **Settings sync** (Nixarr): Transmission is the download client in Sonarr and Radarr,
-  Sonarr and Radarr are Prowlarr apps (indexers flow to them), Bazarr knows Sonarr and
-  Radarr. Sonarr/Radarr/Prowlarr skip the login from localhost
+  Sonarr and Radarr are Prowlarr apps (indexers flow to them), Prowlarr's indexers
+  (`preferences.media-server.indexers`). Bazarr's Sonarr/Radarr connection is
+  `media-settings`' job: Nixarr's Bazarr sync posts JSON, Bazarr's settings API reads
+  form data, so it "succeeded" without changing anything (found 2026-12-11: Bazarr had
+  no Sonarr/Radarr API key). Sonarr/Radarr/Prowlarr skip the login from localhost
   (`auth.required = DisabledForLocalAddresses`, which Nixarr's sync needs); tailnet
   clients get the login.
 - **Hardware transcoding**: `preferences.media-server.nvenc` (butternut's `gpu.nix`):
@@ -41,8 +44,9 @@ Nixarr was picked over HolyArrs (young, Docker-only) and Nixflix.
 
 ## Declarative first-run setup
 
-Added 2026-12-11 after the first deploy. A fresh deploy needs no clicking except
-indexers (Prowlarr), logins (arr UIs) and Bazarr's languages. Script:
+Added 2026-12-11 after the first deploy; the web-UI settings (logins, indexers,
+subtitles, Bazarr, Jellyfin notifications) followed the same day. A fresh deploy needs
+no clicking: only the sops secrets below are typed by hand. Script:
 `features/media-server/media_setup.py` (stdlib Python, unit tests in
 `media-server/tests/`, `checks.media-server-setup`). Every step **adopts what exists**:
 it only creates what is missing and never duplicates anything. The one exception is
@@ -56,6 +60,61 @@ Recyclarr profiles and the arrs' unused built-in profiles are deleted.
 | `media-seerr-setup` (+ daily timer) | Seerr: signs in with Jellyfin as `jellyfin` if no media server yet; external URL = the Jellyfin `tailscale serve` URL if empty; enables the libraries holding movies/shows if none is enabled; adds Radarr/Sonarr as **default** servers (library root folder, Recyclarr profile, Season Folders on, scan on) if Seerr has none; puts every non-4K Radarr/Sonarr server on the Recyclarr profile and makes one the default; marks Seerr initialized once everything is done | warning, exit 0; the timer retries |
 | `recyclarr` (Nixarr, daily) | TRaSH guide-backed profiles: Radarr **HD Bluray + WEB**, Sonarr **WEB-1080p** (custom formats and scores included) + quality definitions, with the quota overrides (below) | unit fails |
 | `media-quality-profiles` (after every Recyclarr run, `OnSuccess=`, and at boot) | every movie/series and import list onto the Recyclarr profile; Seerr's servers too; then deletes the arrs' **built-in** profiles (Any, SD, HD-720p, HD-1080p, Ultra-HD, HD - 720p/1080p) that nothing uses | warning, exit 0; next Recyclarr run retries |
+| `media-settings` (+ daily timer) | see "Web-UI settings" below | warning per step, exit 0; the timer retries |
+| `prowlarr-sync-config` (Nixarr; + `media-prowlarr-sync-retry` daily timer) | Sonarr/Radarr as Prowlarr apps; indexers **Knaben**, **YTS** (`https://yts.pw/`), **The Pirate Bay**, matched by name (the definition's), so the hand-added Knaben/YTS are updated, not duplicated | exit 1 counts as success (`SuccessExitStatus`): Prowlarr tests every indexer on save, a mirror being down never fails a deploy; traceback in the journal, retried daily |
+
+### Web-UI settings (`media-settings`)
+
+Each step adopts what exists and only writes what differs; a second run logs "already
+in place" everywhere.
+
+- **Sonarr / Radarr / Prowlarr login**: Forms, user = the app's name (`sonarr`,
+  `radarr`, `prowlarr`), password = sops `media_ui_password`. Checked by signing in
+  (`POST /login`; a wrong password redirects to `loginFailed=true`), so it's only set
+  when it differs. **AllowedHosts** (Sonarr 5 / Prowlarr 3 require it while auth isn't
+  "Enabled") = `localhost, 127.0.0.1, <hostName>, <ts4 from the registry>,
+  <tailnetName>.<tailnet domain>`, exactly that list. Without `media_ui_password` only
+  AllowedHosts is managed (the hand-set logins stay).
+- **Sonarr / Radarr media management**: Import Extra Files on, extensions
+  `srt,ass,ssa,sub,idx`, hardlinks on.
+- **Sonarr / Radarr → Jellyfin** (Connect → Emby / Jellyfin, named "Jellyfin"):
+  `127.0.0.1:8096`, the `nixarr-py` API key, update library on import, upgrade, rename
+  and (file/series/movie) delete. An existing Emby/Jellyfin connection is adopted. Needs
+  `jellyfin_admin_password` (the API key comes from it).
+- **Phone pushes (ntfy)**, topic `preferences.media-server.ntfyTopic` = `media` (null:
+  off) on the fleet's ntfy server (registry service "ntfy": loopback `127.0.0.1:2586`
+  on butternut; tailnet only, so the topic isn't secret; separate from the agents'
+  `/agents`). Only "ready to watch" and failures: Sonarr/Radarr Connect → ntfy with
+  **On Import** (`onDownload`) and **On Upgrade**, **health errors** (warnings off) and
+  **manual interaction required** (a stuck import); every other event off, no grabs.
+  Tapping opens Jellyfin. An ntfy connection already on the topic (else the first one)
+  is adopted. **Seerr** (`media-seerr-setup`): its ntfy agent on with **request
+  failed** (adding to Radarr/Sonarr failed) among its types; types picked by hand stay.
+- **Bazarr**: languages ar + en enabled (others kept); language profile **Arabic +
+  English** (ar, en; adopted by name, never rewritten); default for series and movies;
+  given to every title without a profile (a hand-picked one stays); providers
+  **Embedded Subtitles** always, **OpenSubtitles.com** with `opensubtitles_username` +
+  `opensubtitles_password`, **SubDL** with `subdl_api_key` (other providers enabled by
+  hand stay); login Forms `bazarr` / `media_ui_password`; connected to Sonarr/Radarr
+  (after the defaults, so Bazarr's first sync already uses the profile). Bazarr 1.6.2's
+  settings API: `POST /api/system/settings`, form data, `settings-<section>-<key>`,
+  `languages-enabled`, `languages-profiles` (the full list: a profile left out is
+  deleted, so the existing ones are sent back with it).
+- **Jellyfin** (needs `jellyfin_admin_password`): real-time monitoring on the
+  Movies/Shows libraries; their subtitle download languages ara, eng when unset;
+  metadata language `en` / country `US` when unset; each user's preferred subtitle
+  language `ara` when unset.
+
+**Optional sops keys** (`secrets/<hostname>/media.yaml`; per key: sops leaves the YAML
+keys in clear text, so the module sees at eval which exist and skips the steps whose
+key is missing; eval warns without `media_ui_password`):
+
+| Key | Used for |
+|---|---|
+| `jellyfin_admin_password` | Jellyfin admin, API key, libraries, Seerr sign-in, Jellyfin notifications/options |
+| `media_ui_password` | Sonarr/Radarr/Prowlarr/Bazarr web login |
+| `opensubtitles_username`, `opensubtitles_password` | Bazarr OpenSubtitles.com (both needed) |
+| `subdl_api_key` | Bazarr SubDL |
 
 - **Jellyfin admin password** from sops (optional-secret pattern, like the VPN):
   `secrets/<hostname>/media.yaml`, key `jellyfin_admin_password`. Absent or not
@@ -70,8 +129,8 @@ Recyclarr profiles and the arrs' unused built-in profiles are deleted.
   deleted. With no default non-4K server, the lowest-id one becomes the default; with
   several defaults, the journal warns. The old fallback marker files in
   `/var/lib/nixarr/media-setup/` are no longer read.
-- **Not in Nix:** indexers (Prowlarr page, by choice), the arr/Prowlarr logins, Bazarr's
-  languages/providers, the TV app.
+- **Not in Nix:** HolyArrs (web-UI only, trial in `features/holyarrs.nix`), the TV app.
+  EZTV (every mirror behind Cloudflare's challenge; would need FlareSolverr).
 - Seerr's API shapes come from its compiled server (`seerr-3.5.2/share/dist`); the
   Recyclarr trash ids from recyclarr.dev's v8 examples.
 
@@ -288,6 +347,13 @@ policy shortens the exposure but does not remove it.
   renames or drops them, Recyclarr errors in its journal.
 - Nixarr pins nixpkgs 25.11 upstream; we follow 26.11. It evaluates; the settings-sync
   Python is untested here until deployed.
+- `media-settings` was dry-run on butternut (2026-12-11) against the live Sonarr 5,
+  Radarr, Prowlarr 3 and Bazarr 1.6.2: every read parsed and the planned writes were
+  the expected ones, but no write was sent (that's the deploy). Jellyfin's steps
+  weren't dry-run (its API key file is root-only). Prowlarr's test on save:
+  The Pirate Bay passed, every EZTV mirror failed (Cloudflare). The ntfy step was
+  dry-run against the live Sonarr/Radarr too; Seerr's ntfy step wasn't (Seerr's key
+  is root-only), its API shape is from the 3.5.2 dist (`routes/settings/notifications`).
 - Nixarr assigns fixed uids/gids (jellyfin 146, sonarr 274, …, media 169); eval checks
   for clashes, existing files keep their numbers.
 - data-usage with the VPN: Transmission's sockets stay in `transmission.service`; the
@@ -344,15 +410,61 @@ Paste-ready (fish; root is `doas`). Also in `2026-11-17-user-actions.md`.
    with Radarr/Sonarr as default servers on "HD Bluray + WEB" / "WEB-1080p", Seerr's
    setup finished. A failed `jellyfin-api` usually means the sops password doesn't match.
 
-5. **Sonarr / Radarr / Prowlarr logins** (`http://butternut:8989`, `:7878`, `:9696`): set
-   the login (Forms) on first visit. Optional: Media Management → "Minimum Free Space" =
-   150000 MB.
+5. **Web-UI password and subtitle accounts into sops** (one password for the Sonarr,
+   Radarr, Prowlarr and Bazarr logins; users `sonarr`, `radarr`, `prowlarr`, `bazarr`;
+   the subtitle keys are optional, leave out what you don't have):
 
-6. **Prowlarr indexers** (`http://butternut:9696`): Indexers → Add Indexer → public
-   torrent indexers of your choice. Sonarr and Radarr are already its apps, so indexers
-   sync to them.
+   ```sh
+   cd ~/nixconf
+   sops secrets/butternut/media.yaml
+   ```
 
-7. **Bazarr** (`http://butternut:6767`): pick subtitle languages and providers.
+   Add these lines next to `jellyfin_admin_password`:
+
+   ```yaml
+   media_ui_password: <the web-UI password>
+   opensubtitles_username: <opensubtitles.com user>
+   opensubtitles_password: <opensubtitles.com password>
+   subdl_api_key: <subdl.com API key>
+   ```
+
+   Then:
+
+   ```sh
+   git add secrets/butternut/media.yaml
+   git commit -m "secrets: media web-UI password and subtitle accounts" -- secrets/butternut/media.yaml
+   just deploy butternut
+   ```
+
+6. **Check the web-UI settings and indexers:**
+
+   ```sh
+   doas journalctl -u media-settings --no-pager | tail -40     # WARNING lines = retried by the timer
+   doas journalctl -u prowlarr-sync-config --no-pager | tail -20
+   doas systemctl start media-settings; doas journalctl -u media-settings --no-pager -n 20   # 2nd run: "already in place"
+   systemctl list-timers media-settings media-prowlarr-sync-retry --no-pager
+   # Indexers (no duplicates of Knaben/YTS):
+   curl -s -H "X-Api-Key: $(curl -s localhost:9696/initialize.json | jq -r .apiKey)" localhost:9696/api/v1/indexer | jq -r '.[].name'
+   # Import Extra Files, Jellyfin notification:
+   k=$(curl -s localhost:7878/initialize.json | jq -r .apiKey)
+   curl -s -H "X-Api-Key: $k" localhost:7878/api/v3/config/mediamanagement | jq '{importExtraFiles, extraFileExtensions, copyUsingHardlinks}'
+   curl -s -H "X-Api-Key: $k" localhost:7878/api/v3/notification | jq '.[] | {name, implementation, onDownload}'
+   # Bazarr: profile, defaults, providers, Sonarr/Radarr on
+   b=$(doas cat /var/lib/nixarr/secrets/bazarr.api-key)
+   curl -s -H "X-API-KEY: $b" localhost:6767/api/system/languages/profiles | jq -c '.[] | {profileId, name}'
+   curl -s -H "X-API-KEY: $b" localhost:6767/api/system/settings | jq '.general | {use_sonarr, use_radarr, enabled_providers, serie_default_profile, movie_default_profile}'
+   ```
+
+   Then sign in at `http://butternut:8989` (etc.) from another tailnet machine with the
+   sops password.
+
+   **Phone pushes:** in the ntfy app, subscribe to topic `media` on server
+   `http://butternut.tail1a9f7c.ts.net:2586` (the same server as the agents' topic;
+   i.e. `http://butternut.tail1a9f7c.ts.net:2586/media`). Test:
+   `curl -d "test" http://127.0.0.1:2586/media` on butternut. Optional: Media Management → "Minimum Free Space" = 150000 MB.
+
+7. **Bazarr** needs nothing by hand any more; more providers can still be enabled in
+   its UI (they're kept).
 
 8. **TV:** on the Samsung, Apps → search "Jellyfin" and install. Open it, it should find
    butternut (discovery); otherwise enter `http://<butternut's LAN IP>:8096`, sign in.
