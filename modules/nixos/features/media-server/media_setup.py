@@ -8,6 +8,11 @@ Three subcommands, each run by its own oneshot unit:
   seerr         Seerr: Jellyfin sign-in as the admin, external URL, library
                 selection, Radarr/Sonarr default servers (on the Recyclarr
                 profiles), "initialized". Never fails: logs a warning, exits 0.
+  settings      Everything else once set in the web UIs: arr logins and
+                AllowedHosts, Import Extra Files, Jellyfin notifications in
+                Sonarr/Radarr; Bazarr (Sonarr/Radarr connection, language
+                profile, providers, login); Jellyfin library/user options.
+                Never fails: logs a warning, exits 0.
   profiles      Quota guard: every movie/series and import list on the
                 Recyclarr profile, Seerr's Radarr/Sonarr servers too, then
                 the arrs' unused built-in profiles deleted so nothing can pick
@@ -19,6 +24,7 @@ Seerr's servers in `seerr`): the size caps depend on them.
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import pathlib
@@ -39,28 +45,55 @@ SEERR_NOT_CONFIGURED = 4
 
 
 class ApiError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, location=None):
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
+        self.location = location
+
+
+class Form(list):
+    """A form-encoded request body: [(key, value), ...], keys may repeat
+    (Bazarr's settings API and the arrs' /login read form data, not JSON)."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# No API here answers with a redirect; the arrs' /login does, and where it
+# points says whether the password was right.
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def http(method, url, headers=None, body=None, timeout=30):
-    """One JSON request; returns the decoded body (None when empty)."""
+    """One JSON (or Form) request; returns the decoded body (None when empty)."""
     data = None
     hdrs = {"Accept": "application/json"}
     hdrs.update(headers or {})
-    if body is not None:
+    if isinstance(body, Form):
+        data = urllib.parse.urlencode(list(body)).encode()
+        hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+    elif body is not None:
         data = json.dumps(body).encode()
         hdrs["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            loc = e.headers.get("Location", "")
+            raise ApiError(e.code, f"redirect to {loc}", location=loc) from None
         raise ApiError(e.code, e.read().decode(errors="replace")[:300]) from None
     except (urllib.error.URLError, OSError) as e:
         raise ApiError(0, str(e)) from None
-    return json.loads(raw) if raw.strip() else None
+    if not raw.strip():
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw.decode(errors="replace")
 
 
 class Api:
@@ -585,9 +618,362 @@ def run_profiles(cfg, transport=http):
             log.warning("%s: profile step failed (retried next run): %s", kind, e)
 
 
+# --- settings: what used to be clicked in the web UIs -----------------------
+
+# What the arrs return instead of a stored secret (Sonarr 5 masks passwords
+# and API-key fields; sending it back means "unchanged").
+MASK = "********"
+
+
+def split_list(text):
+    return [x.strip() for x in (text or "").split(",") if x.strip()]
+
+
+def arr_password_ok(arr, username, password):
+    """Whether `username`/`password` signs in to the arr's web UI: /login
+    redirects to ...loginFailed=true when it doesn't (no session is kept)."""
+    try:
+        arr.post("/login", Form([("username", username), ("password", password)]))
+    except ApiError as e:
+        if e.location is not None:
+            return "loginFailed" not in e.location
+        raise
+    return True
+
+
+def ensure_arr_auth(arr, kind, api, username, allowed_hosts, password=None):
+    """Forms login as `username` (password from sops, when given) and exactly
+    `allowed_hosts`. Without a password only AllowedHosts is managed: the
+    login set by hand stays. Returns the changed keys."""
+    host = arr.get(f"{api}/config/host") or {}
+    changes = {}
+    if sorted(set(split_list(host.get("allowedHosts")))) != sorted(set(allowed_hosts)):
+        changes["allowedHosts"] = ", ".join(allowed_hosts)
+    if password:
+        if (host.get("authenticationMethod") or "").lower() != "forms":
+            changes["authenticationMethod"] = "forms"
+        if (host.get("username") or "").lower() != username.lower() or not arr_password_ok(arr, username, password):
+            changes.update(username=username, password=password, passwordConfirmation=password)
+    if not changes:
+        log.info("%s: login and AllowedHosts already in place", kind)
+        return []
+    # The rest exactly as read (as the UI does: a masked/hashed password
+    # sent back unchanged keeps the stored one).
+    arr.put(f"{api}/config/host/{host.get('id', 1)}", dict(host, **changes))
+    log.info("%s: updated %s", kind, ", ".join(k for k in changes if k != "passwordConfirmation"))
+    return sorted(changes)
+
+
+def ensure_media_management(arr, kind, extensions):
+    """Import Extra Files (subtitles next to the video) on, hardlinks kept."""
+    mm = arr.get("/api/v3/config/mediamanagement") or {}
+    want = {"importExtraFiles": True, "copyUsingHardlinks": True}
+    changes = {k: v for k, v in want.items() if mm.get(k) != v}
+    if split_list(mm.get("extraFileExtensions")) != split_list(extensions):
+        changes["extraFileExtensions"] = extensions
+    if not changes:
+        log.info("%s: media management already in place", kind)
+        return []
+    arr.put(f"/api/v3/config/mediamanagement/{mm.get('id', 1)}", dict(mm, **changes))
+    log.info("%s: media management: %s", kind, ", ".join(f"{k}={v}" for k, v in changes.items()))
+    return sorted(changes)
+
+
+# Library-changing events (both arrs' names; each arr has its own subset).
+NOTIFY_EVENTS = (
+    "onDownload",
+    "onUpgrade",
+    "onImportComplete",
+    "onRename",
+    "onSeriesDelete",
+    "onEpisodeFileDelete",
+    "onEpisodeFileDeleteForUpgrade",
+    "onMovieDelete",
+    "onMovieFileDelete",
+    "onMovieFileDeleteForUpgrade",
+)
+
+
+def ensure_jellyfin_notification(arr, kind, host, port, api_key, name="Jellyfin"):
+    """An Emby/Jellyfin connection (MediaBrowser) that refreshes the library
+    on every import/rename/delete. Adopts the first existing one."""
+    existing = [n for n in arr.get("/api/v3/notification") or [] if n.get("implementation") == "MediaBrowser"]
+    if existing:
+        n, new = existing[0], False
+    else:
+        schema = next(
+            (s for s in arr.get("/api/v3/notification/schema") or [] if s.get("implementation") == "MediaBrowser"),
+            None,
+        )
+        if schema is None:
+            raise ApiError(0, "no MediaBrowser (Emby/Jellyfin) notification in the schema")
+        n, new = dict(schema, name=name), True
+    want = {"host": host, "port": port, "useSsl": False, "apiKey": api_key, "updateLibrary": True}
+    changed = []
+    for f in n.get("fields") or []:
+        k = f.get("name")
+        if k not in want or f.get("value") == want[k] or (k == "apiKey" and f.get("value") == MASK):
+            continue
+        f["value"] = want[k]
+        changed.append(k)
+    for ev in NOTIFY_EVENTS:
+        if n.get("supports" + ev[0].upper() + ev[1:]) and not n.get(ev):
+            n[ev] = True
+            changed.append(ev)
+    if new:
+        arr.post("/api/v3/notification", n)
+        log.info("%s: added Jellyfin notification (%s:%s)", kind, host, port)
+        return ["added"]
+    if changed:
+        arr.put(f"/api/v3/notification/{n['id']}", n)
+        log.info("%s: Jellyfin notification '%s': %s", kind, n.get("name"), ", ".join(changed))
+    else:
+        log.info("%s: Jellyfin notification '%s' already in place", kind, n.get("name"))
+    return changed
+
+
+# Bazarr ---------------------------------------------------------------------
+
+BAZARR_MANAGED_PROVIDERS = ("embeddedsubtitles", "opensubtitlescom", "subdl")
+
+
+def bazarr_post(bz, pairs):
+    if pairs:
+        bz.post("/api/system/settings", Form(pairs))
+
+
+def bazarr_arr_pairs(current, kind, arr_cfg, api_key):
+    """Form pairs connecting Bazarr to Sonarr/Radarr, only what differs."""
+    sect = current.get(kind) or {}
+    want = {"ip": arr_cfg["ip"], "port": arr_cfg["port"], "base_url": "/", "ssl": False, "apikey": api_key}
+    pairs = [(f"settings-{kind}-{k}", str(v).lower() if isinstance(v, bool) else str(v)) for k, v in want.items() if sect.get(k) != v]
+    if not (current.get("general") or {}).get(f"use_{kind}"):
+        pairs.append((f"settings-general-use_{kind}", "true"))
+    return pairs
+
+
+def ensure_bazarr_languages(bz, codes):
+    """`codes` (ISO 639-1) enabled, on top of whatever is enabled already
+    (Bazarr's post replaces the enabled set)."""
+    langs = bz.get("/api/system/languages") or []
+    enabled = {lang["code2"] for lang in langs if lang.get("enabled")}
+    if set(codes) <= enabled:
+        return []
+    bz.post("/api/system/settings", Form([("languages-enabled", c) for c in sorted(enabled | set(codes))]))
+    log.info("bazarr: enabled languages %s", ", ".join(sorted(set(codes) - enabled)))
+    return sorted(set(codes) - enabled)
+
+
+def bazarr_profile_item(i, code):
+    return {"id": i, "language": code, "forced": "False", "hi": "False", "audio_exclude": "False", "audio_only_include": "False"}
+
+
+def ensure_bazarr_profile(bz, name, codes):
+    """The language profile `name` (adopted by name, never rewritten);
+    returns its id. Bazarr's post deletes every profile it isn't sent, so
+    the existing ones go back with it."""
+    profiles = bz.get("/api/system/languages/profiles") or []
+    for p in profiles:
+        if p.get("name") == name:
+            log.info("bazarr: language profile '%s' already there (id %s)", name, p["profileId"])
+            return p["profileId"]
+    pid = max((p["profileId"] for p in profiles), default=0) + 1
+    new = {
+        "profileId": pid,
+        "name": name,
+        "cutoff": None,
+        "items": [bazarr_profile_item(i, c) for i, c in enumerate(codes, 1)],
+        "mustContain": [],
+        "mustNotContain": [],
+        "originalFormat": False,
+        "tag": None,
+    }
+    bz.post("/api/system/settings", Form([("languages-profiles", json.dumps(profiles + [new]))]))
+    log.info("bazarr: added language profile '%s' (%s), id %s", name, ", ".join(codes), pid)
+    return pid
+
+
+def bazarr_general_pairs(current, profile_id, providers, creds, auth):
+    """Form pairs for defaults, providers, provider accounts and login;
+    only what differs from `current` (GET /api/system/settings)."""
+    general = current.get("general") or {}
+    pairs = []
+    for kind in ("serie", "movie"):
+        if general.get(f"{kind}_default_enabled") is not True:
+            pairs.append((f"settings-general-{kind}_default_enabled", "true"))
+        if str(general.get(f"{kind}_default_profile")) != str(profile_id):
+            pairs.append((f"settings-general-{kind}_default_profile", str(profile_id)))
+
+    have = list(general.get("enabled_providers") or [])
+    want = [p for p in have if p not in BAZARR_MANAGED_PROVIDERS] + list(providers)
+    if sorted(have) != sorted(want):
+        pairs += [("settings-general-enabled_providers", p) for p in want] or [("settings-general-enabled_providers", "")]
+
+    for key, value in creds.items():  # "opensubtitlescom-username": "..."
+        sect, field = key.split("-", 1)
+        if (current.get(sect) or {}).get(field) != value:
+            pairs.append((f"settings-{key}", value))
+
+    if auth:
+        cur = current.get("auth") or {}
+        if cur.get("type") != "form":
+            pairs.append(("settings-auth-type", "form"))
+        if cur.get("username") != auth["username"]:
+            pairs.append(("settings-auth-username", auth["username"]))
+        # Bazarr stores md5(password) and hashes what it's sent.
+        if cur.get("password") != hashlib.md5(auth["password"].encode()).hexdigest():
+            pairs.append(("settings-auth-password", auth["password"]))
+    return pairs
+
+
+def apply_bazarr_profile(bz, kind, profile_id):
+    """Titles Bazarr has with no language profile get `profile_id` (titles
+    given another profile by hand keep it)."""
+    path, id_key, form_key = {
+        "series": ("/api/series", "sonarrSeriesId", "seriesid"),
+        "movies": ("/api/movies", "radarrId", "radarrid"),
+    }[kind]
+    items = (bz.get(path, {"start": 0, "length": -1}) or {}).get("data") or []
+    bare = [i[id_key] for i in items if i.get("profileId") in (None, 0) and i.get(id_key) is not None]
+    if bare:
+        bz.post(path, Form([(form_key, str(i)) for i in bare] + [("profileid", str(profile_id)) for _ in bare]))
+        log.info("bazarr: %d %s now on language profile %s", len(bare), kind, profile_id)
+    return bare
+
+
+def run_bazarr(b, transport=http):
+    bz = Api(b["url"], {"X-API-KEY": read_secret(b["api_key_file"])}, transport)
+    current = wait_until(lambda: bz.get("/api/system/settings"), "Bazarr", attempts=12)
+
+    for kind in ("sonarr", "radarr"):
+        if kind in b:
+            pairs = bazarr_arr_pairs(current, kind, b[kind], read_secret(b[kind]["api_key_file"]))
+            if pairs:
+                bazarr_post(bz, pairs)
+                log.info("bazarr: %s connection: %s", kind, ", ".join(k.split("-")[-1] for k, _ in pairs))
+            else:
+                log.info("bazarr: %s connection already in place", kind)
+
+    ensure_bazarr_languages(bz, b["languages"])
+    pid = ensure_bazarr_profile(bz, b["profile"], b["languages"])
+
+    creds = {key: read_secret(path) for key, path in (b.get("credential_files") or {}).items()}
+    auth = None
+    if b.get("password_file"):
+        auth = {"username": b["username"], "password": read_secret(b["password_file"])}
+    current = bz.get("/api/system/settings") or {}
+    pairs = bazarr_general_pairs(current, pid, b["providers"], creds, auth)
+    if pairs:
+        bazarr_post(bz, pairs)
+        log.info("bazarr: updated %s", ", ".join(sorted({k for k, _ in pairs})))
+    else:
+        log.info("bazarr: defaults, providers and login already in place")
+
+    for kind in ("series", "movies"):
+        apply_bazarr_profile(bz, kind, pid)
+
+
+# Jellyfin options -----------------------------------------------------------
+
+
+def ensure_jellyfin_library_options(jf, paths, subtitle_languages):
+    """Real-time monitoring on the libraries holding `paths`; subtitle
+    download languages there when none are set."""
+    wanted = {norm(p) for p in paths}
+    changed = []
+    for f in jf.get("/Library/VirtualFolders") or []:
+        if not wanted & {norm(p) for p in f.get("Locations") or []}:
+            continue
+        opts = dict(f.get("LibraryOptions") or {})
+        diff = []
+        if not opts.get("EnableRealtimeMonitor"):
+            opts["EnableRealtimeMonitor"] = True
+            diff.append("real-time monitoring")
+        if not opts.get("SubtitleDownloadLanguages"):
+            opts["SubtitleDownloadLanguages"] = list(subtitle_languages)
+            diff.append("subtitle languages")
+        if diff:
+            jf.post("/Library/VirtualFolders/LibraryOptions", {"Id": f["ItemId"], "LibraryOptions": opts})
+            log.info("jellyfin: library '%s': %s", f.get("Name"), ", ".join(diff))
+            changed.append(f.get("Name"))
+        else:
+            log.info("jellyfin: library '%s' options already in place", f.get("Name"))
+    return changed
+
+
+def ensure_jellyfin_server_options(jf, metadata_language, metadata_country, subtitle_language):
+    """Metadata language/country when unset; each user's preferred subtitle
+    language when unset (a user's own choice stays)."""
+    conf = jf.get("/System/Configuration") or {}
+    want = {"PreferredMetadataLanguage": metadata_language, "MetadataCountryCode": metadata_country}
+    diff = {k: v for k, v in want.items() if not conf.get(k)}
+    if diff:
+        jf.post("/System/Configuration", dict(conf, **diff))
+        log.info("jellyfin: %s", ", ".join(f"{k}={v}" for k, v in diff.items()))
+    users = []
+    for u in jf.get("/Users") or []:
+        uc = dict(u.get("Configuration") or {})
+        if uc.get("SubtitleLanguagePreference"):
+            continue
+        uc["SubtitleLanguagePreference"] = subtitle_language
+        jf.post(f"/Users/{u['Id']}/Configuration", uc)
+        log.info("jellyfin: user '%s' prefers %s subtitles", u.get("Name"), subtitle_language)
+        users.append(u.get("Name"))
+    return sorted(diff), users
+
+
+def run_settings(cfg, transport=http):
+    """Each step on its own; returns the failed ones (warnings, retried)."""
+    s = cfg["settings"]
+    failed = []
+
+    def step(name, fn):
+        try:
+            fn()
+        except (ApiError, OSError, ValueError, KeyError, TypeError, StopIteration) as e:
+            log.warning("%s step failed (retried next run): %s", name, e)
+            failed.append(name)
+
+    def arr_api(a):
+        return Api(a["url"], {"X-Api-Key": read_secret(a["api_key_file"])}, transport)
+
+    auth = s.get("auth") or {}
+    password = read_secret(auth["password_file"]) if auth.get("password_file") else None
+    for kind, a in (auth.get("apps") or {}).items():
+        step(f"{kind} login", lambda kind=kind, a=a: ensure_arr_auth(arr_api(a), kind, a["api"], a["username"], auth["allowed_hosts"], password))
+
+    for kind, a in (cfg.get("arr") or {}).items():
+        step(f"{kind} media management", lambda kind=kind, a=a: ensure_media_management(arr_api(a), kind, s["extra_file_extensions"]))
+
+    notify = s.get("jellyfin_notify")
+    if notify:
+        for kind, a in (cfg.get("arr") or {}).items():
+            step(
+                f"{kind} Jellyfin notification",
+                lambda kind=kind, a=a: ensure_jellyfin_notification(arr_api(a), kind, notify["host"], notify["port"], read_secret(notify["api_key_file"])),
+            )
+
+    if s.get("bazarr"):
+        step("bazarr", lambda: run_bazarr(s["bazarr"], transport))
+
+    jo = s.get("jellyfin")
+    if jo:
+
+        def jellyfin_options():
+            jf = jellyfin_key_api(jo["url"], read_secret(jo["api_key_file"]), transport)
+            ensure_jellyfin_library_options(jf, jo["library_paths"], jo["subtitle_languages"])
+            ensure_jellyfin_server_options(jf, jo["metadata_language"], jo["metadata_country"], jo["subtitle_languages"][0])
+
+        step("jellyfin options", jellyfin_options)
+
+    if failed:
+        log.warning("settings: incomplete (%s); the next run retries", ", ".join(failed))
+    return failed
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles"])
+    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings"])
     parser.add_argument("--config", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -600,8 +986,8 @@ def main(argv=None):
             return 1
         return 0
 
-    # Seerr and profiles: never fail the unit (and so never the deploy).
-    run = run_seerr if args.command == "seerr" else run_profiles
+    # The rest never fails the unit (and so never the deploy).
+    run = {"seerr": run_seerr, "profiles": run_profiles, "settings": run_settings}[args.command]
     try:
         run(cfg)
     except Exception as e:  # noqa: BLE001
