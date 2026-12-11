@@ -1244,10 +1244,9 @@ automatically.
 
 - [ ] Deploy after the PR is merged: `cd ~/nixconf; git pull; just deploy butternut`
 - [ ] DHCP reservation for butternut on the orchard router (`ip -br link show wlo1; ip -4 -br addr show wlo1`), address into `butternut.lan` in `modules/hosts-registry.nix`
-- [ ] Jellyfin first run: `https://butternut.tail1a9f7c.ts.net:8446`, admin user, libraries `/srv/media/library/shows` and `/srv/media/library/movies`
-- [ ] Sonarr (`http://butternut:8989`) / Radarr (`:7878`): login, root folders `/srv/media/library/shows` / `/srv/media/library/movies`
-- [ ] Prowlarr (`http://butternut:9696`): login, add public indexers
-- [ ] Seerr (`https://butternut.tail1a9f7c.ts.net:8447`): sign in with Jellyfin (`http://127.0.0.1:8096`), add Sonarr/Radarr; API keys: `doas cat /var/lib/nixarr/secrets/sonarr.api-key /var/lib/nixarr/secrets/radarr.api-key`
+- [ ] Jellyfin admin password into sops: `sops secrets/butternut/media.yaml` → `jellyfin_admin_password: <current password>`, `git add` + commit it, `just deploy butternut`; then libraries, arr root folders, Seerr and Recyclarr set themselves up (check: design doc "User actions" 4)
+- [ ] Sonarr (`http://butternut:8989`) / Radarr (`:7878`) / Prowlarr (`:9696`): set the logins
+- [ ] Prowlarr: add public indexers
 - [ ] Bazarr (`http://butternut:6767`): subtitle languages and providers
 - [ ] TV (Samsung, Tizen 6): Apps → "Jellyfin", server `http://<butternut LAN IP>:8096`
 - [ ] When the AWS VPN hands over `wg.conf`: `sops secrets/butternut/media-vpn.yaml` (key `wg_conf: |` + the whole config indented), `git add` + commit it, `just deploy butternut`, then check `doas ip netns exec wg curl -s https://ifconfig.me` shows the VPN's IP

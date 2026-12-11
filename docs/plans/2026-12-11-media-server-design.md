@@ -1,7 +1,7 @@
 # Media server: Jellyfin + arr stack (butternut)
 
-Status: built 2026-12-11 (`features/media-server.nix`, `features/media-client.nix`), not
-deployed yet. Decisions came from the user (host, storage, scope, quota, VPN, clients);
+Status: built and first deployed 2026-12-11 (`features/media-server.nix`,
+`features/media-client.nix`); first-run setup made declarative the same day (below). Decisions came from the user (host, storage, scope, quota, VPN, clients);
 Nixarr was picked over HolyArrs (young, Docker-only) and Nixflix.
 
 ## Pieces
@@ -38,6 +38,37 @@ Nixarr was picked over HolyArrs (young, Docker-only) and Nixflix.
   H.264/HEVC(10-bit)/VP8/VP9/AV1/MPEG-2/VC-1, NVENC H.264 + HEVC (Ampere has no AV1
   encode). `forceEncodingConfig`: Nix owns `encoding.xml`, the dashboard's transcoding
   page resets on restart.
+
+## Declarative first-run setup
+
+Added 2026-12-11 after the first deploy. A fresh deploy needs no clicking except
+indexers (Prowlarr), logins (arr UIs) and Bazarr's languages. Script:
+`features/media-server/media_setup.py` (stdlib Python, unit tests in
+`media-server/tests/`, `checks.media-server-setup`). Every step **adopts what exists**:
+it only creates what is missing and never deletes, renames or duplicates anything set
+up by hand.
+
+| Unit | Does | On failure |
+|---|---|---|
+| `jellyfin-api` (Nixarr) | fresh install: creates admin `jellyfin` with the sops password, completes the wizard. Wizard already done: only logs in (password untouched) | unit fails |
+| `media-server-setup` | Sonarr root folder `/srv/media/library/shows`, Radarr `/srv/media/library/movies`; Jellyfin API key `nixarr-py` → `/var/lib/nixarr/secrets/jellyfin.api-key`; Jellyfin libraries **Movies** (movies) and **Shows** (tvshows), skipped when a library already holds the path or has that name | unit fails (logged per step) |
+| `media-seerr-setup` (+ daily timer) | Seerr: signs in with Jellyfin as `jellyfin` if no media server yet; external URL = the Jellyfin `tailscale serve` URL if empty; enables the libraries holding movies/shows if none is enabled; adds Radarr/Sonarr as **default** servers (library root folder, Recyclarr profile, Season Folders on, scan on) if Seerr has none; marks Seerr initialized once everything is done | warning, exit 0; the timer retries |
+| `recyclarr` (Nixarr, daily) | TRaSH guide-backed profiles: Radarr **HD Bluray + WEB**, Sonarr **WEB-1080p** (custom formats and scores included) + quality definitions | unit fails |
+
+- **Jellyfin admin password** from sops (optional-secret pattern, like the VPN):
+  `secrets/<hostname>/media.yaml`, key `jellyfin_admin_password`. Absent or not
+  git-added: eval warns, the arr root folders are still set up, Jellyfin and Seerr's
+  sign-in are skipped.
+- Nixarr's own API-key helper is off (`autoCreateApiKeyAndFile = false`): once its file
+  matches it creates another key on every run. Ours reuses the existing `nixarr-py` key.
+- **Recyclarr profile in Seerr:** if the profile doesn't exist yet when Seerr's step
+  runs (Recyclarr's first sync hasn't happened), Seerr gets the arr's first profile and
+  a marker in `/var/lib/nixarr/media-setup/`; a later run switches to the Recyclarr
+  profile. Servers added by hand are never touched.
+- **Not in Nix:** indexers (Prowlarr page, by choice), the arr/Prowlarr logins, Bazarr's
+  languages/providers, the TV app.
+- Seerr's API shapes come from its compiled server (`seerr-3.5.2/share/dist`); the
+  Recyclarr trash ids from recyclarr.dev's v8 examples.
 
 ## Storage
 
@@ -156,6 +187,11 @@ policy shortens the exposure but does not remove it.
 
 - Not built or run yet: eval only (metered link; NVIDIA). NVENC is the module's standard
   path but unverified on this GPU until deployed.
+- The setup units are unit-tested against fakes only; the Jellyfin (12.4) and Seerr
+  (3.5.2) calls run for real only after deploy. Recyclarr's profile names ("HD Bluray +
+  WEB", "WEB-1080p") are the guide's; if Recyclarr names them differently, Seerr keeps
+  the fallback profile (journal warning) until `radarrProfile`/`sonarrProfile` in the
+  module match.
 - Nixarr pins nixpkgs 25.11 upstream; we follow 26.11. It evaluates; the settings-sync
   Python is untested here until deployed.
 - Nixarr assigns fixed uids/gids (jellyfin 146, sonarr 274, …, media 169); eval checks
@@ -182,30 +218,45 @@ Paste-ready (fish; root is `doas`). Also in `2026-11-17-user-actions.md`.
 
    Then put the address in `modules/hosts-registry.nix` (`butternut.lan`) or tell Claude.
 
-3. **Jellyfin first run:** open `https://butternut.tail1a9f7c.ts.net:8446`, create the
-   admin user, add libraries **Shows** → `/srv/media/library/shows` and **Movies** →
-   `/srv/media/library/movies`. Dashboard → Playback → Transcoding should show NVIDIA
-   NVENC.
-
-4. **Sonarr / Radarr** (`http://butternut:8989`, `http://butternut:7878`): set the login
-   (Forms) on first visit; Settings → Media Management → Root Folders: add
-   `/srv/media/library/shows` (Sonarr), `/srv/media/library/movies` (Radarr). Transmission
-   is already the download client; leave "Remove Completed" on. Optional: Media
-   Management → "Minimum Free Space" = 150000 MB.
-
-5. **Prowlarr** (`http://butternut:9696`): set the login, Indexers → Add Indexer → public
-   torrent indexers of your choice. Sonarr and Radarr are already listed under
-   Settings → Apps, so indexers sync to them.
-
-6. **Seerr** (`https://butternut.tail1a9f7c.ts.net:8447`): sign in with Jellyfin (server
-   `http://127.0.0.1:8096`, the admin from step 3), then add Sonarr
-   (`127.0.0.1:8989`) and Radarr (`127.0.0.1:7878`) with their API keys:
+3. **Jellyfin admin password into sops** (the password of the `jellyfin` user you
+   already created; the setup units need it):
 
    ```sh
-   doas cat /var/lib/nixarr/secrets/sonarr.api-key /var/lib/nixarr/secrets/radarr.api-key
+   cd ~/nixconf
+   sops secrets/butternut/media.yaml
    ```
 
-   (If those files don't exist: Settings → General → API Key in each app.)
+   In the editor write one line, `jellyfin_admin_password: <your current password>`,
+   save, then:
+
+   ```sh
+   git add secrets/butternut/media.yaml
+   git commit -m "secrets: jellyfin admin password for butternut" -- secrets/butternut/media.yaml
+   just deploy butternut
+   ```
+
+4. **Check the setup units** (each logs what it created or adopted):
+
+   ```sh
+   doas systemctl status jellyfin-api media-server-setup media-seerr-setup recyclarr --no-pager
+   doas journalctl -b -u jellyfin-api -u media-server-setup --no-pager | tail -40
+   doas journalctl -b -u media-seerr-setup --no-pager | tail -40   # WARNING lines = retried later
+   doas systemctl start recyclarr; doas journalctl -u recyclarr --no-pager | tail -30
+   doas systemctl start media-seerr-setup   # after recyclarr: switches Seerr to the TRaSH profile
+   systemctl list-timers recyclarr media-seerr-setup --no-pager
+   ```
+
+   Expect: root folders and Movies/Shows libraries present (added or "already"), Seerr
+   with Radarr/Sonarr as default servers on "HD Bluray + WEB" / "WEB-1080p", Seerr's
+   setup finished. A failed `jellyfin-api` usually means the sops password doesn't match.
+
+5. **Sonarr / Radarr / Prowlarr logins** (`http://butternut:8989`, `:7878`, `:9696`): set
+   the login (Forms) on first visit. Optional: Media Management → "Minimum Free Space" =
+   150000 MB.
+
+6. **Prowlarr indexers** (`http://butternut:9696`): Indexers → Add Indexer → public
+   torrent indexers of your choice. Sonarr and Radarr are already its apps, so indexers
+   sync to them.
 
 7. **Bazarr** (`http://butternut:6767`): pick subtitle languages and providers.
 
