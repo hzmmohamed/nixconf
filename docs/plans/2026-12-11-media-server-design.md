@@ -10,6 +10,7 @@ Nixarr was picked over HolyArrs (young, Docker-only) and Nixflix.
 |---|---|---|---|
 | Jellyfin | 8096 (+ UDP 7359 discovery) | loopback, tailnet, **trusted LANs** (TV) | `jellyfin` |
 | Jellyfin, HTTPS | 8446 | tailnet (`tailscale serve`) | `media-server-tailscale-serve` |
+| Jellyfin, public (opt-in, off) | 10000 | **internet** via Tailscale Funnel ("Public Jellyfin") | `media-server-funnel` (+ hourly timer) |
 | Seerr (requests) | 5055 | loopback, tailnet | `seerr` |
 | Seerr, HTTPS | 8447 | tailnet (`tailscale serve`) | `media-server-tailscale-serve` |
 | Sonarr / Radarr | 8989 / 7878 | loopback, tailnet | `sonarr` / `radarr` |
@@ -23,7 +24,8 @@ Nixarr was picked over HolyArrs (young, Docker-only) and Nixflix.
 - Only Jellyfin's 8096/tcp and 7359/udp are in a firewall list, and only in
   `preferences.trustedNetworks` (the homes `meadow`/`orchard`, the cable, the tailnet),
   never globally. The arr UIs aren't opened anywhere: tailnet (tailscale0 is a trusted
-  interface) and loopback only. Never Funnel.
+  interface) and loopback only. Never Funnel, except Jellyfin alone when
+  `preferences.media-server.funnel.enable` is set (below, off by default).
 - `tailscale serve` ports 8446/8447 are free fleet-wide (butternut: T3 443, OpenCode/T3
   isolated 8443; peacelily: 443/8444/8445), so the server can move to peacelily as is.
   `checks.tailscale-serve-ports` covers them.
@@ -318,6 +320,106 @@ policy shortens the exposure but does not remove it.
   trusted connection (it is only while butternut's orchard profile has its secret). Give
   butternut a DHCP reservation on the orchard router so the address never changes.
 
+## Public Jellyfin (Tailscale Funnel, opt-in experiment)
+
+For a friend without Tailscale. A deliberate exception to "never Funnel", for Jellyfin
+only: Seerr, the arrs, Transmission and every other service stay tailnet-only. Off by
+default; the user flips `preferences.media-server.funnel.enable`.
+
+**What is public:** `https://butternut.tail1a9f7c.ts.net:10000` (Funnel allows 443, 8443
+and 10000; on butternut 443 is T3's and 8443 OpenCode's `tailscale serve`). The whole
+Jellyfin web UI and API, its login page and the hostname (public DNS, and the cert in
+Certificate Transparency logs, both already true of the tailnet name). Traffic goes
+internet → Tailscale's Funnel relay → tailscaled → `127.0.0.1:8096`.
+
+**How it is locked down** (`media-setup jellyfin-public`, run by `media-server-funnel`
+before every open; fail-closed: Funnel opens only when every step succeeded, otherwise
+the unit closes it; it never fails the deploy):
+
+- **Real client addresses.** Funnel and serve reach Jellyfin from loopback, and Jellyfin
+  treats loopback as local, so without this the whole internet would be "local": no remote
+  bitrate cap, the admin remote block void (checked in the 12.4 source:
+  `HttpContextExtensions.IsLocal`, `NetworkManager.IsInLocalNetwork`).
+  tailscaled's proxy *sets* `X-Forwarded-For` to the real source (Funnel: the public
+  client from the ingress relay; tailnet: the 100.x/fd7a: address) after Go's
+  `ReverseProxy` dropped any the client sent (`ipn/ipnlocal/serve.go`
+  `addProxyForwardedHeaders`, 1.104.7), so it can't be spoofed. Jellyfin's network
+  settings get `KnownProxies = 127.0.0.1` and `LocalNetworkSubnets` = loopback, RFC 1918
+  and the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`): LAN and tailnet clients stay
+  local, Funnel clients are remote. KnownProxies is only read at startup: the step asks
+  `/System/Endpoint` with a forged public `X-Forwarded-For` and restarts Jellyfin once if
+  it still answers "local"; if it still does after the restart, Funnel stays closed.
+- **Bandwidth cap:** remote streaming at `funnel.remoteBitrateMbps` (default 4 Mbit/s, so
+  about 1.8 GB of upload an hour), on the guest and server-wide. Jellyfin transcodes down to
+  it on NVENC. Downloads are off for the guest, because a download is the whole file and
+  skips the cap.
+- **Admins local-only:** `EnableRemoteAccess = false` on every administrator. Jellyfin
+  answers a remote admin sign-in with "Forbidden" before checking the attempt
+  (`UserManager.AuthenticateUser`), so the internet can't guess an admin password or
+  lock an admin out. Remote users without remote access are also left off the public user list.
+- **Guest user** `funnel.guestUser` (default `guest`), password from the sops key
+  `jellyfin_guest_password`: not an admin, hidden from the login screen, only the
+  Movies/Shows libraries, no deletion, downloads, collection/subtitle management,
+  Live TV, sharing or remote control, at most 2 sessions, and **locked after 5 failed
+  sign-ins** (`LoginAttemptsBeforeLockout`; Jellyfin's default is no lockout). A
+  locked guest stays disabled, and the journal says so. Re-enable it in Dashboard → Users. The password is
+  re-set only when the sops value changes (tracked by a hash in
+  `/var/lib/nixarr/secrets/jellyfin-guest-password.applied`), because a reset signs the guest
+  out everywhere.
+
+**Risks:** Jellyfin's own code faces the internet. Unauthenticated endpoints (login, public
+system info, images) and any future Jellyfin CVE are exposed, so keep nixpkgs moving.
+The guest name is guessable: anyone can lock the guest out with 5 wrong passwords (a
+denial of service, not access). Funnel throughput is modest, because it goes through
+Tailscale's relays, so expect a few Mbit/s, which the 4 Mbit/s cap fits. Every
+byte the friend watches is **upload on the metered home link**. The settings stay in Jellyfin
+after the option is turned off (harmless: no Funnel, the guest can't reach it).
+
+**User steps:**
+
+1. Tailnet policy (admin console → Access controls). Funnel needs MagicDNS and HTTPS
+   (both on already) plus the `funnel` node attribute. Add this entry to `nodeAttrs`
+   (Tailscale's own default; butternut is untagged and the only user is you, so it
+   covers only your devices, and only butternut runs Funnel). Also add it in
+   `docs/tailscale-policy.hujson`, which has it commented out:
+
+   ```json
+   {"target": ["autogroup:member"], "attr": ["funnel"]},
+   ```
+
+2. The guest password in sops:
+
+   ```sh
+   cd ~/nixconf; sops secrets/butternut/media.yaml
+   # add the line:  jellyfin_guest_password: <a long random password>
+   git commit -m "secrets: jellyfin guest password" -- secrets/butternut/media.yaml
+   ```
+
+3. Turn it on in `modules/nixos/hosts/butternut/configuration.nix` (next to the
+   `media-server` import), then deploy:
+
+   ```nix
+   preferences.media-server.funnel.enable = true;
+   ```
+
+   ```sh
+   just deploy butternut
+   doas journalctl -u media-server-funnel --no-pager | tail -30   # "Jellyfin is public: …"
+   tailscale funnel status
+   ```
+
+4. Send the friend `https://butternut.tail1a9f7c.ts.net:10000`, user `guest`, and the
+   password, through a private channel. In the Jellyfin app, "Add server" with that URL.
+
+**Turning it off:** set `funnel.enable = false` (or remove the line) and deploy:
+`media-server-funnel` then closes every Funnel port that forwards to Jellyfin. Right away,
+without a deploy: `doas tailscale funnel --https=10000 off` (the next deploy keeps it off
+only when the option is off). Also remove the `funnel` nodeAttr to make it impossible.
+
+**Watching usage:** Jellyfin Dashboard → Activity / Playback lists who streamed what, and
+when. `data-usage today` and the report count the upload. The relayed bytes are sent by
+tailscaled, so look for them there rather than under `jellyfin` (untested).
+
 ## Moving later
 
 - **External drive:** mount it **at `/srv/media`** (a `fileSystems."/srv/media"` entry, a
@@ -358,6 +460,11 @@ policy shortens the exposure but does not remove it.
   for clashes, existing files keep their numbers.
 - data-usage with the VPN: Transmission's sockets stay in `transmission.service`; the
   encrypted WireGuard packets are sent by the kernel and may count under another label.
+
+- Public Jellyfin (Funnel) is unit-tested against a fake Jellyfin only. The endpoints,
+  policy fields and network keys come from the 12.4 source, but nothing ran live. The
+  `tailscale funnel … off` path and the funnel CLI with the nodeAttr missing (it may
+  wait for approval; the unit stops it after 60 s) are untested.
 
 ## User actions
 
