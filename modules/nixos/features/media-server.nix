@@ -488,7 +488,13 @@
         default = [
           {
             sort_name = "knaben";
-            fields.baseUrl = "https://knaben.org/";
+            fields = {
+              baseUrl = "https://knaben.org/";
+              # Knaben's .torrent proxy for some sites (1337x) answers 501;
+              # each failure puts Knaben in a back-off in Prowlarr and the
+              # arr apps. Magnets skip that fetch.
+              "torrentBaseSettings.preferMagnetUrl" = true;
+            };
           }
           {
             sort_name = "yts";
