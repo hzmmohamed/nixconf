@@ -842,17 +842,11 @@ def apply_bazarr_profile(bz, kind, profile_id):
 
 
 def run_bazarr(b, transport=http):
+    """Languages, profile, defaults, providers and login first, then the
+    Sonarr/Radarr connection: Bazarr's first sync then already gives every
+    title the default profile; titles synced earlier without one get it."""
     bz = Api(b["url"], {"X-API-KEY": read_secret(b["api_key_file"])}, transport)
-    current = wait_until(lambda: bz.get("/api/system/settings"), "Bazarr", attempts=12)
-
-    for kind in ("sonarr", "radarr"):
-        if kind in b:
-            pairs = bazarr_arr_pairs(current, kind, b[kind], read_secret(b[kind]["api_key_file"]))
-            if pairs:
-                bazarr_post(bz, pairs)
-                log.info("bazarr: %s connection: %s", kind, ", ".join(k.split("-")[-1] for k, _ in pairs))
-            else:
-                log.info("bazarr: %s connection already in place", kind)
+    wait_until(lambda: bz.get("/api/system/settings"), "Bazarr", attempts=12)
 
     ensure_bazarr_languages(bz, b["languages"])
     pid = ensure_bazarr_profile(bz, b["profile"], b["languages"])
@@ -868,6 +862,15 @@ def run_bazarr(b, transport=http):
         log.info("bazarr: updated %s", ", ".join(sorted({k for k, _ in pairs})))
     else:
         log.info("bazarr: defaults, providers and login already in place")
+
+    for kind in ("sonarr", "radarr"):
+        if kind in b:
+            pairs = bazarr_arr_pairs(current, kind, b[kind], read_secret(b[kind]["api_key_file"]))
+            if pairs:
+                bazarr_post(bz, pairs)
+                log.info("bazarr: %s connection: %s", kind, ", ".join(k.split("-")[-1] for k, _ in pairs))
+            else:
+                log.info("bazarr: %s connection already in place", kind)
 
     for kind in ("series", "movies"):
         apply_bazarr_profile(bz, kind, pid)
