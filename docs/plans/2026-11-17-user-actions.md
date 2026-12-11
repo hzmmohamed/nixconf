@@ -1235,3 +1235,19 @@ PR's CI run, the branch's pre-release `moss-alpha-<branch>` holds "Moss α".
 - [ ] Optional, finicky: the Second Space trick for full-screen gestures with
   a third-party launcher (turn on Second Space, choose Gestures there, switch
   back); recents swipe still needs Fluid Navigation Gestures. Not designed for.
+
+## Media server (butternut): Jellyfin + arr stack
+
+Design and full steps: `2026-12-11-media-server-design.md` ("User actions"). Transmission
+runs **without a VPN** until the VPN secret exists (eval warns); then it is confined
+automatically.
+
+- [ ] Deploy after the PR is merged: `cd ~/nixconf; git pull; just deploy butternut`
+- [ ] DHCP reservation for butternut on the orchard router (`ip -br link show wlo1; ip -4 -br addr show wlo1`), address into `butternut.lan` in `modules/hosts-registry.nix`
+- [ ] Jellyfin first run: `https://butternut.tail1a9f7c.ts.net:8446`, admin user, libraries `/srv/media/library/shows` and `/srv/media/library/movies`
+- [ ] Sonarr (`http://butternut:8989`) / Radarr (`:7878`): login, root folders `/srv/media/library/shows` / `/srv/media/library/movies`
+- [ ] Prowlarr (`http://butternut:9696`): login, add public indexers
+- [ ] Seerr (`https://butternut.tail1a9f7c.ts.net:8447`): sign in with Jellyfin (`http://127.0.0.1:8096`), add Sonarr/Radarr; API keys: `doas cat /var/lib/nixarr/secrets/sonarr.api-key /var/lib/nixarr/secrets/radarr.api-key`
+- [ ] Bazarr (`http://butternut:6767`): subtitle languages and providers
+- [ ] TV (Samsung, Tizen 6): Apps → "Jellyfin", server `http://<butternut LAN IP>:8096`
+- [ ] When the AWS VPN hands over `wg.conf`: `sops secrets/butternut/media-vpn.yaml` (key `wg_conf: |` + the whole config indented), `git add` + commit it, `just deploy butternut`, then check `doas ip netns exec wg curl -s https://ifconfig.me` shows the VPN's IP
