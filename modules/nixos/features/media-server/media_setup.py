@@ -1,16 +1,21 @@
 """First-run setup for the media server (media-server.nix), idempotent.
 
-Two subcommands, each run by its own oneshot unit:
+Three subcommands, each run by its own oneshot unit:
 
   arr-jellyfin  Sonarr/Radarr root folders; Jellyfin's API key for Nixarr
                 (app "nixarr-py", the file nixarr-py clients read) and the
                 Movies/Shows libraries.
   seerr         Seerr: Jellyfin sign-in as the admin, external URL, library
-                selection, Radarr/Sonarr default servers, "initialized".
-                Never fails: logs a warning and exits 0.
+                selection, Radarr/Sonarr default servers (on the Recyclarr
+                profiles), "initialized". Never fails: logs a warning, exits 0.
+  profiles      Quota guard: every movie/series and import list on the
+                Recyclarr profile, Seerr's Radarr/Sonarr servers too, then
+                the arrs' unused built-in profiles deleted so nothing can pick
+                them again. Never fails: logs a warning, exits 0.
 
-Every step adopts what exists: it only creates what is missing and never
-deletes, renames or duplicates anything set up by hand. Stdlib only.
+Every step adopts what exists and never duplicates anything. The only things
+changed or removed by design are the quality profile choices (`profiles`, and
+Seerr's servers in `seerr`): the size caps depend on them.
 """
 
 import argparse
@@ -81,6 +86,9 @@ class Api:
     def put(self, path, body=None):
         return self.call("PUT", path, body)
 
+    def delete(self, path):
+        return self.call("DELETE", path)
+
 
 def read_secret(path):
     text = pathlib.Path(path).read_text(encoding="utf-8").strip()
@@ -117,6 +125,59 @@ def ensure_root_folder(arr, name, path):
     arr.post("/api/v3/rootfolder", {"path": path})
     log.info("%s: added root folder %s", name, path)
     return True
+
+
+# Profiles Radarr and Sonarr create on a fresh install (same names in both).
+# Only these are ever deleted, and only when nothing uses them.
+ARR_BUILTIN_PROFILES = frozenset({"Any", "SD", "HD-720p", "HD-1080p", "Ultra-HD", "HD - 720p/1080p"})
+# kind -> (library endpoint, editor id field)
+ARR_ITEMS = {"radarr": ("/api/v3/movie", "movieIds"), "sonarr": ("/api/v3/series", "seriesIds")}
+
+
+def arr_profile_id(arr, name):
+    """Id of the quality profile called `name`, or None."""
+    return next((p["id"] for p in arr.get("/api/v3/qualityprofile") or [] if p.get("name") == name), None)
+
+
+def move_to_profile(arr, kind, profile_id):
+    """Put every movie/series and import list on `profile_id`; returns the
+    titles moved."""
+    path, ids_field = ARR_ITEMS[kind]
+    wrong = [i for i in arr.get(path) or [] if i.get("qualityProfileId") != profile_id]
+    if wrong:
+        arr.put(f"{path}/editor", {ids_field: [i["id"] for i in wrong], "qualityProfileId": profile_id})
+        log.info(
+            "%s: moved %d title(s) to profile %s: %s",
+            kind,
+            len(wrong),
+            profile_id,
+            ", ".join(str(i.get("title")) for i in wrong),
+        )
+    else:
+        log.info("%s: every title already on profile %s", kind, profile_id)
+    for il in arr.get("/api/v3/importlist") or []:
+        if "qualityProfileId" in il and il["qualityProfileId"] != profile_id:
+            arr.put(f"/api/v3/importlist/{il['id']}", dict(il, qualityProfileId=profile_id))
+            log.info("%s: import list '%s' now on profile %s", kind, il.get("name"), profile_id)
+    return [i.get("title") for i in wrong]
+
+
+def delete_builtin_profiles(arr, kind, keep_id, keep_ids=()):
+    """Delete the built-in profiles (ARR_BUILTIN_PROFILES) other than
+    `keep_id`/`keep_ids`. The arr refuses to delete a profile still in use
+    (titles, import lists, collections): that one is logged and kept."""
+    deleted = []
+    for p in arr.get("/api/v3/qualityprofile") or []:
+        if p.get("name") not in ARR_BUILTIN_PROFILES or p["id"] == keep_id or p["id"] in keep_ids:
+            continue
+        try:
+            arr.delete(f"/api/v3/qualityprofile/{p['id']}")
+        except ApiError as e:
+            log.info("%s: kept built-in profile '%s' (%s)", kind, p.get("name"), e)
+            continue
+        log.info("%s: deleted unused built-in profile '%s' (id %s)", kind, p.get("name"), p["id"])
+        deleted.append(p.get("name"))
+    return deleted
 
 
 # --- Jellyfin --------------------------------------------------------------
@@ -307,61 +368,93 @@ def arr_server_settings(kind, arr_cfg, api_key, profile_id, profile_name):
     return s
 
 
-def ensure_seerr_arr(seerr, kind, arr_cfg, state_dir):
-    """Add `kind` as Seerr's default server if Seerr has none. When the
-    preferred (Recyclarr) profile isn't there yet, use another one and leave
-    a marker; a later run switches to the preferred profile then."""
-    marker = pathlib.Path(state_dir) / f"seerr-{kind}-profile-fallback"
-    api_key = read_secret(arr_cfg["api_key_file"])
-    servers = seerr.get(f"/api/v1/settings/{kind}") or []
-    if servers and not marker.is_file():
-        log.info("seerr: %s server already set up", kind)
-        return
-    test = seerr.post(
-        f"/api/v1/settings/{kind}/test",
-        {
-            "hostname": arr_cfg["hostname"],
-            "port": arr_cfg["port"],
-            "apiKey": api_key,
-            "useSsl": False,
-            "baseUrl": "",
-        },
-    )
-    profiles = test.get("profiles") or []
-    pid, pname, fallback = pick_profile(profiles, arr_cfg["profile"])
+def seerr_test(seerr, server):
+    """Seerr's connection test for `server`: the arr's profiles + root folders."""
+    keys = ("hostname", "port", "apiKey", "useSsl", "baseUrl")
+    return seerr.post(f"/api/v1/settings/{server['_kind']}/test", {k: server.get(k) for k in keys}) or {}
 
-    if servers:
-        server_id = int(marker.read_text(encoding="utf-8").strip() or -1)
-        server = next((s for s in servers if s.get("id") == server_id), None)
-        if server is None:
-            marker.unlink()
-            return
+
+def ensure_seerr_profiles(seerr, kind, preferred):
+    """Every non-4K `kind` server in Seerr uses the arr's `preferred` profile
+    (anime profile too, for Sonarr), and exactly one of them is the default.
+    Servers are never deleted. Returns the profile ids Seerr still points at
+    that aren't `preferred` (servers whose arr lacks it), for the caller to
+    keep."""
+    servers = [s for s in seerr.get(f"/api/v1/settings/{kind}") or [] if not s.get("is4k")]
+    still_used = set()
+    for server in servers:
+        test = seerr_test(seerr, dict(server, _kind=kind))
+        pid, pname, fallback = pick_profile(test.get("profiles") or [], preferred)
         if fallback:
-            log.warning("seerr: %s profile '%s' still missing; keeping '%s'", kind, arr_cfg["profile"], server.get("activeProfileName"))
-            return
-        updated = dict(server, activeProfileId=pid, activeProfileName=pname)
-        if kind == "sonarr" and server.get("activeAnimeProfileName") == server.get("activeProfileName"):
-            updated.update(activeAnimeProfileId=pid, activeAnimeProfileName=pname)
-        updated.pop("id", None)
-        seerr.put(f"/api/v1/settings/{kind}/{server_id}", updated)
-        marker.unlink()
-        log.info("seerr: %s now uses profile '%s'", kind, pname)
-        return
+            log.warning(
+                "seerr: %s server '%s' has no profile '%s' (Recyclarr not run yet?); keeping '%s'",
+                kind,
+                server.get("name"),
+                preferred,
+                server.get("activeProfileName"),
+            )
+            still_used.add(server.get("activeProfileId"))
+            if kind == "sonarr":
+                still_used.add(server.get("activeAnimeProfileId"))
+            continue
+        want = {"activeProfileId": pid, "activeProfileName": pname}
+        if kind == "sonarr":
+            want.update(activeAnimeProfileId=pid, activeAnimeProfileName=pname)
+        if all(server.get(k) == v for k, v in want.items()):
+            log.info("seerr: %s server '%s' already on profile '%s'", kind, server.get("name"), pname)
+            continue
+        old = server.get("activeProfileName")
+        server.update(want)
+        body = {k: v for k, v in server.items() if k != "id"}
+        seerr.put(f"/api/v1/settings/{kind}/{server['id']}", body)
+        log.info("seerr: %s server '%s': profile '%s' -> '%s'", kind, server.get("name"), old, pname)
 
-    roots = {norm(r.get("path", "")) for r in test.get("rootFolders") or []}
-    if norm(arr_cfg["root_folder"]) not in roots:
-        raise ApiError(0, f"{kind} has no root folder {arr_cfg['root_folder']} yet")
-    if pid is None:
-        raise ApiError(0, f"{kind} has no quality profiles")
-    created = seerr.post(
-        f"/api/v1/settings/{kind}",
-        arr_server_settings(kind, arr_cfg, api_key, pid, pname),
-    )
-    if fallback:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(str((created or {}).get("id", 0)), encoding="utf-8")
-        log.warning("seerr: %s profile '%s' missing (Recyclarr not run yet?); using '%s' for now", kind, arr_cfg["profile"], pname)
-    log.info("seerr: added %s as default server (profile '%s')", kind, pname)
+    defaults = [s for s in servers if s.get("isDefault")]
+    if servers and not defaults:
+        first = min(servers, key=lambda s: s["id"])
+        first["isDefault"] = True
+        seerr.put(f"/api/v1/settings/{kind}/{first['id']}", {k: v for k, v in first.items() if k != "id"})
+        log.info("seerr: %s server '%s' is now the default", kind, first.get("name"))
+    elif len(defaults) > 1:
+        log.warning(
+            "seerr: %d default %s servers (%s); all on profile '%s', fix in Seerr's settings if unintended",
+            len(defaults),
+            kind,
+            ", ".join(str(s.get("name")) for s in defaults),
+            preferred,
+        )
+    return still_used - {None}
+
+
+def ensure_seerr_arr(seerr, kind, arr_cfg):
+    """Add `kind` as Seerr's default server if Seerr has none (non-4K); then
+    put every server on the preferred (Recyclarr) profile. When that profile
+    isn't there yet, a new server gets the arr's first profile and a later
+    run switches it."""
+    api_key = read_secret(arr_cfg["api_key_file"])
+    servers = [s for s in seerr.get(f"/api/v1/settings/{kind}") or [] if not s.get("is4k")]
+    if servers:
+        log.info("seerr: %s server already set up", kind)
+    else:
+        test = seerr_test(
+            seerr,
+            {"_kind": kind, "hostname": arr_cfg["hostname"], "port": arr_cfg["port"], "apiKey": api_key, "useSsl": False, "baseUrl": ""},
+        )
+        roots = {norm(r.get("path", "")) for r in test.get("rootFolders") or []}
+        if norm(arr_cfg["root_folder"]) not in roots:
+            raise ApiError(0, f"{kind} has no root folder {arr_cfg['root_folder']} yet")
+        pid, pname, fallback = pick_profile(test.get("profiles") or [], arr_cfg["profile"])
+        if pid is None:
+            raise ApiError(0, f"{kind} has no quality profiles")
+        seerr.post(
+            f"/api/v1/settings/{kind}",
+            arr_server_settings(kind, arr_cfg, api_key, pid, pname),
+        )
+        log.info("seerr: added %s as default server (profile '%s')", kind, pname)
+        if fallback:
+            log.warning("seerr: %s profile '%s' missing (Recyclarr not run yet?); using '%s' for now", kind, arr_cfg["profile"], pname)
+            return
+    ensure_seerr_profiles(seerr, kind, arr_cfg["profile"])
 
 
 def ensure_seerr_libraries(seerr, wanted_ids, wanted_names):
@@ -447,7 +540,7 @@ def run_seerr(cfg, transport=http):
     step("libraries", libraries)
     for kind in ("radarr", "sonarr"):
         if kind in s:
-            step(kind, lambda kind=kind: ensure_seerr_arr(seerr, kind, s[kind], s["state_dir"]))
+            step(kind, lambda kind=kind: ensure_seerr_arr(seerr, kind, s[kind]))
 
     def initialize():
         if seerr.get("/api/v1/settings/public").get("initialized"):
@@ -461,9 +554,40 @@ def run_seerr(cfg, transport=http):
         log.warning("seerr: incomplete (%s); the next run retries", ", ".join(steps))
 
 
+def run_profiles(cfg, transport=http):
+    """The quota guard: titles, import lists and Seerr's servers on the
+    Recyclarr profiles; then unused built-in profiles deleted (only when
+    Seerr was checked, so none of its servers is left on a deleted one)."""
+    s = cfg.get("seerr") or {}
+    seerr_keep = None  # kind -> ids Seerr still uses; None: Seerr unchecked
+    try:
+        seerr = Api(s["url"], {"X-Api-Key": read_secret(s["api_key_file"])}, transport)
+        seerr.get("/api/v1/settings/public")
+        seerr_keep = {}
+        for kind in ("radarr", "sonarr"):
+            if kind in s:
+                seerr_keep[kind] = ensure_seerr_profiles(seerr, kind, s[kind]["profile"])
+    except (ApiError, OSError, ValueError, KeyError, TypeError) as e:
+        log.warning("seerr: profile check skipped (built-in profiles kept this run): %s", e)
+        seerr_keep = None
+
+    for kind, arr_cfg in (cfg.get("arr") or {}).items():
+        try:
+            arr = Api(arr_cfg["url"], {"X-Api-Key": read_secret(arr_cfg["api_key_file"])}, transport)
+            pid = arr_profile_id(arr, arr_cfg["profile"])
+            if pid is None:
+                log.warning("%s: profile '%s' missing (Recyclarr not run yet?); nothing moved", kind, arr_cfg["profile"])
+                continue
+            move_to_profile(arr, kind, pid)
+            if seerr_keep is not None:
+                delete_builtin_profiles(arr, kind, pid, seerr_keep.get(kind, set()))
+        except (ApiError, OSError, ValueError, KeyError, TypeError) as e:
+            log.warning("%s: profile step failed (retried next run): %s", kind, e)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["arr-jellyfin", "seerr"])
+    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles"])
     parser.add_argument("--config", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -476,11 +600,12 @@ def main(argv=None):
             return 1
         return 0
 
-    # Seerr: never fail the unit (and so never the deploy).
+    # Seerr and profiles: never fail the unit (and so never the deploy).
+    run = run_seerr if args.command == "seerr" else run_profiles
     try:
-        run_seerr(cfg)
+        run(cfg)
     except Exception as e:  # noqa: BLE001
-        log.warning("seerr: setup skipped (retried next run): %s", e)
+        log.warning("%s: skipped (retried next run): %s", args.command, e)
     return 0
 
 
