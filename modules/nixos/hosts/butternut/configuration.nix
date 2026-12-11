@@ -163,6 +163,11 @@
     # HolyArrs trial (docs/plans/2026-12-11-holyarrs-trial.md): https://<tailnet>:8448.
     preferences.holyarrs.enable = true;
 
+    # Public Jellyfin for a friend (Tailscale Funnel, :10000), fail-closed:
+    # stays shut until the tailnet policy allows funnel and the sops key
+    # jellyfin_guest_password exists (design doc, "Public Jellyfin").
+    preferences.media-server.funnel.enable = true;
+
     # OpenRGB: no polling server; apply this profile at boot/resume.
     preferences.openrgb.profile = "night-time-coding";
 
