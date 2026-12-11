@@ -286,6 +286,11 @@
             # the build. Harmless: the sops file exists and isn't empty, so
             # ensure_admin_password_file() writes nothing.
             autoCreateAdminPasswordFile = true;
+            # Off: nixarr-py's admin login calls
+            # UserApi.authenticate_user_by_name, which the jellyfin client in
+            # this nixpkgs lacks (AttributeError, unit fails). The wizard is
+            # done on butternut; media_setup.py signs in on its own.
+            autoCreateAdminUserAndCompleteWizard = false;
             autoCreateApiKeyAndFile = false;
           };
         };
