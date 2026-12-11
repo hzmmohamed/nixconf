@@ -424,6 +424,9 @@
       };
     attn = linenInk "#5259c8" "#b4c0fe"; # Iris
     kb = linenInk "#057488" "#85d2e5"; # Juniper
+    # Greenhouse (butternut's Jellyfin, design/greenhouse): Chlorophyll, a
+    # bluer green than Grove's Leaf, which is also the `success` status.
+    greenhouse = linenInk "#1d7550" "#7fd3a3"; # Chlorophyll
     system = attn;
   };
 
