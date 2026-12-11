@@ -19,7 +19,19 @@
   #   Transmission  9091   ” (rpc-whitelist: loopback, tailnet)
   #
   # Nothing else is opened: the arr ports are not in any firewall list, so a
-  # LAN (even a trusted one) can't reach them. Never Funnel.
+  # LAN (even a trusted one) can't reach them. Never Funnel, with one opt-in
+  # exception: Jellyfin alone (`funnel.enable`, off by default) for a friend
+  # without Tailscale, behind the hardening below. Seerr, the arrs and
+  # Transmission stay tailnet-only even then.
+  #
+  # Funnel (opt-in experiment, docs/plans/2026-12-11-media-server-design.md
+  # "Public Jellyfin"): `media-server-funnel` runs `media-setup
+  # jellyfin-public` first (Jellyfin trusts tailscaled's X-Forwarded-For so
+  # internet clients count as remote, remote bitrate cap, admins local-only,
+  # a hidden guest user limited to Movies/Shows) and opens
+  # `tailscale funnel --https=<funnel.port>` only when every step succeeded;
+  # otherwise, and whenever the option is off, it closes the Funnel ports
+  # that point at Jellyfin. Never fails a deploy; hourly re-check.
   #
   # Layout (Nixarr's, hardlink-friendly): <mediaDir>/torrents (Transmission),
   # <mediaDir>/library/{shows,movies,…} (Jellyfin), one filesystem so imports
@@ -103,6 +115,8 @@
     uiPasswordOn = hasMediaKey "media_ui_password";
     opensubtitlesOn = hasMediaKey "opensubtitles_username" && hasMediaKey "opensubtitles_password";
     subdlOn = hasMediaKey "subdl_api_key";
+    guestPasswordOn = hasMediaKey "jellyfin_guest_password";
+    funnelOn = cfg.funnel.enable && config.services.tailscale.enable;
     mediaSecret = key:
       lib.mkIf (hasMediaKey key) {
         sopsFile = mediaFile;
@@ -151,6 +165,12 @@
     seerrPort = config.nixarr.seerr.port;
 
     serveUrl = port: "https://${tailnetName}.${self.tailnet.domain}" + lib.optionalString (port != 443) ":${toString port}";
+
+    # What Jellyfin counts as local once it trusts tailscaled's
+    # X-Forwarded-For: its own default (loopback + RFC 1918) plus the tailnet
+    # (100.64.0.0/10, fd7a:115c:a1e0::/48), so tailnet clients through
+    # `tailscale serve` stay local and only Funnel clients are remote.
+    jellyfinLanSubnets = ["127.0.0.0/8" "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "fd7a:115c:a1e0::/48"];
 
     secretsDir = "${cfg.stateDir}/secrets";
     libraries = {
@@ -273,7 +293,29 @@
       };
     };
 
+    # Only with Funnel on, so the JSON (and every unit restarted by it) is
+    # unchanged while it's off.
+    publicSetup = lib.optionalAttrs (funnelOn && jellyfinAdminOn) {
+      jellyfin_public = {
+        url = "http://127.0.0.1:${toString jellyfinPort}";
+        api_key_file = config.nixarr.jellyfin.api.apiKeyFile;
+        known_proxies = ["127.0.0.1"];
+        lan_subnets = jellyfinLanSubnets;
+        remote_bitrate = builtins.floor (cfg.funnel.remoteBitrateMbps * 1000000);
+        guest_username = cfg.funnel.guestUser;
+        guest_password_file =
+          if guestPasswordOn
+          then secretPath "media-jellyfin-guest-password"
+          else null;
+        guest_applied_file = "${secretsDir}/jellyfin-guest-password.applied";
+        library_paths = [libraries.movies libraries.shows];
+        login_attempts = 5;
+        max_sessions = 2;
+      };
+    };
+
     setupConfig = pkgs.writers.writeJSON "media-setup.json" (jellyfinSetup
+      // publicSetup
       // {
         arr = {
           sonarr = {
@@ -473,6 +515,42 @@
           description = "HTTPS port `tailscale serve` publishes Seerr on.";
         };
       };
+      funnel = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Publish Jellyfin (only Jellyfin) on the public internet through
+            Tailscale Funnel, for a viewer without Tailscale. Opens only
+            after the hardening step succeeds (guest user from the sops key
+            jellyfin_guest_password, admins local-only, remote bitrate cap)
+            and needs the `funnel` nodeAttr for this node in the tailnet
+            policy. Off: any Funnel to Jellyfin is closed on the next deploy.
+          '';
+        };
+        port = lib.mkOption {
+          type = lib.types.enum [443 8443 10000];
+          default = 10000;
+          description = ''
+            Public HTTPS port (Funnel allows only 443, 8443, 10000). 10000:
+            on butternut 443 is T3's and 8443 OpenCode's `tailscale serve`.
+          '';
+        };
+        guestUser = lib.mkOption {
+          type = lib.types.str;
+          default = "guest";
+          description = "Jellyfin user for public viewers (not admin, Movies/Shows only, hidden from the login screen).";
+        };
+        remoteBitrateMbps = lib.mkOption {
+          type = lib.types.numbers.positive;
+          default = 4;
+          description = ''
+            Streaming cap for remote clients, Mbit/s (guest policy and
+            server-wide): Jellyfin transcodes down to it. 4 Mbit/s ≈ 1.8 GB
+            an hour of upload.
+          '';
+        };
+      };
       ntfyTopic = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = "media";
@@ -554,7 +632,11 @@
         ++ lib.optional (!jellyfinAdminOn)
         "media-server: secrets/${hostName}/media.yaml (key jellyfin_admin_password) is missing or not git-added; Jellyfin libraries and Seerr's Jellyfin sign-in are not set up declaratively."
         ++ lib.optional (!uiPasswordOn)
-        "media-server: secrets/${hostName}/media.yaml has no media_ui_password; the Sonarr/Radarr/Prowlarr/Bazarr web logins are not set declaratively (AllowedHosts still is).";
+        "media-server: secrets/${hostName}/media.yaml has no media_ui_password; the Sonarr/Radarr/Prowlarr/Bazarr web logins are not set declaratively (AllowedHosts still is)."
+        ++ lib.optional (cfg.funnel.enable && !(jellyfinAdminOn && guestPasswordOn))
+        "media-server: funnel.enable is set but secrets/${hostName}/media.yaml lacks jellyfin_admin_password or jellyfin_guest_password; Funnel stays closed."
+        ++ lib.optional (cfg.funnel.enable && !config.services.tailscale.enable)
+        "media-server: funnel.enable needs services.tailscale; nothing is published.";
 
       sops.secrets.jellyfin-admin-password = lib.mkIf jellyfinAdminOn {
         sopsFile = mediaFile;
@@ -566,6 +648,7 @@
       sops.secrets.media-opensubtitles-username = mediaSecret "opensubtitles_username";
       sops.secrets.media-opensubtitles-password = mediaSecret "opensubtitles_password";
       sops.secrets.media-subdl-api-key = mediaSecret "subdl_api_key";
+      sops.secrets.media-jellyfin-guest-password = mediaSecret "jellyfin_guest_password";
 
       sops.secrets.media-vpn-wg-conf = lib.mkIf vpnOn {
         sopsFile = vpnFile;
@@ -859,7 +942,8 @@
       };
 
       # Publish Jellyfin and Seerr on the tailnet (immich.nix pattern). Runs
-      # as root; the serve config persists in tailscaled state. No Funnel.
+      # as root; the serve config persists in tailscaled state. No Funnel
+      # here (Jellyfin's opt-in Funnel is media-server-funnel below).
       systemd.services.media-server-tailscale-serve = lib.mkIf config.services.tailscale.enable {
         description = "Tailscale Serve for Jellyfin and Seerr";
         after = ["tailscaled.service" "tailscaled-autoconnect.service" "tailscaled-set.service"];
@@ -882,6 +966,73 @@
           echo "tailscale serve failed (logged in? HTTPS certificates enabled for the tailnet?)" >&2
           exit 1
         '';
+      };
+
+      # Jellyfin on the public internet (opt-in, header). Fail-closed: Funnel
+      # opens only after `jellyfin-public` succeeds; otherwise, and with the
+      # option off, every Funnel port forwarding to Jellyfin is closed (the
+      # config persists in tailscaled, so closing must be explicit). Never
+      # fails the unit; with the option on, the timer re-checks hourly.
+      systemd.services.media-server-funnel = lib.mkIf config.services.tailscale.enable (let
+        deps = ["tailscaled.service" "jellyfin.service" "media-server-setup.service"];
+      in {
+        description = "Tailscale Funnel for Jellyfin (opt-in; closes it when off)";
+        after = deps ++ ["tailscaled-autoconnect.service" "tailscaled-set.service" "media-server-tailscale-serve.service"];
+        wants = deps;
+        wantedBy = ["multi-user.target"];
+        restartTriggers = [setupScript setupConfig];
+        serviceConfig.Type = "oneshot";
+        path = [config.services.tailscale.package pkgs.coreutils pkgs.jq];
+        script =
+          ''
+            target=http://127.0.0.1:${toString jellyfinPort}
+            for _ in $(seq 30); do
+              [ "$(tailscale status --json 2>/dev/null | jq -r .BackendState)" = Running ] && break
+              sleep 2
+            done
+            # Ports on which Funnel forwards to Jellyfin.
+            ours() {
+              tailscale serve status --json 2>/dev/null | jq -r --arg t "$target" '
+                (.AllowFunnel // {}) as $f
+                | (.Web // {}) | to_entries[]
+                | select($f[.key] == true and ([.value.Handlers[]?.Proxy] | index($t)) != null)
+                | .key | split(":") | last' || true
+            }
+            close() { # $1: a port to keep
+              for p in $(ours); do
+                [ "$p" = "''${1:-}" ] && continue
+                tailscale funnel --https="$p" off && echo "Funnel to Jellyfin closed on :$p"
+              done
+            }
+          ''
+          + (
+            if funnelOn
+            then ''
+              if ${lib.getExe setupScript} jellyfin-public --config ${setupConfig}; then
+                if timeout 60 tailscale funnel --bg --https=${toString cfg.funnel.port} "$target" </dev/null; then
+                  echo "Jellyfin is public: ${serveUrl cfg.funnel.port}"
+                  close ${toString cfg.funnel.port}
+                else
+                  echo "tailscale funnel failed: funnel nodeAttr for this node in the tailnet policy? (media-server design doc, Public Jellyfin)" >&2
+                  close
+                fi
+              else
+                echo "Jellyfin hardening incomplete: Funnel stays closed (retried hourly)" >&2
+                close
+              fi
+            ''
+            else ''
+              close
+            ''
+          );
+      });
+      systemd.timers.media-server-funnel = lib.mkIf funnelOn {
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "hourly";
+          RandomizedDelaySec = "5min";
+          Persistent = true;
+        };
       };
     };
   };
