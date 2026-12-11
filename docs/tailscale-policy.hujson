@@ -119,9 +119,11 @@
   },
 
   // App connector for ISP-blocked destinations (needs a tag:connector node).
-  // Harmless until such a node exists. No `funnel` attribute anywhere: Funnel
-  // stays denied.
+  // Harmless until such a node exists. No `funnel` attribute: Funnel stays
+  // denied, except the opt-in Jellyfin experiment (media-server design doc,
+  // "Public Jellyfin"): uncomment the funnel line only while it's wanted.
   "nodeAttrs": [
+    // {"target": ["autogroup:member"], "attr": ["funnel"]},
     // Kept from the tailnet's default policy: Taildrive, newer SSH behaviour.
     {"target": ["autogroup:member"], "attr": ["drive:share", "drive:access"]},
     {"target": ["autogroup:member"], "attr": ["ssh-behavior-v2"]},

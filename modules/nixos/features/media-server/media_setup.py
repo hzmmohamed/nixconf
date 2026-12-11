@@ -18,6 +18,10 @@ Three subcommands, each run by its own oneshot unit:
                 Recyclarr profile, Seerr's Radarr/Sonarr servers too, then
                 the arrs' unused built-in profiles deleted so nothing can pick
                 them again. Never fails: logs a warning, exits 0.
+  jellyfin-public  Hardening before Tailscale Funnel exposes Jellyfin:
+                known proxies (real client addresses), remote bitrate cap,
+                admins local-only, a guest user. Exits 1 while incomplete:
+                the funnel unit then keeps Funnel closed.
 
 Every step adopts what exists and never duplicates anything. The only things
 changed or removed by design are the quality profile choices (`profiles`, and
@@ -998,6 +1002,219 @@ def ensure_jellyfin_server_options(jf, metadata_language, metadata_country, subt
     return sorted(diff), users
 
 
+# --- jellyfin-public: hardening before Tailscale Funnel opens Jellyfin ------
+#
+# Funnel (like serve) reaches Jellyfin as an HTTP proxy on 127.0.0.1, and
+# Jellyfin treats loopback as local: without KnownProxies every request from
+# the internet would look local (no remote bitrate cap, admin remote block
+# void). tailscaled sets X-Forwarded-For to the real source (the public
+# client for Funnel, the 100.x/fd7a: address for tailnet clients), replacing
+# any the client sent, so trusting 127.0.0.1 as a proxy is safe; the tailnet
+# ranges go into LocalNetworkSubnets so tailnet clients stay local.
+# Jellyfin reads KnownProxies only at startup: the live check below asks
+# /System/Endpoint with a forged public X-Forwarded-For and restarts Jellyfin
+# once when it still answers "local".
+
+PUBLIC_TEST_IP = "203.0.113.7"  # TEST-NET-3: never local
+
+# Guest policy: plays Movies/Shows from anywhere, nothing else.
+GUEST_POLICY = {
+    "IsAdministrator": False,
+    "IsHidden": True,
+    "EnableRemoteAccess": True,
+    "EnableMediaPlayback": True,
+    "EnableAudioPlaybackTranscoding": True,
+    "EnableVideoPlaybackTranscoding": True,
+    "EnablePlaybackRemuxing": True,
+    "ForceRemoteSourceTranscoding": False,
+    # A download is the whole file, past the bitrate cap.
+    "EnableContentDownloading": False,
+    "EnableContentDeletion": False,
+    "EnableContentDeletionFromFolders": [],
+    "EnableCollectionManagement": False,
+    "EnableSubtitleManagement": False,
+    "EnableLyricManagement": False,
+    "EnableLiveTvManagement": False,
+    "EnableLiveTvAccess": False,
+    "EnableRemoteControlOfOtherUsers": False,
+    "EnableSharedDeviceControl": False,
+    "EnablePublicSharing": False,
+    "EnableMediaConversion": False,
+    "EnableSyncTranscoding": False,
+    "EnableAllChannels": False,
+    "EnabledChannels": [],
+    "EnableAllFolders": False,
+}
+
+
+def guid(value):
+    return str(value or "").replace("-", "").lower()
+
+
+def ensure_jellyfin_network(jf, known_proxies, lan_subnets):
+    """KnownProxies ⊇ `known_proxies`, LocalNetworkSubnets ⊇ `lan_subnets`
+    (an empty list means "RFC 1918 + loopback" to Jellyfin; `lan_subnets`
+    carries those, so nothing local turns remote), server-wide remote access
+    on. Returns the changed keys."""
+    net = jf.get("/System/Configuration/network") or {}
+    changes = {}
+    for key, want in (("KnownProxies", known_proxies), ("LocalNetworkSubnets", lan_subnets)):
+        have = list(net.get(key) or [])
+        missing = [x for x in want if x not in have]
+        if missing:
+            changes[key] = have + missing
+    if net.get("EnableRemoteAccess") is False:
+        changes["EnableRemoteAccess"] = True
+    if changes:
+        jf.post("/System/Configuration/network", dict(net, **changes))
+        log.info("jellyfin: network: %s", ", ".join(f"{k}={v}" for k, v in changes.items()))
+    else:
+        log.info("jellyfin: network (known proxies, LAN subnets) already in place")
+    return sorted(changes)
+
+
+def jellyfin_sees_forwarded(jf):
+    """Whether Jellyfin takes X-Forwarded-For from loopback: a forged public
+    address must come out as neither local nor in-network."""
+    probe = Api(jf.base, dict(jf.headers, **{"X-Forwarded-For": PUBLIC_TEST_IP}), jf.transport)
+    ep = probe.get("/System/Endpoint") or {}
+    return not ep.get("IsLocal") and not ep.get("IsInNetwork")
+
+
+def ensure_forwarded_live(jf, sleep=time.sleep):
+    """KnownProxies only applies after a restart: restart once if needed."""
+    if jellyfin_sees_forwarded(jf):
+        log.info("jellyfin: forwarded client addresses honoured")
+        return False
+    log.info("jellyfin: known proxies not live yet; restarting Jellyfin")
+    try:
+        jf.post("/System/Restart")
+    except ApiError as e:
+        if e.status != 0:  # 0: the connection dropped as it went down
+            raise
+    sleep(10)
+    wait_until(lambda: jf.get("/System/Info/Public"), "Jellyfin restart", sleep=sleep)
+    if not wait_until(lambda: jellyfin_sees_forwarded(jf), "Jellyfin restart", sleep=sleep):
+        raise ApiError(0, "Jellyfin still treats proxied requests as local after a restart")
+    log.info("jellyfin: restarted; forwarded client addresses honoured")
+    return True
+
+
+def ensure_jellyfin_remote_bitrate(jf, bps):
+    conf = jf.get("/System/Configuration") or {}
+    if conf.get("RemoteClientBitrateLimit") == bps:
+        log.info("jellyfin: server remote bitrate limit already %s bit/s", bps)
+        return False
+    jf.post("/System/Configuration", dict(conf, RemoteClientBitrateLimit=bps))
+    log.info("jellyfin: server remote bitrate limit -> %s bit/s", bps)
+    return True
+
+
+def set_policy(jf, user, want, sets=()):
+    """POST the user's policy with `want` applied when anything differs
+    (`sets`: list keys compared as unordered GUID sets). Returns the keys."""
+    policy = dict(user.get("Policy") or {})
+    diff = []
+    for k, v in want.items():
+        if k in sets:
+            same = {guid(x) for x in policy.get(k) or []} == {guid(x) for x in v}
+        else:
+            same = policy.get(k) == v
+        if not same:
+            policy[k] = v
+            diff.append(k)
+    if diff:
+        jf.post(f"/Users/{user['Id']}/Policy", policy)
+        log.info("jellyfin: user '%s' policy: %s", user.get("Name"), ", ".join(diff))
+    return diff
+
+
+def ensure_admins_local_only(jf):
+    """Every administrator signs in from loopback/LAN/tailnet only: Jellyfin
+    answers "Forbidden" to a remote admin sign-in before counting the
+    attempt, so the internet can neither guess nor lock out an admin."""
+    changed = []
+    for u in jf.get("/Users") or []:
+        if (u.get("Policy") or {}).get("IsAdministrator") and set_policy(jf, u, {"EnableRemoteAccess": False}):
+            changed.append(u.get("Name"))
+    if not changed:
+        log.info("jellyfin: administrators already local-only")
+    return changed
+
+
+def ensure_guest_user(jf, name, password, applied_file):
+    """The guest user, created with `password`; the password is re-set only
+    when it changed in sops (a reset signs the guest out everywhere), tracked
+    by a hash in `applied_file`. Returns the user."""
+    applied_file = pathlib.Path(applied_file)
+    digest = hashlib.sha256(f"jellyfin-guest:{name}:{password}".encode()).hexdigest()
+    user = next((u for u in jf.get("/Users") or [] if (u.get("Name") or "").lower() == name.lower()), None)
+    if user is None:
+        user = jf.post("/Users/New", {"Name": name, "Password": password})
+        log.info("jellyfin: created guest user '%s'", name)
+    elif (user.get("Policy") or {}).get("IsAdministrator"):
+        raise ApiError(0, f"user '{name}' is an administrator; pick another guest name")
+    elif not applied_file.is_file() or applied_file.read_text(encoding="utf-8").strip() != digest:
+        jf.post("/Users/Password", {"NewPw": password}, query={"userId": user["Id"]})
+        log.info("jellyfin: guest '%s' password set from sops", name)
+    applied_file.write_text(digest, encoding="utf-8")
+    if (user.get("Policy") or {}).get("IsDisabled"):
+        log.warning("jellyfin: guest '%s' is disabled (locked out after failed sign-ins?); re-enable it in Dashboard → Users", name)
+    return user
+
+
+def ensure_guest_policy(jf, user, library_ids, bps, login_attempts, max_sessions):
+    if not library_ids:
+        raise ApiError(0, "no Movies/Shows library in Jellyfin yet; guest would see nothing")
+    want = dict(
+        GUEST_POLICY,
+        EnabledFolders=sorted(library_ids),
+        RemoteClientBitrateLimit=bps,
+        LoginAttemptsBeforeLockout=login_attempts,
+        MaxActiveSessions=max_sessions,
+    )
+    diff = set_policy(jf, user, want, sets=("EnabledFolders",))
+    if not diff:
+        log.info("jellyfin: guest '%s' policy already in place", user.get("Name"))
+    return diff
+
+
+def run_public(cfg, transport=http, sleep=time.sleep):
+    """Every hardening step for a public (Funnel) Jellyfin; returns the failed
+    ones. The funnel unit opens Funnel only when this returns nothing."""
+    p = cfg["jellyfin_public"]
+    failed = []
+    try:
+        jf = jellyfin_key_api(p["url"], read_secret(p["api_key_file"]), transport)
+        wait_until(lambda: jf.get("/System/Info/Public"), "Jellyfin", attempts=12, sleep=sleep)
+    except (ApiError, OSError, ValueError) as e:
+        log.error("jellyfin-public: Jellyfin not reachable with the API key: %s", e)
+        return ["jellyfin"]
+
+    def step(name, fn):
+        try:
+            fn()
+        except (ApiError, OSError, ValueError, KeyError, TypeError) as e:
+            log.error("jellyfin-public: %s failed: %s", name, e)
+            failed.append(name)
+
+    step("network", lambda: ensure_jellyfin_network(jf, p["known_proxies"], p["lan_subnets"]))
+    if not failed:
+        step("forwarded headers", lambda: ensure_forwarded_live(jf, sleep))
+    step("server bitrate", lambda: ensure_jellyfin_remote_bitrate(jf, p["remote_bitrate"]))
+    step("admins local-only", lambda: ensure_admins_local_only(jf))
+
+    def guest():
+        if not p.get("guest_password_file"):
+            raise ValueError("no jellyfin_guest_password in sops")
+        user = ensure_guest_user(jf, p["guest_username"], read_secret(p["guest_password_file"]), p["guest_applied_file"])
+        ids = jellyfin_library_ids(jf, p["library_paths"])
+        ensure_guest_policy(jf, user, ids, p["remote_bitrate"], p["login_attempts"], p["max_sessions"])
+
+    step("guest", guest)
+    return failed
+
+
 def run_settings(cfg, transport=http):
     """Each step on its own; returns the failed ones (warnings, retried)."""
     s = cfg["settings"]
@@ -1054,11 +1271,23 @@ def run_settings(cfg, transport=http):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings"])
+    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings", "jellyfin-public"])
     parser.add_argument("--config", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     cfg = json.loads(args.config.read_text(encoding="utf-8"))
+
+    # Exit status is the gate for Funnel (the unit itself never fails).
+    if args.command == "jellyfin-public":
+        try:
+            failed = run_public(cfg)
+        except Exception as e:  # noqa: BLE001
+            log.error("jellyfin-public: %s", e)
+            return 1
+        if failed:
+            log.error("jellyfin-public: incomplete (%s); Funnel stays closed", ", ".join(failed))
+            return 1
+        return 0
 
     if args.command == "arr-jellyfin":
         failed = run_arr_jellyfin(cfg)

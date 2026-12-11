@@ -757,3 +757,185 @@ class SeerrNtfy(unittest.TestCase):
         self.assertEqual(store["v"]["types"], 8 | 16)
         self.assertEqual((store["v"]["enabled"], store["v"]["options"]["topic"], store["v"]["options"]["locale"]), (True, "media", "en"))
         self.assertFalse(ms.ensure_seerr_ntfy(seerr, "http://127.0.0.1:2586", "media"))
+
+
+class FakeJellyfin:
+    """Just enough Jellyfin for jellyfin-public: network config read at
+    startup (KnownProxies live only after a restart), users and policies."""
+
+    def __init__(self, users=None, network=None, live=False):
+        self.network = dict(network or {"KnownProxies": [], "LocalNetworkSubnets": [], "EnableRemoteAccess": True})
+        self.live_proxies = list(self.network["KnownProxies"]) if live else []
+        self.conf = {"RemoteClientBitrateLimit": 0, "Other": 1}
+        self.users = users if users is not None else [
+            {"Id": "a1", "Name": "jellyfin", "Policy": {"IsAdministrator": True, "EnableRemoteAccess": True, "AuthenticationProviderId": "x"}},
+        ]
+        self.folders = [
+            {"Name": "Movies", "ItemId": "f00d", "Locations": ["/srv/media/library/movies"]},
+            {"Name": "Shows", "ItemId": "beef", "Locations": ["/srv/media/library/shows"]},
+            {"Name": "Private", "ItemId": "dead", "Locations": ["/srv/media/library/private"]},
+        ]
+        self.restarts = 0
+        self.passwords = {}
+        self.calls = []
+
+    def __call__(self, method, url, headers, body):
+        u = urllib.parse.urlsplit(url)
+        path, query = u.path, dict(urllib.parse.parse_qsl(u.query))
+        self.calls.append((method, path, body, query, dict(headers)))
+        if (method, path) == ("GET", "/System/Info/Public"):
+            return {"StartupWizardCompleted": True}
+        if (method, path) == ("GET", "/System/Configuration/network"):
+            return dict(self.network)
+        if (method, path) == ("POST", "/System/Configuration/network"):
+            self.network = dict(body)
+            return None
+        if (method, path) == ("GET", "/System/Endpoint"):
+            xff = headers.get("X-Forwarded-For")
+            forwarded = bool(xff) and "127.0.0.1" in self.live_proxies
+            return {"IsLocal": not forwarded, "IsInNetwork": not forwarded}
+        if (method, path) == ("POST", "/System/Restart"):
+            self.restarts += 1
+            self.live_proxies = list(self.network["KnownProxies"])
+            return None
+        if (method, path) == ("GET", "/System/Configuration"):
+            return dict(self.conf)
+        if (method, path) == ("POST", "/System/Configuration"):
+            self.conf = dict(body)
+            return None
+        if (method, path) == ("GET", "/Users"):
+            return [json.loads(json.dumps(x)) for x in self.users]
+        if (method, path) == ("POST", "/Users/New"):
+            user = {"Id": f"u{len(self.users)}", "Name": body["Name"], "Policy": {"IsAdministrator": False, "EnableAllFolders": True, "EnableContentDownloading": True}}
+            self.users.append(user)
+            self.passwords[user["Id"]] = body["Password"]
+            return json.loads(json.dumps(user))
+        if (method, path) == ("POST", "/Users/Password"):
+            self.passwords[query["userId"]] = body["NewPw"]
+            return None
+        if (method, path) == ("GET", "/Library/VirtualFolders"):
+            return self.folders
+        if method == "POST" and path.startswith("/Users/") and path.endswith("/Policy"):
+            uid = path.split("/")[2]
+            next(x for x in self.users if x["Id"] == uid)["Policy"] = dict(body)
+            return None
+        raise ms.ApiError(404, f"{method} {path}")
+
+    def made(self, method, path):
+        return [c for c in self.calls if c[0] == method and c[1] == path]
+
+    def user(self, name):
+        return next(x for x in self.users if x["Name"] == name)
+
+
+class JellyfinPublic(Tmp):
+    def cfg(self, guest_password="s3cret"):
+        return {
+            "jellyfin_public": {
+                "url": "http://jf",
+                "api_key_file": self.secret("key", "k"),
+                "known_proxies": ["127.0.0.1"],
+                "lan_subnets": ["10.0.0.0/8", "100.64.0.0/10"],
+                "remote_bitrate": 4000000,
+                "guest_username": "guest",
+                "guest_password_file": self.secret("guest", guest_password) if guest_password else None,
+                "guest_applied_file": str(self.dir / "guest.applied"),
+                "library_paths": ["/srv/media/library/movies", "/srv/media/library/shows"],
+                "login_attempts": 5,
+                "max_sessions": 2,
+            }
+        }
+
+    def public(self, jf, cfg=None):
+        return ms.run_public(cfg or self.cfg(), transport=jf, sleep=lambda _: None)
+
+    def test_fresh_server_hardened_in_one_run(self):
+        jf = FakeJellyfin()
+        self.assertEqual(self.public(jf), [])
+        self.assertEqual(jf.network["KnownProxies"], ["127.0.0.1"])
+        self.assertEqual(jf.network["LocalNetworkSubnets"], ["10.0.0.0/8", "100.64.0.0/10"])
+        self.assertEqual(jf.restarts, 1)  # KnownProxies only applies after one
+        self.assertEqual(jf.conf, {"RemoteClientBitrateLimit": 4000000, "Other": 1})
+        admin = jf.user("jellyfin")["Policy"]
+        self.assertFalse(admin["EnableRemoteAccess"])
+        self.assertEqual(admin["AuthenticationProviderId"], "x")  # rest kept
+        guest = jf.user("guest")["Policy"]
+        self.assertEqual(jf.passwords[jf.user("guest")["Id"]], "s3cret")
+        self.assertFalse(guest["IsAdministrator"])
+        self.assertTrue(guest["IsHidden"])
+        self.assertTrue(guest["EnableRemoteAccess"])
+        self.assertFalse(guest["EnableAllFolders"])
+        self.assertEqual(sorted(guest["EnabledFolders"]), ["beef", "f00d"])
+        self.assertFalse(guest["EnableContentDownloading"])
+        self.assertFalse(guest["EnableContentDeletion"])
+        self.assertEqual(guest["RemoteClientBitrateLimit"], 4000000)
+        self.assertEqual(guest["LoginAttemptsBeforeLockout"], 5)
+        self.assertEqual(guest["MaxActiveSessions"], 2)
+        # The live check forges a public client address.
+        probe = jf.made("GET", "/System/Endpoint")[0][4]
+        self.assertEqual(probe["X-Forwarded-For"], ms.PUBLIC_TEST_IP)
+
+    def test_second_run_changes_nothing(self):
+        jf = FakeJellyfin()
+        self.public(jf)
+        before = len([c for c in jf.calls if c[0] == "POST"])
+        self.assertEqual(self.public(jf), [])
+        self.assertEqual(len([c for c in jf.calls if c[0] == "POST"]), before)
+        self.assertEqual(jf.restarts, 1)
+
+    def test_keeps_existing_network_entries(self):
+        jf = FakeJellyfin(network={"KnownProxies": ["10.1.1.1"], "LocalNetworkSubnets": ["10.0.0.0/8"], "EnableRemoteAccess": False}, live=True)
+        self.assertEqual(self.public(jf), [])
+        self.assertEqual(jf.network["KnownProxies"], ["10.1.1.1", "127.0.0.1"])
+        self.assertEqual(jf.network["LocalNetworkSubnets"], ["10.0.0.0/8", "100.64.0.0/10"])
+        self.assertTrue(jf.network["EnableRemoteAccess"])
+
+    def test_fails_closed_when_proxies_never_go_live(self):
+        jf = FakeJellyfin()
+        jf.network["KnownProxies"] = ["127.0.0.1"]
+        orig = jf.__call__
+
+        def call(method, url, headers, body):
+            r = orig(method, url, headers, body)
+            jf.live_proxies = []  # restart never picks it up
+            return r
+
+        self.assertIn("forwarded headers", self.public(call))
+
+    def test_password_reset_only_when_sops_changes(self):
+        jf = FakeJellyfin()
+        self.public(jf)
+        self.public(jf)
+        self.assertEqual(jf.made("POST", "/Users/Password"), [])  # created with it
+        self.public(jf, self.cfg("n3w"))
+        self.assertEqual(len(jf.made("POST", "/Users/Password")), 1)
+        self.assertEqual(jf.passwords[jf.user("guest")["Id"]], "n3w")
+
+    def test_adopts_hand_made_guest(self):
+        users = FakeJellyfin().users + [{"Id": "g", "Name": "Guest", "Policy": {"IsAdministrator": False, "EnableAllFolders": True}}]
+        jf = FakeJellyfin(users=users)
+        self.assertEqual(self.public(jf), [])
+        self.assertEqual(jf.made("POST", "/Users/New"), [])
+        self.assertEqual(jf.passwords["g"], "s3cret")
+        self.assertFalse(jf.user("Guest")["Policy"]["EnableAllFolders"])
+
+    def test_refuses_admin_as_guest(self):
+        jf = FakeJellyfin()
+        cfg = self.cfg()
+        cfg["jellyfin_public"]["guest_username"] = "jellyfin"
+        self.assertIn("guest", self.public(jf, cfg))
+
+    def test_no_guest_password_is_a_failure(self):
+        jf = FakeJellyfin()
+        self.assertEqual(self.public(jf, self.cfg(guest_password=None)), ["guest"])
+        self.assertEqual(jf.made("POST", "/Users/New"), [])
+
+    def test_no_libraries_is_a_failure(self):
+        jf = FakeJellyfin()
+        jf.folders = []
+        self.assertEqual(self.public(jf), ["guest"])
+
+    def test_main_exit_status_gates_funnel(self):
+        cfg_file = self.dir / "cfg.json"
+        cfg_file.write_text(json.dumps({"settings": {}}))  # no jellyfin_public
+        self.assertEqual(ms.main(["jellyfin-public", "--config", str(cfg_file)]), 1)
