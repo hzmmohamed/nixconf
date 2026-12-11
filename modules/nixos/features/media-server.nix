@@ -723,13 +723,23 @@
           };
         };
 
+        # Downloads land in Nixarr's per-app folders (torrents/{sonarr,radarr},
+        # 0775 group media), not the torrents root (0755 transmission): when a
+        # torrent has stopped seeding the arr *moves* the file out, and that
+        # needs write access to the folder it sits in.
         sonarr = {
           enable = true;
-          settings-sync.transmission.enable = cfg.torrent.enable;
+          settings-sync.transmission = {
+            enable = cfg.torrent.enable;
+            config.fields.tvDirectory = "${cfg.mediaDir}/torrents/sonarr";
+          };
         };
         radarr = {
           enable = true;
-          settings-sync.transmission.enable = cfg.torrent.enable;
+          settings-sync.transmission = {
+            enable = cfg.torrent.enable;
+            config.fields.movieDirectory = "${cfg.mediaDir}/torrents/radarr";
+          };
         };
         # Registers Sonarr and Radarr as Prowlarr apps (indexers sync to
         # them) and the indexers.
