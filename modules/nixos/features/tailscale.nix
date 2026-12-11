@@ -24,7 +24,7 @@
     cfg = config.preferences.tailscale;
     user = config.preferences.user.name;
     oauthFile = ../../.. + "/secrets/shared/tailscale-oauth.yaml";
-    oauthOn = cfg.oauth.enable && builtins.pathExists oauthFile && cfg.tags != [];
+    oauthOn = cfg.authKeyFile == null && cfg.oauth.enable && builtins.pathExists oauthFile && cfg.tags != [];
   in {
     options.preferences.tailscale = {
       tags = lib.mkOption {
@@ -32,6 +32,20 @@
         default = (self.hosts.${config.networking.hostName} or {}).tags or [];
         defaultText = lib.literalExpression "self.hosts.<host>.tags";
         description = "ACL tags advertised when logging in with the OAuth client.";
+      };
+
+      authKeyFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/var/lib/tailscale-bootstrap/authkey";
+        description = ''
+          Log in with this one-time auth key file instead of a sops secret.
+          For internet-facing hosts that must hold neither the shared auth key
+          nor the OAuth client (yarrow: docs/plans/2026-12-11-vpn-exit-design.md):
+          the key is minted pre-authorized and tagged, placed once at install,
+          and deleted after the first login (/var/lib/tailscale keeps the node
+          logged in). No tags are advertised: the key carries them.
+        '';
       };
 
       oauth.enable = lib.mkEnableOption ''
@@ -58,7 +72,9 @@
           ["--ssh"]
           ++ lib.optional oauthOn "--advertise-tags=${lib.concatStringsSep "," cfg.tags}";
         authKeyFile =
-          if oauthOn
+          if cfg.authKeyFile != null
+          then cfg.authKeyFile
+          else if oauthOn
           then config.sops.secrets."tailscale_oauth".path
           else config.sops.secrets."tailscale_authkey".path;
         authKeyParameters = lib.mkIf oauthOn {
@@ -71,7 +87,7 @@
       };
 
       sops.secrets =
-        {
+        lib.optionalAttrs (cfg.authKeyFile == null) {
           "tailscale_authkey".sopsFile = ../../../secrets/shared/tailscale.yaml;
         }
         // lib.optionalAttrs oauthOn {
