@@ -281,7 +281,11 @@
             enable = true;
             adminUsername = jellyfinAdmin;
             adminPasswordFile = config.sops.secrets.jellyfin-admin-password.path;
-            autoCreateAdminPasswordFile = false;
+            # Must stay true: with it false, Nixarr's generated script has
+            # three blank lines in a row and its flake8 check (E303) fails
+            # the build. Harmless: the sops file exists and isn't empty, so
+            # ensure_admin_password_file() writes nothing.
+            autoCreateAdminPasswordFile = true;
             autoCreateApiKeyAndFile = false;
           };
         };
