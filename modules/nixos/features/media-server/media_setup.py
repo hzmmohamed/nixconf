@@ -1,6 +1,6 @@
 """First-run setup for the media server (media-server.nix), idempotent.
 
-Three subcommands, each run by its own oneshot unit:
+Subcommands, each run by its own oneshot unit:
 
   arr-jellyfin  Sonarr/Radarr root folders; Jellyfin's API key for Nixarr
                 (app "nixarr-py", the file nixarr-py clients read) and the
@@ -14,6 +14,9 @@ Three subcommands, each run by its own oneshot unit:
                 notifications in Sonarr/Radarr; Bazarr (Sonarr/Radarr connection, language
                 profile, providers, login); Jellyfin library/user options.
                 Never fails: logs a warning, exits 0.
+  branding      Greenhouse (media-server-branding.nix): Jellyfin's server name,
+                Custom CSS and login disclaimer, set to what Nix built. Never
+                fails: logs a warning, exits 0.
   profiles      Quota guard: every movie/series and import list on the
                 Recyclarr profile, Seerr's Radarr/Sonarr servers too, then
                 the arrs' unused built-in profiles deleted so nothing can pick
@@ -1269,9 +1272,42 @@ def run_settings(cfg, transport=http):
     return failed
 
 
+# Jellyfin branding (Greenhouse) ------------------------------------------------
+
+
+def ensure_jellyfin_branding(jf, server_name, custom_css, login_disclaimer):
+    """Server name, Custom CSS and login disclaimer exactly as given (Nix owns
+    them; a hand edit in the dashboard is put back). Other branding fields
+    (splash screen) and server options are kept. Returns what changed."""
+    changed = []
+    conf = jf.get("/System/Configuration") or {}
+    if conf.get("ServerName") != server_name:
+        jf.post("/System/Configuration", dict(conf, ServerName=server_name))
+        changed.append("server name")
+    brand = jf.get("/System/Configuration/branding") or {}
+    want = {"CustomCss": custom_css, "LoginDisclaimer": login_disclaimer}
+    diff = {k: v for k, v in want.items() if (brand.get(k) or "") != v}
+    if diff:
+        jf.post("/System/Configuration/branding", dict(brand, **diff))
+        changed += ["custom CSS" if k == "CustomCss" else "login disclaimer" for k in diff]
+    if changed:
+        log.info("jellyfin branding: %s", ", ".join(changed))
+    else:
+        log.info("jellyfin branding: already in place")
+    return changed
+
+
+def run_branding(cfg, transport=http):
+    b = cfg["branding"]
+    jf = jellyfin_key_api(b["url"], read_secret(b["api_key_file"]), transport)
+    jellyfin_ready(jf)
+    css = pathlib.Path(b["custom_css_file"]).read_text(encoding="utf-8")
+    return ensure_jellyfin_branding(jf, b["server_name"], css, b["login_disclaimer"])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings", "jellyfin-public"])
+    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings", "jellyfin-public", "branding"])
     parser.add_argument("--config", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -1297,7 +1333,7 @@ def main(argv=None):
         return 0
 
     # The rest never fails the unit (and so never the deploy).
-    run = {"seerr": run_seerr, "profiles": run_profiles, "settings": run_settings}[args.command]
+    run = {"seerr": run_seerr, "profiles": run_profiles, "settings": run_settings, "branding": run_branding}[args.command]
     try:
         run(cfg)
     except Exception as e:  # noqa: BLE001

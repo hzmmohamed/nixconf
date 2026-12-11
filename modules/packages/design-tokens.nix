@@ -55,8 +55,9 @@
     "info"
     "onInfo"
   ];
-  # The three web targets: Linen with the app's ink (`system` is attn's ink).
-  targets = ["system" "attn" "kb"];
+  # The web targets: Linen with the app's ink (`system` is attn's ink;
+  # greenhouse is the Jellyfin skin, modules/nixos/features/media-server/branding).
+  targets = ["system" "attn" "kb" "greenhouse"];
   design = {
     font = {
       ui = self.design.type.family.ui;
