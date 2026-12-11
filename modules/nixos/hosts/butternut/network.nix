@@ -14,5 +14,27 @@
       hotspot.enable = true;
       office.enable = true;
     };
+
+    # The home ISP doesn't route to Cloudflare's 188.114.96.0/22 (connections
+    # time out, 2026-12-11), and the arr apps' own servers resolve only there:
+    # Radarr's metadata (adding a movie fails, so Seerr requests fail),
+    # Prowlarr's indexer definitions, the *.servarr.com update/notice feeds,
+    # TheXEM. Cloudflare serves any proxied site on any of its addresses, so
+    # pin these names to two that do route. Drop this when 188.114.96.x is
+    # reachable again (curl -m5 --resolve api.radarr.video:443:188.114.96.6
+    # https://api.radarr.video/).
+    networking.hosts = let
+      names = [
+        "api.radarr.video"
+        "radarr.servarr.com"
+        "sonarr.servarr.com"
+        "prowlarr.servarr.com"
+        "indexers.prowlarr.com"
+        "thexem.info"
+      ];
+    in {
+      "104.21.77.62" = names;
+      "172.67.204.220" = names;
+    };
   };
 }
