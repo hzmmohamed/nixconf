@@ -879,6 +879,23 @@
       };
       systemd.services.recyclarr.unitConfig.OnSuccess = ["media-quality-profiles.service"];
 
+      # Recyclarr only runs on its daily timer, so a deploy that changes its
+      # config (size caps, scores) took up to a day to reach Radarr/Sonarr.
+      # This stays active and is restarted by a deploy whenever the Recyclarr
+      # config differs, kicking off one sync right away.
+      systemd.services.recyclarr-on-change = {
+        description = "Run Recyclarr once when its configuration changed";
+        after = ["sonarr-api.service" "radarr-api.service"];
+        wants = ["sonarr-api.service" "radarr-api.service"];
+        wantedBy = ["multi-user.target"];
+        restartTriggers = [(builtins.toJSON config.nixarr.recyclarr.configuration)];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${config.systemd.package}/bin/systemctl start --no-block recyclarr.service";
+        };
+      };
+
       # The web-UI settings (header). Never fails; the timer retries.
       systemd.services.media-settings = let
         deps =
