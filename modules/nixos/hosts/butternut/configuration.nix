@@ -100,6 +100,8 @@
       # Jellyfin + arr stack, Transmission VPN-confined once
       # secrets/butternut/media-vpn.yaml exists (features/media-server.nix).
       self.nixosModules.media-server
+      # HolyArrs trial next to Nixarr (features/holyarrs.nix); off = removed.
+      self.nixosModules.holyarrs
 
       self.nixosModules.powersave
 
@@ -157,6 +159,9 @@
 
     # Music production stack (Ardour, plugins, yabridge, plugin paths).
     preferences.music.enable = true;
+
+    # HolyArrs trial (docs/plans/2026-12-11-holyarrs-trial.md): https://<tailnet>:8448.
+    preferences.holyarrs.enable = true;
 
     # OpenRGB: no polling server; apply this profile at boot/resume.
     preferences.openrgb.profile = "night-time-coding";
