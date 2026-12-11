@@ -45,15 +45,17 @@ Added 2026-12-11 after the first deploy. A fresh deploy needs no clicking except
 indexers (Prowlarr), logins (arr UIs) and Bazarr's languages. Script:
 `features/media-server/media_setup.py` (stdlib Python, unit tests in
 `media-server/tests/`, `checks.media-server-setup`). Every step **adopts what exists**:
-it only creates what is missing and never deletes, renames or duplicates anything set
-up by hand.
+it only creates what is missing and never duplicates anything. The one exception is
+quality profiles (quota policy, below): titles and Seerr servers are moved onto the
+Recyclarr profiles and the arrs' unused built-in profiles are deleted.
 
 | Unit | Does | On failure |
 |---|---|---|
 | `jellyfin-api` (Nixarr) | fresh install: creates admin `jellyfin` with the sops password, completes the wizard. Wizard already done: only logs in (password untouched) | unit fails |
 | `media-server-setup` | Sonarr root folder `/srv/media/library/shows`, Radarr `/srv/media/library/movies`; Jellyfin API key `nixarr-py` → `/var/lib/nixarr/secrets/jellyfin.api-key`; Jellyfin libraries **Movies** (movies) and **Shows** (tvshows), skipped when a library already holds the path or has that name | unit fails (logged per step) |
-| `media-seerr-setup` (+ daily timer) | Seerr: signs in with Jellyfin as `jellyfin` if no media server yet; external URL = the Jellyfin `tailscale serve` URL if empty; enables the libraries holding movies/shows if none is enabled; adds Radarr/Sonarr as **default** servers (library root folder, Recyclarr profile, Season Folders on, scan on) if Seerr has none; marks Seerr initialized once everything is done | warning, exit 0; the timer retries |
-| `recyclarr` (Nixarr, daily) | TRaSH guide-backed profiles: Radarr **HD Bluray + WEB**, Sonarr **WEB-1080p** (custom formats and scores included) + quality definitions | unit fails |
+| `media-seerr-setup` (+ daily timer) | Seerr: signs in with Jellyfin as `jellyfin` if no media server yet; external URL = the Jellyfin `tailscale serve` URL if empty; enables the libraries holding movies/shows if none is enabled; adds Radarr/Sonarr as **default** servers (library root folder, Recyclarr profile, Season Folders on, scan on) if Seerr has none; puts every non-4K Radarr/Sonarr server on the Recyclarr profile and makes one the default; marks Seerr initialized once everything is done | warning, exit 0; the timer retries |
+| `recyclarr` (Nixarr, daily) | TRaSH guide-backed profiles: Radarr **HD Bluray + WEB**, Sonarr **WEB-1080p** (custom formats and scores included) + quality definitions, with the quota overrides (below) | unit fails |
+| `media-quality-profiles` (after every Recyclarr run, `OnSuccess=`, and at boot) | every movie/series and import list onto the Recyclarr profile; Seerr's servers too; then deletes the arrs' **built-in** profiles (Any, SD, HD-720p, HD-1080p, Ultra-HD, HD - 720p/1080p) that nothing uses | warning, exit 0; next Recyclarr run retries |
 
 - **Jellyfin admin password** from sops (optional-secret pattern, like the VPN):
   `secrets/<hostname>/media.yaml`, key `jellyfin_admin_password`. Absent or not
@@ -62,9 +64,12 @@ up by hand.
 - Nixarr's own API-key helper is off (`autoCreateApiKeyAndFile = false`): once its file
   matches it creates another key on every run. Ours reuses the existing `nixarr-py` key.
 - **Recyclarr profile in Seerr:** if the profile doesn't exist yet when Seerr's step
-  runs (Recyclarr's first sync hasn't happened), Seerr gets the arr's first profile and
-  a marker in `/var/lib/nixarr/media-setup/`; a later run switches to the Recyclarr
-  profile. Servers added by hand are never touched.
+  runs (Recyclarr's first sync hasn't happened), Seerr gets the arr's first profile; a
+  later run (either unit) switches it to the Recyclarr profile. Servers added by hand
+  are kept (name, folder, tags) but moved onto the Recyclarr profile too; none is
+  deleted. With no default non-4K server, the lowest-id one becomes the default; with
+  several defaults, the journal warns. The old fallback marker files in
+  `/var/lib/nixarr/media-setup/` are no longer read.
 - **Not in Nix:** indexers (Prowlarr page, by choice), the arr/Prowlarr logins, Bazarr's
   languages/providers, the TV app.
 - Seerr's API shapes come from its compiled server (`seerr-3.5.2/share/dist`); the
@@ -87,9 +92,68 @@ up by hand.
 
 ## Quota policy (both homes are metered)
 
+The home quota counts **GB downloaded**, not speed (revised 2026-12-11: a film added on
+Radarr's built-in "HD - 720p/1080p" profile grabbed a 33 GB Remux; moved to the TRaSH
+profile it grabbed an 11.9 GB x264 BluRay). So: small files, uncapped speed.
+
+### Size caps (`preferences.media-server.sizeCap`)
+
+| Option | Default | Per minute (Radarr/Sonarr unit) | Typical title | Long title |
+|---|---|---|---|---|
+| `movieGB` | 4 | 4 × 1024 / 120 min = **34.1 MB/min** | 2 h film ≤ 4.0 GB | 3 h film ≤ 6.0 GB |
+| `episodeGB` | 1.5 | 1.5 × 1024 / 45 min = **34.1 MB/min** | 45 min episode ≤ 1.5 GB | 60 min ≤ 2.0 GB, 22 min ≤ 0.75 GB |
+
+- **How:** Recyclarr's `quality_definition.qualities` overrides (Recyclarr 8.8.1 supports
+  per-quality `min`/`max`/`preferred`, MB/min) for the six allowed qualities
+  (Bluray/WEBDL/WEBRip × 1080p/720p). Recyclarr writes them on every daily sync, so a
+  hand edit in the arr UI is undone, and the cap can't drift. Radarr and Sonarr reject
+  any release above max for the title's runtime; Sonarr checks a season pack per
+  episode.
+- **Preferred** = 60 % of max (20.4 MB/min: ≈ 2.4 GB a 2 h film, ≈ 0.9 GB an episode):
+  the arrs rank releases at or under it above bigger ones of the same quality and score.
+- **Floors:** 8 MB/min for 1080p (≈ 1 GB a film, ≈ 360 MB an episode), 4 MB/min for
+  720p. TRaSH's own minimums (Bluray-1080p 50.8 MB/min ≈ 6 GB a film) sit above the cap
+  and would block every Bluray encode, so they're overridden.
+- **Why per minute, not an absolute size:** that's the arrs' own size model (no
+  custom-format juggling against Recyclarr's score reset), and it treats season packs
+  right. Cost: a long film can reach 1.5× `movieGB`. A title with no runtime in its
+  metadata skips the size check (rare; arr behaviour).
+- **Not capped:** HDTV/Remux/2160p sizes keep TRaSH's values, but those qualities are
+  disabled in the profiles, so nothing is grabbed at them.
+
+### Profiles: what is grabbed
+
+Recyclarr's TRaSH profiles (Radarr **HD Bluray + WEB**, Sonarr **WEB-1080p**) with these
+overrides in `media-server.nix`:
+
+- **Qualities:** group **1080p** (Bluray, WEBDL, WEBRip) first, group **720p** (same)
+  as fallback. Grouped by resolution so custom-format scores, not the source, decide
+  within one. Everything else (Remux, BR-DISK, 2160p, HDTV, SD, CAM…) disabled.
+- **x265 preferred:** TRaSH scores *x265 (HD)* −10000 through the default
+  "[Optional] Golden Rule HD" CF group. That group is skipped
+  (`custom_format_groups.skip`) and *x265 (HD)* scored **+2000** instead (above the
+  release-group tiers, 1600–1800), so a small HEVC encode wins. Jellyfin transcodes HEVC
+  on the RTX 3050 when a client can't play it (the 2021 Samsung TV plays it natively).
+- **Still blocked** (−10000, TRaSH's "[Unwanted]" group): BR-DISK, LQ, LQ (Release
+  Title), Upscaled, 3D, AV1, Extras, Bad Dual Groups, …
+- **No upgrades** (`upgrade.allowed = false`): each upgrade is a second full download.
+  The first grab stays; to replace a file, search manually in Radarr/Sonarr.
+- **Only these profiles are used** (`media-quality-profiles`): after every Recyclarr
+  sync it moves any movie/series and import list on another profile onto them, moves
+  Seerr's servers onto them, then deletes Radarr's/Sonarr's built-in profiles nothing
+  uses, so neither the arr "Add" dialog nor Seerr can pick them again. Profiles you
+  create by hand are not deleted (but titles on them are moved). Deletion is skipped
+  when Seerr couldn't be checked that run, so a Seerr server never points at a deleted
+  profile. Radarr/Sonarr have no server-side "default profile for new titles" setting
+  (the Add dialog remembers the last pick in the browser); with the built-ins gone the
+  Recyclarr profile is the only choice.
+
+### Transmission
+
 Always on, with or without the VPN (`preferences.media-server.torrent.*`):
 
-- Download capped: `downloadLimit` = 1024 KB/s (≈ 8 Mbit/s, ≈ 3.6 GB an hour).
+- Download speed **uncapped**: `downloadLimit` = null → `speed-limit-down-enabled =
+  false` (set a KB/s number to cap it again). The size caps are what save the quota.
 - Upload ~zero: `uploadLimit` = 5 KB/s (a trickle keeps tit-for-tat peers sending).
 - No seeding: `ratio-limit` 0 (a torrent stops the moment it completes) + idle limit 1
   min; Sonarr/Radarr's completed-download handling then imports (hardlink) and removes
@@ -97,6 +161,30 @@ Always on, with or without the VPN (`preferences.media-server.torrent.*`):
 - Public trackers only: DHT/PeX on, no cross-seed, no private-tracker settings.
 - Transmission's blocklist is off (it downloads the list from GitHub on every start).
 - data-usage sees every service as its own unit (`transmission.service`, `sonarr`, …).
+
+### Verify (on butternut, after deploy)
+
+```bash
+# Recyclarr applied the overrides (no errors; x265 (HD) score 2000, qualities 34.1)
+journalctl -u recyclarr -b --no-pager | tail -40
+# Profile guard ran after it: "moved N title(s)", "deleted unused built-in profile …"
+journalctl -u media-quality-profiles -u media-seerr-setup -b --no-pager
+# Transmission: download limit off
+transmission-remote 127.0.0.1:9091 -si | grep -i 'download speed limit'
+```
+
+```bash
+# Profiles, upgrade flag and x265 score (as root: the key file is root-only)
+k=$(cat /var/lib/nixarr/secrets/radarr.api-key)
+curl -s -H "X-Api-Key: $k" http://127.0.0.1:7878/api/v3/qualityprofile |
+  jq '.[] | {id, name, upgradeAllowed, x265: [.formatItems[] | select(.name=="x265 (HD)") | .score]}'
+# Size caps, MB/min (max × runtime = biggest file)
+curl -s -H "X-Api-Key: $k" http://127.0.0.1:7878/api/v3/qualitydefinition |
+  jq -r '.[] | select(.quality.resolution==1080 or .quality.resolution==720) | "\(.title)\t\(.minSize)\t\(.preferredSize)\t\(.maxSize)"'
+# Every movie on the Recyclarr profile (one line, its id)
+curl -s -H "X-Api-Key: $k" http://127.0.0.1:7878/api/v3/movie | jq '[.[].qualityProfileId] | unique'
+# Sonarr: same with sonarr.api-key, port 8989, /api/v3/series
+```
 
 ## VPN gating (unconfined now, confined once the VPN exists)
 
@@ -190,8 +278,14 @@ policy shortens the exposure but does not remove it.
 - The setup units are unit-tested against fakes only; the Jellyfin (12.4) and Seerr
   (3.5.2) calls run for real only after deploy. Recyclarr's profile names ("HD Bluray +
   WEB", "WEB-1080p") are the guide's; if Recyclarr names them differently, Seerr keeps
-  the fallback profile (journal warning) until `radarrProfile`/`sonarrProfile` in the
-  module match.
+  the fallback profile and `media-quality-profiles` moves nothing (journal warnings)
+  until `radarrProfile`/`sonarrProfile` in the module match.
+- The quota overrides were checked with `recyclarr sync --preview` (8.8.1, current
+  TRaSH guide) against a stub arr API: config accepted, Golden Rule HD skipped, x265
+  (HD) +2000, 1080p/720p groups, caps 34.1 MB/min, upgrades off. The arr bulk-editor,
+  import-list and profile-delete calls (Radarr/Sonarr v3 API) run for real only after
+  deploy. The trash ids (x265 (HD), Golden Rule HD groups) are the guide's; if TRaSH
+  renames or drops them, Recyclarr errors in its journal.
 - Nixarr pins nixpkgs 25.11 upstream; we follow 26.11. It evaluates; the settings-sync
   Python is untested here until deployed.
 - Nixarr assigns fixed uids/gids (jellyfin 146, sonarr 274, …, media 169); eval checks

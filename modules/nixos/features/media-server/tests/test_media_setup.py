@@ -138,7 +138,6 @@ class Seerr(Tmp):
                 "external_url": "https://host.ts.net:8446",
                 "jellyfin_host": "127.0.0.1",
                 "jellyfin_port": 8096,
-                "state_dir": str(self.dir / "state"),
                 "libraries": [{"name": "Movies"}, {"name": "Shows"}],
                 "radarr": {"hostname": "127.0.0.1", "port": 7878, "api_key_file": self.secret("rk", "r"), "root_folder": "/srv/media/library/movies", "profile": "HD Bluray + WEB"},
                 "sonarr": {"hostname": "127.0.0.1", "port": 8989, "api_key_file": self.secret("sk2", "s"), "root_folder": "/srv/media/library/shows", "profile": "WEB-1080p"},
@@ -162,9 +161,9 @@ class Seerr(Tmp):
 
             return f
 
-        def put(kind):
+        def put(kind, sid):
             def f(body, q):
-                servers[kind][0].update(body)
+                next(x for x in servers[kind] if x["id"] == sid).update(body)
 
             return f
 
@@ -198,7 +197,8 @@ class Seerr(Tmp):
             routes[("GET", f"/api/v1/settings/{kind}")] = lambda b, q, k=kind: list(servers[k])
             routes[("POST", f"/api/v1/settings/{kind}/test")] = lambda b, q, k=kind: {"profiles": profiles[k], "rootFolders": [{"id": 1, "path": roots[k]}]}
             routes[("POST", f"/api/v1/settings/{kind}")] = add(kind)
-            routes[("PUT", f"/api/v1/settings/{kind}/0")] = put(kind)
+            for sid in range(3):
+                routes[("PUT", f"/api/v1/settings/{kind}/{sid}")] = put(kind, sid)
         return Fake(routes), state, servers, libs, profiles
 
     def test_fresh_setup_then_idempotent(self):
@@ -225,7 +225,7 @@ class Seerr(Tmp):
         self.assertEqual(len(servers["radarr"]), 1)
 
     def test_adopts_hand_setup(self):
-        hand = [{"id": 0, "name": "My Sonarr", "activeProfileName": "Any", "activeProfileId": 1}]
+        hand = [{"id": 0, "name": "My Sonarr", "isDefault": True, "activeProfileName": "Any", "activeProfileId": 1, "activeDirectory": "/tv"}]
         fake, state, servers, libs, _ = self.world(server_type=2, sonarr_servers=hand)
         state["jf"]["externalHostname"] = "https://mine"
         libs[0]["enabled"] = True
@@ -233,7 +233,12 @@ class Seerr(Tmp):
         self.assertEqual(fake.made("POST", "/api/v1/auth/jellyfin"), [])
         self.assertEqual(state["jf"]["externalHostname"], "https://mine")
         self.assertEqual([lib["enabled"] for lib in libs], [True, False, False])
-        self.assertEqual(servers["sonarr"], hand)  # untouched
+        # Kept (name, folder), only moved onto the Recyclarr profile.
+        self.assertEqual(len(servers["sonarr"]), 1)
+        self.assertEqual(servers["sonarr"][0]["name"], "My Sonarr")
+        self.assertEqual(servers["sonarr"][0]["activeDirectory"], "/tv")
+        self.assertEqual(servers["sonarr"][0]["activeProfileId"], 5)
+        self.assertEqual(servers["sonarr"][0]["activeAnimeProfileName"], "WEB-1080p")
         self.assertEqual(len(servers["radarr"]), 1)
 
     def test_profile_fallback_then_switch(self):
@@ -241,12 +246,32 @@ class Seerr(Tmp):
         fake, state, servers, _, profiles = self.world(radarr_profiles=rp)
         ms.run_seerr(self.config(), fake)
         self.assertEqual(servers["radarr"][0]["activeProfileName"], "Any")
-        self.assertTrue((self.dir / "state" / "seerr-radarr-profile-fallback").is_file())
         rp.append({"id": 9, "name": "HD Bluray + WEB"})
         ms.run_seerr(self.config(), fake)
         self.assertEqual(servers["radarr"][0]["activeProfileName"], "HD Bluray + WEB")
         self.assertEqual(servers["radarr"][0]["activeProfileId"], 9)
-        self.assertFalse((self.dir / "state" / "seerr-radarr-profile-fallback").exists())
+
+    def test_second_server_kept_default_fixed(self):
+        # A server added by hand on "HD - 720p/1080p" next to ours: both end
+        # up on the Recyclarr profile, neither is deleted, one default.
+        hand = [
+            {"id": 0, "name": "Radarr", "isDefault": False, "activeProfileId": 6, "activeProfileName": "HD - 720p/1080p"},
+            {"id": 1, "name": "Mine", "isDefault": False, "activeProfileId": 6, "activeProfileName": "HD - 720p/1080p"},
+        ]
+        fake, _, servers, _, _ = self.world(server_type=2)
+        servers["radarr"].extend(hand)
+        ms.run_seerr(self.config(), fake)
+        self.assertEqual(len(servers["radarr"]), 2)
+        self.assertEqual([x["activeProfileName"] for x in servers["radarr"]], ["HD Bluray + WEB"] * 2)
+        self.assertEqual([x["isDefault"] for x in servers["radarr"]], [True, False])
+
+    def test_4k_server_ignored(self):
+        fake, _, servers, _, _ = self.world(server_type=2)
+        servers["radarr"].append({"id": 0, "name": "4K", "is4k": True, "activeProfileId": 5, "activeProfileName": "Ultra-HD"})
+        ms.run_seerr(self.config(), fake)
+        self.assertEqual(servers["radarr"][0]["activeProfileName"], "Ultra-HD")
+        self.assertEqual(len(servers["radarr"]), 2)  # a non-4K default added
+        self.assertEqual(servers["radarr"][1]["activeProfileName"], "HD Bluray + WEB")
 
     def test_main_never_fails_for_seerr(self):
         cfg = self.dir / "c.json"
@@ -257,6 +282,103 @@ class Seerr(Tmp):
             self.assertEqual(ms.main(["seerr", "--config", str(cfg)]), 0)
         finally:
             ms.wait_until = orig
+
+
+BUILTINS = [{"id": i + 1, "name": n} for i, n in enumerate(["Any", "SD", "HD-720p", "HD-1080p", "Ultra-HD", "HD - 720p/1080p"])]
+
+
+class ArrProfiles(Tmp):
+    def arr_world(self, kind, items, in_use=(), lists=()):
+        profiles = BUILTINS + [{"id": 7, "name": "HD Bluray + WEB"}, {"id": 8, "name": "Mine"}]
+        items = [dict(i) for i in items]
+        lists = [dict(x) for x in lists]
+        path, ids_field = ms.ARR_ITEMS[kind]
+
+        def editor(body, q):
+            for i in items:
+                if i["id"] in body[ids_field]:
+                    i["qualityProfileId"] = body["qualityProfileId"]
+
+        routes = {
+            ("GET", "/api/v3/qualityprofile"): lambda b, q: [dict(p) for p in profiles],
+            ("GET", path): lambda b, q: [dict(i) for i in items],
+            ("PUT", f"{path}/editor"): editor,
+            ("GET", "/api/v3/importlist"): lambda b, q: [dict(x) for x in lists],
+        }
+        for x in lists:
+            routes[("PUT", f"/api/v3/importlist/{x['id']}")] = lambda b, q, x=x: x.update(b)
+        for p in profiles:
+
+            def delete(b, q, p=p):
+                if p["id"] in in_use:
+                    raise ms.ApiError(400, "Profile is in use")
+                profiles.remove(p)
+
+            routes[("DELETE", f"/api/v3/qualityprofile/{p['id']}")] = delete
+        return Fake(routes), profiles, items, lists
+
+    def test_move_and_delete(self):
+        movies = [{"id": 1, "title": "A", "qualityProfileId": 6}, {"id": 2, "title": "B", "qualityProfileId": 7}, {"id": 3, "title": "C", "qualityProfileId": 8}]
+        fake, profiles, items, lists = self.arr_world("radarr", movies, in_use={2}, lists=[{"id": 1, "name": "TMDb", "qualityProfileId": 4}])
+        arr = ms.Api("http://r", transport=fake)
+        pid = ms.arr_profile_id(arr, "HD Bluray + WEB")
+        self.assertEqual(pid, 7)
+        self.assertEqual(ms.move_to_profile(arr, "radarr", pid), ["A", "C"])
+        self.assertEqual({i["qualityProfileId"] for i in items}, {7})
+        self.assertEqual(fake.made("PUT", "/api/v3/movie/editor")[0][2], {"movieIds": [1, 3], "qualityProfileId": 7})
+        self.assertEqual(lists[0]["qualityProfileId"], 7)
+        deleted = ms.delete_builtin_profiles(arr, "radarr", pid, keep_ids={5})
+        self.assertEqual(deleted, ["Any", "HD-720p", "HD-1080p", "HD - 720p/1080p"])
+        # In use (SD), kept for Seerr (Ultra-HD), target and user-made stay.
+        self.assertEqual({p["name"] for p in profiles}, {"SD", "Ultra-HD", "HD Bluray + WEB", "Mine"})
+
+    def test_idempotent(self):
+        fake, _, _, _ = self.arr_world("sonarr", [{"id": 1, "title": "S", "qualityProfileId": 7}])
+        arr = ms.Api("http://s", transport=fake)
+        self.assertEqual(ms.move_to_profile(arr, "sonarr", 7), [])
+        self.assertEqual(fake.made("PUT", "/api/v3/series/editor"), [])
+
+    def profiles_config(self, seerr_url="http://seerr"):
+        return {
+            "arr": {"radarr": {"url": "http://r", "api_key_file": self.secret("rk", "r"), "profile": "HD Bluray + WEB"}},
+            "seerr": {
+                "url": seerr_url,
+                "api_key_file": self.secret("sk", "s"),
+                "radarr": {"profile": "HD Bluray + WEB"},
+            },
+        }
+
+    def test_run_profiles_keeps_builtins_when_seerr_down(self):
+        fake, profiles, items, _ = self.arr_world("radarr", [{"id": 1, "title": "A", "qualityProfileId": 6}])
+        ms.run_profiles(self.profiles_config(), fake)  # no Seerr routes: 404
+        self.assertEqual(items[0]["qualityProfileId"], 7)
+        self.assertEqual(len(profiles), 8)
+
+    def test_run_profiles_with_seerr(self):
+        fake, profiles, items, _ = self.arr_world("radarr", [{"id": 1, "title": "A", "qualityProfileId": 6}])
+        server = {"id": 0, "name": "Radarr", "isDefault": True, "activeProfileId": 6, "activeProfileName": "HD - 720p/1080p", "hostname": "127.0.0.1", "port": 7878, "apiKey": "r"}
+        fake.routes.update(
+            {
+                ("GET", "/api/v1/settings/public"): {},
+                ("GET", "/api/v1/settings/radarr"): lambda b, q: [dict(server)],
+                ("POST", "/api/v1/settings/radarr/test"): lambda b, q: {"profiles": [dict(p) for p in profiles]},
+                ("PUT", "/api/v1/settings/radarr/0"): lambda b, q: server.update(b),
+            }
+        )
+        ms.run_profiles(self.profiles_config(), fake)
+        self.assertEqual(server["activeProfileId"], 7)
+        self.assertEqual({p["name"] for p in profiles}, {"HD Bluray + WEB", "Mine"})
+        n = len(fake.calls)
+        ms.run_profiles(self.profiles_config(), fake)
+        self.assertEqual([c for c in fake.calls[n:] if c[0] in ("PUT", "DELETE")], [])
+
+    def test_missing_profile_changes_nothing(self):
+        fake, profiles, items, _ = self.arr_world("radarr", [{"id": 1, "title": "A", "qualityProfileId": 6}])
+        cfg = self.profiles_config()
+        cfg["arr"]["radarr"]["profile"] = "Not there"
+        ms.run_profiles(cfg, fake)
+        self.assertEqual(items[0]["qualityProfileId"], 6)
+        self.assertEqual(len(profiles), 8)
 
 
 if __name__ == "__main__":

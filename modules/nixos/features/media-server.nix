@@ -34,11 +34,16 @@
   # unconfined (home IP visible to the swarm) and eval warns. Adding the
   # secret and redeploying is the whole switch-over.
   #
-  # Quota policy (both homes are metered), with or without the VPN:
-  # download capped, upload ~zero, seeding stops on completion (ratio 0),
-  # public trackers only (no cross-seed), and `media-space-guard` stops
-  # Transmission while the media filesystem has less than `minFreeGiB` free
-  # (the disk is shared with nix builds and the binary cache).
+  # Quota policy (both homes are metered; the quota counts GB, not speed),
+  # with or without the VPN: small files, not slow downloads. Size caps
+  # (`sizeCap`, ~4 GB a film, ~1.5 GB an episode) through Recyclarr's
+  # quality-definition overrides, x265 1080p preferred, 720p fallback, no
+  # upgrades (each one is a second download), every title on the Recyclarr
+  # profiles (media-quality-profiles). Download speed uncapped by default;
+  # upload ~zero, seeding stops on completion (ratio 0), public trackers only
+  # (no cross-seed), and `media-space-guard` stops Transmission while the
+  # media filesystem has less than `minFreeGiB` free (the disk is shared with
+  # nix builds and the binary cache).
   #
   # Every service is its own systemd unit (jellyfin, sonarr, radarr, prowlarr,
   # bazarr, seerr, transmission), so data-usage counts each by its cgroup.
@@ -50,7 +55,11 @@
   #   media-seerr-setup   Seerr: Jellyfin sign-in, libraries, external URL,
   #                       Radarr/Sonarr default servers. Never fails; retried
   #                       daily (media-seerr-setup.timer).
-  #   recyclarr           TRaSH 1080p profiles + quality definitions, daily.
+  #   recyclarr           TRaSH 1080p profiles + quality definitions, daily,
+  #                       with our size caps / x265 / no-upgrade overrides.
+  #   media-quality-profiles  after every Recyclarr sync (and boot): titles,
+  #                       import lists and Seerr servers onto the Recyclarr
+  #                       profiles; unused built-in profiles deleted.
   # The Jellyfin admin password comes from sops (optional-secret pattern):
   # secrets/<hostname>/media.yaml, key jellyfin_admin_password. Without it
   # the Jellyfin and Seerr sign-in steps are skipped and eval warns.
@@ -88,6 +97,74 @@
     };
     arrPort = name: config.nixarr.${name}.port;
 
+    # Size caps. Radarr/Sonarr store sizes per minute of runtime (MB/min), so
+    # a cap in GB is pinned to a reference runtime: 2 h for a film, 45 min for
+    # an episode. Longer titles get proportionally more (a 3 h film ≈ 6 GB at
+    # the default cap), shorter ones less. Rounded down to 0.1 MB/min.
+    perMinute = gb: minutes: builtins.floor (gb * 1024.0 * 10 / minutes) / 10.0;
+    movieMax = perMinute cfg.sizeCap.movieGB 120;
+    episodeMax = perMinute cfg.sizeCap.episodeGB 45;
+    # One cap for every allowed quality; "preferred" (what Radarr/Sonarr rank
+    # best) at 60 % of it, so smaller wins among equals; the floor keeps junk
+    # out (TRaSH's own minimums, e.g. 50.8 MB/min for Bluray-1080p, sit above
+    # the cap and would block every Bluray encode).
+    sizes = max: floor720: floor1080:
+      map (name: {
+        inherit name max;
+        min =
+          if lib.hasSuffix "1080p" name
+          then floor1080
+          else floor720;
+        preferred = builtins.floor (max * 6) / 10.0;
+      }) ["Bluray-1080p" "WEBDL-1080p" "WEBRip-1080p" "Bluray-720p" "WEBDL-720p" "WEBRip-720p"];
+
+    # Profile qualities: 1080p first, 720p as fallback; Bluray and WEB of a
+    # resolution grouped, so custom-format scores (x265, release tiers) pick
+    # between them, not the source. Unlisted qualities (Remux, 2160p, HDTV,
+    # SD, BR-DISK) are disabled by Recyclarr.
+    profileQualities = [
+      {
+        name = "1080p";
+        qualities = ["Bluray-1080p" "WEBDL-1080p" "WEBRip-1080p"];
+      }
+      {
+        name = "720p";
+        qualities = ["Bluray-720p" "WEBDL-720p" "WEBRip-720p"];
+      }
+    ];
+
+    # TRaSH's HD profiles score x265 (HD) -10000 through the "[Optional]
+    # Golden Rule HD" CF group: skip that group and score x265 (HD) up instead
+    # (above the release-group tiers, ~1600–1800), so a small HEVC encode wins
+    # within a resolution. Jellyfin transcodes HEVC on the GPU if needed.
+    x265Score = 2000;
+    recyclarrProfile = trashId: x265TrashId: goldenRuleGroup: {
+      profile = {
+        trash_id = trashId;
+        reset_unmatched_scores.enabled = true;
+        # No upgrades: every upgrade is another full download.
+        upgrade = {
+          allowed = false;
+          until_quality = "1080p";
+        };
+        qualities = profileQualities;
+      };
+      custom_formats = [
+        {
+          trash_ids = [x265TrashId]; # x265 (HD)
+          assign_scores_to = [
+            {
+              trash_id = trashId;
+              score = x265Score;
+            }
+          ];
+        }
+      ];
+      custom_format_groups.skip = [goldenRuleGroup]; # [Optional] Golden Rule HD
+    };
+    radarrRecyclarr = recyclarrProfile "d1d67249d3890e49bc12e275d989a7e9" "dc98083864ea246d05a42df0d05f81cc" "f8bf8eab4617f12dfdbd16303d8da245";
+    sonarrRecyclarr = recyclarrProfile "72dae194fc92bf828f32cde7744e51a1" "47435ece6b99a0b477caf360e79ba0bb" "158188097a58d7687dee647e04af0da3";
+
     setupScript = pkgs.writers.writePython3Bin "media-setup" {
       flakeIgnore = ["E501"];
     } (builtins.readFile ./media-server/media_setup.py);
@@ -120,11 +197,13 @@
             url = "http://127.0.0.1:${toString (arrPort "sonarr")}";
             api_key_file = "${secretsDir}/sonarr.api-key";
             root_folder = libraries.shows;
+            profile = sonarrProfile;
           };
           radarr = {
             url = "http://127.0.0.1:${toString (arrPort "radarr")}";
             api_key_file = "${secretsDir}/radarr.api-key";
             root_folder = libraries.movies;
+            profile = radarrProfile;
           };
         };
         seerr = {
@@ -133,7 +212,6 @@
           external_url = serveUrl cfg.tailscaleServe.jellyfin;
           jellyfin_host = "127.0.0.1";
           jellyfin_port = jellyfinPort;
-          state_dir = "${cfg.stateDir}/media-setup";
           libraries = [{name = "Movies";} {name = "Shows";}];
           radarr = {
             hostname = "127.0.0.1";
@@ -200,6 +278,26 @@
           `media-space-guard` stops Transmission, 10 GiB above it restarts it.
         '';
       };
+      sizeCap = {
+        movieGB = lib.mkOption {
+          type = lib.types.numbers.positive;
+          default = 4;
+          description = ''
+            Largest film Radarr grabs, GB, for a 2 h film (Radarr limits
+            size per minute of runtime: a 3 h film may be 1.5× this).
+            Applied to every 720p/1080p quality through Recyclarr.
+          '';
+        };
+        episodeGB = lib.mkOption {
+          type = lib.types.numbers.positive;
+          default = 1.5;
+          description = ''
+            Largest episode Sonarr grabs, GB, for a 45 min episode (per
+            minute of runtime, as for films; season packs are checked per
+            episode).
+          '';
+        };
+      };
       nvenc = lib.mkEnableOption "NVENC/NVDEC hardware transcoding in Jellyfin (NVIDIA hosts)";
       tailscaleServe = {
         jellyfin = lib.mkOption {
@@ -220,9 +318,13 @@
           description = "Run Transmission (VPN-confined when the media-vpn secret exists).";
         };
         downloadLimit = lib.mkOption {
-          type = lib.types.ints.positive;
-          default = 1024;
-          description = "Download cap, KB/s (1024 ≈ 8 Mbit/s, ≈ 3.6 GB an hour).";
+          type = lib.types.nullOr lib.types.ints.positive;
+          default = null;
+          example = 1024;
+          description = ''
+            Download speed cap, KB/s (1024 ≈ 8 Mbit/s), or null for none.
+            The quota counts GB, not speed: `sizeCap` is what saves it.
+          '';
         };
         uploadLimit = lib.mkOption {
           type = lib.types.ints.positive;
@@ -297,31 +399,32 @@
         seerr.enable = true;
 
         # TRaSH 1080p: guide-backed profiles (custom formats and scores come
-        # with them) + quality definitions, synced daily.
+        # with them) + quality definitions, synced daily, with the quota
+        # overrides above (size caps, 720p fallback, x265, no upgrades).
+        # Recyclarr rewrites these on every sync, so the overrides live here,
+        # not in the arr UIs.
         recyclarr = {
           enable = true;
           configuration = {
             radarr.movies = {
               base_url = "http://127.0.0.1:${toString (arrPort "radarr")}";
               api_key = "!env_var RADARR_API_KEY";
-              quality_definition.type = "movie";
-              quality_profiles = [
-                {
-                  trash_id = "d1d67249d3890e49bc12e275d989a7e9"; # HD Bluray + WEB
-                  reset_unmatched_scores.enabled = true;
-                }
-              ];
+              quality_definition = {
+                type = "movie";
+                qualities = sizes movieMax 4 8;
+              };
+              quality_profiles = [radarrRecyclarr.profile]; # HD Bluray + WEB
+              inherit (radarrRecyclarr) custom_formats custom_format_groups;
             };
             sonarr.series = {
               base_url = "http://127.0.0.1:${toString (arrPort "sonarr")}";
               api_key = "!env_var SONARR_API_KEY";
-              quality_definition.type = "series";
-              quality_profiles = [
-                {
-                  trash_id = "72dae194fc92bf828f32cde7744e51a1"; # WEB-1080p
-                  reset_unmatched_scores.enabled = true;
-                }
-              ];
+              quality_definition = {
+                type = "series";
+                qualities = sizes episodeMax 4 8;
+              };
+              quality_profiles = [sonarrRecyclarr.profile]; # WEB-1080p
+              inherit (sonarrRecyclarr) custom_formats custom_format_groups;
             };
           };
         };
@@ -352,19 +455,23 @@
           peerPort = lib.mkIf vpnOn cfg.torrent.peerPort;
           # Tailnet clients (100.64.0.0/10) on top of loopback/LAN.
           extraAllowedIps = ["100.*"];
-          extraSettings = {
-            speed-limit-down-enabled = true;
-            speed-limit-down = cfg.torrent.downloadLimit;
-            speed-limit-up-enabled = true;
-            speed-limit-up = cfg.torrent.uploadLimit;
-            # Stop seeding as soon as a torrent completes.
-            ratio-limit-enabled = true;
-            ratio-limit = 0;
-            idle-seeding-limit-enabled = true;
-            idle-seeding-limit = 1;
-            # The blocklist is a GitHub download on every start: skip it.
-            blocklist-enabled = false;
-          };
+          # extraSettings is a plain attrs option: no mkIf inside.
+          extraSettings =
+            {
+              speed-limit-down-enabled = cfg.torrent.downloadLimit != null;
+              speed-limit-up-enabled = true;
+              speed-limit-up = cfg.torrent.uploadLimit;
+              # Stop seeding as soon as a torrent completes.
+              ratio-limit-enabled = true;
+              ratio-limit = 0;
+              idle-seeding-limit-enabled = true;
+              idle-seeding-limit = 1;
+              # The blocklist is a GitHub download on every start: skip it.
+              blocklist-enabled = false;
+            }
+            // lib.optionalAttrs (cfg.torrent.downloadLimit != null) {
+              speed-limit-down = cfg.torrent.downloadLimit;
+            };
         };
       };
 
@@ -456,6 +563,24 @@
           Persistent = true;
         };
       };
+
+      # Quota guard: every title on the Recyclarr profiles, unused built-in
+      # profiles deleted (the size caps live on the Recyclarr profiles only).
+      # Runs after each Recyclarr sync and at boot; never fails.
+      systemd.services.media-quality-profiles = let
+        deps = ["sonarr-api.service" "radarr-api.service" "seerr-api.service"];
+      in {
+        description = "Keep every movie/series and Seerr on the Recyclarr quality profiles";
+        after = deps ++ ["recyclarr.service" "media-seerr-setup.service"];
+        wants = deps;
+        wantedBy = ["multi-user.target"];
+        restartTriggers = [setupScript setupConfig];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${lib.getExe setupScript} profiles --config ${setupConfig}";
+        };
+      };
+      systemd.services.recyclarr.unitConfig.OnSuccess = ["media-quality-profiles.service"];
 
       systemd.services.media-space-guard = lib.mkIf cfg.torrent.enable {
         description = "Stop Transmission while the media filesystem is low on space";
