@@ -939,3 +939,57 @@ class JellyfinPublic(Tmp):
         cfg_file = self.dir / "cfg.json"
         cfg_file.write_text(json.dumps({"settings": {}}))  # no jellyfin_public
         self.assertEqual(ms.main(["jellyfin-public", "--config", str(cfg_file)]), 1)
+
+
+class JellyfinBranding(Tmp):
+    def routes(self, conf, brand):
+        def post_conf(body, query):
+            conf.clear()
+            conf.update(body)
+
+        def post_brand(body, query):
+            brand.clear()
+            brand.update(body)
+
+        return {
+            ("GET", "/System/Info/Public"): {"StartupWizardCompleted": True},
+            ("GET", "/System/Configuration"): lambda b, q: dict(conf),
+            ("POST", "/System/Configuration"): post_conf,
+            ("GET", "/System/Configuration/branding"): lambda b, q: dict(brand),
+            ("POST", "/System/Configuration/branding"): post_brand,
+        }
+
+    def test_sets_then_idempotent(self):
+        conf = {"ServerName": "butternut", "X": 1}
+        brand = {"CustomCss": "", "LoginDisclaimer": None, "SplashscreenEnabled": True}
+        fake = Fake(self.routes(conf, brand))
+        jf = ms.Api("http://jf", transport=fake)
+        self.assertEqual(ms.ensure_jellyfin_branding(jf, "Greenhouse", "a{}", "hi"), ["server name", "custom CSS", "login disclaimer"])
+        self.assertEqual(conf, {"ServerName": "Greenhouse", "X": 1})
+        self.assertEqual(brand, {"CustomCss": "a{}", "LoginDisclaimer": "hi", "SplashscreenEnabled": True})
+        self.assertEqual(ms.ensure_jellyfin_branding(jf, "Greenhouse", "a{}", "hi"), [])
+        self.assertEqual(len(fake.made("POST", "/System/Configuration")), 1)
+        self.assertEqual(len(fake.made("POST", "/System/Configuration/branding")), 1)
+
+    def test_hand_edit_put_back_only_what_differs(self):
+        conf = {"ServerName": "Greenhouse"}
+        brand = {"CustomCss": "edited", "LoginDisclaimer": "hi"}
+        fake = Fake(self.routes(conf, brand))
+        jf = ms.Api("http://jf", transport=fake)
+        self.assertEqual(ms.ensure_jellyfin_branding(jf, "Greenhouse", "a{}", "hi"), ["custom CSS"])
+        self.assertEqual(fake.made("POST", "/System/Configuration"), [])
+
+    def test_run_reads_css_file_and_key(self):
+        conf, brand = {}, {}
+        fake = Fake(self.routes(conf, brand))
+        css = self.dir / "g.css"
+        css.write_text("b{}")
+        cfg = {"branding": {"url": "http://jf", "api_key_file": self.secret("k", "KEY"), "server_name": "Greenhouse", "custom_css_file": str(css), "login_disclaimer": "hi"}}
+        ms.run_branding(cfg, fake)
+        self.assertEqual(brand["CustomCss"], "b{}")
+        self.assertIn('Token="KEY"', fake.calls[0][4]["Authorization"])
+
+    def test_main_never_fails(self):
+        conf = self.dir / "c.json"
+        conf.write_text(json.dumps({"branding": {"url": "http://127.0.0.1:9", "api_key_file": str(self.dir / "missing"), "server_name": "G", "custom_css_file": "x", "login_disclaimer": ""}}))
+        self.assertEqual(ms.main(["branding", "--config", str(conf)]), 0)
