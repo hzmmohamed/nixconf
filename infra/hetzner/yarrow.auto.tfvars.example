@@ -1,0 +1,11 @@
+# Copy to yarrow.auto.tfvars (gitignored) and fill in. Never commit the copy.
+name        = "yarrow"
+location    = "nbg1"
+server_type = "cx23"
+
+ssh_public_keys = ["ssh-ed25519 AAAA... you@hazel", "ssh-ed25519 AAAA... you@butternut"]
+
+wg_port       = 51820
+forward_ports = [] # [51413] to let torrent peers connect in (also set forwardPorts in yarrow's config)
+
+allow_install_ssh = false # true only for the nixos-anywhere install
