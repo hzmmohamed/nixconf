@@ -18,7 +18,7 @@
 #                      transcribe what a draft has not delivered; print it,
 #                      type it or copy it (no ID: every pending draft)
 #   dictate discard ID delete a draft
-#   dictate input [auto|NODE]
+#   dictate input [auto|NODE|next]
 #                      list the mics and which one the next session uses, or
 #                      choose one (auto: newest headset, else the default)
 #   dictate menu       launcher picker: drafts (copy / type / retranscribe /
@@ -310,7 +310,9 @@ file)
   ;;
 recover | drafts | discard) exec "$cfg_stream" "$@" ;;
 input)
-  if [[ -n ${2:-} ]]; then
+  if [[ ${2:-} == next ]]; then
+    exec "$cfg_stream" input --next
+  elif [[ -n ${2:-} ]]; then
     label=$("$cfg_stream" input --set "$2")
     echo "next session: $label"
   else

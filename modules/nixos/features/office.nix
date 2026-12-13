@@ -9,6 +9,10 @@
     ...
   }: let
     cfg = config.preferences.office;
+    # Electron doesn't use wp_fractional_scale_v1 unless asked: at a fractional
+    # Sway scale (hazel: 1.25) it renders at 2x and lets Sway downscale, so the
+    # whole window is soft. Chromium itself has it on by default.
+    electronArgs = "--enable-features=WaylandFractionalScaleV1";
   in {
     options.preferences.office = {
       obsidian.enable = lib.mkEnableOption "Obsidian";
@@ -22,7 +26,7 @@
         zathura
         pdfgrep
       ]
-      ++ lib.optional cfg.obsidian.enable obsidian
-      ++ lib.optional cfg.element.enable element-desktop;
+      ++ lib.optional cfg.obsidian.enable (obsidian.override {commandLineArgs = electronArgs;})
+      ++ lib.optional cfg.element.enable (element-desktop.override {commandLineArgs = electronArgs;});
   };
 }

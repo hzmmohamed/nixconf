@@ -122,5 +122,88 @@ class Drafts(unittest.TestCase):
         self.assertNotIn("conf", ds.commit_entry(1, 0, 16000, True, "x", True, None))
 
 
+def _node(nid, **props):
+    return {"id": nid, "type": "PipeWire:Interface:Node", "info": {"props": props}}
+
+
+def _link(out_id, in_id):
+    return {"type": "PipeWire:Interface:Link",
+            "info": {"output-node-id": out_id, "input-node-id": in_id}}
+
+
+class Inputs(unittest.TestCase):
+    MIC = _node(10, **{"node.name": "alsa_input.pci-0000_00_1f.3.Mic1", "node.nick": "Digital Microphone",
+                       "media.class": "Audio/Source"})
+    HEADSET = _node(20, **{"node.name": "bluez_input.11:22:33:44:55:66", "node.description": "Earbuds",
+                           "media.class": "Audio/Source"})
+    CARD = {"id": 21, "type": "PipeWire:Interface:Device",
+            "info": {"props": {"device.api": "bluez5", "api.bluez5.address": "11:22:33:44:55:66",
+                               "device.description": "Test earbuds", "object.serial": 5}}}
+    FILTER_IN = _node(30, **{"node.name": "deep_filter_mono_input", "node.link-group": "fc-1",
+                             "media.class": "Stream/Input/Audio"})
+    FILTER_OUT = _node(31, **{"node.name": "deep_filter_mono_output", "node.link-group": "fc-1",
+                              "node.description": "DeepFilter", "media.class": "Audio/Source"})
+
+    def labels(self, *objs):
+        return {i["name"]: i["label"] for i in ds.list_inputs(list(objs))[0]}
+
+    def test_filter_names_the_mic_it_records(self):
+        got = self.labels(self.MIC, self.FILTER_IN, self.FILTER_OUT, _link(10, 30))
+        self.assertEqual(got["deep_filter_mono_output"], "DeepFilter ← Built-in digital microphone")
+
+    def test_filter_on_a_headset_names_the_headset(self):
+        got = self.labels(self.MIC, self.HEADSET, self.CARD, self.FILTER_IN, self.FILTER_OUT, _link(20, 30))
+        self.assertEqual(got["deep_filter_mono_output"], "DeepFilter ← Test earbuds")
+        self.assertEqual(got["bluez_input.11:22:33:44:55:66"], "Test earbuds")
+
+    def test_unlinked_filter_keeps_its_own_label(self):
+        self.assertEqual(self.labels(self.FILTER_IN, self.FILTER_OUT)["deep_filter_mono_output"], "DeepFilter")
+
+    ABC = [{"name": n, "label": n.upper(), "kind": "mic", "serial": 0} for n in ("a", "b", "c")]
+
+    def test_next_input_cycles_and_wraps(self):
+        self.assertEqual(ds.next_input(self.ABC, "a")["name"], "b")
+        self.assertEqual(ds.next_input(self.ABC, "c")["name"], "a")
+
+    def test_next_input_unknown_current_is_first(self):
+        self.assertEqual(ds.next_input(self.ABC, None)["name"], "a")
+        self.assertEqual(ds.next_input(self.ABC, "gone")["name"], "a")
+
+    def test_next_input_single(self):
+        self.assertEqual(ds.next_input(self.ABC[:1], "a")["name"], "a")
+
+    def test_recorder_node_by_pid(self):
+        objs = [_node(50, **{"media.class": "Stream/Input/Audio", "application.process.id": "4242"}),
+                _node(51, **{"media.class": "Stream/Input/Audio", "application.process.id": "1"}),
+                _node(52, **{"media.class": "Audio/Source", "application.process.id": "7"})]
+        self.assertEqual(ds.recorder_node(objs, 4242), 50)
+        self.assertIsNone(ds.recorder_node(objs, 7))
+
+    def test_switch_file_last_wins(self):
+        saved = ds.SWITCH_FILE
+        ds.SWITCH_FILE = os.path.join(tempfile.mkdtemp(dir=TMP), "switch")
+        try:
+            x = {"name": "a", "label": "A", "kind": "mic"}
+            y = {"name": "b", "label": "B", "kind": "headset"}
+            ds.write_switch(x)
+            ds.write_switch(y)
+            self.assertEqual(ds.read_switch(), y)
+            self.assertIsNone(ds.read_switch())
+            ds.write_switch(y, 4242)  # tagged with the recorder it moved
+            self.assertEqual(ds.read_switch(), dict(y, pid=4242))
+        finally:
+            ds.SWITCH_FILE = saved
+
+    def test_silence_warning_names_key(self):
+        self.assertEqual(ds.silence_warning("Earbuds", "Mod4+m"),
+                         ("Earbuds sends silence. Mod4+M: next mic",
+                          "No sound from Earbuds. Press Mod4+M for the next mic."))
+
+    def test_silence_warning_without_key(self):
+        panel = "Earbuds sends silence. Pick another mic in “Dictation drafts” → Microphone."
+        self.assertEqual(ds.silence_warning("Earbuds", None),
+                         (panel, "No sound from Earbuds. " + panel))
+
+
 if __name__ == "__main__":
     unittest.main()

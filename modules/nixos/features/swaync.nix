@@ -104,15 +104,19 @@
       .body { color: @fg-muted; }
       .time { color: @fg-muted; font-size: ${px d.type.size.caption}; }
 
-      .notification-action {
+      /* swaync also loads its bundled stylesheet, which colours the action
+         button (not its .notification-action wrapper) with a hard-coded
+         white --text-color; style the button itself, at that selector's
+         specificity, so light mode doesn't get white-on-light labels. */
+      .notification-row .notification-background .notification .notification-action { margin: ${px d.panel.gap}; padding: 0; }
+      .notification-row .notification-background .notification .notification-action > button {
         background: @surface-low;
         color: @fg;
         border: ${px d.border.hairline} solid @outline-variant;
         border-radius: ${px d.radius.control};
-        margin: ${px d.panel.gap};
       }
-      .notification-action:hover { background: @tint; }
-      .notification-action:focus { border-color: @focus; }
+      .notification-row .notification-background .notification .notification-action > button:hover { background: @tint; }
+      .notification-row .notification-background .notification .notification-action > button:focus { border-color: @focus; }
 
       .close-button {
         background: @surface-container;
@@ -145,6 +149,7 @@
       .widget-title > button:focus { border-color: @focus; }
 
       .widget-dnd { color: @fg; margin: ${px d.panel.gap} ${px d.panel.padding}; }
+      .widget-dnd label { color: @fg; }
       .widget-dnd > switch {
         background: @surface-container;
         border: ${px d.border.hairline} solid @outline;

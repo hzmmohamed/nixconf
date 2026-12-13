@@ -146,6 +146,12 @@
     preferences.media.extraApps.enable = true;
     preferences.design.extraApps.enable = true;
 
+    # DeepFilter records the built-in digital mic, never a Bluetooth
+    # headset: on following the default source it latched onto the
+    # earbuds' bluez_input and forced them into HFP, which the AX201
+    # (8087:0026) can't carry here ("corrupted SCO packet", silence).
+    preferences.audio.denoise.source = "alsa_input.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Mic1__source";
+
     # Dictation (Mod4+d): butternut's GPU server when reachable (cable
     # first, then the tailnet), else Parakeet/Whisper on this CPU/iGPU.
     preferences.dictation.servers = ["http://butternut-cable:8178" "http://butternut:8178"];
