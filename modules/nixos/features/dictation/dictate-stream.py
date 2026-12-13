@@ -233,10 +233,10 @@ def recorder_node(objs, pid):
     return None
 
 
-def _write_input_json(path, inp):
+def _write_input_json(path, inp, **extra):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    atomic_write(path, json.dumps({k: inp.get(k) for k in ("name", "label", "kind")},
-                                  ensure_ascii=False))
+    atomic_write(path, json.dumps(dict({k: inp.get(k) for k in ("name", "label", "kind")},
+                                       **extra), ensure_ascii=False))
 
 
 def _read_input_json(path):
@@ -248,8 +248,9 @@ def _read_input_json(path):
     return inp if isinstance(inp, dict) and inp.get("label") else None
 
 
-def write_switch(inp):
-    _write_input_json(SWITCH_FILE, inp)
+def write_switch(inp, pid=None):
+    """`pid`: the recorder it was moved for; another session ignores it."""
+    _write_input_json(SWITCH_FILE, inp, **({"pid": pid} if pid else {}))
 
 
 def read_switch():
@@ -1581,6 +1582,10 @@ def cmd_record(args):
     mic = INPUT["label"]
     draft.save(input=mic)
     write_input(mic)
+    try:  # a switch left from an earlier session isn't ours
+        os.unlink(SWITCH_FILE)
+    except OSError:
+        pass
     publish_live(INPUT, rec.pid)  # `input --next` moves this recorder
     sess = Session(draft, mode, overlay=CFG["overlay"]["enable"], stream_print=False)
     seg = Segmenter(Vad(CFG["vad_model"]), CFG["pause_ms"], CFG["max_segment_sec"])
@@ -1632,7 +1637,7 @@ def cmd_record(args):
         ready, _, _ = select.select([fd], [], [], 1.0)
         now = time.monotonic()
         sw = read_switch()
-        if sw:  # `input --next` moved the recorder: track the new mic afresh
+        if sw and sw.get("pid") == rec.pid:  # `input --next` moved the recorder: track the new mic afresh
             mic = sw["label"]
             INPUT.update(name=sw.get("name"), label=mic, kind=sw.get("kind") or "mic")
             sess.input = mic
@@ -1934,6 +1939,15 @@ def cmd_discard(args):
 def input_next():
     """The next mic after the current one: saved for the next sessions and,
     while a session records, its stream moved there live."""
+    import fcntl
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, "switch.lock"), "a") as lk:
+        # One press at a time: the next press starts from this one's mic.
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        _input_next()
+
+
+def _input_next():
     objs = pw_dump()
     inputs, default = list_inputs(objs)
     if not inputs:
@@ -1955,7 +1969,8 @@ def input_next():
         except (OSError, subprocess.SubprocessError):
             moved = False
     if moved:
-        write_switch(nxt)
+        write_switch(nxt, pid)
+        publish_live(nxt)  # a quick second press continues from here
     else:
         notify(f"Next dictation: {nxt['label']}", "low", 3000)
     print(nxt["label"])

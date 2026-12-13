@@ -189,6 +189,8 @@ class Inputs(unittest.TestCase):
             ds.write_switch(y)
             self.assertEqual(ds.read_switch(), y)
             self.assertIsNone(ds.read_switch())
+            ds.write_switch(y, 4242)  # tagged with the recorder it moved
+            self.assertEqual(ds.read_switch(), dict(y, pid=4242))
         finally:
             ds.SWITCH_FILE = saved
 
