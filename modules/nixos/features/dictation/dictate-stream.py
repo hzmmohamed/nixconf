@@ -189,7 +189,8 @@ def resolve_input(objs=None, pref=None):
     if not inputs:
         return {"name": None, "label": "no microphone", "kind": "none", "note": note}
     label = next((i["label"] for i in inputs if i["name"] == default), None)
-    return {"name": None, "label": label or "default input", "kind": "mic", "note": note}
+    return {"name": None, "label": label or "default input", "kind": "mic", "note": note,
+            "source": default}
 
 
 def save_preferred(node):
@@ -265,6 +266,47 @@ def read_switch():
     except OSError:
         pass
     return inp
+
+
+def key_label(key):
+    """`Mod4+m` -> `Mod4+M`, as the panel shows a key."""
+    mods, _, last = key.rpartition("+")
+    return f"{mods}+{last.upper()}" if mods else last.upper()
+
+
+def silence_warning(mic, key):
+    """(panel text, notification text) for a mic that sends only zeros."""
+    if key:
+        return (f"{mic} sends silence. {key_label(key)}: next mic",
+                f"No sound from {mic}. Press {key_label(key)} for the next mic.")
+    panel = f"{mic} sends silence. Pick another mic in “Dictation drafts” → Microphone."
+    return panel, f"No sound from {mic}. {panel}"
+
+
+def publish_live(inp, pid=None):
+    """The running session's mic (and, at its start, its recorder pid)."""
+    try:
+        _write_input_json(LIVE_INPUT_FILE, dict(inp, name=inp.get("name") or inp.get("source")))
+        if pid:
+            atomic_write(RECORDER_PID_FILE, f"{pid}\n")
+    except OSError:
+        pass
+
+
+def clear_live(pid):
+    """The session stopped recording: no more live switches (only if the
+    files are still this session's)."""
+    try:
+        with open(RECORDER_PID_FILE) as f:
+            if f.read().strip() != str(pid):
+                return
+    except OSError:
+        return
+    for path in (RECORDER_PID_FILE, LIVE_INPUT_FILE, SWITCH_FILE):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def live_recorder():
@@ -1538,6 +1580,7 @@ def cmd_record(args):
     mic = INPUT["label"]
     draft.save(input=mic)
     write_input(mic)
+    publish_live(INPUT, rec.pid)  # `input --next` moves this recorder
     sess = Session(draft, mode, overlay=CFG["overlay"]["enable"], stream_print=False)
     seg = Segmenter(Vad(CFG["vad_model"]), CFG["pause_ms"], CFG["max_segment_sec"])
     bar = Bar()
@@ -1553,15 +1596,18 @@ def cmd_record(args):
     if INPUT["note"]:
         notify(f"{INPUT['note'].capitalize()}; using {mic}. Change it in "
                "“Dictation drafts” → Microphone.", "normal", 5000)
-    # A headset playing for another device (multipoint) gives pure zeros.
+    # A mic that gives pure zeros (a headset playing for another device, a
+    # Bluetooth controller that delivers no HFP audio, a filter fed by one):
+    # warn after 3 s, naming the key to the next mic.
     started = time.monotonic()
-    heard = INPUT["kind"] != "headset"
+    heard = False
     # Watchdog: a mic that gives no speech in the first `no_speech_sec`, or
     # only digital silence / no audio at all for that long later on (muted,
     # gone, busy elsewhere), stops the session with a persistent error
     # instead of recording nothing for minutes.
     quiet_sec = CFG["no_speech_sec"]
     speech_seen = False
+    speech_from = 0  # audio position the no-speech watchdog counts from
     last_sound = last_data = started
     max_sec = CFG["max_sec"]
     last_tick = last_push = last_sync = time.monotonic()
@@ -1584,6 +1630,19 @@ def cmd_record(args):
     while True:
         ready, _, _ = select.select([fd], [], [], 1.0)
         now = time.monotonic()
+        sw = read_switch()
+        if sw:  # `input --next` moved the recorder: track the new mic afresh
+            mic = sw["label"]
+            INPUT.update(name=sw.get("name"), label=mic, kind=sw.get("kind") or "mic")
+            sess.input = mic
+            draft.save(input=mic)  # the draft names the last mic
+            publish_live(INPUT)
+            write_input(mic)
+            heard = False
+            started = last_sound = last_data = now
+            speech_from = seg.pos
+            sess.warning = ""
+            sess.push()
         if not ready:
             if quiet_sec and now - last_data >= quiet_sec:
                 give_up(f"no audio from {mic} for {quiet_sec} s")
@@ -1602,12 +1661,10 @@ def cmd_record(args):
                 if sess.warning:
                     sess.warning = ""
             elif now - started >= 3 and not sess.warning:
-                sess.warning = f"No sound from {mic}: is it busy with another device?"
-                notify(f"No sound from {mic}. If it is playing for another device "
-                       "(your phone), pause it there, or pick another mic in "
-                       "“Dictation drafts” → Microphone.", "normal", 8000)
+                sess.warning, note = silence_warning(mic, CFG.get("mic_key"))
+                notify(note, "normal", 8000)
         # Audio time, not wall time: the pipe may still hold unread audio.
-        if quiet_sec and not speech_seen and seg.pos >= quiet_sec * RATE:
+        if quiet_sec and not speech_seen and seg.pos - speech_from >= quiet_sec * RATE:
             give_up(f"no speech heard from {mic} in {quiet_sec} s")
         elif quiet_sec and now - last_sound >= quiet_sec:
             give_up(f"{mic} sent only silence for {quiet_sec} s")
@@ -1643,6 +1700,7 @@ def cmd_record(args):
             notify(f"Stopped at the {max_sec // 60} min safety limit", "normal", 5000)
             rec.terminate()
     rec.wait()
+    clear_live(rec.pid)
     draft.sync()
     if stop["why"] == "cancel":
         write_state("idle")

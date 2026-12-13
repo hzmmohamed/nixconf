@@ -192,6 +192,16 @@ class Inputs(unittest.TestCase):
         finally:
             ds.SWITCH_FILE = saved
 
+    def test_silence_warning_names_key(self):
+        self.assertEqual(ds.silence_warning("Earbuds", "Mod4+m"),
+                         ("Earbuds sends silence. Mod4+M: next mic",
+                          "No sound from Earbuds. Press Mod4+M for the next mic."))
+
+    def test_silence_warning_without_key(self):
+        panel = "Earbuds sends silence. Pick another mic in “Dictation drafts” → Microphone."
+        self.assertEqual(ds.silence_warning("Earbuds", None),
+                         (panel, "No sound from Earbuds. " + panel))
+
 
 if __name__ == "__main__":
     unittest.main()
