@@ -395,10 +395,11 @@
               };
               profile = subtitleProfile;
               languages = subtitleLanguages;
-              # Embedded Subtitles needs no account; the others only with
-              # their sops keys.
+              # Embedded Subtitles, YIFY Subtitles (real Arabic for YTS
+              # releases) and Subtitlecat (no machine translations) need no
+              # account; the others only with their sops keys.
               providers =
-                ["embeddedsubtitles"]
+                ["embeddedsubtitles" "yifysubtitles" "subtitlecat"]
                 ++ lib.optional opensubtitlesOn "opensubtitlescom"
                 ++ lib.optional subdlOn "subdl";
               credential_files =

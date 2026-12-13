@@ -814,7 +814,7 @@ def ensure_seerr_ntfy(seerr, server_url, topic):
 
 # Bazarr ---------------------------------------------------------------------
 
-BAZARR_MANAGED_PROVIDERS = ("embeddedsubtitles", "opensubtitlescom", "subdl")
+BAZARR_MANAGED_PROVIDERS = ("embeddedsubtitles", "yifysubtitles", "subtitlecat", "opensubtitlescom", "subdl")
 
 
 def bazarr_post(bz, pairs):

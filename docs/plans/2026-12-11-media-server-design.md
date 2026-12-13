@@ -95,7 +95,8 @@ in place" everywhere.
 - **Bazarr**: languages ar + en enabled (others kept); language profile **Arabic +
   English** (ar, en; adopted by name, never rewritten); default for series and movies;
   given to every title without a profile (a hand-picked one stays); providers
-  **Embedded Subtitles** always, **OpenSubtitles.com** with `opensubtitles_username` +
+  **Embedded Subtitles**, **YIFY Subtitles** and **Subtitlecat** (no account; Subtitlecat's
+  machine translations stay off) always, **OpenSubtitles.com** with `opensubtitles_username` +
   `opensubtitles_password`, **SubDL** with `subdl_api_key` (other providers enabled by
   hand stay); login Forms `bazarr` / `media_ui_password`; connected to Sonarr/Radarr
   (after the defaults, so Bazarr's first sync already uses the profile). Bazarr 1.6.2's
