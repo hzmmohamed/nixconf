@@ -9,7 +9,7 @@ and the transcription progress after stop. It never takes keyboard focus and
 lets pointer input through, so wtype keeps typing into the focused window.
 
 Input: one JSON object per line on stdin, sent by dictate-stream ~15 times a
-second ({t, level, speech, lang, mode, backend, tier, input, warning, lines,
+second ({t, level, speech, lang, mode, backend, tier, input, mic_key, warning, lines,
 done, total, failed, state}); EOF
 closes it. Look: the palette CSS rendered per mode by the dictation feature
 (--css, from the theme state dir); every colour and size lives there.
@@ -38,6 +38,7 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 DEMO = {
     "t": 754.0, "level": 0.62, "speech": True, "lang": "EN",
     "backend": "butternut GPU", "input": "soundcore P40i", "warning": "",
+    "mic_key": "Mod4+Mod1+m",
     "mode": "batch", "done": 3, "total": 4,
     "failed": 0, "state": "recording",
     "lines": ["Ask not what your country can do for you.",
@@ -160,7 +161,11 @@ class Overlay:
         self.meter.set_value(self.level)
         parts = (msg.get("lang", ""), msg.get("tier", ""), msg.get("backend", ""))
         self.meta.set_text(" · ".join(x for x in parts if x))
-        self.mic.set_text(f"Mic: {msg.get('input', '')}")
+        key = msg.get("mic_key")
+        if key:  # Mod4+m -> Mod4+M
+            mods, _, last = key.rpartition("+")
+            key = f"{mods}+{last.upper()}" if mods else last.upper()
+        self.mic.set_text(f"Mic: {msg.get('input', '')}" + (f"   {key} ⇄" if key else ""))
         self.mic.set_visible(bool(msg.get("input")))
         lines = msg.get("lines") or []
         self.older.set_text(joined(lines[:-1]))

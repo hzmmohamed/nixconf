@@ -7,6 +7,7 @@
 #                flight is discarded
 #
 #   Mod4+Alt+d   switch the mode of the next sessions (also in the picker)
+#   Mod4+Alt+m   next mic (live in a session, kept for the next ones)
 #   `dictate input`  list the mics / choose one (also in the picker)
 #
 # Modes (`mode`, dictation/dictate-stream.py): one recording runs
@@ -238,6 +239,7 @@
       work_apps = map lib.toLower cfg.workApps;
       max_sec = cfg.maxSeconds;
       no_speech_sec = cfg.noSpeechSec;
+      mic_key = cfg.micKey;
       pause_ms = cfg.pauseMs;
       max_segment_sec = cfg.maxSegmentSec;
       workers = 2;
@@ -350,6 +352,16 @@
         type = lib.types.nullOr lib.types.str;
         default = "Mod4+Mod1+d";
         description = "Sway key that switches batch/stream for the next sessions (Mod4+Shift+d is sway reload).";
+      };
+
+      micKey = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = "Mod4+Mod1+m";
+        description = ''
+          Sway key that switches dictation to the next mic: live in a running
+          session (its stream moves, no restart), and kept for the next
+          sessions. `null` disables it.
+        '';
       };
 
       drafts.keepDays = lib.mkOption {
@@ -620,7 +632,7 @@
 
           # mkOptionDefault: merge with HM's defaults and the other features'
           # bindings (a plain definition would replace them all).
-          # (The mode key goes inside: `mkOptionDefault {…} // {…}` would add
+          # (The mode and mic keys go inside: `mkOptionDefault {…} // {…}` would add
           # it to the override wrapper, not to the bindings.)
           wayland.windowManager.sway.config.keybindings = lib.mkOptionDefault ({
               # HM's default Mod4+d (menu, same as Mod4+space) would override
@@ -632,6 +644,9 @@
             }
             // lib.optionalAttrs (cfg.modeKey != null) {
               ${cfg.modeKey} = "exec ${exe} mode toggle";
+            }
+            // lib.optionalAttrs (cfg.micKey != null) {
+              ${cfg.micKey} = "exec ${exe} input next";
             });
 
           # Pending drafts are announced at login; old delivered ones pruned

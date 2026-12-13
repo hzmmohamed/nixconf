@@ -61,9 +61,13 @@ says so.
 
 ## Key
 
-`preferences.dictation.micKey` (default `"Mod4+m"`, free in the current
-Sway config; `null` disables it), bound to `dictate input next` like the
-existing mode key.
+`preferences.dictation.micKey` (default `"Mod4+Mod1+m"`; `null` disables
+it), bound to `dictate input next` like the existing mode key
+(`Mod4+Mod1+d`).
+
+Changed while building: Mod4+m turned out to be taken (sway.nix's
+vim-style mark mode), so the user picked Mod4+Mod1+m. "Mod4+m"/"Mod4+M"
+elsewhere in this doc and the plan means this key.
 
 ## Left to the builder
 

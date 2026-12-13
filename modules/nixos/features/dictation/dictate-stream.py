@@ -1351,6 +1351,7 @@ class Session:
             msg = {"t": round(time.time() - self.t0, 2), "level": round(self.level, 3),
                    "speech": self.speaking, "lang": self.lang.upper(), "mode": self.mode,
                    "backend": self.backends.label, "input": self.input,
+                   "mic_key": CFG.get("mic_key"),
                    "warning": self.warning, "tier": self.draft.meta.get("tier", "personal"),
                    "lines": self.lines[-3:] if self.mode == "stream" else [],
                    "done": self.next_commit, "total": self.next_index,
