@@ -404,8 +404,9 @@
         electron=$(grep -aoE '/nix/store/[a-z0-9]{32}-electron-[0-9.]+/bin/electron' \
           ${desktopInner}/bin/t3code-desktop | head -n1)
         test -x "$electron"
+        # WaylandFractionalScaleV1: crisp at a fractional Sway scale (see office.nix).
         makeWrapper "$electron" "$out/bin/t3code-desktop" \
-          --add-flags "$app" \
+          --add-flags "$app --enable-features=WaylandFractionalScaleV1" \
           --set-default T3CODE_DESKTOP_LAUNCHER_PATH "$out/bin/t3code-desktop" \
           --inherit-argv0
 
