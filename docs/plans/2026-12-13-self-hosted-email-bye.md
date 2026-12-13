@@ -5,7 +5,8 @@ Goal: move personal mail (today: Gmail, `personal` account in
 [bye](https://github.com/chr33s/bye), a HEY-style mail + calendar app running
 entirely in your own Cloudflare account.
 
-Status: **research done, waiting on decisions** (see "Decisions" at the end).
+Status: **decided: trial from a pinned commit; domain to be bought.** The
+scaffold `~/personal/bye-deploy` exists locally (not on GitHub yet).
 Nothing has been created in Cloudflare.
 
 Research was done against bye `main` @ `41860a45` (2026-11-22). The hosted
@@ -132,8 +133,16 @@ Exit path: MBOX export, then any IMAP host. Keep that path tested.
 - The recovery-kit equivalents (DKIM private key, `SESSION_KEY`, VAPID key,
   `BOOTSTRAP_TOKEN`) live in sops in that repo, never in nixconf.
 - Upgrades: bump the submodule, read the diff, plan, deploy.
-- Caveat: bye's own guards (`guard-stage.ts`) limit `prod` to CI, so a solo
-  deploy runs as `dev-<id>` or `staging`. That's fine for a trial.
+- Stage: **`staging`**.
+  - `dev-*` stages are non-persistent (automation may destroy them) and
+    mail-sandboxed: with `MAIL_SANDBOX_DOMAINS` set, every recipient outside
+    those domains is rejected.
+  - bye's `guard-stage.ts` lets `staging` and `prod` deploy only when
+    `CI=true` (or from onboarding), so that each shared stage has one writer.
+    `bye-deploy` is that single writer and sets `CI=true` in its wrapper
+    (`scripts/bye-stage`).
+  - `prod` additionally needs a verified release manifest, which doesn't exist
+    yet.
 
 ## 3. Inbound and outbound mail
 
@@ -279,14 +288,28 @@ mature host on the domain apex: Fastmail, Migadu or Purelymail (IMAP/JMAP and
 CalDAV, works with Thunderbird and the existing widget). Run bye only on a
 subdomain as a toy. I'd write that as its own plan.
 
-## Decisions
+## Decisions (2026-12-13)
 
-- **D1 — domain:** do you own one on Cloudflare? If not, buy one; it's needed
-  either way.
-- **D2 — path:**
-  1. trial deploy from a pinned commit (recommended)
-  2. wait for bye's first pinned release, then use hosted onboarding
-  3. a mature provider for real mail, with bye as an optional toy
+- **D1 — domain:** none yet. **Buy one** via Cloudflare Registrar. bye goes on
+  `bye.<domain>`; the apex stays free.
+- **D2 — path:** **trial from a pinned commit** in a private `bye-deploy` repo
+  (`~/personal/bye-deploy`). Gmail stays primary and forwards to bye.
+
+## Progress
+
+- [x] Research, plan (this file)
+- [x] `~/personal/bye-deploy`, local only (no GitHub remote yet). Contents:
+  - a flake dev shell: nodejs_24 = 24.22.3, corepack → pnpm 12.21.0, sops
+  - `bye/` submodule at `41860a45`
+  - `.sops.yaml` (primary age key)
+  - `env/staging.env` (non-secret config)
+  - `scripts/bye-stage plan|deploy` (sops exec-env, `CI=true`)
+- [ ] **User:** buy the domain and upgrade to Workers Paid
+- [ ] Secrets generator against bye `infra/policies/check-config.ts`, then the
+  user creates the API token and runs it
+- [ ] `scripts/bye-stage plan` (user runs; review together), then `deploy`
+- [ ] Reachability from home, first account, incoming mail, Gmail forward,
+  calendar, backups (steps 5–9)
 
 ## Sources
 
