@@ -96,7 +96,9 @@ def pw_dump():
 def list_inputs(objs):
     """Recordable sources, headsets first (most recently connected first).
 
-    [{name, label, kind: headset|mic, serial}] and the default source's name."""
+    [{name, label, kind: headset|mic, serial}] and the default source's name.
+    A filter source's label names the source it records from ("DeepFilter
+    Noise Cancelling Source ← Built-in digital microphone")."""
     headsets = {}  # bluez address -> (serial, description)
     default = None
     for o in objs:
@@ -110,24 +112,51 @@ def list_inputs(objs):
                 if m.get("key") == "default.audio.source":
                     v = m.get("value")
                     default = v.get("name") if isinstance(v, dict) else None
-    out, seen = [], set()
+    nodes = {o["id"]: (o.get("info") or {}).get("props") or {}
+             for o in objs if o.get("type") == "PipeWire:Interface:Node" and "id" in o}
+    feeds = {}  # input node id -> output node id (what a capture stream records)
     for o in objs:
-        props = (o.get("info") or {}).get("props") or {}
-        if o.get("type") != "PipeWire:Interface:Node" or props.get("media.class") != "Audio/Source":
+        if o.get("type") == "PipeWire:Interface:Link":
+            info = o.get("info") or {}
+            feeds[info.get("input-node-id")] = info.get("output-node-id")
+
+    def label_of(props):
+        name = props.get("node.name", "")
+        if name.startswith("bluez_input."):
+            addr = name[len("bluez_input."):].split(".")[0].replace("_", ":")
+            return headsets.get(addr, (0, props.get("node.description") or name))[1]
+        if name.startswith("alsa_input.pci-") and props.get("node.nick"):
+            return "Built-in " + props["node.nick"].lower()  # not the chipset name
+        return props.get("node.description") or props.get("node.nick") or name
+
+    def upstream(props):
+        """The source a filter source (e.g. DeepFilter) records from: its
+        capture stream (same node.link-group) and that stream's link."""
+        group = props.get("node.link-group")
+        if not group:
+            return None
+        for nid, p in nodes.items():
+            if p.get("node.link-group") == group and p.get("media.class") == "Stream/Input/Audio":
+                src = nodes.get(feeds.get(nid))
+                return label_of(src) if src else None
+        return None
+
+    out, seen = [], set()
+    for props in nodes.values():
+        if props.get("media.class") != "Audio/Source":
             continue
         name = props.get("node.name", "")
-        label = props.get("node.description") or props.get("node.nick") or name
-        if name.startswith("alsa_input.pci-") and props.get("node.nick"):
-            label = "Built-in " + props["node.nick"].lower()  # not the chipset name
+        label = label_of(props)
         if name.startswith("bluez_input."):
             addr = name[len("bluez_input."):].split(".")[0].replace("_", ":")
             if addr in seen:
                 continue
             seen.add(addr)
-            serial, desc = headsets.get(addr, (int(props.get("object.serial", 0)), label))
-            out.append({"name": name, "label": desc, "kind": "headset", "serial": serial})
+            serial = headsets.get(addr, (int(props.get("object.serial", 0)), ""))[0]
+            out.append({"name": name, "label": label, "kind": "headset", "serial": serial})
         else:
-            out.append({"name": name, "label": label, "kind": "mic",
+            via = upstream(props)
+            out.append({"name": name, "label": f"{label} ← {via}" if via else label, "kind": "mic",
                         "serial": int(props.get("object.serial", 0))})
     out.sort(key=lambda i: (i["kind"] != "headset", -i["serial"] if i["kind"] == "headset" else 0))
     return out, default

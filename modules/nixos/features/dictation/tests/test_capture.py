@@ -122,5 +122,43 @@ class Drafts(unittest.TestCase):
         self.assertNotIn("conf", ds.commit_entry(1, 0, 16000, True, "x", True, None))
 
 
+def _node(nid, **props):
+    return {"id": nid, "type": "PipeWire:Interface:Node", "info": {"props": props}}
+
+
+def _link(out_id, in_id):
+    return {"type": "PipeWire:Interface:Link",
+            "info": {"output-node-id": out_id, "input-node-id": in_id}}
+
+
+class Inputs(unittest.TestCase):
+    MIC = _node(10, **{"node.name": "alsa_input.pci-0000_00_1f.3.Mic1", "node.nick": "Digital Microphone",
+                       "media.class": "Audio/Source"})
+    HEADSET = _node(20, **{"node.name": "bluez_input.11:22:33:44:55:66", "node.description": "Earbuds",
+                           "media.class": "Audio/Source"})
+    CARD = {"id": 21, "type": "PipeWire:Interface:Device",
+            "info": {"props": {"device.api": "bluez5", "api.bluez5.address": "11:22:33:44:55:66",
+                               "device.description": "Test earbuds", "object.serial": 5}}}
+    FILTER_IN = _node(30, **{"node.name": "deep_filter_mono_input", "node.link-group": "fc-1",
+                             "media.class": "Stream/Input/Audio"})
+    FILTER_OUT = _node(31, **{"node.name": "deep_filter_mono_output", "node.link-group": "fc-1",
+                              "node.description": "DeepFilter", "media.class": "Audio/Source"})
+
+    def labels(self, *objs):
+        return {i["name"]: i["label"] for i in ds.list_inputs(list(objs))[0]}
+
+    def test_filter_names_the_mic_it_records(self):
+        got = self.labels(self.MIC, self.FILTER_IN, self.FILTER_OUT, _link(10, 30))
+        self.assertEqual(got["deep_filter_mono_output"], "DeepFilter ← Built-in digital microphone")
+
+    def test_filter_on_a_headset_names_the_headset(self):
+        got = self.labels(self.MIC, self.HEADSET, self.CARD, self.FILTER_IN, self.FILTER_OUT, _link(20, 30))
+        self.assertEqual(got["deep_filter_mono_output"], "DeepFilter ← Test earbuds")
+        self.assertEqual(got["bluez_input.11:22:33:44:55:66"], "Test earbuds")
+
+    def test_unlinked_filter_keeps_its_own_label(self):
+        self.assertEqual(self.labels(self.FILTER_IN, self.FILTER_OUT)["deep_filter_mono_output"], "DeepFilter")
+
+
 if __name__ == "__main__":
     unittest.main()
