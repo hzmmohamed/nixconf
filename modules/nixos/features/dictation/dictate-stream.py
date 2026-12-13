@@ -226,9 +226,11 @@ def recorder_node(objs, pid):
     """The capture stream node pw-record `pid` records with, or None."""
     for o in objs:
         props = (o.get("info") or {}).get("props") or {}
-        if (o.get("type") == "PipeWire:Interface:Node"
-                and props.get("media.class") == "Stream/Input/Audio"
-                and str(props.get("application.process.id")) == str(pid)):
+        if o.get("type") != "PipeWire:Interface:Node":
+            continue
+        if props.get("media.class") != "Stream/Input/Audio":
+            continue
+        if str(props.get("application.process.id")) == str(pid):
             return o.get("id")
     return None
 
