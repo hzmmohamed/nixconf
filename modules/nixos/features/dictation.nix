@@ -252,6 +252,7 @@
       bin = {
         pw-record = lib.getExe' pkgs.pipewire "pw-record";
         pw-dump = lib.getExe' pkgs.pipewire "pw-dump";
+        pw-metadata = lib.getExe' pkgs.pipewire "pw-metadata";
         swaymsg = lib.getExe' pkgs.sway "swaymsg";
         wl-paste = lib.getExe' pkgs.wl-clipboard "wl-paste";
         wtype = lib.getExe pkgs.wtype;

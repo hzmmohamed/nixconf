@@ -159,6 +159,39 @@ class Inputs(unittest.TestCase):
     def test_unlinked_filter_keeps_its_own_label(self):
         self.assertEqual(self.labels(self.FILTER_IN, self.FILTER_OUT)["deep_filter_mono_output"], "DeepFilter")
 
+    ABC = [{"name": n, "label": n.upper(), "kind": "mic", "serial": 0} for n in ("a", "b", "c")]
+
+    def test_next_input_cycles_and_wraps(self):
+        self.assertEqual(ds.next_input(self.ABC, "a")["name"], "b")
+        self.assertEqual(ds.next_input(self.ABC, "c")["name"], "a")
+
+    def test_next_input_unknown_current_is_first(self):
+        self.assertEqual(ds.next_input(self.ABC, None)["name"], "a")
+        self.assertEqual(ds.next_input(self.ABC, "gone")["name"], "a")
+
+    def test_next_input_single(self):
+        self.assertEqual(ds.next_input(self.ABC[:1], "a")["name"], "a")
+
+    def test_recorder_node_by_pid(self):
+        objs = [_node(50, **{"media.class": "Stream/Input/Audio", "application.process.id": "4242"}),
+                _node(51, **{"media.class": "Stream/Input/Audio", "application.process.id": "1"}),
+                _node(52, **{"media.class": "Audio/Source", "application.process.id": "7"})]
+        self.assertEqual(ds.recorder_node(objs, 4242), 50)
+        self.assertIsNone(ds.recorder_node(objs, 7))
+
+    def test_switch_file_last_wins(self):
+        saved = ds.SWITCH_FILE
+        ds.SWITCH_FILE = os.path.join(tempfile.mkdtemp(dir=TMP), "switch")
+        try:
+            x = {"name": "a", "label": "A", "kind": "mic"}
+            y = {"name": "b", "label": "B", "kind": "headset"}
+            ds.write_switch(x)
+            ds.write_switch(y)
+            self.assertEqual(ds.read_switch(), y)
+            self.assertIsNone(ds.read_switch())
+        finally:
+            ds.SWITCH_FILE = saved
+
 
 if __name__ == "__main__":
     unittest.main()
