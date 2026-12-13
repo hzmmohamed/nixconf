@@ -76,6 +76,10 @@
     '';
   in {
     config = lib.mkIf (config.preferences.desktopShell == "waybar") {
+      # swayosd-server writes /sys/class/backlight/*/brightness itself; its
+      # udev rule makes that group-writable for `video`.
+      services.udev.packages = [pkgs.swayosd];
+
       preferences.theme = {
         files."swayosd.css" = mkStyle;
         reloadHooks.swayosd = "${pkgs.systemd}/bin/systemctl --user try-restart swayosd.service 2>/dev/null || true";

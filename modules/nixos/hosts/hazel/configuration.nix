@@ -27,6 +27,7 @@
       self.nixosModules.darkman
       self.nixosModules.btop
       self.nixosModules.swaync
+      self.nixosModules.swayosd
       self.nixosModules.blueman
       self.nixosModules.vicinae
       self.nixosModules.photos-client

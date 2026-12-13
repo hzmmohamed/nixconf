@@ -6,6 +6,35 @@
     ...
   }: let
     denoise = config.preferences.audio.denoise;
+
+    # Muting the denoised virtual source (the default source, so the mic-mute
+    # key, waybar and pwvucontrol all act on it) leaves the mic it records
+    # from live, and the laptop's mic-mute LED follows that hardware mic's
+    # ALSA switch. Mirror the mute both ways: whichever of the two changed
+    # since the last sync wins.
+    micMuteSync = pkgs.writeShellApplication {
+      name = "mic-mute-sync";
+      runtimeInputs = [pkgs.pulseaudio];
+      text = ''
+        virt=deep_filter_mono_output
+        hw=${lib.escapeShellArg denoise.source}
+        muted() { pactl get-source-mute "$1" 2>/dev/null | cut -d' ' -f2; }
+        last=$(muted "$virt")
+        [ -n "$last" ] && pactl set-source-mute "$hw" "$last" 2>/dev/null || true
+        pactl subscribe | while read -r event; do
+          case $event in *" on source "*) ;; *) continue ;; esac
+          v=$(muted "$virt"); h=$(muted "$hw")
+          [ -n "$v" ] && [ -n "$h" ] || continue
+          if [ "$v" != "$last" ]; then
+            [ "$h" = "$v" ] || pactl set-source-mute "$hw" "$v"
+            last=$v
+          elif [ "$h" != "$v" ]; then
+            pactl set-source-mute "$virt" "$h"
+            last=$h
+          fi
+        done
+      '';
+    };
   in {
     options.preferences.audio.denoise = {
       enable = lib.mkOption {
@@ -36,6 +65,18 @@
       persistance.cache.directories = [
         ".local/state/wireplumber"
       ];
+
+      systemd.user.services.mic-mute-sync = lib.mkIf (denoise.enable && denoise.source != null) {
+        description = "Mirror the denoised mic's mute onto the hardware mic (mic-mute LED)";
+        after = ["pipewire-pulse.service"];
+        bindsTo = ["pipewire-pulse.service"];
+        wantedBy = ["pipewire-pulse.service"];
+        serviceConfig = {
+          ExecStart = lib.getExe micMuteSync;
+          Restart = "on-failure";
+          RestartSec = 2;
+        };
+      };
 
       security.rtkit.enable = true;
       services.pipewire = {
