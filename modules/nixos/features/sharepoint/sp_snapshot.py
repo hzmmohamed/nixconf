@@ -794,7 +794,7 @@ def _drive_cmd(a, body):
 
 def cmd_snapshot_fetch(a):
     import sp_snapshot_fetch as sf
-    return _drive_cmd(a, lambda dest: sf.fetch(dest, sf.s3_get(a.bucket), a.max_transfer))
+    return _drive_cmd(a, lambda dest: sf.fetch(dest, sf.s3_get(a.bucket), a.max_transfer, a.restart))
 
 
 def cmd_snapshot_unpack(a):
@@ -829,6 +829,8 @@ def register(sub):
     q.add_argument("dest")
     q.add_argument("--bucket", required=True)
     q.add_argument("--max-transfer", metavar="SIZE", type=_size, help="stop before going over SIZE (20G, 500M)")
+    q.add_argument("--restart", action="store_true",
+                   help="the bucket holds a new job: drop the drive's unfinished fetch and start over")
     q.add_argument("--allow-not-mount", action="store_true")
     q.set_defaults(fn=cmd_snapshot_fetch)
     q = sub.add_parser("snapshot-unpack", help="unpack the fetched parts into the snapshot layout")

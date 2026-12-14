@@ -55,18 +55,41 @@ def _write_json(path, obj):
 
 
 def _load_progress(inc):
+    """progress.json, or a fresh one; ValueError when it is unreadable."""
+    path = inc / PROGRESS
     try:
-        p = json.loads((inc / PROGRESS).read_text(encoding="utf-8"))
+        p = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"verified": {}, "unpacked": []}
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ValueError(f"{path} is corrupt ({e})") from None
+    if not (isinstance(p, dict) and isinstance(p.get("verified", {}), dict)
+            and isinstance(p.get("unpacked", []), list)):
+        raise ValueError(f"{path} is corrupt (not a progress record)")
     return {"verified": dict(p.get("verified") or {}), "unpacked": list(p.get("unpacked") or [])}
 
 
 def _load_manifest(path):
-    m = json.loads(Path(path).read_text(encoding="utf-8"))
-    if m.get("version") != 1 or not isinstance(m.get("archives"), list):
-        raise ValueError(f"unknown manifest version {m.get('version')!r}")
+    """The manifest at path; ValueError when it is unreadable or not version 1."""
+    try:
+        m = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ValueError(f"{path} is corrupt ({e})") from None
+    if not isinstance(m, dict) or m.get("version") != 1 or not isinstance(m.get("archives"), list):
+        raise ValueError(f"{path}: not a version 1 manifest")
+    try:
+        for a in m["archives"]:
+            a["name"], [(p["key"], p["bytes"], p["sha256"]) for p in a["parts"]]
+    except (KeyError, TypeError) as e:
+        raise ValueError(f"{path}: malformed archive entry ({e!r})") from None
     return m
+
+
+def _created(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8")).get("created") or "unknown"
+    except (OSError, ValueError, UnicodeDecodeError, AttributeError):
+        return "unreadable"
 
 
 def _sha256(path):
@@ -83,23 +106,31 @@ def _have(inc, part, prog):
     return prog["verified"].get(part["key"]) == part["sha256"] and p.is_file() and p.stat().st_size == part["bytes"]
 
 
-def _adopt(inc, raw, manifest, prog):
-    """Install a freshly fetched manifest. A different one (a new job) keeps
-    only the parts it lists with the same hash, and nothing counts as unpacked."""
+def _adopt(inc, raw, manifest, prog, restart):
+    """Install a freshly fetched manifest; True when it may go ahead. A
+    different one (a new job) is refused unless `restart`: then only the
+    parts it lists with the same hash are kept, and nothing counts as unpacked."""
     old = inc / MANIFEST
     if old.exists() and old.read_bytes() != raw:
-        print("The bucket holds a newer snapshot than the one on the drive: starting its fetch over "
-              "(parts with the same content are kept).", flush=True)
+        if not restart:
+            print(f"The bucket's snapshot (created {manifest.get('created') or 'unknown'}) is not the one "
+                  f"on the drive (created {_created(old)}). Nothing was changed. To drop the drive's "
+                  "fetch and start the bucket's, run snapshot-fetch again with --restart.", flush=True)
+            return False
+        print("--restart: starting the bucket's snapshot over (parts with the same content are kept).",
+              flush=True)
         keep = {p["key"]: p["sha256"] for a in manifest["archives"] for p in a["parts"]}
+        names = {Path(k).name for k in keep}
         prog["verified"] = {k: v for k, v in prog["verified"].items() if keep.get(k) == v}
         prog["unpacked"] = []
         for f in inc.iterdir():
-            if f.name not in (MANIFEST, PROGRESS) and f.name not in {Path(k).name for k in keep}:
+            if f.is_file() and not f.is_symlink() and f.name not in (MANIFEST, PROGRESS) and f.name not in names:
                 f.unlink()
     _write_json(inc / PROGRESS, prog)
     tmp = inc / (MANIFEST + ".tmp")
     tmp.write_bytes(raw)
     os.replace(tmp, old)
+    return True
 
 
 def _fetch_part(inc, get, part, prog, left):
@@ -136,9 +167,10 @@ def _budget_stop(part, left):
           "(another day) to carry on.", flush=True)
 
 
-def fetch(dest, get, max_bytes):
+def fetch(dest, get, max_bytes, restart=False):
     """Fetch the parts not yet on the drive, in manifest order, whole parts
-    within `max_bytes` (None: no cap)."""
+    within `max_bytes` (None: no cap). `restart` lets a different manifest
+    (a new job) replace the drive's."""
     dest = Path(dest)
     lock = snap._lock(dest)
     if lock is None:
@@ -154,8 +186,13 @@ def fetch(dest, get, max_bytes):
                 return 1
         inc = _incoming(dest)
         inc.mkdir(exist_ok=True)
-        prog = _load_progress(inc)
-        _adopt(inc, raw, manifest, prog)
+        try:
+            prog = _load_progress(inc)
+        except ValueError as e:
+            print(f"{e}: move it aside and run snapshot-fetch again.", flush=True)
+            return 1
+        if not _adopt(inc, raw, manifest, prog, restart):
+            return 1
         left, fetched = max_bytes, 0
         for arc in manifest["archives"]:
             if arc["name"] in prog["unpacked"]:
@@ -212,10 +249,13 @@ def unpack(dest):
         inc = _incoming(dest)
         try:
             manifest = _load_manifest(inc / MANIFEST)
+            prog = _load_progress(inc)
         except FileNotFoundError:
             print(f"No {inc / MANIFEST}: run snapshot-fetch first.", flush=True)
             return 1
-        prog = _load_progress(inc)
+        except ValueError as e:
+            print(f"{e}. Nothing was unpacked.", flush=True)
+            return 1
         todo = [a for a in manifest["archives"] if a["name"] not in prog["unpacked"]]
         missing = [p["key"] for a in todo for p in a["parts"] if not _have(inc, p, prog)]
         if missing:

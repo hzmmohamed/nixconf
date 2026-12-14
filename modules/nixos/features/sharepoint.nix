@@ -834,9 +834,11 @@ in {
                                           already running, 6 sign-in missing)
           snapshot-status <dest> [--json] counts per status, bytes, current row, last
                                           failures, whether the unit runs
-          snapshot-fetch <dest> --bucket <b> [--max-transfer <20G>] [--allow-not-mount]
+          snapshot-fetch <dest> --bucket <b> [--max-transfer <20G>] [--restart]
+                         [--allow-not-mount]
                                           fetch a snapshot job's parts from S3, whole parts
-                                          within the budget (exit 7: run again later)
+                                          within the budget (exit 7: run again later);
+                                          a new job in the bucket needs --restart
           snapshot-unpack <dest> [--allow-not-mount]
                                           unpack the fetched parts into the snapshot layout
           snapshot-app-setup              store the app-only credentials (asks for the

@@ -80,8 +80,8 @@ class FetchCase(unittest.TestCase):
             code = fn(*a)
         return code, out.getvalue()
 
-    def fetch(self, max_bytes=None):
-        return self.run_quiet(sf.fetch, self.dest, self.bucket.get, max_bytes)
+    def fetch(self, max_bytes=None, restart=False):
+        return self.run_quiet(sf.fetch, self.dest, self.bucket.get, max_bytes, restart)
 
     def unpack(self):
         return self.run_quiet(sf.unpack, self.dest)
@@ -218,19 +218,66 @@ class TestFetchUnpack(FetchCase):
         self.assertEqual(self.fetch()[0], 0)
         self.assertEqual(self.bucket.parts(), [])
 
-    def test_new_job_starts_over_keeping_same_parts(self):
-        self.pack()
+    def new_job(self):
+        self.manifest["created"] = "2026-12-01T00:00:00+00:00"
+        (self.bucket.root / "manifest.json").write_text(json.dumps(self.manifest))
         self.assertEqual(self.fetch()[0], 0)
         self.assertEqual(self.unpack()[0], 0)
         (self.src / "-dash/Docs/y").write_bytes(b"changed")
         self.manifest = sp.pack(self.src, self.bucket.put, part_bytes=PART)
+        self.manifest["created"] = "2026-12-14T00:00:00+00:00"
         (self.bucket.root / "manifest.json").write_text(json.dumps(self.manifest))
         self.bucket.calls.clear()
-        self.assertEqual(self.fetch()[0], 0)
-        self.assertEqual(self.progress()["unpacked"], [])
+
+    def test_new_job_refused_without_restart(self):
+        self.pack()
+        self.new_job()
+        (self.incoming / "stray.tmp").write_bytes(b"x")
+        before = sorted(p.name for p in self.incoming.iterdir())
+        prog = self.progress()
+        code, out = self.fetch()
+        self.assertEqual(code, 1)
+        self.assertIn("2026-12-01T00:00:00+00:00", out)
+        self.assertIn("2026-12-14T00:00:00+00:00", out)
+        self.assertIn("--restart", out)
+        self.assertEqual(self.bucket.parts(), [])
+        self.assertEqual(sorted(p.name for p in self.incoming.iterdir()), before)
+        self.assertEqual(self.progress(), prog)
+
+    def test_new_job_restart_keeps_same_parts(self):
+        self.pack()
+        self.new_job()
+        (self.incoming / "stray.tmp").write_bytes(b"x")
+        (self.incoming / "a-dir").mkdir()
+        self.assertEqual(self.fetch(restart=True)[0], 0)
+        self.assertFalse((self.incoming / "stray.tmp").exists())
+        self.assertTrue((self.incoming / "a-dir").is_dir())
         self.assertEqual(sorted(self.bucket.parts()), sorted(self.all_keys()))
         self.assertEqual(self.unpack()[0], 0)
         self.assertEqual((self.dest / "-dash/Docs/y").read_bytes(), b"changed")
+
+    def test_corrupt_progress(self):
+        self.pack()
+        self.assertEqual(self.fetch()[0], 0)
+        (self.incoming / "progress.json").write_text('{"verified": ')
+        code, out = self.fetch()
+        self.assertEqual(code, 1)
+        self.assertIn("progress.json is corrupt", out)
+        code, out = self.unpack()
+        self.assertEqual(code, 1)
+        self.assertIn("progress.json is corrupt", out)
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir()), ["_snapshot"])
+
+    def test_corrupt_drive_manifest(self):
+        self.pack()
+        self.assertEqual(self.fetch()[0], 0)
+        (self.incoming / "manifest.json").write_text("not json")
+        code, out = self.unpack()
+        self.assertEqual(code, 1)
+        self.assertIn("manifest.json is corrupt", out)
+        code, out = self.fetch()
+        self.assertEqual(code, 1)
+        self.assertIn("created unreadable", out)
 
     def test_unknown_manifest_keys_ignored(self):
         self.pack()
@@ -269,8 +316,8 @@ class TestCli(FetchCase):
     def test_cli_wires_bucket_and_budget(self):
         seen = {}
 
-        def fake_fetch(dest, get, max_bytes):
-            seen.update(dest=dest, max_bytes=max_bytes)
+        def fake_fetch(dest, get, max_bytes, restart):
+            seen.update(dest=dest, max_bytes=max_bytes, restart=restart)
             return 7
 
         orig = sf.fetch
@@ -279,7 +326,9 @@ class TestCli(FetchCase):
         code, _ = self.cli("snapshot-fetch", str(self.dest), "--bucket", "b", "--max-transfer", "20G",
                            "--allow-not-mount")
         self.assertEqual(code, 7)
-        self.assertEqual(seen, {"dest": self.dest, "max_bytes": 20 * 2**30})
+        self.assertEqual(seen, {"dest": self.dest, "max_bytes": 20 * 2**30, "restart": False})
+        self.cli("snapshot-fetch", str(self.dest), "--bucket", "b", "--restart", "--allow-not-mount")
+        self.assertEqual(seen, {"dest": self.dest, "max_bytes": None, "restart": True})
 
 
 if __name__ == "__main__":
