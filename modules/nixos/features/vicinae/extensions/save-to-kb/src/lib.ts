@@ -1,6 +1,6 @@
 // "Save to kb": the pure parts (which clipboard text is a link, a page's
 // title, the name when there is none, the form's checks, kb's argv) and the
-// one process call, `kb add Item <name> --url <link> --why -`, the why on
+// one process call, `kb add item <name> --url <link> --why -`, the why on
 // stdin so it never shows in a process list.
 import { spawn } from "node:child_process";
 
@@ -60,7 +60,7 @@ export function problems(f: Fields): Partial<Record<keyof Fields, string>> {
 	return out;
 }
 
-export const addArgs = (name: string, link: string) => ["add", "Item", name, "--url", link, "--why", "-"];
+export const addArgs = (name: string, link: string) => ["add", "item", name, "--url", link, "--why", "-"];
 
 // Run kb with stdin; its stdout, or its stderr as the error.
 export function runKb(args: string[], stdin: string, bin = KB): Promise<string> {
