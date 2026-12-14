@@ -111,7 +111,7 @@ The bucket keeps the archives (`prevent_destroy`; Deep Archive after 90 days). D
 ## If the verdict was "incomplete": a second run
 
 Seed from what AWS got (unpack first, step 6), re-put the token, apply the job with a new `rev`
-(or `tofu apply -replace=...` on the instance; see `tofu state list`):
+(or `tofu -chdir=infra/aws/sharepoint-snapshot/job apply -replace=aws_instance.job`):
 
 ```bash
 aws s3 cp "$D/_snapshot/state.json" "s3://$B/seed/state.json"
