@@ -1249,3 +1249,5 @@ automatically.
 - [ ] Phone: ntfy app → subscribe to `http://butternut.tail1a9f7c.ts.net:2586/media` (imports, upgrades, failures)
 - [ ] TV (Samsung, Tizen 6): Apps → "Jellyfin", server `http://<butternut LAN IP>:8096`
 - [ ] When the AWS VPN hands over `wg.conf`: `sops secrets/butternut/media-vpn.yaml` (key `wg_conf: |` + the whole config indented), `git add` + commit it, `just deploy butternut`, then check `doas ip netns exec wg curl -s https://ifconfig.me` shows the VPN's IP
+
+- [ ] SharePoint snapshot in AWS (one-off, ~$5-15): follow `docs/plans/2026-12-14-sharepoint-snapshot-aws-runbook.md` after the PR merges (smoke test, bucket, token, job, fetch, destroy)
