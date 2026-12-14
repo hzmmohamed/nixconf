@@ -81,6 +81,8 @@ resource "aws_instance" "job" {
     volume_size           = var.root_volume_gib
     encrypted             = true
     delete_on_termination = true
+    # default_tags don't reach root volumes: tag it for the budget filter.
+    tags = { Name = "sharepoint-snapshot-job-root", Project = var.cost_tag }
   }
 
   tags = { Name = "sharepoint-snapshot-job" }
