@@ -802,6 +802,11 @@ def cmd_snapshot_unpack(a):
     return _drive_cmd(a, sf.unpack)
 
 
+def cmd_snapshot_job(a):
+    import sp_snapshot_job as job
+    return job.run_job(Path(a.root), a.bucket, a.param, int(a.deadline_hours * 3600), log=Path(a.log))
+
+
 def _size(s):
     import argparse
     import sp_snapshot_fetch as sf
@@ -837,5 +842,13 @@ def register(sub):
     q.add_argument("dest")
     q.add_argument("--allow-not-mount", action="store_true")
     q.set_defaults(fn=cmd_snapshot_unpack)
+    # No help: unlisted, like the internal record-* verbs. The one-off cloud run (sharepoint-snapshot-job).
+    q = sub.add_parser("snapshot-job")
+    q.add_argument("--bucket", required=True)
+    q.add_argument("--param", required=True, help="SSM parameter holding `rclone config show <remote>`")
+    q.add_argument("--root", default="/var/lib/snapshot")
+    q.add_argument("--deadline-hours", type=float, default=20)
+    q.add_argument("--log", default="/var/log/snapshot-job.log", help="the file the job's output goes to")
+    q.set_defaults(fn=cmd_snapshot_job)
     q = sub.add_parser("snapshot-app-setup", help="store the app-only credentials and test them")
     q.set_defaults(fn=cmd_snapshot_app_setup)

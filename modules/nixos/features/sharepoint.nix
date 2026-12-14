@@ -1722,6 +1722,13 @@ in {
     };
   };
   perSystem = {pkgs, ...}: {
+    # The one-off cloud snapshot (docs/plans/2026-12-14-sharepoint-snapshot-aws-design.md):
+    # an EC2 box `nix run`s it as root; it snapshots, packs to S3 and powers off.
+    packages.sharepoint-snapshot-job = pkgs.writeShellApplication {
+      name = "sharepoint-snapshot-job";
+      runtimeInputs = [(mkCore pkgs {} [pkgs.zstd pkgs.gnutar pkgs.awscli2 pkgs.coreutils])];
+      text = ''exec sharepoint-core snapshot-job "$@"'';
+    };
     checks.sharepoint = pkgs.runCommand "sharepoint-check" {nativeBuildInputs = [pkgs.python3 pkgs.rclone pkgs.jq pkgs.zstd pkgs.gnutar];} ''
       cp -r ${./sharepoint} sharepoint
       export HOME=$TMPDIR
