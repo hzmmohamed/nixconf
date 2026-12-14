@@ -86,6 +86,13 @@
 # in sp_snapshot.run's docstring (0 complete, 1 incomplete, 3 full, 4 drive
 # gone, 5 already running, 6 sign-in).
 #
+# The AWS route (office line on a data quota): `snapshot-job` copies in AWS
+# and leaves tar+zstd parts of 1 GiB on S3 (sp_snapshot_pack.py, manifest.json
+# last); `snapshot-fetch <dest> --bucket B --max-transfer 20G` brings whole,
+# sha256-checked parts into <dest>/_snapshot/incoming/ in capped rounds (exit
+# 7: budget reached, run again), and `snapshot-unpack <dest>` extracts them
+# into the same layout, deleting only its own parts (sp_snapshot_fetch.py).
+#
 # Backups keep a journal per run (journal/<stamp>.txt: + added, * changed,
 # - deleted): `sharepoint changes|versions|restore` (restore copies to
 # ~/Restored/<backup>/, never overwriting). Over budget, a run prunes the
@@ -350,7 +357,7 @@ in {
         then "1"
         else "0";
     };
-    core = mkCore pkgs coreEnv [self.packages.${pkgs.stdenv.hostPlatform.system}.agent-net];
+    core = mkCore pkgs coreEnv [self.packages.${pkgs.stdenv.hostPlatform.system}.agent-net pkgs.zstd pkgs.gnutar pkgs.awscli2];
     syncRun = mkSyncRun pkgs core cfg.syncDir;
 
     # Exit 0 when the remote exists in rclone.conf: an ExecCondition, so a
@@ -827,6 +834,13 @@ in {
                                           already running, 6 sign-in missing)
           snapshot-status <dest> [--json] counts per status, bytes, current row, last
                                           failures, whether the unit runs
+          snapshot-fetch <dest> --bucket <b> [--max-transfer <20G>] [--restart]
+                         [--allow-not-mount]
+                                          fetch a snapshot job's parts from S3, whole parts
+                                          within the budget (exit 7: run again later);
+                                          a new job in the bucket needs --restart
+          snapshot-unpack <dest> [--allow-not-mount]
+                                          unpack the fetched parts into the snapshot layout
           snapshot-app-setup              store the app-only credentials (asks for the
                                           secret on a terminal) and test them
           add [remote] [site] [library]   pick a site, then a library, and connect it
@@ -1016,7 +1030,7 @@ in {
             # Working copies (sp_drafts.py): allow-list checked in the core.
             exec sharepoint-core "$@"
             ;;
-          open | search | doctor | snapshot | snapshot-status | snapshot-app-setup)
+          open | search | doctor | snapshot | snapshot-status | snapshot-fetch | snapshot-unpack | snapshot-app-setup)
             verb=$1
             shift
             exec sharepoint-core "$verb" "$@"
@@ -1708,7 +1722,14 @@ in {
     };
   };
   perSystem = {pkgs, ...}: {
-    checks.sharepoint = pkgs.runCommand "sharepoint-check" {nativeBuildInputs = [pkgs.python3 pkgs.rclone pkgs.jq];} ''
+    # The one-off cloud snapshot (docs/plans/2026-12-14-sharepoint-snapshot-aws-design.md):
+    # an EC2 box `nix run`s it as root; it snapshots, packs to S3 and powers off.
+    packages.sharepoint-snapshot-job = pkgs.writeShellApplication {
+      name = "sharepoint-snapshot-job";
+      runtimeInputs = [(mkCore pkgs {} [pkgs.zstd pkgs.gnutar pkgs.awscli2 pkgs.coreutils])];
+      text = ''exec sharepoint-core snapshot-job "$@"'';
+    };
+    checks.sharepoint = pkgs.runCommand "sharepoint-check" {nativeBuildInputs = [pkgs.python3 pkgs.rclone pkgs.jq pkgs.zstd pkgs.gnutar];} ''
       cp -r ${./sharepoint} sharepoint
       export HOME=$TMPDIR
       export SHAREPOINT_SYNC_RUN=${pkgs.lib.getExe (mkSyncRun pkgs (mkCore pkgs {} []) "data/sharepoint")}

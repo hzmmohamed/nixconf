@@ -1,0 +1,21 @@
+#!/run/current-system/sw/bin/bash
+# Runs as root via amazon-init. The job uploads /var/log/snapshot-job.log as
+# job.log and powers the box off at the end.
+export HOME=/root
+export AWS_DEFAULT_REGION=${region}
+export PATH=/run/current-system/sw/bin:$PATH
+set -o pipefail
+
+# Backstop: a failed start (bad rev, GitHub or eval error) still ends the
+# box within 24 h (shutdown behaviour = terminate).
+shutdown -h +1440
+
+# Output goes to the log file (uploaded as job.log) and the console
+# (aws ec2 get-console-output).
+nix --extra-experimental-features 'nix-command flakes' run github:hzmmohamed/nixconf/${rev}#sharepoint-snapshot-job -- --bucket ${bucket} --param ${param} 2>&1 | tee -a /var/log/snapshot-job.log > /dev/console
+status=$?
+if [ "$status" -ne 0 ]; then
+  echo "snapshot-job exited $status (1 = incomplete snapshot; see job.log), powering off" | tee -a /var/log/snapshot-job.log > /dev/console
+  poweroff
+fi
+exit "$status"
