@@ -67,16 +67,30 @@ def _snapshot(popen, root, remote, conf, deadline_s):
     env = dict(os.environ, SHAREPOINT_ACCOUNT_REMOTE=remote, RCLONE_CONFIG=str(conf))
     p = popen([core, "snapshot", str(root), "--foreground", "--allow-not-mount"], env=env)
     try:
-        return p.wait(timeout=deadline_s)
-    except subprocess.TimeoutExpired:
-        say(f"deadline ({deadline_s}s) reached: stopping the snapshot")
-        p.send_signal(signal.SIGTERM)
-    try:
-        return p.wait(timeout=STOP_GRACE)
-    except subprocess.TimeoutExpired:
-        say("snapshot did not stop: killing it")
-        p.kill()
-        return p.wait()
+        try:
+            return p.wait(timeout=deadline_s)
+        except subprocess.TimeoutExpired:
+            say(f"deadline ({deadline_s}s) reached: stopping the snapshot")
+            p.send_signal(signal.SIGTERM)
+        try:
+            return p.wait(timeout=STOP_GRACE)
+        except subprocess.TimeoutExpired:
+            say("snapshot did not stop: killing it")
+            p.kill()
+            return p.wait()
+    except BaseException:  # the job itself is stopping (SIGTERM): stop the snapshot too
+        if p.poll() is None:
+            p.send_signal(signal.SIGTERM)
+            try:
+                p.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        raise
+
+
+def _on_term(signum, frame):
+    say("SIGTERM: cleaning up and powering off")
+    raise SystemExit(143)
 
 
 class _LogUploader:
@@ -114,6 +128,10 @@ def run_job(root, bucket, param, deadline_s, run=subprocess.run, popen=subproces
     root, conf = Path(root), conf_path()
     uploader = _LogUploader(run, bucket, Path(log), log_every)
     code = 1
+    # The 24 h `shutdown` SIGTERMs the job: unwind through `finally` (conf
+    # removed, job.log uploaded, poweroff) instead of dying on the spot.
+    main = threading.current_thread() is threading.main_thread()
+    old = signal.signal(signal.SIGTERM, _on_term) if main else None
     try:
         uploader.start()
         r = run(["shutdown", "-h", "+1440"])
@@ -147,9 +165,18 @@ def run_job(root, bucket, param, deadline_s, run=subprocess.run, popen=subproces
         code = 1
         return code
     finally:
+        if main:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a second SIGTERM must not cut the cleanup short
         try:
             conf.unlink(missing_ok=True)
         except OSError as e:
             say(f"could not remove {conf}: {e}")
         uploader.finish()
-        run(["poweroff"])
+        try:
+            r = run(["poweroff"])
+            if r.returncode:
+                say(f"poweroff exited {r.returncode}")
+        except OSError as e:
+            say(f"poweroff failed: {e}")
+        if main:
+            signal.signal(signal.SIGTERM, old)

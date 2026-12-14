@@ -126,11 +126,12 @@ class JobCase(unittest.TestCase):
 
     def run_job(self, deadline_s=60, pack=None):
         err = io.StringIO()
-        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
-            code = job.run_job(self.root, "bkt", "/sp/conf", deadline_s,
-                               log=self.log, pack=pack or self.fake_pack)
-        self.output = err.getvalue()
-        return code
+        try:
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
+                return job.run_job(self.root, "bkt", "/sp/conf", deadline_s,
+                                   log=self.log, pack=pack or self.fake_pack)
+        finally:
+            self.output = err.getvalue()
 
     def aws_keys(self):
         """The S3 keys `aws s3 cp` wrote to, in order."""
@@ -253,12 +254,53 @@ class RunJob(JobCase):
 
 class LogUploader(JobCase):
     def test_uploads_periodically(self):
-        self.core(0, sleep=1.0)
+        # >= 1 periodic upload (0.2 s period, 3 s snapshot) + the final one;
+        # loose on purpose, for a loaded builder.
+        self.core(0, sleep=3.0)
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
             job.run_job(self.root, "bkt", "/sp/conf", 60, log=self.log,
                         pack=self.fake_pack, log_every=0.2)
-        self.assertGreaterEqual(self.aws_keys().count("job.log"), 3)
+        self.assertGreaterEqual(self.aws_keys().count("job.log"), 2)
+
+
+class JobSignalled(JobCase):
+    def test_sigterm_still_cleans_up(self):
+        """The 24 h shutdown SIGTERMs the job mid-run: finally still runs."""
+        import signal
+        import threading
+        import time
+        self.core(0, sleep=30)
+        calls = self.fb.calls_dir / "core.jsonl"
+
+        def kill_when_running():
+            end = time.time() + 20
+            while not calls.exists() and time.time() < end:
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        before = signal.getsignal(signal.SIGTERM)
+        threading.Thread(target=kill_when_running, daemon=True).start()
+        with self.assertRaises(SystemExit) as cm:
+            self.run_job()
+        self.assertEqual(cm.exception.code, 143)
+        self.assertEqual(self.termfile.read_text(), "TERM")  # the snapshot was stopped too
+        self.assertEqual(self.packed, [])
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        self.assert_ended()
+
+    def test_poweroff_failure_logged(self):
+        self.fb.add("poweroff", exit=1)
+        self.core(0)
+        self.assertEqual(self.run_job(), 0)
+        self.assertIn("poweroff exited 1", self.output)
+
+    def test_poweroff_missing_logged(self):
+        (self.fb.bin_dir / "poweroff").unlink()
+        os.environ["PATH"] = str(self.fb.bin_dir) + ":" + os.path.dirname(sys.executable)
+        self.core(0)
+        self.assertEqual(self.run_job(), 0)
+        self.assertIn("poweroff failed", self.output)
 
 
 class Cli(unittest.TestCase):
