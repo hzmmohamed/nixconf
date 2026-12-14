@@ -115,9 +115,9 @@ aws sso login --profile $AWS_PROFILE
 sharepoint snapshot-fetch $D --bucket $B --max-transfer 18G --allow-not-mount
 ```
 
-`--max-transfer` sizes are binary (20G = 21.5 GB) and TLS overhead is not counted, so leave a
-margin below the 100 GB/month free egress. Exit 7 = budget reached: run it again another day
-(egress is $0.09/GB after 100 GB/month).
+Pick `--max-transfer` from what the office quota leaves for the day. Sizes are binary
+(18G = 19.3 GB) and TLS overhead (a few %) isn't counted, so leave a margin. Exit 7 = budget
+reached: run it again another day. (AWS egress: first 100 GB/month free, then $0.09/GB.)
 Exit 1 with "not the one on the drive": a different run is in the bucket; add `--restart` only if
 that is intended. When it exits 0:
 
