@@ -31,7 +31,8 @@ down on the user's schedule.
   keeps working.
 - Goal: downloads in capped chunks (`--max-transfer`), each part checksummed,
   safe to stop and resume; unpack everything with one command.
-- Goal: nothing left running or stored in AWS afterwards.
+- Goal: nothing left running in AWS afterwards. The archives stay in S3 as
+  an off-site copy.
 - Non-goal: encryption of the archives (company data, plain files, decided
   earlier); repeated/incremental backups; app-only auth (still not approved).
 - Anti-goal: a backup that claims more coverage than it has (the manifest must
@@ -55,8 +56,14 @@ state bucket as fern), so it can be destroyed on its own. The user runs
 `tofu apply` / `destroy`; agents never do.
 
 - **Bucket** `tfc-sharepoint-snapshot-<account id>`: public access blocked,
-  SSE-S3, lifecycle: expire all objects after 30 days, abort incomplete
-  multipart uploads after 1 day.
+  SSE-S3, versioning on, `prevent_destroy`. **The archives never expire**
+  (user's decision): they stay as the off-site copy. Lifecycle: abort
+  incomplete multipart uploads after 1 day; `archives/` moves to Glacier Deep
+  Archive after 90 days (the builder's call, so the downloads have time to
+  finish first; ~$0.27/month for 150 GB instead of ~$3.7, but restoring
+  takes 12 h and costs ~$0.02/GB).
+  The bucket lives in its own tofu root (`infra/aws/sharepoint-snapshot/bucket/`)
+  so destroying the job's resources never touches it.
 - **SSM parameter** `/sharepoint-snapshot/rclone-conf` (SecureString, standard
   tier, free): **not created by tofu** (it would land in the state); the user
   puts it with the AWS CLI (below).
@@ -148,7 +155,7 @@ race on the state.
 4. Once `job.log` shows the copy running: delete the SSM parameter.
 5. When `manifest.json` appears: `snapshot-fetch` in chunks, then
    `snapshot-unpack`.
-6. `tofu destroy` (empties and removes the bucket).
+6. `tofu destroy` in the job root (instance, role, SG). The bucket root stays.
 
 ## Cost (eu-central-1, rough)
 
@@ -156,7 +163,7 @@ race on the state.
 |---|---|
 | m7i.large on-demand, ~6–12 h | ~$1–2 |
 | 250 GiB gp3 for that time | <$1 |
-| S3 storage, ≤150 GB for ≤1 month | ~$3.7 |
+| S3 storage, ≤150 GB: Standard for 90 days, then Deep Archive | ~$3.7/month, then ~$0.27/month |
 | Egress to Egypt, ≤180 GB at $0.09/GB, after 100 GB/month free | ~$0–8 |
 | SharePoint → AWS ingress, SSM standard parameter | free |
 | **Total** | **≈ $5–15** |
@@ -170,8 +177,8 @@ cover these resources: tag them the same way.
   and a second apply finishes it.
 - A refused sign-in ends the job at once. No separate smoke-test stage.
 - Partial rows on the drive: overlay, no deletes.
-- 1 GiB parts, zstd -3, on-demand m7i.large, 250 GiB data volume, 30-day
-  expiry.
+- 1 GiB parts, zstd -3, on-demand m7i.large, 250 GiB data volume, no
+  expiry, Deep Archive after 90 days.
 
 ## Left to the builder
 
