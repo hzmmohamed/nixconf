@@ -774,6 +774,43 @@ def cmd_snapshot_app_setup(a):
     return 0
 
 
+def _drive_cmd(a, body):
+    """Run `body(dest)` for a fetch/unpack verb: 4 when the drive is gone, before or during."""
+    dest = Path(os.path.abspath(a.dest))
+    if not _dest_ok(dest, a.allow_not_mount):
+        print(f"{dest} does not exist or is not a mount point.", file=sys.stderr)
+        return 4
+    try:
+        code = body(dest)
+    except OSError as e:
+        print(f"{dest}: {e.strerror or e}.", file=sys.stderr)
+        return 4 if _drive_gone(e, dest, a.allow_not_mount) else 1
+    if code and not _dest_ok(dest, a.allow_not_mount):
+        print(f"{dest} is gone or no longer a mount point: plug the drive in and run the same command again.",
+              file=sys.stderr)
+        return 4
+    return code
+
+
+def cmd_snapshot_fetch(a):
+    import sp_snapshot_fetch as sf
+    return _drive_cmd(a, lambda dest: sf.fetch(dest, sf.s3_get(a.bucket), a.max_transfer))
+
+
+def cmd_snapshot_unpack(a):
+    import sp_snapshot_fetch as sf
+    return _drive_cmd(a, sf.unpack)
+
+
+def _size(s):
+    import argparse
+    import sp_snapshot_fetch as sf
+    try:
+        return sf.parse_size(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
 def register(sub):
     q = sub.add_parser("snapshot", help="copy every site onto a drive, resumable (a transient user unit)")
     q.add_argument("dest")
@@ -788,5 +825,15 @@ def register(sub):
     q.add_argument("dest")
     q.add_argument("--json", action="store_true")
     q.set_defaults(fn=cmd_snapshot_status)
+    q = sub.add_parser("snapshot-fetch", help="fetch a snapshot's parts from S3 onto the drive, capped per round")
+    q.add_argument("dest")
+    q.add_argument("--bucket", required=True)
+    q.add_argument("--max-transfer", metavar="SIZE", type=_size, help="stop before going over SIZE (20G, 500M)")
+    q.add_argument("--allow-not-mount", action="store_true")
+    q.set_defaults(fn=cmd_snapshot_fetch)
+    q = sub.add_parser("snapshot-unpack", help="unpack the fetched parts into the snapshot layout")
+    q.add_argument("dest")
+    q.add_argument("--allow-not-mount", action="store_true")
+    q.set_defaults(fn=cmd_snapshot_unpack)
     q = sub.add_parser("snapshot-app-setup", help="store the app-only credentials and test them")
     q.set_defaults(fn=cmd_snapshot_app_setup)
