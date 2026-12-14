@@ -2,13 +2,20 @@
 # (docs/plans/2026-11-17-aws-sso-runbook.md, secrets design "AWS plan").
 #
 # preferences.aws.sso.enable renders the SSO part of ~/.aws/config from sops
-# (secrets/shared/aws-sso.yaml: account_id, start_url, region; the repo is
-# public, so none of them is in Nix code):
+# (secrets/shared/aws-sso.yaml: start_url, region and one account id per
+# account; the repo is public, so none of them is in Nix code):
 #
 #   [sso-session tfc]                    one login (`aws-login`) ...
 #   [profile tfc-admin]     -> Admin     ... for every profile below
-#   [profile tfc-operator]  -> Operator
+#   [profile tfc-operator]  -> Operator    (management account: account_id)
 #   [profile tfc-cloudbox]  -> CloudBox  (cloud-box picks it by default)
+#   [profile tfc-staging]   -> Admin     RouteLab staging    (staging_account_id)
+#   [profile tfc-prod]      -> Admin     RouteLab production (prod_account_id)
+#
+# The staging/prod member accounts are made by routelab's
+# infra/org/member-account.sh. A profile is rendered only once its account's
+# key is in the sops file (key names are plaintext there, values encrypted):
+# a sops secret whose key is missing would fail activation of every secret.
 #
 # How: a sops template (owner = user, 0400, /run/secrets/rendered/aws-sso-config)
 # holds that block; `aws-sso-config-sync` (home-manager activation, and every
@@ -35,6 +42,16 @@
     ph = config.sops.placeholder;
     renderedPath = config.sops.templates."aws-sso-config".path;
 
+    # Which account keys the sops file has: top-level YAML keys stay
+    # plaintext in a sops file.
+    sopsText = lib.optionalString present (builtins.readFile sopsFile);
+    hasKey = key: builtins.match "(.*\n)?${key}:.*" sopsText != null;
+    accountSecret = account: "aws-sso-account-${account}";
+    accountKey = account: cfg.accounts.${account} or (throw "preferences.aws.sso: unknown account `${account}`");
+    readyProfiles = lib.filterAttrs (_: p: hasKey (accountKey p.account)) cfg.profiles;
+    missingProfiles = lib.filterAttrs (_: p: !(hasKey (accountKey p.account))) cfg.profiles;
+    usedAccounts = lib.unique (lib.mapAttrsToList (_: p: p.account) readyProfiles);
+
     block =
       ''
         [sso-session ${cfg.session}]
@@ -42,16 +59,21 @@
         sso_region = ${ph."aws-sso-region"}
         sso_registration_scopes = sso:account:access
       ''
-      + lib.concatStrings (lib.mapAttrsToList (profile: role: ''
+      + lib.concatStrings (lib.mapAttrsToList (profile: p: ''
 
           [profile ${profile}]
           sso_session = ${cfg.session}
-          sso_account_id = ${ph."aws-sso-account-id"}
-          sso_role_name = ${role}
+          sso_account_id = ${ph.${accountSecret p.account}}
+          sso_role_name = ${p.role}
           region = ${ph."aws-sso-region"}
           output = json
         '')
-        cfg.profiles);
+        readyProfiles);
+
+    # Section headers the managed block owns: copies of them written by hand
+    # (e.g. the profile routelab's member-account.sh prints) are dropped, as
+    # the AWS CLI refuses a config with a duplicate section.
+    managedSections = ["sso-session ${cfg.session}"] ++ map (p: "profile ${p}") (lib.attrNames readyProfiles);
 
     configSync = pkgs.writeShellApplication {
       name = "aws-sso-config-sync";
@@ -71,11 +93,15 @@
         chmod 700 "$dir"
         rest=""
         if [ -e "$f" ]; then
-          # Everything outside the managed block.
-          rest=$(awk -v b="# BEGIN nixconf aws-sso" -v e="$end" '
+          # Everything outside the managed block, minus hand-written copies
+          # of its sections.
+          rest=$(awk -v b="# BEGIN nixconf aws-sso" -v e="$end" -v owned=${lib.escapeShellArg (lib.concatStringsSep "\n" managedSections)} '
+            BEGIN { n = split(owned, o, "\n"); for (i = 1; i <= n; i++) own["[" o[i] "]"] = 1 }
             index($0, b) == 1 { skip = 1; next }
             skip && $0 == e { skip = 0; next }
-            !skip { print }
+            skip { next }
+            /^[[:space:]]*\[/ { h = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", h); dup = (h in own) }
+            !dup { print }
           ' "$f" | cat -s)
         fi
         tmp=$(mktemp "$f.XXXXXX")
@@ -101,7 +127,7 @@
         # then who each profile is. (Headless / over ssh: --use-device-code.)
         aws-sso-config-sync
         aws sso login --sso-session ${cfg.session} "$@"
-        for p in ${lib.escapeShellArgs (lib.attrNames cfg.profiles)}; do
+        for p in ${lib.escapeShellArgs (lib.attrNames readyProfiles)}; do
           printf '%-14s ' "$p"
           aws sts get-caller-identity --profile "$p" --query Arn --output text 2>&1 |
             sed -E 's#.*assumed-role/AWSReservedSSO_([^_]+)_[^/]*/(.*)#\1 as \2#' || true
@@ -119,16 +145,51 @@
         default = "tfc";
         description = "Name of the `[sso-session]` all profiles share (`aws sso login --sso-session <name>`).";
       };
-      profiles = lib.mkOption {
+      accounts = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
+        default = {
+          management = "account_id";
+          staging = "staging_account_id";
+          prod = "prod_account_id";
+        };
+        description = ''
+          Account name -> key holding its account id in
+          secrets/shared/aws-sso.yaml. Profiles name an account from here.
+        '';
+      };
+      profiles = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.coercedTo lib.types.str (role: {inherit role;}) (lib.types.submodule {
+          options = {
+            role = lib.mkOption {
+              type = lib.types.str;
+              description = "Permission set name (sso_role_name).";
+            };
+            account = lib.mkOption {
+              type = lib.types.str;
+              default = "management";
+              description = "Account (a name in `accounts`) the profile signs in to.";
+            };
+          };
+        }));
         default = {
           tfc-admin = "Admin";
           tfc-operator = "Operator";
           tfc-cloudbox = "CloudBox";
+          tfc-staging = {
+            role = "Admin";
+            account = "staging";
+          };
+          tfc-prod = {
+            role = "Admin";
+            account = "prod";
+          };
         };
         description = ''
-          Profile name -> permission set name (sso_role_name). The permission
-          sets are created by scripts/aws-sso/setup.sh.
+          Profile name -> permission set name (sso_role_name), or
+          `{ role; account; }` for a profile in another account. The
+          permission sets are created by scripts/aws-sso/setup.sh; the
+          member accounts' Admin assignments by routelab's
+          infra/org/member-account.sh.
         '';
       };
     };
@@ -142,27 +203,36 @@
 
         environment.variables.AWS_VAULT_BACKEND = "file";
 
-        warnings = lib.optional (cfg.enable && !present) ''
-          preferences.aws.sso.enable: secrets/shared/aws-sso.yaml is missing (or not git-added),
-          so no SSO profiles are rendered. Create it: bash scripts/aws-sso/store-config.sh
-        '';
+        warnings =
+          lib.optional (cfg.enable && !present) ''
+            preferences.aws.sso.enable: secrets/shared/aws-sso.yaml is missing (or not git-added),
+            so no SSO profiles are rendered. Create it: bash scripts/aws-sso/store-config.sh
+          ''
+          ++ lib.optional (on && missingProfiles != {}) ''
+            preferences.aws.sso: not rendering ${lib.concatStringsSep ", " (lib.attrNames missingProfiles)}:
+            secrets/shared/aws-sso.yaml has no ${lib.concatStringsSep "/" (lib.unique (lib.mapAttrsToList (_: p: accountKey p.account) missingProfiles))}
+            (docs/plans/2026-11-17-aws-sso-runbook.md, "Member accounts").
+          '';
       }
 
       (lib.mkIf on {
-        sops.secrets = {
-          "aws-sso-account-id" = {
-            inherit sopsFile;
-            key = "account_id";
+        sops.secrets =
+          lib.listToAttrs (map (account:
+            lib.nameValuePair (accountSecret account) {
+              inherit sopsFile;
+              key = accountKey account;
+            })
+          usedAccounts)
+          // {
+            "aws-sso-start-url" = {
+              inherit sopsFile;
+              key = "start_url";
+            };
+            "aws-sso-region" = {
+              inherit sopsFile;
+              key = "region";
+            };
           };
-          "aws-sso-start-url" = {
-            inherit sopsFile;
-            key = "start_url";
-          };
-          "aws-sso-region" = {
-            inherit sopsFile;
-            key = "region";
-          };
-        };
 
         sops.templates."aws-sso-config" = {
           content = block;
