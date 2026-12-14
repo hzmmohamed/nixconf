@@ -178,6 +178,12 @@
     # Desktop shell: "waybar" (waybar + swaync) or "noctalia" (Noctalia v5).
     preferences.desktopShell = "waybar";
 
+    # Vault history here too (staggered Syncthing versions, a year): maple,
+    # the other keeper, had been offline since 2026-11-17 when a conflicting
+    # save had to be traced (2026-12-15), so no old copy existed anywhere.
+    # butternut is always on and syncs without a session, so it keeps one.
+    preferences.vault.keepVersions = true;
+
     # Battery status for hazel's watcher (café: headless, unplugged).
     preferences.batteryAlert.serve.enable = true;
 
