@@ -35,8 +35,11 @@ resource "aws_s3_bucket_versioning" "snapshot" {
   }
 }
 
-# Nothing expires. Incomplete multipart uploads are aborted; archives go to
-# Deep Archive after 90 days (time to finish the downloads first).
+# Current archives never expire. Incomplete multipart uploads are aborted;
+# archives go to Deep Archive after 90 days (time to finish the downloads
+# first). Noncurrent versions (overwritten by a re-run) of archives go to Deep
+# Archive after 30 days; those of everything else (job.log, manifest, seed)
+# expire after 30 days.
 resource "aws_s3_bucket_lifecycle_configuration" "snapshot" {
   bucket = aws_s3_bucket.snapshot.id
 
@@ -65,6 +68,61 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshot" {
     transition {
       days          = 90
       storage_class = "DEEP_ARCHIVE"
+    }
+  }
+
+  rule {
+    id     = "archives-noncurrent-to-deep-archive"
+    status = "Enabled"
+
+    filter {
+      prefix = "archives/"
+    }
+
+    noncurrent_version_transition {
+      noncurrent_days = 30
+      storage_class   = "DEEP_ARCHIVE"
+    }
+  }
+
+  # Prefix filters can't exclude, so list the other prefixes. Everything the
+  # job writes outside archives/ is job.log, manifest.json and seed/.
+  rule {
+    id     = "other-noncurrent-expire"
+    status = "Enabled"
+
+    filter {
+      prefix = "seed/"
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+  }
+
+  rule {
+    id     = "job-log-noncurrent-expire"
+    status = "Enabled"
+
+    filter {
+      prefix = "job.log"
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+  }
+
+  rule {
+    id     = "manifest-noncurrent-expire"
+    status = "Enabled"
+
+    filter {
+      prefix = "manifest.json"
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 30
     }
   }
 }

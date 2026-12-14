@@ -133,7 +133,7 @@ def _adopt(inc, raw, manifest, prog, restart):
     return True
 
 
-def _fetch_part(inc, get, part, prog, left):
+def _fetch_part(inc, get, part, prog, left, label=""):
     """Download one part, verify it, and once more if the copy is bad.
     Returns (code or None, bytes transferred)."""
     key, path = part["key"], _part_path(inc, part["key"])
@@ -143,6 +143,7 @@ def _fetch_part(inc, get, part, prog, left):
         if left is not None and part["bytes"] > left - spent:
             _budget_stop(part, left - spent)
             return 7, spent
+        print(f"{label}{key} {_mib(part['bytes'])}", flush=True)
         try:
             get(key, tmp)
         except Exception as e:  # noqa: BLE001  (aws exit, network: the run stops, a re-run resumes)
@@ -154,6 +155,7 @@ def _fetch_part(inc, get, part, prog, left):
             os.replace(tmp, path)
             prog["verified"][key] = part["sha256"]
             _write_json(inc / PROGRESS, prog)
+            print(f"{label}{key} verified", flush=True)
             return None, spent
         tmp.unlink()
         print(f"{key}: the download does not match the manifest" + (", fetching it again." if attempt == 1
@@ -194,19 +196,16 @@ def fetch(dest, get, max_bytes, restart=False):
         if not _adopt(inc, raw, manifest, prog, restart):
             return 1
         left, fetched = max_bytes, 0
-        for arc in manifest["archives"]:
-            if arc["name"] in prog["unpacked"]:
-                continue
-            for part in arc["parts"]:
-                if _have(inc, part, prog):
-                    continue
-                code, spent = _fetch_part(inc, get, part, prog, left)
-                fetched += spent
-                if left is not None:
-                    left -= spent
-                if code is not None:
-                    print(f"Fetched {_mib(fetched)} this round.", flush=True)
-                    return code
+        todo = [p for a in manifest["archives"] if a["name"] not in prog["unpacked"]
+                for p in a["parts"] if not _have(inc, p, prog)]
+        for i, part in enumerate(todo, 1):
+            code, spent = _fetch_part(inc, get, part, prog, left, f"[{i}/{len(todo)}] ")
+            fetched += spent
+            if left is not None:
+                left -= spent
+            if code is not None:
+                print(f"Fetched {_mib(fetched)} this round.", flush=True)
+                return code
         print(f"All parts are on the drive ({_mib(fetched)} fetched this round): run snapshot-unpack.",
               flush=True)
         return 0

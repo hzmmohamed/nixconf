@@ -1,6 +1,6 @@
 # SharePoint snapshot in AWS, parts to the TfC drive (2026-12-14)
 
-Status: **design, awaiting approval**. No code yet.
+Status: **approved 2026-12-14; built (see the runbook)**.
 
 ## Why
 
@@ -79,13 +79,13 @@ and `job/` (`nixconf/sharepoint-snapshot-job.tfstate`), same state bucket as fer
   SSE-S3, versioning on, `prevent_destroy`. **The archives never expire**
   (user's decision): they stay as the off-site copy. Lifecycle: abort
   incomplete multipart uploads after 1 day; `archives/` moves to Glacier Deep
-  Archive after 90 days (the builder's call, so the downloads have time to
+  Archive after 90 days (noncurrent versions: 30 days; noncurrent job.log, manifest and seed expire after 30 days) (the builder's call, so the downloads have time to
   finish first; ~$0.27/month for 150 GB instead of ~$3.7, but restoring
   takes 12 h and costs ~$0.02/GB).
   The bucket lives in its own tofu root (`infra/aws/sharepoint-snapshot/bucket/`)
   so destroying the job's resources never touches it.
-- **SSM parameter** `/sharepoint-snapshot/rclone-conf` (SecureString, standard
-  tier, free): **not created by tofu** (it would land in the state); the user
+- **SSM parameter** `/sharepoint-snapshot/rclone-conf` (SecureString,
+  Intelligent-Tiering: the rclone config may exceed Standard's 4 KB; a few cents if it goes Advanced): **not created by tofu** (it would land in the state); the user
   puts it with the AWS CLI (below).
 - **Instance**: official NixOS AMI (same lookup as `infra/aws/main.tf`),
   on-demand (a spot interruption would kill the job), `m7i.large` (2 vCPU,
@@ -109,19 +109,19 @@ and `job/` (`nixconf/sharepoint-snapshot-job.tfstate`), same state bucket as fer
    resumable), then packs what it has. Packing ~180 GiB at zstd -3 takes well
    under an hour, so the hard cap never cuts into packing.
 2. Read the rclone remote from SSM into `~/.config/rclone/rclone.conf`.
-3. Fetch `seed/state.json` from the bucket into `/data/snap/_snapshot/`, so
+3. Fetch `seed/state.json` from the bucket into `/var/lib/snapshot/_snapshot/`, so
    folder names stay the ones already assigned and the 17 done rows are
    skipped.
-4. Run the existing `sharepoint-core snapshot /data/snap --auth user`
+4. Run the existing `sharepoint-core snapshot /var/lib/snapshot --auth user`
    unchanged. If it exits 6 (sign-in refused: the tenant may block or flag a
    sign-in from an AWS IP through Conditional Access or risk policies, and we
    can't see those from here), the job uploads `job.log` and powers off at once,
    so a failed sign-in costs cents. That makes the first apply its own smoke test. It writes state, manifest.csv and README as today.
-5. Pack: one archive per top-level folder under `/data/snap` that the run
+5. Pack: one archive per top-level folder under `/var/lib/snapshot` that the run
    wrote (seeded done folders aren't on the box, so they aren't packed), and
    a last archive `_snapshot` (state, plan, manifest.csv, logs; never `lock`)
    plus `README.txt`. Each archive is
-   `tar -C /data/snap -cf - <folder> | zstd -3 -T0 | split -b 1G -d -a 4 --filter '<sha256 + aws s3 cp - …>'`
+   `tar -C /var/lib/snapshot -cf - <folder> | zstd -3 -T0 | split -b 1G -d -a 4 --filter '<sha256 + aws s3 cp - …>'`
    → `archives/<n>-<slug>.tar.zst.0000 …`.
 6. Upload `manifest.json` **last**: snapshot exit code and verdict, then per
    archive the folder, part keys, sizes and sha256s. Its presence means the
@@ -149,7 +149,7 @@ race on the state.
 
 ### Local side (new verbs on `sharepoint`)
 
-- `sharepoint snapshot-fetch <dest> --from s3://<bucket> [--max-transfer 20G]`:
+- `sharepoint snapshot-fetch <dest> --bucket <bucket> [--max-transfer 20G]`:
   reads `manifest.json`, downloads the parts not yet verified into
   `<dest>/_snapshot/incoming/` (the user's AWS SSO profile on butternut), checks
   each sha256, and re-fetches a bad part. It stops cleanly at the budget (exit 7,
@@ -186,7 +186,7 @@ race on the state.
 | 270 GiB gp3 for that time | <$1 |
 | S3 storage, ≤150 GB: Standard for 90 days, then Deep Archive | ~$3.7/month, then ~$0.27/month |
 | Egress to Egypt, ≤180 GB at $0.09/GB, after 100 GB/month free | ~$0–8 |
-| SharePoint → AWS ingress, SSM standard parameter | free |
+| SharePoint → AWS ingress, SSM parameter (cents at most) | free |
 | **Total** | **≈ $5–15** |
 
 The budget in `infra/aws/budget.tf` (filtered on the `Project` tag) should

@@ -3,22 +3,25 @@
 Design: `2026-12-14-sharepoint-snapshot-aws-design.md`. Code: `infra/aws/sharepoint-snapshot/`
 (`bucket/` stays, `job/` is destroyed after), `snapshot-job` / `snapshot-fetch` / `snapshot-unpack`
 in `modules/nixos/features/sharepoint/`. Run from butternut in the repo checkout; the PR must be
-merged and `origin/main` fetched before step 4.
+merged and `origin/main` fetched before step 4. `tofu` comes from the dev shell (`nix develop` in
+the repo) or `nix shell nixpkgs#opentofu`.
 
-Used throughout:
+Your shell is fish; blocks that need bash say so (`bash <<'EOF'`). Used throughout (fish):
 
-```bash
-export AWS_PROFILE=tfc-admin          # aws sso login --sso-session tfc  (IAM role + SSM + EC2)
-export D=/run/media/hfahmi/TfC/SharePoint-backup
+```fish
+set -x AWS_PROFILE tfc-admin          # aws sso login --profile tfc-admin  (IAM role + SSM + EC2)
+set -x D /run/media/hfahmi/TfC/SharePoint-backup
+set -x B (tofu -chdir=infra/aws/sharepoint-snapshot/bucket output -raw bucket_name)   # after step 2
 ```
 
 ## 0. Smoke test: tar + zstd onto the NTFS drive (before anything exists in AWS)
 
 Open question from review: does GNU tar exit 0 when it restores mtimes on ntfs3/ntfs-3g?
 
-```bash
+```fish
 bash <<'SMOKE'
 set -u
+D=/run/media/hfahmi/TfC/SharePoint-backup
 T=$(mktemp -d); mkdir -p "$T/a/b"; echo hi > "$T/a/b/f.txt"; touch -d '2020-01-01' "$T/a/b/f.txt"
 U="$D/_unpack-test"; mkdir -p "$U"
 tar -C "$T" -cf - a | zstd | zstd -d | tar -x -C "$U"
@@ -31,7 +34,7 @@ All exit codes must be 0 and the file present. If tar exits non-zero, stop: tell
 
 ## 1. Stop the local run
 
-```bash
+```fish
 systemctl --user stop sharepoint-snapshot
 ```
 
@@ -40,23 +43,29 @@ does not redo what the drive already has.
 
 ## 2. Bucket root (first apply creates the bucket)
 
-```bash
+```fish
 cd infra/aws/sharepoint-snapshot/bucket
 cp backend.hcl.example backend.hcl      # edit: the state bucket from infra/aws/backend.hcl
 tofu init -backend-config=backend.hcl
 tofu apply
-export B=$(tofu output -raw bucket_name)
+set -x B (tofu output -raw bucket_name)
 cd -
 ```
 
 ## 3. Seed and the SharePoint token
 
-```bash
+```fish
 aws s3 cp "$D/_snapshot/state.json" "s3://$B/seed/state.json"
-acct=$(rclone config dump | jq -r 'to_entries[] | select(.value.description=="sharepoint-nix-account") | .key')
-aws ssm put-parameter --type SecureString --name /sharepoint-snapshot/rclone-conf \
-  --value "$(rclone config show "$acct")"        # re-run: add --overwrite
+rclone config show sharepoint-account | aws ssm put-parameter --type SecureString \
+  --tier Intelligent-Tiering --name /sharepoint-snapshot/rclone-conf --value file:///dev/stdin
+# re-run: add --overwrite
 ```
+
+`sharepoint-account` is the module's default account remote (`auth.accountRemote` in
+`modules/nixos/features/sharepoint.nix`). If you changed it, check with
+`systemctl --user cat sharepoint-snapshot | grep SHAREPOINT_ACCOUNT_REMOTE` and use that name.
+The token never touches argv or a file. Intelligent-Tiering because the config may exceed the
+Standard tier's 4 KB (a few cents if it goes Advanced).
 
 This is your live SharePoint read token. Delete the parameter as soon as `job.log` shows the copy
 running (step 5). Never paste it anywhere.
@@ -65,55 +74,72 @@ running (step 5). Never paste it anywhere.
 
 `rev` must already be on GitHub: the box runs `nix run github:hzmmohamed/nixconf/<rev>`.
 
-```bash
+```fish
 cd infra/aws/sharepoint-snapshot/job
 cp backend.hcl.example backend.hcl                 # edit: state bucket
 cp job.auto.tfvars.example job.auto.tfvars         # edit: bucket_name = "$B", rev below
-git -C ../../../.. fetch origin && git -C ../../../.. rev-parse origin/main
+git -C ../../../.. fetch origin; and git -C ../../../.. rev-parse origin/main
 tofu init -backend-config=backend.hcl
 tofu apply
 cd -
 ```
 
+The box runs `nix run github:...#sharepoint-snapshot-job`; the flake's private SSH inputs are not
+fetched that way. If the console shows a fetch error about them, the box has already powered itself
+off (see step 5 for reading the console).
+
 ## 5. Watch, then delete the token
 
-```bash
+```fish
 aws s3 cp "s3://$B/job.log" - | tail -30
 aws ssm delete-parameter --name /sharepoint-snapshot/rclone-conf     # once the copy shows progress
+aws ec2 describe-instances --filters Name=tag:Name,Values=sharepoint-snapshot-job \
+  --query 'Reservations[].Instances[].State.Name'                     # running / terminated
 ```
 
 No `job.log` after a few minutes: `aws ec2 get-console-output --instance-id <id from tofu output> --latest --output text`.
-The box packs, uploads and terminates itself (also at the 20 h deadline).
+Rule: no `job.log` and nothing on the console 30 min after apply: `tofu destroy` in `job/`.
+The box packs, uploads and terminates itself (also at the 20 h deadline). When it exits non-zero
+it logs "snapshot-job exited N (1 = incomplete snapshot; see job.log), powering off".
+
+**Never `tofu apply` in `job/` again while fetching**: it starts a new job that overwrites the
+bucket's `manifest.json`.
 
 ## 6. Fetch to the drive, in rounds
 
-```bash
-sharepoint snapshot-fetch "$D" --bucket "$B" --max-transfer 20G --allow-not-mount
+Once `manifest.json` has appeared, destroy the job root right away, before any fetch round
+(step 7's command; the bucket stays). Then, each round:
+
+```fish
+aws sso login --profile $AWS_PROFILE
+sharepoint snapshot-fetch $D --bucket $B --max-transfer 18G --allow-not-mount
 ```
 
-Exit 7 = budget reached: run it again another day (egress is $0.09/GB after 100 GB/month).
+`--max-transfer` sizes are binary (20G = 21.5 GB) and TLS overhead is not counted, so leave a
+margin below the 100 GB/month free egress. Exit 7 = budget reached: run it again another day
+(egress is $0.09/GB after 100 GB/month).
 Exit 1 with "not the one on the drive": a different run is in the bucket; add `--restart` only if
 that is intended. When it exits 0:
 
-```bash
-sharepoint snapshot-unpack "$D" --allow-not-mount
-sharepoint snapshot-status "$D"
+```fish
+sharepoint snapshot-unpack $D --allow-not-mount
+sharepoint snapshot-status $D
 ```
 
 ## 7. Destroy the job root only
 
-```bash
-cd infra/aws/sharepoint-snapshot/job && tofu destroy; cd -
+```fish
+cd infra/aws/sharepoint-snapshot/job; and tofu destroy; cd -
 ```
 
-The bucket keeps the archives (`prevent_destroy`; Deep Archive after 90 days). Do not destroy `bucket/`.
+The bucket keeps the archives (`prevent_destroy`; Deep Archive after 90 days; noncurrent versions after 30). Do not destroy `bucket/`.
 
 ## If the verdict was "incomplete": a second run
 
 Seed from what AWS got (unpack first, step 6), re-put the token, apply the job with a new `rev`
 (or `tofu -chdir=infra/aws/sharepoint-snapshot/job apply -replace=aws_instance.job`):
 
-```bash
+```fish
 aws s3 cp "$D/_snapshot/state.json" "s3://$B/seed/state.json"
 # then step 3's put-parameter with --overwrite, then step 4
 ```
@@ -122,7 +148,7 @@ aws s3 cp "$D/_snapshot/state.json" "s3://$B/seed/state.json"
 
 Sign out sessions at myaccount.microsoft.com (Security info → Sign out everywhere), then on butternut:
 
-```bash
+```fish
 sharepoint login
 ```
 

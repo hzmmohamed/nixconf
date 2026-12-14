@@ -15,7 +15,7 @@ shutdown -h +1440
 nix --extra-experimental-features 'nix-command flakes' run github:hzmmohamed/nixconf/${rev}#sharepoint-snapshot-job -- --bucket ${bucket} --param ${param} 2>&1 | tee -a /var/log/snapshot-job.log > /dev/console
 status=$?
 if [ "$status" -ne 0 ]; then
-  echo "snapshot-job failed (exit $status), powering off" | tee -a /var/log/snapshot-job.log > /dev/console
+  echo "snapshot-job exited $status (1 = incomplete snapshot; see job.log), powering off" | tee -a /var/log/snapshot-job.log > /dev/console
   poweroff
 fi
 exit "$status"
