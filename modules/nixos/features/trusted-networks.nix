@@ -204,8 +204,12 @@
             ip = self.networks.home.gateway;
             mac = self.networks.home.gatewayMac;
           }
+          {
+            ip = self.networks.orchard.gateway;
+            mac = self.networks.orchard.gatewayMac;
+          }
         ];
-        defaultText = lib.literalMD "the home router from `self.networks.home` (modules/hosts-registry.nix)";
+        defaultText = lib.literalMD "the home routers from `self.networks.{home,orchard}` (modules/hosts-registry.nix)";
         description = "Gateways behind which `gatewayConnections` count as trusted.";
       };
 
