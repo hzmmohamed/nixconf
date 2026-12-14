@@ -14,9 +14,8 @@ data "aws_iam_policy_document" "assume_ec2" {
 }
 
 resource "aws_iam_role" "job" {
-  name                 = "sharepoint-snapshot-job"
-  assume_role_policy   = data.aws_iam_policy_document.assume_ec2.json
-  max_session_duration = 3600
+  name               = "sharepoint-snapshot-job"
+  assume_role_policy = data.aws_iam_policy_document.assume_ec2.json
 }
 
 resource "aws_iam_instance_profile" "job" {
@@ -42,18 +41,6 @@ data "aws_iam_policy_document" "job" {
     actions = ["ssm:GetParameter"]
     # param_name starts with "/", which the ARN already supplies.
     resources = ["arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/${trimprefix(var.param_name, "/")}"]
-  }
-
-  statement {
-    sid       = "DecryptSecureString"
-    actions   = ["kms:Decrypt"]
-    resources = ["arn:aws:kms:${var.region}:${data.aws_caller_identity.current.account_id}:alias/aws/ssm"]
-
-    condition {
-      test     = "StringEquals"
-      variable = "kms:ViaService"
-      values   = ["ssm.${var.region}.amazonaws.com"]
-    }
   }
 }
 

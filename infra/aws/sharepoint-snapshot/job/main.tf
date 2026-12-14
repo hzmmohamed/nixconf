@@ -65,6 +65,7 @@ resource "aws_instance" "job" {
 
   user_data = templatefile("${path.module}/user-data.sh.tftpl", {
     rev    = var.rev
+    region = var.region
     bucket = var.bucket_name
     param  = var.param_name
   })

@@ -95,7 +95,7 @@ and `job/` (`nixconf/sharepoint-snapshot-job.tfstate`), same state bucket as fer
   root volume of **270 GiB** (the NixOS AMI grows it on boot), no separate data
   volume, `delete_on_termination = true`.
 - **Role**: `s3:PutObject/GetObject/ListBucket/AbortMultipartUpload` on that
-  bucket, `ssm:GetParameter` on that one parameter. Nothing else.
+  bucket, `ssm:GetParameter` on that one parameter (the AWS-managed `aws/ssm` key policy already allows decryption through SSM, so no KMS statement). Nothing else.
 - **user-data**: a `#!` script (NixOS amazon-init runs it) that runs the job
   from this public repo pinned to a commit:
   `nix run github:<owner>/nixconf/<rev>#sharepoint-snapshot-job`. The rev is a
