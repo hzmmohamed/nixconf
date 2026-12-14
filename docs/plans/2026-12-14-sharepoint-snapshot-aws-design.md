@@ -39,6 +39,26 @@ down on the user's schedule.
   never overstate); re-downloading what is already on the drive; long-lived
   credentials left in AWS.
 
+## Speed estimate
+
+Measured locally: the 10 libraries done so far hold 2,180 files and 8.6 GiB,
+an average of **4 MiB per file**. At that size, 180 GiB is at most ~45k files.
+The office line moves 6 MiB/s, so the whole bound takes ≥ 8.5 h of line time,
+before the quota even comes in. In AWS the box's link (up to 12.5 Gbit/s) stops
+being the limit. What limits it then is SharePoint: per-user throttling, plus
+the tool's own `--transfers 4 --tpslimit 8`. Rough expectation: 50–150 MB/s
+aggregate on big files, and a few files per second on small ones, so **about
+2–5 h** for the whole snapshot. We have no measured SharePoint→EC2 figure:
+the first run's `job.log` (rclone stats every minute) is the measurement. The
+20 h deadline leaves wide margin.
+
+## Account
+
+The AWS Organization has a single account, the management account, which
+also holds d_abm (`docs/plans/2026-11-17-aws-sso-runbook.md`). The bucket
+and the job live there (user's decision), behind a role scoped to this
+bucket and one SSM parameter.
+
 ## Approaches
 
 | | Choice | Why |
