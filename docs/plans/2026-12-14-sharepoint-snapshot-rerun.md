@@ -64,6 +64,41 @@ Paths below are relative to `modules/nixos/features/sharepoint/`.
    CSV is one object replaced per library, whereas SQLite cannot live there at all. Size is fine
    (~200 bytes a row; 300 k files ≈ 60 MB across all libraries).
 
+## Fit with the AWS route (PR #129, merged)
+
+Built in `sp_snapshot_job.py`, `sp_snapshot_pack.py`, `sp_snapshot_fetch.py`; design
+`2026-12-14-sharepoint-snapshot-aws-design.md`, runbook `…-aws-runbook.md`. What matters here:
+
+- The EC2 job runs this same `sharepoint-core snapshot <root> --foreground --allow-not-mount`
+  (`sp_snapshot_job.py:64-68`), seeded only with the drive's `state.json` (`:56-61`). Seeded done
+  rows are skipped and their files are not on the box. So everything below that lives in
+  `sp_snapshot*.py` also runs in AWS without changes to the job.
+- `pack` makes one archive per top-level folder plus a last `_snapshot` + `README.txt` archive,
+  excluding only `_snapshot/lock` and `_snapshot/incoming` (`sp_snapshot_pack.py:14-30`); `unpack`
+  extracts in manifest order, `_snapshot` last, overlaying the drive with tar (`sp_snapshot_fetch.py:216-275`).
+  **So `_snapshot/index/` (and `state.json`'s new `pass` fields) travel in the last archive and land on
+  the drive only after every content archive has unpacked:** the drive's index and README never
+  describe files that are still in `incoming/`. No change to pack or unpack is needed.
+- Same fields work for both routes: `backed_up` is the pass whose files are on the drive once that
+  pass's `_snapshot` archive is unpacked. The S3 archives are the off-site copy of that pass.
+- tar keeps mtimes, so a drive filled by `snapshot-unpack` compares by mtime exactly like one filled by
+  `rclone copy`: a later local `--update` fetches only what changed upstream.
+
+Decision this forces: **updates run locally; the AWS route stays for bulk copies.** An update's bytes
+are only the files changed since the last pass, and they come down the office line either way
+(compression saves 5–15%), so AWS adds cost and a token in SSM for no gain. And an `--update` on
+the AWS box would re-download every seeded library in full, because the box has none of the drive's
+files to compare mtimes against. An incremental AWS run would need: the index seeded too, the transfer
+driven by the index diff (`rclone copy --files-from <new or changed> --ignore-times`) instead of
+local mtimes, per-pass archive keys (`archives/<pass>/…`, since a second job today reuses the same
+keys and the first run's archives become noncurrent versions), and set-aside on unpack. All
+possible on the index below; none of it now.
+
+Also: the first full copy (local or AWS) is running on code without the index. Its rows will have no
+index file; the first local `--update` builds it (listings both sides, files with matching mtimes
+are `ok`, nothing re-downloaded). If `snapshot-unpack` would overwrite a `state.json` whose `pass`
+is newer than the archive's, it should refuse (both routes mixed on one drive): a one-line check.
+
 ## Design
 
 ### A refresh pass: `sharepoint snapshot <dest> --update`
@@ -104,8 +139,8 @@ Paths below are relative to `modules/nixos/features/sharepoint/`.
 | `gone_since` | pass that first missed it upstream; `moved_to` instead when the same `id` reappears under another path |
 
 Rows of `gone` files stay in the index for good (the tool never deletes). Times are RFC 3339 UTC; a
-pass id is its start time, matching `state.runs[].started`. The same columns work for the S3 variant
-with `backed_up` meaning "uploaded to S3 in that pass".
+pass id is its start time, matching `state.runs[].started`. On the AWS box the index is written by
+the same code against the box's tree and reaches the drive in the `_snapshot` archive (above).
 
 ### Manifest and README, without overstating
 
@@ -137,8 +172,12 @@ update pass, "Copied" counts rows done in this pass; `--json` gains `copying_byt
 - README never says complete mid-update; shows the "as of" range.
 - `snapshot-status` reports the copying row's bytes from a fixture log.
 
+- Pack/unpack round trip (`test_snapshot_pack.py` fixtures) carries `_snapshot/index/` and lands it last.
+- `snapshot-unpack` refuses an archive whose `state.json` pass is older than the drive's.
+
 ## Not doing
 
+- `--update` in the AWS job (see "Fit with the AWS route" for what it would take).
 - Graph delta tokens (above); eTag/cTag columns.
 - Version history, or keeping more than one older copy beyond `replaced/<pass>/`.
 - Touching the running first snapshot: `--update` is opt-in and only used after it ends.
