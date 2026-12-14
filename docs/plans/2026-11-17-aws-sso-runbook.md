@@ -128,6 +128,41 @@ aws iam delete-access-key --user-name h.fahmi --access-key-id <id> --profile tfc
 Then remove `[default]` from `~/.aws/credentials` on butternut, the keys in
 d_abm's `infra/aws/.env`, and `~/.alchemy/profiles/default/aws.json` stored keys.
 
+## Member accounts: tfc-staging, tfc-prod (2026-12-15)
+
+routelab's `infra/org/member-account.sh <stage> account` creates the RouteLab
+staging and production accounts in the organization, gives `h.fahmi` the `Admin`
+permission set there, and prints a `[profile tfc-staging]` / `[profile tfc-prod]`
+block to add to `~/.aws/config` by hand. Both use `sso_session = tfc`, so one
+`aws-login` already covers them.
+
+`features/aws.nix` renders both profiles itself once their account ids are in sops
+(`staging_account_id`, `prod_account_id` in `secrets/shared/aws-sso.yaml`). Until
+then it renders the three management-account profiles as before and warns. Then
+`aws-sso-config-sync` drops the hand-written copies (the AWS CLI refuses a config
+that has the same section twice). To move them (fish, nixconf checkout, after an
+`aws-login`):
+
+```fish
+for s in staging prod
+    set id (aws configure get sso_account_id --profile tfc-$s)
+    set key $s"_account_id"
+    test -n "$id"; and printf '"%s"' $id | sops set --value-stdin secrets/shared/aws-sso.yaml "[\"$key\"]"
+end
+git add secrets/shared/aws-sso.yaml
+git commit -m "aws-sso: staging and prod account ids" -- secrets/shared/aws-sso.yaml
+just deploy hazel; just deploy butternut
+aws-login --use-device-code    # lists tfc-staging and tfc-prod with the rest
+```
+
+`aws-login` from butternut, with the browser on hazel, needs `--use-device-code`: the
+default flow's callback goes to `127.0.0.1` on the machine with the browser.
+
+**Agent hosts:** the profiles only name what the SSO token can already reach. The
+token is good for every permission set assigned to `h.fahmi`, Admin in production
+included, whatever `~/.aws/config` says. On butternut, `aws sso logout` after
+production work (see the caveat above).
+
 ## secretspec
 
 Machine config (generated, read-only): `~/.config/secretspec/config.toml` with

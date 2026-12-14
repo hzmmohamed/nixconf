@@ -2,7 +2,8 @@
 # Store the SSO client settings in sops: secrets/shared/aws-sso.yaml
 #   bash scripts/aws-sso/store-config.sh [--dry-run]
 #
-# Keys: account_id, start_url, region. They are not credentials, but the repo
+# Keys: account_id, start_url, region (+ staging_account_id, prod_account_id,
+# added by hand: runbook "Member accounts"). They are not credentials, but the repo
 # is public, so they stay encrypted. features/aws.nix renders ~/.aws/config
 # from them (profiles tfc-admin / tfc-operator / tfc-cloudbox, sso-session
 # tfc) on butternut and hazel. Encrypted per the .sops.yaml rule for this file

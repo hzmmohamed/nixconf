@@ -223,6 +223,29 @@
       (lib.mkIf gui {
         preferences.autostart = lib.mkIf cfg.autostart [vaultAutostart];
 
+        # KeePassXC-Browser (Firefox, features/firefox.nix) keeps its settings
+        # per browser profile, and passkeys are off by default: the synced
+        # database held a passkey that butternut's Firefox offered and hazel's
+        # never did (2026-12-15). Managed storage pins the settings on every
+        # host. It replaces the extension's whole settings object at each
+        # start (unset keys fall back to the extension's defaults), so a
+        # change made in the extension's options page lasts until the next
+        # start; change it here. Schema: managed_storage.json in the xpi.
+        programs.firefox.policies."3rdparty".Extensions."keepassxc-browser@keepassxc.org".settings = {
+          passkeys = true;
+          # Let the browser's own WebAuthn (security key, phone) take over
+          # when the database has no passkey for the site.
+          passkeysFallback = true;
+          useMonochromeToolbarIcon = true;
+          sitePreferences = [
+            {
+              url = "https://myaccount.google.com/signinoptions/passkeys";
+              ignore = "ignoreNothing";
+              allowIframes = true;
+            }
+          ];
+        };
+
         home-manager.users.${user} = {
           programs.keepassxc = {
             enable = true;
