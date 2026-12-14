@@ -71,8 +71,8 @@ bucket and one SSM parameter.
 
 ### AWS side (new IaC: `infra/aws/sharepoint-snapshot/`)
 
-Its own tofu root and state key (`nixconf/sharepoint-snapshot.tfstate`, same
-state bucket as fern), so it can be destroyed on its own. The user runs
+Two tofu roots, `bucket/` (state key `nixconf/sharepoint-snapshot-bucket.tfstate`)
+and `job/` (`nixconf/sharepoint-snapshot-job.tfstate`), same state bucket as fern. The job can be destroyed on its own. The user runs
 `tofu apply` / `destroy`; agents never do.
 
 - **Bucket** `tfc-sharepoint-snapshot-<account id>`: public access blocked,
@@ -91,8 +91,9 @@ state bucket as fern), so it can be destroyed on its own. The user runs
   on-demand (a spot interruption would kill the job), `m7i.large` (2 vCPU,
   8 GiB; rclone + zstd -3 need little), default VPC public subnet with a public
   IP (no NAT cost), SG with **no inbound**, IMDSv2 only,
-  `instance_initiated_shutdown_behavior = "terminate"`. Root 20 GiB; data
-  volume gp3 **250 GiB**, `delete_on_termination = true`.
+  `instance_initiated_shutdown_behavior = "terminate"`. One encrypted gp3
+  root volume of **270 GiB** (the NixOS AMI grows it on boot), no separate data
+  volume, `delete_on_termination = true`.
 - **Role**: `s3:PutObject/GetObject/ListBucket/AbortMultipartUpload` on that
   bucket, `ssm:GetParameter` on that one parameter. Nothing else.
 - **user-data**: a `#!` script (NixOS amazon-init runs it) that runs the job
@@ -125,7 +126,7 @@ state bucket as fern), so it can be destroyed on its own. The user runs
 6. Upload `manifest.json` **last**: snapshot exit code and verdict, then per
    archive the folder, part keys, sizes and sha256s. Its presence means the
    job finished. `job.log` is uploaded every few minutes and at the end.
-7. Remove the rclone conf, then `poweroff` (→ terminate; the data volume goes
+7. Remove the rclone conf, then `poweroff` (→ terminate; the root volume goes
    with it).
 
 If the snapshot ends incomplete (some libraries failed), the job still packs
@@ -182,7 +183,7 @@ race on the state.
 | Item | Estimate |
 |---|---|
 | m7i.large on-demand, ~6–12 h | ~$1–2 |
-| 250 GiB gp3 for that time | <$1 |
+| 270 GiB gp3 for that time | <$1 |
 | S3 storage, ≤150 GB: Standard for 90 days, then Deep Archive | ~$3.7/month, then ~$0.27/month |
 | Egress to Egypt, ≤180 GB at $0.09/GB, after 100 GB/month free | ~$0–8 |
 | SharePoint → AWS ingress, SSM standard parameter | free |
@@ -197,7 +198,7 @@ cover these resources: tag them the same way.
   and a second apply finishes it.
 - A refused sign-in ends the job at once. No separate smoke-test stage.
 - Partial rows on the drive: overlay, no deletes.
-- 1 GiB parts, zstd -3, on-demand m7i.large, 250 GiB data volume, no
+- 1 GiB parts, zstd -3, on-demand m7i.large, one 270 GiB root volume, no
   expiry, Deep Archive after 90 days.
 
 ## Left to the builder

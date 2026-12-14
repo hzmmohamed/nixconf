@@ -1,0 +1,7 @@
+# Copy to bucket/backend.hcl and job/backend.hcl (gitignored), with the key of
+# that root. Same state bucket as infra/aws/backend.hcl.example.
+bucket       = "REPLACE-state-bucket"
+key          = "nixconf/sharepoint-snapshot-bucket.tfstate" # job: nixconf/sharepoint-snapshot-job.tfstate
+region       = "eu-central-1"
+use_lockfile = true
+encrypt      = true

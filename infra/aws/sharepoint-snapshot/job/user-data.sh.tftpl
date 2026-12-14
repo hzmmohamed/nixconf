@@ -1,0 +1,5 @@
+#!/run/current-system/sw/bin/bash
+# Runs as root via amazon-init. The job uploads /var/log/snapshot-job.log as
+# job.log and powers the box off at the end.
+export HOME=/root
+nix --extra-experimental-features 'nix-command flakes' run github:hzmmohamed/nixconf/${rev}#sharepoint-snapshot-job -- --bucket ${bucket} --param ${param} >> /var/log/snapshot-job.log 2>&1

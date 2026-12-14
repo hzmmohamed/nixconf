@@ -1,0 +1,4 @@
+# Copy to job/job.auto.tfvars (gitignored); run tofu from job/ with
+# -var-file=../job.auto.tfvars, or copy it there.
+bucket_name = "tfc-sharepoint-snapshot-REPLACE-account-id" # bucket root output
+rev         = "REPLACE-40-char-commit-of-nixconf"
