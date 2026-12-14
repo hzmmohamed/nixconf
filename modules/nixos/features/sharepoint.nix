@@ -1708,7 +1708,7 @@ in {
     };
   };
   perSystem = {pkgs, ...}: {
-    checks.sharepoint = pkgs.runCommand "sharepoint-check" {nativeBuildInputs = [pkgs.python3 pkgs.rclone pkgs.jq];} ''
+    checks.sharepoint = pkgs.runCommand "sharepoint-check" {nativeBuildInputs = [pkgs.python3 pkgs.rclone pkgs.jq pkgs.zstd pkgs.gnutar];} ''
       cp -r ${./sharepoint} sharepoint
       export HOME=$TMPDIR
       export SHAREPOINT_SYNC_RUN=${pkgs.lib.getExe (mkSyncRun pkgs (mkCore pkgs {} []) "data/sharepoint")}
