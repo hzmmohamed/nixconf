@@ -29,6 +29,7 @@ def build_tree(root):
     w("_snapshot/state.json", b"{}")
     w("_snapshot/lock", b"1")
     w("_snapshot/incoming/p", b"partial")
+    w("Site A/_snapshot/lock", b"real content")
     w("README.txt", b"hello")
 
 

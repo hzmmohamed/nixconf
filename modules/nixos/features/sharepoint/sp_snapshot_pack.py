@@ -49,10 +49,10 @@ class _Part(io.RawIOBase):
 
 def _pack_one(root, name, members, put, part_bytes):
     tar = subprocess.Popen(
-        ["tar", *(f"--exclude={e}" for e in EXCLUDES), "-C", str(root), "-cf", "-", "--", *members],
+        ["tar", "--anchored", *(f"--exclude={e}" for e in EXCLUDES), "-C", str(root), "-cf", "-", "--", *members],
         stdout=subprocess.PIPE,
     )
-    zstd = subprocess.Popen(["zstd", "-3", "-T0", "-c"], stdin=tar.stdout, stdout=subprocess.PIPE)
+    zstd = subprocess.Popen(["zstd", "-q", "-3", "-T0", "-c"], stdin=tar.stdout, stdout=subprocess.PIPE)
     tar.stdout.close()
     src = io.BufferedReader(zstd.stdout, buffer_size=1 << 20)
     parts = []
