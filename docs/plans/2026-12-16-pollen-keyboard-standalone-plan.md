@@ -32,17 +32,17 @@
 
 ---
 
-### Task 0: UX mockups (gate before any UI code)
+### Task 0: UX mockups (gate before any UI code) — done 2026-12-16: `design/pollen-public/decision.md` (1B 2A 3A 4A)
 
 **Files:**
 - Create (nixconf): `design/pollen-public/` via the `ui-mockups` skill
 
-- [ ] **Step 1:** Load the `ui-mockups` skill. Inputs: the spec's "UX" section, `docs/plans/2026-11-29-pollen-ui-ux-audit.md`, `docs/plans/2026-11-29-pollen-keyboard-ux-rethink.md` §4–6 (settled decisions stand), and the current panel code (`apps/phone/app/src/main/java/nixconf/phone/ime/Panel.kt`, `PanelLayout.kt`, `PanelText.kt`).
-- [ ] **Step 2:** Produce 2–3 directions for **first run** (privacy promise → language → model download → enable keyboard → mic permission → test field). Then options for the **panel's newcomer states** (model missing, downloading, busy, offline, language unavailable), **drafts/retry**, and **settings** (language/model, server URL + token + API + Test, advanced).
-- [ ] **Step 3:** The user picks a direction per surface. Record the picks in the review page and in the spec's UX section. Commit in nixconf.
-- [ ] **Gate:** Task 7 doesn't start until the picks are recorded.
+- [x] **Step 1:** Load the `ui-mockups` skill. Inputs: the spec's "UX" section, `docs/plans/2026-11-29-pollen-ui-ux-audit.md`, `docs/plans/2026-11-29-pollen-keyboard-ux-rethink.md` §4–6 (settled decisions stand), and the current panel code (`apps/phone/app/src/main/java/nixconf/phone/ime/Panel.kt`, `PanelLayout.kt`, `PanelText.kt`).
+- [x] **Step 2:** Produce 2–3 directions for **first run** (privacy promise → language → model download → enable keyboard → mic permission → test field). Then options for the **panel's newcomer states** (model missing, downloading, busy, offline, language unavailable), **drafts/retry**, and **settings** (language/model, server URL + token + API + Test, advanced).
+- [x] **Step 3:** The user picks a direction per surface. Record the picks in the review page and in the spec's UX section. Commit in nixconf.
+- [x] **Gate:** Task 7 doesn't start until the picks are recorded.
 
-### Task 1: Repo scaffold and leak check (local only)
+### Task 1: Repo scaffold and leak check (local only) — done 2026-12-16 (local commit `cc6e130`)
 
 **Files:**
 - Create: `~/work/oss/pollen-keyboard/{settings.gradle.kts,build.gradle.kts,gradle.properties,gradle/libs.versions.toml,LICENSE,README.md,.gitignore,scripts/leak-check.sh}`, `.git/info/leak-patterns` (not committed)
@@ -50,7 +50,7 @@
 **Interfaces:**
 - Produces: `scripts/leak-check.sh [--staged]`: exit 0 when clean, 1 with `file:line:pattern` lines. It reads `.git/info/leak-patterns`, one extended regex per line, `#` comments allowed.
 
-- [ ] **Step 1:** `git init ~/work/oss/pollen-keyboard` (branch `main`). Copy `gradle/libs.versions.toml` and `gradle.properties` from `apps/phone/`. `settings.gradle.kts`: `rootProject.name = "pollen-keyboard"`, `include(":audio", ":keyboard", ":app")`, the same repositories block as nixconf's.
+- [x] **Step 1:** `git init ~/work/oss/pollen-keyboard` (branch `main`). Copy `gradle/libs.versions.toml` and `gradle.properties` from `apps/phone/`. `settings.gradle.kts`: `rootProject.name = "pollen-keyboard"`, `include(":audio", ":keyboard", ":app")`, the same repositories block as nixconf's.
 - [ ] **Step 2:** Write `.git/info/leak-patterns` with the host names, the tailnet name (from `grep -o 'tail[0-9a-f]*\.ts\.net' -r apps/phone | sort -u` in nixconf), `100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.`, `nixconf\.phone`, the user's emails (from `git log --format='%ae' | sort -u` in nixconf), `phone-profile`, `dictation-server`.
 - [ ] **Step 3:** Write `scripts/leak-check.sh` (bash, `git grep -nE -f`, over tracked files, or the index with `--staged`). Add it as a `pre-commit` and `pre-push` hook in `.git/hooks/`.
 - [ ] **Step 4:** Verify: put `butternut` in a scratch tracked file. Run: `scripts/leak-check.sh` → exit 1 naming it. Remove the file → exit 0.
@@ -73,7 +73,7 @@
 **Files:**
 - Create: `keyboard/build.gradle.kts` (library, namespace `io.github.hzmmohamed.pollen.keyboard`, `-PsherpaAar`, `-PvadAssets` as in nixconf `app/build.gradle.kts`), and `keyboard/src/main/java/io/github/hzmmohamed/pollen/keyboard/{ime,session,segment,engine,model,drafts,ui}/` ← nixconf `app/src/main/java/nixconf/phone/` same dirs. Tests come with them.
 - Not copied: `butternut/`, `lab/`, `speak/`, `update/`, `engine/PowerClient.kt`, `ime/Tier.kt`, `AppServices.kt`, `ui/MainActivity.kt`, and their tests.
-- Theme: `keyboard/src/main/res/values/palette.xml` and `res/font/plex_*` copied from nixconf `apps/phone/core/src/main/res/`. `keyboard/ui/Theme.kt` gets the parts of `nixconf.core.ui.NixconfTheme` that the IME uses, renamed `PollenTheme`.
+- Theme (decision 4A): add a Pollen target to nixconf's `phone-design` (Linen + `inks.pollen`, light/dark → `pollen_palette.xml`), copy its output and `res/font/plex_*` into `keyboard/src/main/res/`; `keyboard/ui/PollenTheme.kt` maps those colours to a Material 3 `ColorScheme` (replacing `NixconfTheme`'s dynamic colour).
 
 **Interfaces:**
 - Produces: `Draft` without `tier`/`uploadedMs`; `DraftStore.create(language: String, app: String? = null, promptSha: String? = null): Draft`; `DraftStore.prune(keepDays: Int)`; no `toUpload`. `DraftSummary(id, createdMs, status)`.
