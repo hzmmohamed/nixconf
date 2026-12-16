@@ -163,7 +163,7 @@
   - Changing languages from `{en}` to `{en,de}` offers a swap to v3 (with its size), without starting it.
   - The Test button maps `detect` → `OPENAI`/`WHISPERCPP`/"not reachable".
   - Saving a server never logs its token.
-- [ ] **Step 3:** Run → fail. **Step 4:** Implement the screens per Task 0's picks; the download is Wi-Fi only by default with a visible override. **Step 5:** Pass.
+- [ ] **Step 3:** Run → fail. **Step 4:** Implement the screens per `design/pollen-public/decision.md` (1B checklist setup, 2A waiting panel, 3A one-page home, 4A Linen + Pollen gold); the download is Wi-Fi only by default with a visible override. **Step 5:** Pass.
 - [ ] **Step 6:** Build the alpha APK on butternut and install it on the user's test phone (with the user present). Walk through first run with MockWebServer-free real settings, but **don't download the model on a metered link**: ask the user first.
 - [ ] **Step 7:** Commit: `feat(app): first run, settings and drafts`.
 
