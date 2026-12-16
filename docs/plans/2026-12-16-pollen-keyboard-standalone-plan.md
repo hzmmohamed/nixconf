@@ -56,7 +56,7 @@
 - [ ] **Step 4:** Verify: put `butternut` in a scratch tracked file. Run: `scripts/leak-check.sh` → exit 1 naming it. Remove the file → exit 0.
 - [ ] **Step 5:** Commit: `chore: scaffold pollen-keyboard (MIT)`.
 
-### Task 2: `:audio` module
+### Task 2: `:audio` module — done 2026-12-16 (pollen-keyboard main)
 
 **Files:**
 - Create: `audio/build.gradle.kts` (android library, namespace `io.github.hzmmohamed.pollen.audio`), `audio/src/main/java/io/github/hzmmohamed/pollen/audio/*` ← nixconf `apps/phone/core/src/main/java/nixconf/core/audio/*`; tests ← `core/src/test/java/nixconf/core/audio/*`
@@ -68,7 +68,7 @@
 - [ ] **Step 2:** Run on butternut: `./gradlew :audio:testDebugUnitTest` → `WavWriterTest`, `MicTest`, `RecorderSilencedTest` pass.
 - [ ] **Step 3:** `scripts/leak-check.sh` → 0. Commit: `feat(audio): mic and recorder from Pollen`.
 
-### Task 3: `:keyboard` import, private parts stripped
+### Task 3: `:keyboard` import, private parts stripped — done 2026-12-16 (pollen-keyboard main)
 
 **Files:**
 - Create: `keyboard/build.gradle.kts` (library, namespace `io.github.hzmmohamed.pollen.keyboard`, `-PsherpaAar`, `-PvadAssets` as in nixconf `app/build.gradle.kts`), and `keyboard/src/main/java/io/github/hzmmohamed/pollen/keyboard/{ime,session,segment,engine,model,drafts,ui}/` ← nixconf `app/src/main/java/nixconf/phone/` same dirs. Tests come with them.
@@ -83,7 +83,7 @@
 - [ ] **Step 3:** Run on butternut: `./gradlew :keyboard:testDebugUnitTest` → all imported tests pass. Expected failures before Step 2: compile errors on `tier`.
 - [ ] **Step 4:** `scripts/leak-check.sh` → 0. Commit: `feat(keyboard): import the dictation keyboard from Pollen`.
 
-### Task 4: Settings, model catalog, one-model rule
+### Task 4: Settings, model catalog, one-model rule — done 2026-12-16 (pollen-keyboard main)
 
 **Files:**
 - Create: `keyboard/.../settings/Settings.kt`, `settings/SettingsStore.kt`, `model/ModelCatalog.kt`
@@ -109,7 +109,7 @@
 - [ ] **Step 4:** Implement. `SettingsStore(dir: File)` has `load(): Settings`, `save(Settings)`, and `importFrom(url: String, http: OkHttpClient): Result<Settings>` (it merges the imported fields, and keeps local `modelId` and `token`s). Removing the old model after a swap is `ModelDownloader.removeExcept(id: String)`, called by the caller only after `download` succeeds.
 - [ ] **Step 5:** Tests pass. Commit: `feat(keyboard): on-phone settings and pinned model catalog`.
 
-### Task 5: Two Whisper server APIs
+### Task 5: Two Whisper server APIs — done 2026-12-16 (pollen-keyboard main)
 
 **Files:**
 - Modify: `engine/WhisperClient.kt`
@@ -128,7 +128,7 @@
 - [ ] **Step 2:** Run → fail. **Step 3:** Implement (AUTO = detect once per session, cached in memory). **Step 4:** Pass.
 - [ ] **Step 5:** Commit: `feat(keyboard): OpenAI-compatible Whisper servers`.
 
-### Task 6: Hooks for host apps
+### Task 6: Hooks for host apps — done 2026-12-16 (pollen-keyboard main)
 
 **Files:**
 - Create: `keyboard/.../Pollen.kt`
@@ -142,7 +142,7 @@
 - [ ] **Step 2:** Run → fail. **Step 3:** Implement. Add only these four hooks; each is used by Task 10. **Step 4:** Pass.
 - [ ] **Step 5:** Commit: `feat(keyboard): hooks for host apps`.
 
-### Task 7: Public app screens (after Task 0's picks)
+### Task 7: Public app screens (after Task 0's picks) — done 2026-12-16 (pollen-keyboard main)
 
 **Files:**
 - Create: `app/build.gradle.kts` (application `io.github.hzmmohamed.pollen`, the alpha build type as in nixconf with suffix `.alpha`, the signing config pattern copied), `app/src/main/AndroidManifest.xml` (IME service `io.github.hzmmohamed.pollen.keyboard.ime.DictationIme`, `KeepOnService`, main activity, `RECORD_AUDIO`, `INTERNET`, `FOREGROUND_SERVICE_MICROPHONE`), `app/.../onboarding/`, `app/.../settings/`, `app/.../drafts/`, `app/.../MainActivity.kt`, an icon from nixconf's Pollen assets
@@ -167,7 +167,7 @@
 - [ ] **Step 6:** Build the alpha APK on butternut and install it on the user's test phone (with the user present). Walk through first run with MockWebServer-free real settings, but **don't download the model on a metered link**: ask the user first.
 - [ ] **Step 7:** Commit: `feat(app): first run, settings and drafts`.
 
-### Task 8: Flake, CI, releases, F-Droid repo
+### Task 8: Flake, CI, releases, F-Droid repo — done 2026-12-16 (pollen-keyboard main)
 
 **Files:**
 - Create: `flake.nix` (`packages.default` = a build script adapted from nixconf `modules/packages/phone-app.{nix,sh}`: `build [--release|--alpha]`, `test`, `install`; sherpa AAR + Silero VAD by hash; no `profileUrl`), `scripts/fetch-natives.sh` (the same two files by sha256, into `natives/`, for plain Gradle), `.github/workflows/ci.yml` (tests + alpha pre-release per branch, adapted from nixconf `.github/workflows/phone.yml` without the private `nix-setup`/deploy keys), `.github/workflows/release.yml` (`v*` tag → release-signed APK on GitHub releases → `fdroid update` → `gh-pages`), `fdroid/README.md`, `fdroid/metadata/io.github.hzmmohamed.pollen.yml`, `PRIVACY.md`, `CHANGELOG.md`, `docs/{how-it-works,whisper-server}.md`
@@ -178,7 +178,9 @@
 - [ ] **Step 4:** `fdroid/README.md`: the path to F-Droid main (sherpa-onnx and onnxruntime as srclibs built from source; what blocks it today).
 - [ ] **Step 5:** Commit: `build: flake, CI, releases and F-Droid repo`.
 
-### Task 9: First push, v0.1 gate, public
+<!-- Execution notes (2026-12-16): Tasks 2–8 ran as a subagent-driven delegate; deviations (hand-copied palette, archive-only mirrors, `ready` marker, models change only on request, server-only languages, OpenAI requests send model=whisper-1, signing files under ~/.config/pollen-keyboard) are listed in that repo's commit messages. Not yet run: phone walkthrough (Task 7 Step 6), Ubuntu container check (Task 8 Step 2), fdroid update (first tag). -->
+
+### Task 9: First push, v0.1 gate, public — Steps 1–3 done 2026-12-16 (history rewritten to the GitHub noreply author; repo created **private**, main pushed)
 
 - [ ] **Step 1:** `scripts/leak-check.sh` over the whole tree → 0. Also `git log -p | grep -nEf .git/info/leak-patterns` → nothing.
 - [ ] **Step 2:** **Ask the user** (AskUserQuestion): create `hzmmohamed/pollen-keyboard` **private until v0.1 passes** (recommended: CI runs before strangers see it, as with sharepoint-snapshot), or public now. Then `gh repo create hzmmohamed/pollen-keyboard --private|--public --source . --push`.
