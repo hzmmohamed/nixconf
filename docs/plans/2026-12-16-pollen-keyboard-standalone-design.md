@@ -1,6 +1,6 @@
 # Pollen keyboard as a standalone public app (2026-12-16)
 
-Status: **draft, awaiting the user's approval**; plan to follow in
+Status: **approved 2026-12-16**; plan:
 `2026-12-16-pollen-keyboard-standalone-plan.md`.
 
 ## Why
