@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pollen for everyone — design review, round 1</title>
+<style>
+/* kit:start — design/_kit/pollen.css, verbatim */
+/* design/_kit/pollen.css: Pollen (the dictation keyboard and its app), mirrored for mockups (2026-12-16).
+   The phone apps' paper kit is design/_kit/paper.css (Catppuccin pastel paper, Grove/Prune/Moss); Pollen
+   gets its own because its colours differ: today it has none of its own.
+   Sources:
+     apps/phone/core/src/main/java/nixconf/core/ui/Theme.kt     NixconfTheme: Material You from the wallpaper
+                                                                (dynamic colour), what the panel and app use today
+     modules/theme.nix  palettes.linen, inks.pollen              "Pollen gold" #796905 / #dac559 on Linen; onAccent =
+                                                                Linen surfaceContainerLow (light) / surface (dark)
+     design/tokens/system/tokens.css                            Linen roles as generated (nix run .#design-tokens)
+     apps/phone/core/src/main/java/nixconf/core/ui/Tokens.kt    space, sizes (touch 48, primary 56, rowMin 56), radius
+                                                                control 8 / panel 12, hairline 1, focus 2
+     apps/phone/app/src/main/java/nixconf/phone/ime/Panel.kt    panel: 260 dp, surfaceContainer, 12 dp side padding,
+                                                                status row 40, mic row (weight), settings strip, key row
+     apps/phone/app/src/main/java/nixconf/phone/ime/PanelLayout.kt + PanelText.kt   per-state flanks and words
+   Fonts: IBM Plex Sans / Mono ship in apps/phone/core/src/main/res/font; named first, not embedded.
+   .look-you: NOT the app's colours, a stand-in for Material You. Dynamic colour differs per wallpaper; these
+   are Material 3's baseline scheme (what dynamic colour looks like with a violet wallpaper).
+   NEW (nowhere in Pollen yet): .steps, .check (setup checklist rows), .bar (download progress as a 2 px ink
+   rule, as paper.css .np-track), .tabbar. Everything else mirrors an existing Pollen or paper component. */
+.app {
+  color-scheme: light dark;
+  /* Linen (palettes.linen) with Pollen gold (inks.pollen) */
+  --surface: light-dark(#efeadd, #121009);
+  --surface-container-low: light-dark(#fefbf4, #201d16);
+  --surface-container: light-dark(#f3ede1, #2d2a22);
+  --surface-container-high: light-dark(#e5dfd1, #3b3830);
+  --surface-container-highest: light-dark(#d9d2c2, #49463e);
+  --fg: light-dark(#2d2615, #ebe8df);
+  --fg-muted: light-dark(#5d584c, #b8b4aa);
+  --fg-faint: light-dark(#7e7a71, #8d8980);
+  --outline-variant: light-dark(#d5cfc0, #3c372c);
+  --hairline-soft: light-dark(#e3dfd7, #3a3730);
+  --hairline: light-dark(#c8c4ba, #55524a);
+  --hairline-strong: light-dark(#a6a296, #75726a);
+  --inverse-surface: light-dark(#2d2615, #ebe8df);
+  --on-inverse-surface: light-dark(#fefbf4, #121009);
+  --ink: light-dark(#796905, #dac559);
+  --on-ink: light-dark(#fefbf4, #121009);
+  --error: light-dark(#ce0436, #f38ba8);
+  --warning: light-dark(#af4816, #fab387);
+  --success: light-dark(#297816, #a6e3a1);
+  --space-xxs: 2px; --space-xs: 4px; --space-s: 8px; --space-m: 12px; --space-l: 16px;
+  --space-xl: 24px; --space-xxl: 32px; --gutter: 16px;
+  --touch: 48px; --primary: 56px; --row-min: 56px; --icon: 24px;
+  --radius-control: 8px; --radius-panel: 12px; --radius-pill: 999px;
+  --hairline-w: 1px; --focus-w: 2px;
+  --panel-h: 260px;
+  --font-ui: "IBM Plex Sans", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  font: 400 14px/20px var(--font-ui);
+  background: var(--surface);
+  color: var(--fg);
+}
+/* Material 3 baseline, standing in for dynamic colour (see header) */
+.app.look-you {
+  --surface: light-dark(#fef7ff, #141218);
+  --surface-container-low: light-dark(#f7f2fa, #1d1b20);
+  --surface-container: light-dark(#f3edf7, #211f26);
+  --surface-container-high: light-dark(#ece6f0, #2b2930);
+  --surface-container-highest: light-dark(#e6e0e9, #36343b);
+  --fg: light-dark(#1d1b20, #e6e0e9);
+  --fg-muted: light-dark(#49454f, #cac4d0);
+  --fg-faint: light-dark(#79747e, #938f99);
+  --outline-variant: light-dark(#cac4d0, #49454f);
+  --hairline-soft: light-dark(#e6e0e9, #36343b);
+  --hairline: light-dark(#cac4d0, #49454f);
+  --hairline-strong: light-dark(#79747e, #938f99);
+  --inverse-surface: light-dark(#322f35, #e6e0e9);
+  --on-inverse-surface: light-dark(#f5eff7, #322f35);
+  --ink: light-dark(#6750a4, #d0bcff);
+  --on-ink: light-dark(#ffffff, #381e72);
+  --error: light-dark(#b3261e, #f2b8b5);
+  --font-ui: "Roboto", system-ui, sans-serif;
+}
+.app.dark { color-scheme: dark; }
+.app * { box-sizing: border-box; }
+
+/* type scale (M3 sizes, as GroveTheme.kt) */
+.app .t-headline { font-size: 28px; line-height: 36px; font-weight: 500; }
+.app .t-title-l { font-size: 20px; line-height: 28px; font-weight: 500; }
+.app .t-title-m { font-size: 16px; line-height: 24px; font-weight: 500; }
+.app .t-body-l { font-size: 16px; line-height: 24px; }
+.app .t-body-m { font-size: 14px; line-height: 20px; }
+.app .t-body-s { font-size: 12px; line-height: 16px; }
+.app .muted { color: var(--fg-muted); }
+.app .faint { color: var(--fg-faint); }
+.app .ink { color: var(--ink); }
+.app .warn { color: var(--warning); }
+.app .err { color: var(--error); }
+.app .ok { color: var(--success); }
+
+/* screen + Android chrome (paper.css .scr/.sys-bar/.sys-pill) */
+.app .scr { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--surface); }
+.app .sys-bar { height: 32px; flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 var(--space-xl); font: 500 12px/16px var(--font-ui); color: var(--fg-muted); }
+.app .sys-pill { position: absolute; left: 50%; bottom: 8px; width: 120px; height: 4px; margin-left: -60px;
+  border-radius: var(--radius-pill); background: var(--fg); opacity: .5; }
+.app .body { flex: 1; overflow: hidden; padding: 0 var(--gutter); display: flex; flex-direction: column; gap: var(--space-m); }
+.app .top { height: 64px; flex: none; display: flex; align-items: center; gap: var(--space-m); padding: 0 var(--gutter); }
+
+/* buttons (Material3 Button / OutlinedButton / TextButton as Pollen uses them; height 40, pill) */
+.app .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-s); height: 40px; padding: 0 var(--space-xl);
+  border-radius: var(--radius-pill); background: var(--ink); color: var(--on-ink); font: 500 14px/20px var(--font-ui); white-space: nowrap; }
+.app .btn.big { height: var(--primary); font-size: 16px; }
+.app .btn.out { background: none; color: var(--ink); border: var(--hairline-w) solid var(--hairline-strong); }
+.app .btn.text { background: none; color: var(--ink); padding: 0 var(--space-m); }
+.app .btn.off { background: var(--surface-container-high); color: var(--fg-faint); }
+
+/* card, section, rows (paper.css .card/.sect/.row) */
+.app .card { background: var(--surface-container-low); border: var(--hairline-w) solid var(--hairline); border-radius: var(--radius-panel); padding: var(--space-l); }
+.app .sect { font: 500 12px/16px var(--font-ui); color: var(--fg-muted); padding: var(--space-l) 0 var(--space-xs); }
+.app .row { display: flex; align-items: center; gap: var(--space-m); min-height: var(--row-min); }
+.app .row .name { flex: 1; min-width: 0; }
+.app .row .name small { display: block; font-size: 12px; line-height: 16px; color: var(--fg-muted); }
+.app .sep { height: 1px; background: var(--hairline-soft); }
+.app .field { display: flex; align-items: center; height: var(--primary); padding: 0 var(--space-l); border: var(--hairline-w) solid var(--hairline-strong);
+  border-radius: var(--radius-control); font: 400 16px/24px var(--font-ui); color: var(--fg); background: var(--surface-container-low); }
+.app .field.focus { border: var(--focus-w) solid var(--ink); padding: 0 calc(var(--space-l) - 1px); }
+.app .field.ph { color: var(--fg-faint); }
+.app .caret { display: inline-block; width: 2px; height: 22px; background: var(--ink); vertical-align: middle; }
+.app .switch { flex: none; width: 52px; height: 32px; border-radius: var(--radius-pill); background: var(--ink); position: relative; }
+.app .switch::after { content: ""; position: absolute; right: 4px; top: 4px; width: 24px; height: 24px; border-radius: 12px; background: var(--on-ink); }
+.app .switch.offsw { background: var(--surface-container-highest); border: 2px solid var(--hairline-strong); }
+.app .switch.offsw::after { left: 4px; right: auto; top: 6px; width: 16px; height: 16px; background: var(--hairline-strong); }
+.app .radio { flex: none; width: 20px; height: 20px; border-radius: 10px; border: 2px solid var(--fg-muted); }
+.app .radio.on { border-color: var(--ink); box-shadow: inset 0 0 0 4px var(--surface-container-low), inset 0 0 0 10px var(--ink); }
+.app .toast { display: inline-flex; gap: var(--space-s); align-items: center; padding: 10px var(--space-l); border-radius: var(--radius-control);
+  background: var(--inverse-surface); color: var(--on-inverse-surface); font: 500 14px/20px var(--font-ui); }
+
+/* NEW: setup steps and checklist */
+.app .steps { display: flex; gap: 6px; }
+.app .steps i { flex: 1; height: 4px; border-radius: var(--radius-pill); background: var(--hairline); }
+.app .steps i.on { background: var(--ink); }
+.app .check { display: flex; gap: var(--space-m); align-items: flex-start; padding: var(--space-m) 0; }
+.app .check .mark { flex: none; width: 24px; height: 24px; border-radius: 12px; border: 2px solid var(--hairline-strong);
+  display: grid; place-items: center; font: 700 13px/1 var(--font-ui); color: var(--fg-faint); }
+.app .check .mark.done { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+.app .check .mark.now { border-color: var(--ink); color: var(--ink); }
+.app .check .what { flex: 1; min-width: 0; }
+.app .check .what b { display: block; font: 500 16px/24px var(--font-ui); }
+.app .check.done .what b { color: var(--fg-muted); font-weight: 400; }
+/* NEW: progress, a 2 px ink rule on a hairline track (paper.css .np-track) */
+.app .bar { height: 4px; border-radius: 2px; background: var(--hairline-soft); overflow: hidden; }
+.app .bar i { display: block; height: 4px; background: var(--ink); }
+/* NEW: bottom tabs (Material NavigationBar, flat) */
+.app .tabbar { flex: none; height: 64px; display: flex; border-top: var(--hairline-w) solid var(--hairline); background: var(--surface-container); }
+.app .tabbar span { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font: 500 12px/16px var(--font-ui); color: var(--fg-muted); }
+.app .tabbar span.on { color: var(--fg); }
+.app .tabbar span.on b { background: var(--surface-container-highest); }
+.app .tabbar b { display: block; width: 56px; height: 28px; border-radius: 14px; }
+
+/* the keyboard panel (Panel.kt): 260 tall, surfaceContainer, rows status / mic / strip / keys */
+.app .ime { flex: none; height: calc(var(--panel-h) + 48px); background: var(--surface-container); padding: 4px 12px 48px; display: flex; flex-direction: column; }
+.app .ime .status { height: 40px; flex: none; display: flex; align-items: center; gap: var(--space-s); font: 400 14px/20px var(--font-ui); color: var(--fg-muted); }
+.app .ime .status .grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app .ime .status a { color: var(--ink); font-weight: 500; text-decoration: none; white-space: nowrap; }
+.app .ime .microw { flex: 1; display: flex; align-items: center; justify-content: center; gap: var(--space-xl); }
+.app .ime .mic { width: 96px; height: 96px; border-radius: 48px; background: var(--ink); color: var(--on-ink); display: grid; place-items: center; }
+.app .ime .mic svg { width: 36px; height: 36px; fill: currentColor; }
+.app .ime .mic.off { background: var(--surface-container-high); color: var(--fg-faint); }
+.app .ime .mic.rec { background: var(--error); color: var(--on-ink); }
+.app .ime .flank { width: 96px; text-align: center; font: 500 14px/20px var(--font-ui); color: var(--ink); }
+.app .ime .strip { height: 40px; flex: none; display: flex; gap: var(--space-s); align-items: center; overflow: hidden; }
+.app .ime .chip { height: 32px; padding: 0 var(--space-m); display: inline-flex; align-items: center; border: var(--hairline-w) solid var(--outline-variant);
+  border-radius: var(--radius-control); font: 500 13px/18px var(--font-ui); color: var(--fg); background: var(--surface-container); white-space: nowrap; }
+.app .ime .keys { height: 48px; flex: none; display: flex; align-items: center; gap: var(--space-s); }
+.app .ime .key { height: 40px; min-width: 56px; padding: 0 var(--space-m); display: grid; place-items: center; border-radius: var(--radius-control);
+  background: var(--surface-container-high); color: var(--fg); font: 500 16px/20px var(--font-ui); }
+.app .ime .meter { width: 56px; height: 4px; border-radius: 2px; background: var(--hairline-soft); overflow: hidden; }
+.app .ime .meter i { display: block; height: 4px; background: var(--ink); }
+/* a host app behind the panel (a chat), drawn flat */
+.app .chat { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--space-s); padding: var(--space-m) var(--gutter); background: var(--surface); }
+.app .bubble { max-width: 75%; padding: var(--space-s) var(--space-m); border-radius: var(--radius-panel); background: var(--surface-container-high); font-size: 15px; line-height: 20px; }
+.app .bubble.me { align-self: flex-end; background: var(--surface-container-low); border: var(--hairline-w) solid var(--hairline); }
+
+/* kit:end */
+
+/* review:start — the review chrome. It is not the app: it uses only --rv-*
+   tokens, so nobody mistakes it for a design proposal. */
+:root {
+  color-scheme: light dark;
+  --rv-bg: light-dark(#f6f6f4, #161615); --rv-card: light-dark(#fff, #1f1f1e);
+  --rv-ink: light-dark(#1b1b1a, #ececea); --rv-dim: light-dark(#6b6b68, #a3a39f);
+  --rv-line: light-dark(#dededa, #343432); --rv-mark: light-dark(#0b6e4f, #5fd0a8);
+  --rv-mark-bg: light-dark(#e3f4ec, #12382c); --rv-warn: light-dark(#9a5b00, #e7b25a);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--rv-bg); color: var(--rv-ink); font: 15px/1.45 system-ui, sans-serif; }
+.rv-wrap { max-width: 1280px; margin: 0 auto; padding: 0 16px 64px; }
+.rv-top { position: sticky; top: 0; z-index: 10; background: var(--rv-bg); border-bottom: 1px solid var(--rv-line); }
+.rv-top .rv-wrap { padding-bottom: 0; }
+.rv-title { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; padding: 10px 0 4px; }
+.rv-title h1 { font-size: 17px; margin: 0; }
+.rv-title span { color: var(--rv-dim); font-size: 13px; }
+.rv-nav { display: flex; gap: 2px; overflow-x: auto; }
+.rv-nav a { padding: 8px 12px; color: var(--rv-dim); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; font-size: 14px; }
+.rv-nav a[aria-current] { color: var(--rv-ink); border-color: var(--rv-ink); font-weight: 600; }
+.rv-nav a.rec::after { content: " ★"; color: var(--rv-mark); }
+.rv-view { display: none; padding-top: 20px; }
+.rv-view.on, body.all .rv-view { display: block; }
+h2 { font-size: 15px; margin: 24px 0 8px; }
+.rv-lede { color: var(--rv-dim); max-width: 70ch; margin: 0 0 16px; }
+
+/* Decide */
+.rv-q { background: var(--rv-card); border: 1px solid var(--rv-line); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+.rv-q h3 { margin: 0 0 10px; font-size: 15px; }
+.rv-q h3 b { color: var(--rv-dim); font-weight: 600; margin-inline-end: 6px; }
+.rv-q[data-status="decided"] { opacity: .65; }
+.rv-q[data-status="agent"] { border-style: dashed; }
+.rv-q[data-status="agent"] h3::after { content: " · picked while you were away"; color: var(--rv-warn); font-weight: 400; font-size: 13px; }
+.rv-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.rv-opts label { display: flex; gap: 8px; align-items: center; border: 1px solid var(--rv-line); border-radius: 8px; padding: 8px 12px; cursor: pointer; min-height: 44px; }
+.rv-opts label:has(input:checked) { border-color: var(--rv-ink); box-shadow: inset 0 0 0 1px var(--rv-ink); }
+.rv-opts label.rec { background: var(--rv-mark-bg); }
+.rv-opts small { color: var(--rv-dim); }
+.rv-tag { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--rv-mark); }
+.rv-why { margin: 10px 0 0; max-width: 75ch; }
+.rv-why b { color: var(--rv-mark); }
+.rv-principle { display: inline-block; font-size: 12px; border: 1px solid var(--rv-line); border-radius: 99px; padding: 1px 8px; margin-inline-start: 4px; color: var(--rv-dim); }
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--rv-dim); font-size: 14px; padding: 4px 0; }
+details[open] > summary { color: var(--rv-ink); }
+.rv-answer { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: center; background: var(--rv-card); border: 1px solid var(--rv-line); border-radius: 10px; padding: 10px 12px; margin-top: 16px; }
+.rv-answer output { flex: 1; font: 14px ui-monospace, monospace; user-select: all; }
+.rv-answer button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--rv-ink); background: var(--rv-ink); color: var(--rv-bg); cursor: pointer; }
+
+/* Compare */
+.rv-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.rv-strip figure { margin: 0; }
+.rv-strip figcaption { font-size: 13px; padding: 6px 2px; }
+.rv-matrix { width: 100%; border-collapse: collapse; background: var(--rv-card); border: 1px solid var(--rv-line); font-size: 14px; }
+.rv-matrix th, .rv-matrix td { text-align: start; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--rv-line); }
+.rv-matrix thead th.rec { background: var(--rv-mark-bg); }
+.rv-matrix td.best { font-weight: 600; }
+.rv-matrix td.worst { color: var(--rv-warn); }
+.rv-scroll { overflow-x: auto; }
+
+/* Frames: drawn at real size, scaled down to fit, never scrolled sideways */
+.rv-frame { position: relative; overflow: hidden; border: 1px solid var(--rv-line); border-radius: 8px; background: var(--rv-card); }
+.rv-frame > .app { position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; overflow: hidden; }
+.rv-diff { outline: 2px dashed var(--rv-mark); outline-offset: 2px; } /* what differs from Now / from the other variants */
+.rv-states { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+.rv-states button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 99px; border: 1px solid var(--rv-line); background: none; color: var(--rv-dim); cursor: pointer; }
+.rv-states button[aria-pressed="true"] { background: var(--rv-ink); color: var(--rv-bg); border-color: var(--rv-ink); }
+.rv-state { display: none; } .rv-state.on, body.all .rv-state { display: block; }
+.rv-notes { max-width: 75ch; }
+/* review:end */
+</style>
+</head>
+<body>
+<header class="rv-top"><div class="rv-wrap">
+  <div class="rv-title"><h1>Pollen for everyone</h1><span>Round 1 · 4 decisions open · design system: design/_kit/pollen.css</span></div>
+  <nav class="rv-nav"><a href="#decide">Decide</a><a href="#compare">Compare</a><a href="#Now">Now</a><a href="#1A">1A Steps</a><a href="#1B" class="rec">1B Checklist</a><a href="#Now2">Now (panel)</a><a href="#2A" class="rec">2A Wait</a><a href="#2B">2B Record now</a><a href="#Now3">Now (home)</a><a href="#3A" class="rec">3A One page</a><a href="#3B">3B Tabs</a><a href="#4A" class="rec">4A Linen, gold</a><a href="#4B">4B Follows phone</a><a href="#appendix">Appendix</a></nav>
+</div></header>
+<main class="rv-wrap">
+<section class="rv-view" id="decide"><p class="rv-lede">Pollen for people who have never seen it: no server, no profile, a private keyboard that works on first open. Four choices; the panel's own layout stays as decided in November.</p><article class="rv-q" data-q="1" data-status="open"><h3><b>1</b>How does a new user get set up?</h3><div class="rv-opts"><label><input type="radio" name="q1" value="A"><span><b>1A</b> Steps <small>· 2 days</small></span></label><label class="rec"><input type="radio" name="q1" value="B"><span><b>1B</b> Checklist <small>· 2 days</small></span><span class="rv-tag">Recommended</span></label></div><p class="rv-why" data-why><b>Why 1B:</b> the 631 MB download runs while they switch the keyboard on, and every step's state stays in view. <span class="rv-principle">Visibility of system status</span><span class="rv-principle">Recognition over recall</span></p><details><summary>What 1B gives up, and why not the other</summary><ul class="rv-notes"><li><b>1B gives up:</b> a calm one-thing-per-screen welcome; the first page carries more.</li><li><b>Not 1A:</b> five screens, and the download either blocks “Next” for minutes or is left behind out of sight.</li></ul></details></article><article class="rv-q" data-q="2" data-status="open"><h3><b>2</b>What does the keyboard do before the model has arrived?</h3><div class="rv-opts"><label class="rec"><input type="radio" name="q2" value="A"><span><b>2A</b> Wait <small>· ½ day</small></span><span class="rv-tag">Recommended</span></label><label><input type="radio" name="q2" value="B"><span><b>2B</b> Record now <small>· 2 days</small></span></label></div><p class="rv-why" data-why><b>Why 2A:</b> speaking and seeing nothing typed is the worst first impression; a clear “41%” sets the expectation. <span class="rv-principle">Visibility of system status</span><span class="rv-principle">Error prevention</span></p><details><summary>What 2A gives up, and why not the other</summary><ul class="rv-notes"><li><b>2A gives up:</b> dictating in the first few minutes without a server.</li><li><b>Not 2B:</b> words land minutes later, often after the field has closed: it reads as broken.</li></ul></details></article><article class="rv-q" data-q="3" data-status="open"><h3><b>3</b>What is Pollen's home once set up?</h3><div class="rv-opts"><label class="rec"><input type="radio" name="q3" value="A"><span><b>3A</b> One page <small>· 1 day</small></span><span class="rv-tag">Recommended</span></label><label><input type="radio" name="q3" value="B"><span><b>3B</b> Tabs <small>· 1½ days</small></span></label></div><p class="rv-why" data-why><b>Why 3A:</b> status, the few drafts and four settings fit one scroll; a tab bar would hide the drafts that need action. <span class="rv-principle">Hick's law</span><span class="rv-principle">Progressive disclosure</span></p><details><summary>What 3A gives up, and why not the other</summary><ul class="rv-notes"><li><b>3A gives up:</b> room to grow; a long drafts list pushes settings down.</li><li><b>Not 3B:</b> two near-empty tabs, and a failed draft hides behind the one not showing.</li></ul></details></article><article class="rv-q" data-q="4" data-status="open"><h3><b>4</b>Whose colours does Pollen wear?</h3><div class="rv-opts"><label class="rec"><input type="radio" name="q4" value="A"><span><b>4A</b> Linen, Pollen gold <small>· 1 day</small></span><span class="rv-tag">Recommended</span></label><label><input type="radio" name="q4" value="B"><span><b>4B</b> Follows your phone <small>· 0 days</small></span></label></div><p class="rv-why" data-why><b>Why 4A:</b> one look you designed, legible on every phone; Pollen's own identity when strangers meet it. <span class="rv-principle">Consistency with your other apps</span></p><details><summary>What 4A gives up, and why not the other</summary><ul class="rv-notes"><li><b>4A gives up:</b> blending with the phone's wallpaper colours like Gboard does.</li><li><b>Not 4B:</b> contrast and look depend on each phone maker's dynamic colour; no recognisable Pollen.</li></ul></details></article><details><summary>Already decided (0)</summary><ul class="rv-notes"></ul></details><div class="rv-answer"><output id="rv-answer">Pick above, then paste this in the chat</output><button id="rv-copy">Copy</button></div></section>
+<section class="rv-view" id="compare"><h2>1 · First run</h2><div class="rv-strip" data-strip="1"></div><div class="rv-scroll"><table class="rv-matrix"><thead><tr><th></th><th>Now</th><th>1A Steps</th><th class="rec">1B Checklist ★</th></tr></thead><tbody><tr><th>Works without a server</th><td class="worst">No</td><td>Yes</td><td>Yes</td></tr><tr><th>Waiting on the download</th><td>—</td><td class="worst">Blocks Next</td><td class="best">Runs alongside</td></tr><tr><th>Screens to read</th><td>1</td><td class="worst">5</td><td class="best">1</td></tr><tr><th>Privacy promise shown</th><td class="worst">No</td><td class="best">Own screen</td><td>Top line</td></tr><tr><th>Cost</th><td>—</td><td>2 days</td><td>2 days</td></tr></tbody></table></div><h2>2 · Keyboard before the model</h2><div class="rv-strip" data-strip="2"></div><div class="rv-scroll"><table class="rv-matrix"><thead><tr><th></th><th>Now</th><th class="rec">2A Wait ★</th><th>2B Record now</th></tr></thead><tbody><tr><th>What a newcomer sees</th><td class="worst">A tailnet message</td><td class="best">Progress, mic off</td><td>Mic works, no text</td></tr><tr><th>First words typed</th><td>Never</td><td>After download</td><td class="worst">Later, maybe elsewhere</td></tr><tr><th>New code</th><td>—</td><td class="best">Status line</td><td class="worst">Queue + insert later</td></tr><tr><th>Cost</th><td>—</td><td class="best">½ day</td><td>2 days</td></tr></tbody></table></div><h2>3 · Home after setup</h2><div class="rv-strip" data-strip="3"></div><div class="rv-scroll"><table class="rv-matrix"><thead><tr><th></th><th>Now</th><th class="rec">3A One page ★</th><th>3B Tabs</th></tr></thead><tbody><tr><th>Failed draft visible on open</th><td>Yes</td><td class="best">Yes</td><td class="worst">Only on its tab</td></tr><tr><th>Taps to the server page</th><td>0, raw URL</td><td class="best">1</td><td>2</td></tr><tr><th>Mentions your infrastructure</th><td class="worst">Profile, lab</td><td class="best">No</td><td class="best">No</td></tr><tr><th>Cost</th><td>—</td><td class="best">1 day</td><td>1½ days</td></tr></tbody></table></div><h2>4 · Look</h2><div class="rv-strip" data-strip="4"></div><div class="rv-scroll"><table class="rv-matrix"><thead><tr><th></th><th class="rec">4A Linen, gold ★</th><th>4B Follows phone</th></tr></thead><tbody><tr><th>Same on every phone</th><td class="best">Yes</td><td class="worst">No</td></tr><tr><th>Contrast checked</th><td class="best">Once, fixed</td><td>Per maker</td></tr><tr><th>Blends with the system</th><td>No</td><td class="best">Yes</td></tr><tr><th>Cost</th><td>1 day</td><td class="best">0</td></tr></tbody></table></div></section>
+<section class="rv-view" id="Now" data-decision="1"><p class="rv-lede">Now · today's first open: a profile URL to type, the model waits for it. Colours: Material You.</p><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key><div class="app look-you"><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Pollen</div><div class="sect">Keyboard</div><div class="t-body-m">The keyboard needs the microphone.</div><div style="display:flex;gap:8px;flex-wrap:wrap"><span class="btn">Allow microphone</span><span class="btn">Enable keyboard</span></div><div class="sect">Profile</div><div class="field ph">Profile URL</div><div style="display:flex;gap:8px"><span class="btn">Save &amp; fetch</span><span class="btn out">Test</span></div><div class="sect">On-phone model</div><div class="t-body-m muted">Waiting for the profile</div><div class="sect">Pending drafts (0)</div><div class="t-body-m muted">None: every recording reached a field.</div></div><div class="sys-pill"></div></div></div></div></section>
+<section class="rv-view" id="1A" data-decision="1"><p class="rv-lede"><b>1A Steps</b> · one screen per step, five in a row · 2 days</p><div class="rv-states"><button data-state="welcome">1 Welcome</button><button data-state="language">2 Languages</button><button data-state="download">3 Model</button><button data-state="keyboard">4 Keyboard</button><button data-state="try">5 Try it</button></div><div class="rv-state" data-state="welcome"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="steps"><i class="on"></i><i></i><i></i><i></i><i></i></div><div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:16px"><div class="t-headline">Talk instead of typing.</div><div class="t-body-l muted">Pollen is a keyboard that writes what you say. It listens and transcribes on this phone: no account, no cloud, nothing sent anywhere.</div></div><span class="btn big">Start</span><div style="height:40px"></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="language"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="steps"><i class="on"></i><i class="on"></i><i></i><i></i><i></i></div><div class="t-title-l" style="padding-top:16px">Which languages do you speak to your phone?</div><div class="t-body-m muted">Pick all you use. Pollen picks the speech model that covers them.</div><div class="card" style="padding:0 16px"><div class="row"><span class="name">English</span><span class="switch"></span></div><div class="sep"></div><div class="row"><span class="name">Deutsch</span><span class="switch offsw"></span></div><div class="sep"></div><div class="row"><span class="name">Español</span><span class="switch offsw"></span></div><div class="sep"></div><div class="row"><span class="name">Français</span><span class="switch offsw"></span></div><div class="sep"></div><div class="row"><span class="name faint">21 more European languages</span><span class="faint">›</span></div></div><div class="t-body-s muted">Arabic, Chinese and others need your own server for now. <span class="ink">How?</span></div><div style="flex:1"></div><span class="btn big">Next</span><div style="height:40px"></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="download"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="steps"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></div><div class="t-title-l rv-diff" style="padding-top:16px">Getting the speech model</div><div class="t-body-m muted">English · Parakeet v2 · 631 MB, once. After this Pollen works offline.</div><div class="card" style="display:flex;flex-direction:column;gap:8px"><div class="t-title-m">41% · 259 of 631 MB</div><div class="bar"><i style="width:41%"></i></div><div class="t-body-s muted">About 4 minutes on this Wi-Fi. You can leave; it carries on.</div></div><div class="row"><span class="name">Use mobile data too<small>Off: waits for Wi-Fi</small></span><span class="switch offsw"></span></div><div style="flex:1"></div><span class="btn big off">Next, once it has finished</span><div style="height:40px"></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="keyboard"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="steps"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></div><div class="t-title-l" style="padding-top:16px">Turn on the keyboard</div><div class="t-body-m muted">Android asks you to switch Pollen on in its keyboard list, then to allow the microphone.</div><div class="card"><div class="check done"><span class="mark done">✓</span><span class="what"><b>Pollen in the keyboard list</b></span></div><div class="check"><span class="mark now">2</span><span class="what"><b>Allow the microphone</b><span class="t-body-s muted">Only while you dictate.</span></span></div></div><div style="flex:1"></div><span class="btn big">Allow microphone</span><div style="height:40px"></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="try"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="steps"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></div><div class="t-title-l" style="padding-top:16px">Try it</div><div class="t-body-m muted">Tap the field, switch to Pollen with ⌨, tap the mic and say something.</div><div class="field focus">Leaving in ten minutes, see you at seven<span class="caret"></span></div><div class="t-body-s ok">It works. You can delete this text.</div><div style="flex:1"></div><span class="btn big">Done</span><div style="height:40px"></div></div><div class="sys-pill"></div></div></div></div></div><details><summary>Notes (2)</summary><ul class="rv-notes"><li>The download blocks “Next” unless the keyboard step moves before it; reordering is possible but the steps then talk about a model that is still loading.</li><li>Leaving mid-download and coming back reopens at the download step.</li></ul></details></section>
+<section class="rv-view" id="1B" data-decision="1"><p class="rv-lede"><b>1B Checklist</b> · one setup page; the model downloads while you do the rest · 2 days</p><div class="rv-states"><button data-state="start">Downloading</button><button data-state="languages">First open</button><button data-state="done">All done</button></div><div class="rv-state" data-state="start"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Set up Pollen</div><div class="t-body-m muted">A keyboard that writes what you say, transcribed on this phone. Nothing is sent anywhere.</div><div class="card" style="padding:4px 16px"><div class="check done"><span class="mark done">✓</span><span class="what"><b>Languages: English</b></span><span class="btn text">Change</span></div><div class="sep"></div><div class="check rv-diff"><span class="mark now">2</span><span class="what"><b>Speech model · 41%</b><span class="t-body-s muted">Parakeet v2 · 259 of 631 MB · Wi-Fi only</span><div class="bar" style="margin-top:8px"><i style="width:41%"></i></div></span></div><div class="sep"></div><div class="check"><span class="mark now">3</span><span class="what"><b>Switch the keyboard on</b><span class="t-body-s muted">Meanwhile: Android opens its keyboard list.</span></span><span class="btn">Open</span></div><div class="sep"></div><div class="check"><span class="mark">4</span><span class="what"><b>Allow the microphone</b><span class="t-body-s muted">Only while you dictate.</span></span></div></div><div class="card" style="display:flex;flex-direction:column;gap:8px"><div class="t-title-m">Try it</div><div class="field ph">Ready when all four are done</div></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="languages"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Set up Pollen</div><div class="t-body-m muted">A keyboard that writes what you say, transcribed on this phone. Nothing is sent anywhere.</div><div class="card" style="padding:4px 16px"><div class="check"><span class="mark now">1</span><span class="what"><b>Which languages do you speak?</b><span class="t-body-s muted">Pollen picks the model that covers them.</span></span></div><div class="row"><span class="name">English</span><span class="switch"></span></div><div class="row"><span class="name">Deutsch</span><span class="switch offsw"></span></div><div class="row"><span class="name faint">23 more</span><span class="faint">›</span></div><div style="padding:4px 0 12px"><span class="btn">Get the model · 631 MB</span></div></div><div class="card" style="padding:4px 16px;opacity:.6"><div class="check"><span class="mark">2</span><span class="what"><b>Speech model</b></span></div><div class="sep"></div><div class="check"><span class="mark">3</span><span class="what"><b>Switch the keyboard on</b></span></div><div class="sep"></div><div class="check"><span class="mark">4</span><span class="what"><b>Allow the microphone</b></span></div></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="done"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Set up Pollen</div><div class="card" style="padding:4px 16px"><div class="check done"><span class="mark done">✓</span><span class="what"><b>Languages: English</b></span><span class="btn text">Change</span></div><div class="sep"></div><div class="check done"><span class="mark done">✓</span><span class="what"><b>Speech model ready</b></span></div><div class="sep"></div><div class="check done"><span class="mark done">✓</span><span class="what"><b>Keyboard switched on</b></span></div><div class="sep"></div><div class="check done"><span class="mark done">✓</span><span class="what"><b>Microphone allowed</b></span></div></div><div class="card" style="display:flex;flex-direction:column;gap:8px"><div class="t-title-m">Try it</div><div class="field focus">Leaving in ten minutes, see you at seven<span class="caret"></span></div><div class="t-body-s ok">It works. This screen becomes Pollen's home now.</div></div></div><div class="sys-pill"></div></div></div></div></div><details><summary>Notes (2)</summary><ul class="rv-notes"><li>The privacy line sits on top of the same page instead of a welcome screen.</li><li>After setup the checklist folds into a one-line status on home (decision 3).</li></ul></details></section>
+<section class="rv-view" id="Now2" data-decision="2"><p class="rv-lede">Now · without a profile the panel names a network a stranger doesn't have.</p><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key data-crop="0,520,390,324"><div class="app look-you"><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="grow">No profile: connect to the tailnet; retries when the keyboard opens</span></div><div class="microw"><span class="flank"></span><span class="mic "><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank"></span></div><div class="strip"><span class="chip">English</span><span class="chip">On phone</span><span class="chip">Phone mic</span></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></section>
+<section class="rv-view" id="2A" data-decision="2"><p class="rv-lede"><b>2A Wait</b> · the mic is off until the model is in; the panel shows progress · ½ day</p><div class="rv-states"><button data-state="downloading">Downloading</button><button data-state="no-wifi">Waiting for Wi-Fi</button></div><div class="rv-state" data-state="downloading"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key data-crop="0,520,390,324"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="grow rv-diff">Getting the speech model · 41%</span><a>Open Pollen</a></div><div class="microw"><span class="flank"></span><span class="mic off"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank"></span></div><div class="strip"><div class="bar" style="flex:1"><i style="width:41%"></i></div></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="no-wifi"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="grow warn">Speech model waits for Wi-Fi · 41%</span><a>Use data</a></div><div class="microw"><span class="flank"></span><span class="mic off"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank"></span></div><div class="strip"><div class="bar" style="flex:1"><i style="width:41%"></i></div></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></div><details><summary>Notes (1)</summary><ul class="rv-notes"><li>With a server set up, the mic works through the server meanwhile (Auto).</li></ul></details></section>
+<section class="rv-view" id="2B" data-decision="2"><p class="rv-lede"><b>2B Record now</b> · dictate at once; the recording is kept and typed when the model lands · 2 days</p><div class="rv-states"><button data-state="idle">Idle</button><button data-state="recording">Recording</button><button data-state="kept">Kept</button></div><div class="rv-state" data-state="idle"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key data-crop="0,520,390,324"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="grow rv-diff">Tap to dictate · typed once the model is in (41%)</span></div><div class="microw"><span class="flank"></span><span class="mic "><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank"></span></div><div class="strip"><span class="chip">English</span><span class="chip">On phone</span><span class="chip">Phone mic</span></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="recording"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="meter"><i style="width:60%"></i></span><span class="grow">0:07 · kept for later</span></div><div class="microw"><span class="flank">Cancel</span><span class="mic rec"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank">Keep on</span></div><div class="strip"><span class="chip">English</span><span class="chip">On phone</span><span class="chip">Phone mic</span></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="kept"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="grow">Kept: “leaving in ten minutes, see you…” waits for the model</span><a>1 draft ›</a></div><div class="microw"><span class="flank"></span><span class="mic "><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank"></span></div><div class="strip"><span class="chip">English</span><span class="chip">On phone</span><span class="chip">Phone mic</span></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></div><details><summary>Notes (2)</summary><ul class="rv-notes"><li>Uses the existing drafts: the recording is a kept draft, offered back with Insert once transcribed.</li><li>If the field is gone by then, the text waits in drafts (Copy).</li></ul></details></section>
+<section class="rv-view" id="Now3" data-decision="3"><p class="rv-lede">Now · one list, built around your profile, lab and updater.</p><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key><div class="app look-you"><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Pollen</div><div class="sect">Keyboard</div><div style="display:flex;gap:8px"><span class="btn">Switch keyboard</span></div><div class="sect">Profile</div><div class="field">https://phone.example.net/profile.json</div><div style="display:flex;gap:8px"><span class="btn">Save &amp; fetch</span><span class="btn out">Test</span></div><div class="sect">On-phone model</div><div class="t-body-m">Parakeet ready (English, offline)</div><div class="sect">Lab</div><div class="t-body-m">Dictations: 4 today · 31 this week</div><div class="sect">Pending drafts (2)</div><div class="t-body-m">“Can we move the call to Thursday, the…”</div><div style="display:flex;gap:4px"><span class="btn text">Copy</span><span class="btn text">Share audio</span><span class="btn text">Discard</span></div></div><div class="sys-pill"></div></div></div></div></section>
+<section class="rv-view" id="3A" data-decision="3"><p class="rv-lede"><b>3A One page</b> · status, drafts and settings in one scroll; settings open sub-pages · 1 day</p><div class="rv-states"><button data-state="home">Home</button><button data-state="server">Your server</button></div><div class="rv-state" data-state="home"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Pollen</div><div class="card" style="display:flex;gap:12px;align-items:center"><span class="mark" style="width:10px;height:10px;border-radius:5px;background:var(--success)"></span><span class="t-body-m" style="flex:1"><b>Ready</b> · English · on this phone</span><span class="btn text">Test</span></div><div class="sect">Drafts · 2</div><div class="card" style="padding:0 16px"><div class="row"><span class="name">“Can we move the call to Thursday, the…”<small>Not typed: the field closed · 2 h ago</small></span><span class="btn text">Copy</span></div><div class="sep"></div><div class="row"><span class="name">Recording, 0:42<small class="warn">Transcription failed · yesterday</small></span><span class="btn text">Retry</span></div></div><div class="sect">Settings</div><div class="card" style="padding:0 16px"><div class="row"><span class="name">Languages and model<small>English · Parakeet v2 · 631 MB</small></span><span class="faint">›</span></div><div class="sep"></div><div class="row"><span class="name">Your server<small>Optional · not set</small></span><span class="faint">›</span></div><div class="sep"></div><div class="row"><span class="name">Dictation<small>Typed at the end · stops after 20 s of silence</small></span><span class="faint">›</span></div><div class="sep"></div><div class="row"><span class="name">Privacy and about</span><span class="faint">›</span></div></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="server"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-l">‹  Your server</span></div><div class="body"><div class="t-body-m muted">Optional. With a Whisper server on your own network or machine, Pollen uses it when it answers and the phone's model otherwise.</div><div class="sect">Address</div><div class="field">https://asr.example.com</div><div class="sect">Token (if your server asks for one)</div><div class="field">••••••••••••</div><div class="card" style="padding:0 16px"><div class="row"><span class="radio on"></span><span class="name">Detect</span></div><div class="row"><span class="radio"></span><span class="name">OpenAI-compatible</span></div><div class="row"><span class="radio"></span><span class="name">whisper.cpp</span></div></div><div style="display:flex;gap:8px;align-items:center"><span class="btn">Test</span><span class="t-body-m ok">Answered in 0.8 s · OpenAI-compatible</span></div></div><div class="sys-pill"></div></div></div></div></div><details><summary>Notes (2)</summary><ul class="rv-notes"><li>Drafts only appear when there are some; with none, settings move up.</li><li>“Test” on the status line opens a field with the keyboard up, as at the end of setup.</li></ul></details></section>
+<section class="rv-view" id="3B" data-decision="3"><p class="rv-lede"><b>3B Tabs</b> · Drafts and Settings as two tabs · 1½ days</p><div class="rv-states"><button data-state="drafts">Drafts</button><button data-state="settings">Settings</button></div><div class="rv-state" data-state="drafts"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Drafts</div><div class="card" style="display:flex;gap:12px;align-items:center"><span class="mark" style="width:10px;height:10px;border-radius:5px;background:var(--success)"></span><span class="t-body-m" style="flex:1"><b>Ready</b> · English · on this phone</span><span class="btn text">Test</span></div><div class="card" style="padding:0 16px"><div class="row"><span class="name">“Can we move the call to Thursday, the…”<small>Not typed: the field closed · 2 h ago</small></span><span class="btn text">Copy</span></div><div class="sep"></div><div class="row"><span class="name">Recording, 0:42<small class="warn">Transcription failed · yesterday</small></span><span class="btn text">Retry</span></div></div><div class="t-body-s muted">Kept 7 days, then deleted.</div></div><div class="tabbar"><span class="on"><b></b>Drafts</span><span><b></b>Settings</span></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="settings"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Settings</div><div class="card" style="padding:0 16px"><div class="row"><span class="name">Languages and model<small>English · Parakeet v2 · 631 MB</small></span><span class="faint">›</span></div><div class="sep"></div><div class="row"><span class="name">Your server<small>Optional · not set</small></span><span class="faint">›</span></div><div class="sep"></div><div class="row"><span class="name">Dictation<small>Typed at the end · stops after 20 s of silence</small></span><span class="faint">›</span></div><div class="sep"></div><div class="row"><span class="name">Privacy and about</span><span class="faint">›</span></div></div></div><div class="tabbar"><span><b></b>Drafts</span><span class="on"><b></b>Settings</span></div><div class="sys-pill"></div></div></div></div></div><details><summary>Notes (1)</summary><ul class="rv-notes"><li>Your server: same page as 3A.</li></ul></details></section>
+<section class="rv-view" id="4A" data-decision="4"><p class="rv-lede"><b>4A Linen, Pollen gold</b> · Pollen's own paper and ink, the same on every phone · 1 day</p><div class="rv-states"><button data-state="light">Light</button><button data-state="dark">Dark</button><button data-state="setup">Setup page</button></div><div class="rv-state" data-state="light"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key data-crop="0,520,390,324"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="grow">Tap to dictate</span><a>2 drafts ›</a></div><div class="microw"><span class="flank"></span><span class="mic "><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank"></span></div><div class="strip"><span class="chip">English</span><span class="chip">On phone</span><span class="chip">Phone mic</span></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="dark"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app dark"><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="grow">Tap to dictate</span><a>2 drafts ›</a></div><div class="microw"><span class="flank"></span><span class="mic "><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank"></span></div><div class="strip"><span class="chip">English</span><span class="chip">On phone</span><span class="chip">Phone mic</span></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="setup"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app "><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Set up Pollen</div><div class="t-body-m muted">A keyboard that writes what you say, transcribed on this phone. Nothing is sent anywhere.</div><div class="card" style="padding:4px 16px"><div class="check done"><span class="mark done">✓</span><span class="what"><b>Languages: English</b></span><span class="btn text">Change</span></div><div class="sep"></div><div class="check rv-diff"><span class="mark now">2</span><span class="what"><b>Speech model · 41%</b><span class="t-body-s muted">Parakeet v2 · 259 of 631 MB · Wi-Fi only</span><div class="bar" style="margin-top:8px"><i style="width:41%"></i></div></span></div><div class="sep"></div><div class="check"><span class="mark now">3</span><span class="what"><b>Switch the keyboard on</b><span class="t-body-s muted">Meanwhile: Android opens its keyboard list.</span></span><span class="btn">Open</span></div><div class="sep"></div><div class="check"><span class="mark">4</span><span class="what"><b>Allow the microphone</b><span class="t-body-s muted">Only while you dictate.</span></span></div></div><div class="card" style="display:flex;flex-direction:column;gap:8px"><div class="t-title-m">Try it</div><div class="field ph">Ready when all four are done</div></div></div><div class="sys-pill"></div></div></div></div></div><details><summary>Notes (2)</summary><ul class="rv-notes"><li>Colours come from the generated Linen tokens plus Pollen's gold ink from theme.nix, checked into the public repo.</li><li>Contrast is fixed and verified once, not per wallpaper.</li></ul></details></section>
+<section class="rv-view" id="4B" data-decision="4"><p class="rv-lede"><b>4B Follows your phone</b> · Material You colours from the wallpaper, as today · 0 days</p><div class="rv-states"><button data-state="light">Light</button><button data-state="dark">Dark</button><button data-state="setup">Setup page</button></div><div class="rv-state" data-state="light"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844" data-key data-crop="0,520,390,324"><div class="app look-you"><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="grow">Tap to dictate</span><a>2 drafts ›</a></div><div class="microw"><span class="flank"></span><span class="mic "><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank"></span></div><div class="strip"><span class="chip">English</span><span class="chip">On phone</span><span class="chip">Phone mic</span></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="dark"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app look-you dark"><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="top"><span class="t-title-m">Maya</span></div><div class="chat"><div class="bubble">Are you still coming at seven? Bring the charger if you can.</div><div class="bubble me">Yes, leaving in ten minutes</div><div class="field focus"><span class="caret"></span></div></div><div class="ime"><div class="status"><span class="grow">Tap to dictate</span><a>2 drafts ›</a></div><div class="microw"><span class="flank"></span><span class="mic "><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg></span><span class="flank"></span></div><div class="strip"><span class="chip">English</span><span class="chip">On phone</span><span class="chip">Phone mic</span></div><div class="keys"><span class="key">⌨</span><span style="flex:1"></span><span class="key">⌫</span><span class="key">↵</span></div></div><div class="sys-pill"></div></div></div></div></div><div class="rv-state" data-state="setup"><div class="rv-frame" style="max-width:390px" data-w="390" data-h="844"><div class="app look-you"><div class="scr"><div class="sys-bar"><span>9:41</span><span>Wi-Fi · 82%</span></div><div class="body"><div class="t-headline" style="padding-top:8px">Set up Pollen</div><div class="t-body-m muted">A keyboard that writes what you say, transcribed on this phone. Nothing is sent anywhere.</div><div class="card" style="padding:4px 16px"><div class="check done"><span class="mark done">✓</span><span class="what"><b>Languages: English</b></span><span class="btn text">Change</span></div><div class="sep"></div><div class="check rv-diff"><span class="mark now">2</span><span class="what"><b>Speech model · 41%</b><span class="t-body-s muted">Parakeet v2 · 259 of 631 MB · Wi-Fi only</span><div class="bar" style="margin-top:8px"><i style="width:41%"></i></div></span></div><div class="sep"></div><div class="check"><span class="mark now">3</span><span class="what"><b>Switch the keyboard on</b><span class="t-body-s muted">Meanwhile: Android opens its keyboard list.</span></span><span class="btn">Open</span></div><div class="sep"></div><div class="check"><span class="mark">4</span><span class="what"><b>Allow the microphone</b><span class="t-body-s muted">Only while you dictate.</span></span></div></div><div class="card" style="display:flex;flex-direction:column;gap:8px"><div class="t-title-m">Try it</div><div class="field ph">Ready when all four are done</div></div></div><div class="sys-pill"></div></div></div></div></div><details><summary>Notes (2)</summary><ul class="rv-notes"><li>Drawn with Material's default scheme; on a real phone the colours follow its wallpaper.</li><li>Each phone maker tunes dynamic colour a little differently.</li></ul></details></section>
+<section class="rv-view" id="appendix"><details><summary>Design system used</summary><p class="rv-notes">design/_kit/pollen.css: Linen roles and Pollen gold from modules/theme.nix (design/tokens/system/tokens.css), sizes from core Tokens.kt, the panel from ime/Panel.kt. 4B and every Now frame use a Material 3 baseline stand-in for dynamic colour (.look-you). NEW: setup steps/checklist, progress bar, tab bar.</p></details><details><summary>Regions and their limits</summary><p class="rv-notes">The panel keeps its fixed 260 dp and its four rows; the status row holds one line (model progress replaces “Tap to dictate”), the strip holds the chips or, while downloading, the progress bar. Setup page: four checklist rows plus Try it fit 844 px without scrolling at font scale 1.0.</p></details><details><summary>For engineering</summary><p class="rv-notes">Setup state is derived (languages saved, model ready, IME enabled via InputMethodManager, RECORD_AUDIO granted), never stored as a step number, so reopening resumes correctly. The download runs in a foreground worker independent of the screen. Model size and versions come from ModelCatalog.</p></details></section>
+</main>
+<script>
+(() => {
+  const $ = (s, r = document) => [...r.querySelectorAll(s)];
+  const views = $(".rv-view"), links = $(".rv-nav a");
+
+  // Frames are drawn at real size and scaled to the width available.
+  const fit = (root = document, crop = false) => $(".rv-frame", root).forEach(f => {
+    const w = +f.dataset.w, h = +f.dataset.h, app = f.firstElementChild;
+    if (!f.clientWidth) return;
+    const [cx, cy, cw, ch] = crop && f.dataset.crop ? f.dataset.crop.split(",").map(Number) : [0, 0, w, h];
+    const k = Math.min(crop ? 2 : 1, f.clientWidth / cw);
+    app.style.width = w + "px"; app.style.height = h + "px";
+    app.style.transform = `translate(${-cx * k}px, ${-cy * k}px) scale(${k})`; f.style.height = ch * k + "px";
+  });
+
+  // #frame/1A: that variant's key frame alone (cropped to data-crop), for thumbs.py.
+  if (location.hash.startsWith("#frame/")) {
+    const key = document.getElementById(decodeURIComponent(location.hash.slice(7)))?.querySelector(".rv-frame[data-key]");
+    if (key) {
+      key.style.cssText = "border:0;border-radius:0"; document.body.style.margin = 0;
+      document.body.replaceChildren(key); fit(document, true);
+      document.title = key.getBoundingClientRect().height; return;
+    }
+  }
+
+  // Compare: clone each variant's key frame into its decision's strip.
+  $("[data-strip]").forEach(strip => {
+    $(`.rv-view[data-decision="${strip.dataset.strip}"]`).forEach(v => {
+      const key = v.querySelector(".rv-frame[data-key]"); if (!key) return;
+      const fig = document.createElement("figure"), a = document.createElement("a");
+      a.href = "#" + v.id; a.append(key.cloneNode(true));
+      const cap = document.createElement("figcaption");
+      cap.textContent = links.find(l => l.hash === "#" + v.id)?.textContent ?? v.id;
+      fig.append(a, cap); strip.append(fig);
+    });
+  });
+
+  // State switcher inside a variant.
+  views.forEach(v => {
+    const btns = $(".rv-states button", v), states = $(".rv-state", v);
+    const show = name => {
+      btns.forEach(b => b.setAttribute("aria-pressed", b.dataset.state === name));
+      states.forEach(s => s.classList.toggle("on", s.dataset.state === name)); fit(v);
+    };
+    btns.forEach(b => b.onclick = () => show(b.dataset.state));
+    v.rvShow = show;
+    if (states[0]) show(states[0].dataset.state);
+  });
+
+  // Views by hash. Default: Decide. #all stacks everything (screenshots, print).
+  const route = () => {
+    const [id, state] = (decodeURIComponent(location.hash.slice(1)) || "decide").split("/");
+    document.body.classList.toggle("all", id === "all");
+    views.forEach(v => { v.classList.toggle("on", v.id === id); if (v.id === id && state) v.rvShow?.(state); });
+    links.forEach(l => l.hash === "#" + id ? l.setAttribute("aria-current", "page") : l.removeAttribute("aria-current"));
+    fit(); scrollTo(0, 0);
+  };
+  addEventListener("hashchange", route); addEventListener("resize", () => fit()); route();
+
+  // The answer line: what the owner pastes back into the chat.
+  const out = document.getElementById("rv-answer");
+  const compose = () => {
+    const parts = $(".rv-q").map(q => {
+      const c = q.querySelector("input:checked"); if (!c) return null;
+      return /^[A-Z]$/.test(c.value) ? q.dataset.q + c.value : `${q.dataset.q}:${c.value}`;
+    }).filter(Boolean);
+    if (parts.length) out.textContent = parts.join(" ");
+  };
+  $(".rv-q input").forEach(i => i.onchange = compose);
+  document.getElementById("rv-copy").onclick = e => {
+    navigator.clipboard?.writeText(out.textContent).then(() => { e.target.textContent = "Copied"; }, () => {});
+    getSelection().selectAllChildren(out);
+  };
+})();
+</script>
+</body>
+</html>
