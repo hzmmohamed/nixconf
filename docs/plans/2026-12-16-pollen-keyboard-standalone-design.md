@@ -38,7 +38,12 @@ that anyone can install**, published from a public repo on their GitHub
   - The other 24 European languages → Parakeet TDT 0.6B v3 int8.
 - **An optional Whisper server**: a URL plus an optional bearer token in
   settings, used when it is reachable. It falls back to the phone's model,
-  as `EngineChooser` does today.
+  as `EngineChooser` does today. Two server APIs are supported (my call):
+  OpenAI-compatible `POST /v1/audio/transcriptions` (faster-whisper-server,
+  LocalAI, and others: what most people run, and the one the docs lead with)
+  and whisper.cpp's `POST /inference` (what the user's server speaks today).
+  The API is a setting with auto-detect on "Test". The reachability probe
+  is per API, since OpenAI-compatible servers may not answer `GET /`.
 - **UX revised for newcomers**, through mockups first (see "UX" below).
 - **Reliability**: a recording is never lost. Drafts are kept until the text
   is delivered, and a failed transcription can be retried.
@@ -105,7 +110,8 @@ How the public repo and the user's private Pollen fit together:
 Decided with the user (2026-12-16): the audience is anyone (F-Droid-ready);
 the keyboard only (Speak stays private); the name Pollen with id
 `io.github.hzmmohamed.pollen`; Parakeet v2 + v3 offered at first run;
-approach A; and the UX revised for newcomers, with the pain points taken from
+approach A; no data migration for the private build (a reset is fine);
+and the UX revised for newcomers, with the pain points taken from
 the existing audits.
 
 ## Design
@@ -114,7 +120,11 @@ the existing audits.
 
 ```
 pollen-keyboard/
-  settings.gradle.kts         rootProject "pollen-keyboard"; include(":keyboard", ":app")
+  settings.gradle.kts         rootProject "pollen-keyboard"; include(":audio", ":keyboard", ":app")
+  audio/                      Android library, io.github.hzmmohamed.pollen.audio:
+                              ← apps/phone/core audio/ (Mic, MicRoute, MicInputs, Recorder,
+                              AudioSource, PcmSink, WavWriter). Its own module (my call)
+                              so Grove can use it without pulling in sherpa-onnx and the IME
   keyboard/                   Android library, package io.github.hzmmohamed.pollen.keyboard
     ime/                      DictationIme, Panel, PanelLayout, PanelText, Fields, Haptics,
                               InputTokens, KeepOnService (Tier removed, see hooks)
@@ -124,8 +134,6 @@ pollen-keyboard/
                               the user's hosts' battery state)
     model/                    ModelDownloader + ModelCatalog (pinned v2/v3 entries)
     drafts/                   DraftStore
-    audio/                    ← apps/phone/core audio/ (Mic, MicRoute, MicInputs, Recorder,
-                              AudioSource, PcmSink, WavWriter)
     settings/                 Settings (replaces the server-fed Profile, see below)
     ui/                       the keyboard's theme (palette + Plex fonts, checked in)
     Pollen.kt                 the hook points (below)
@@ -152,6 +160,15 @@ pollen-keyboard/
   works. This is how the private build keeps being configured by
   `dictation-server`, and it is useful for anyone who runs their own
   server.
+- **One on-phone model is installed at a time** (my call: about 630 MB
+  each, and v3 also covers English). It follows from the languages chosen:
+  English only → v2 (the best for English); any other European language in
+  the set → v3, which also handles English. Changing the languages offers to
+  swap the model (download the new one, then delete the old). In the panel,
+  a language the installed model can't handle goes to the server if there is
+  one, and is otherwise shown as unavailable, never silently sent to the
+  wrong model. `EngineChooser`'s "phone model only for its language" check
+  becomes "phone model only for languages in its catalog entry".
 - `ModelCatalog` pins each model's archive URL, size and sha256 in code
   (sherpa-onnx's GitHub release). A profile may add extra mirror URLs for the
   same hash, which is how the private build keeps butternut first.
@@ -233,9 +250,15 @@ hand, which is rare enough not to need automation.
 - `apps/phone/app` shrinks to the private extras: Speak, the lab, the
   butternut tile, the updater, PowerClient, the tier chip. Its id stays
   `nixconf.phone`, so the user's installed Pollen and its data carry over.
-- Grove (and Moss, if it uses it) takes its mic code from `:keyboard`'s
-  `audio/`. `:core` keeps fleet and the Grove UI kit only.
+- Grove (and Moss, if it uses it) takes its mic code from the public
+  `:audio` module. `:core` keeps fleet and the Grove UI kit only.
 - `phone-design` stops generating Pollen's copy of the palette.
+- **No data migration** (the user's call: a reset is fine). Before
+  updating, the user delivers or flushes unsent lab drafts. After the
+  update, Pollen starts with an empty draft store and lab ledger and has to
+  be selected as the keyboard again. The downloaded model is reused if its
+  directory and hash match the catalog entry; otherwise it is downloaded
+  again. The release notes for that build say so.
 
 ## Testing and the v0.1 gate
 
@@ -245,10 +268,11 @@ hand, which is rare enough not to need automation.
 - **v0.1 is done when:**
   1. A release-signed APK installed on a phone that has never had Pollen,
      **with no server configured**, goes through first run. It downloads v2,
-     dictates English into another app, and does the same after switching
-     to v3 with one other language.
-  2. With a Whisper server URL set, it uses the server and falls back to the
-     phone's model when the server is unreachable.
+     dictates English into another app. After German is added to the
+     languages, it swaps to v3 and dictates both.
+  2. With a Whisper server set (one OpenAI-compatible, one whisper.cpp),
+     it uses the server and falls back to the phone's model when the server
+     is unreachable.
   3. The leak check is clean over the whole repo.
   4. The README takes a stranger from the F-Droid repo or the APK to their
      first dictation.
