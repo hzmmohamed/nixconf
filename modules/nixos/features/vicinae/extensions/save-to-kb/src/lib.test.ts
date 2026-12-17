@@ -43,7 +43,7 @@ test("problems: a why first, then a link and a name", () => {
 });
 
 test("addArgs keeps the why off the command line", () => {
-	assert.deepEqual(addArgs("Tom & Jerry", "https://e.org"), ["add", "Item", "Tom & Jerry", "--url", "https://e.org", "--why", "-"]);
+	assert.deepEqual(addArgs("Tom & Jerry", "https://e.org"), ["add", "item", "Tom & Jerry", "--url", "https://e.org", "--why", "-"]);
 });
 
 test("save trims, passes the why on stdin, and returns the name", async () => {
@@ -53,7 +53,7 @@ test("save trims, passes the why on stdin, and returns the name", async () => {
 		return "";
 	});
 	assert.equal(name, "E");
-	assert.deepEqual(calls, [[["add", "Item", "E", "--url", "https://e.org", "--why", "-"], "worth it"]]);
+	assert.deepEqual(calls, [[["add", "item", "E", "--url", "https://e.org", "--why", "-"], "worth it"]]);
 });
 
 test("save refuses without a why and never runs kb", async () => {
@@ -71,6 +71,6 @@ test("runKb pipes stdin and reports kb's own error", async () => {
 		'#!/bin/sh\nwhy=$(cat)\nif [ "$3" = fail ]; then echo "kb: this device is not enrolled" >&2; exit 1; fi\nprintf "%s|" "$@"; printf "why=%s" "$why"\n',
 	);
 	await chmod(fake, 0o755);
-	assert.equal(await runKb(["add", "Item", "x", "--why", "-"], "the why", fake), "add|Item|x|--why|-|why=the why");
-	await assert.rejects(runKb(["add", "Item", "fail"], "w", fake), { message: "kb: this device is not enrolled" });
+	assert.equal(await runKb(["add", "item", "x", "--why", "-"], "the why", fake), "add|item|x|--why|-|why=the why");
+	await assert.rejects(runKb(["add", "item", "fail"], "w", fake), { message: "kb: this device is not enrolled" });
 });
