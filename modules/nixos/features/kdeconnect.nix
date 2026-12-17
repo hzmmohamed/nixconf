@@ -169,6 +169,103 @@
     # connected: LAN or Tailscale (all its addresses in 100.64.0.0/10).
     # Event-driven: re-renders on any kdeconnectd D-Bus signal (bursts
     # coalesced), 60 s heartbeat; outlives daemon restarts.
+    # kdeconnect-network status|allow|revoke — KDE Connect's LAN ports on
+    # the network this laptop is on right now. They are open on the trusted
+    # networks (meadow, orchard, cable), on the `kdeconnect` zone's own list
+    # (office, hotspot) and on Wi-Fi networks allowed here, at runtime. Only
+    # 1714-1764: sshd, Syncthing and the rest stay closed there. The phone
+    # always reaches the laptop over Tailscale anyway (customDevices).
+    zoneDir = "/run/trusted-zones/kdeconnect";
+    grantDir = "/var/lib/trusted-networks/kdeconnect";
+    netCmd = pkgs.writeShellApplication {
+      name = "kdeconnect-network";
+      runtimeInputs = [config.networking.networkmanager.package kdeconnect pkgs.iproute2 pkgs.gawk pkgs.systemd pkgs.libnotify pkgs.coreutils];
+      text = ''
+        notify() { notify-send -a "KDE Connect" -i kdeconnect "$@" || true; }
+        dev=$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+        id="" uuid=""
+        if [ -n "$dev" ]; then
+          id=$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null || true)
+          uuid=$(nmcli -g GENERAL.CON-UUID device show "$dev" 2>/dev/null || true)
+        fi
+        # trusted | zone | granted | closed | none
+        state() {
+          if [ -z "$uuid" ]; then echo none
+          elif [ -e /run/trusted-networks/"$dev" ]; then echo trusted
+          elif [ -e ${grantDir}/"$uuid" ]; then echo granted
+          elif [ -e ${zoneDir}/"$dev" ]; then echo zone
+          else echo closed; fi
+        }
+
+        case "''${1:-status}" in
+          status)
+            case $(state) in
+              none) ;;
+              trusted) echo "On $id: trusted network, LAN open" ;;
+              zone) echo "On $id: LAN open for KDE Connect only" ;;
+              granted) echo "On $id: LAN open for KDE Connect only (allowed here)" ;;
+              closed) echo "On $id: LAN closed, Tailscale only · right-click to allow" ;;
+            esac
+            ;;
+          allow)
+            case $(state) in
+              none) notify "Not on a network"; exit 1 ;;
+              trusted | zone | granted) notify "KDE Connect is already open on $id"; exit 0 ;;
+            esac
+            if [ "$(nmcli -g connection.type connection show uuid "$uuid")" != 802-11-wireless ]; then
+              notify "Can't allow $id" "Only Wi-Fi networks can be allowed: a wired profile matches any network."
+              exit 1
+            fi
+            case "$(nmcli -g 802-11-wireless-security.key-mgmt connection show uuid "$uuid")" in
+              wpa-psk | sae | wpa-eap | wpa-eap-suite-b-192) ;;
+              *)
+                notify "Can't allow $id" "It has no WPA password, so anyone could pose as it. The phone still connects over Tailscale."
+                exit 1
+                ;;
+            esac
+            if ! systemctl start "trusted-networks-grant@kdeconnect:allow:$uuid.service"; then
+              notify "$id was not allowed" "Cancelled, or the grant failed (journalctl -t trusted-networks)."
+              exit 1
+            fi
+            kdeconnect-cli --refresh >/dev/null 2>&1 || true
+            notify "KDE Connect allowed on $id" "Only KDE Connect's ports are open here; sshd, Syncthing and the rest stay closed."
+            ;;
+          revoke)
+            case $(state) in
+              granted) ;;
+              trusted | zone)
+                notify "$id is on the built-in list" "Change it in the NixOS config (kdeconnect.nix / wifi-home.nix)."
+                exit 1
+                ;;
+              *) notify "KDE Connect isn't open on ''${id:-this network}"; exit 0 ;;
+            esac
+            systemctl start "trusted-networks-grant@kdeconnect:revoke:$uuid.service" || {
+              notify "Couldn't close KDE Connect on $id" "journalctl -t trusted-networks"
+              exit 1
+            }
+            notify "KDE Connect closed on $id" "The phone still connects over Tailscale."
+            ;;
+          *)
+            echo "usage: kdeconnect-network status|allow|revoke" >&2
+            exit 2
+            ;;
+        esac
+      '';
+    };
+
+    # Right-click menu of the bar cell (waybar GtkBuilder menu).
+    menu = pkgs.writeText "kdeconnect-menu.xml" ''
+      <?xml version="1.0" encoding="UTF-8"?>
+      <interface>
+        <object class="GtkMenu" id="menu">
+          <child><object class="GtkMenuItem" id="reconnect"><property name="label">Reconnect now</property></object></child>
+          <child><object class="GtkSeparatorMenuItem" id="sep"/></child>
+          <child><object class="GtkMenuItem" id="allow"><property name="label">Allow KDE Connect on this network</property></object></child>
+          <child><object class="GtkMenuItem" id="revoke"><property name="label">Stop allowing it on this network</property></object></child>
+        </object>
+      </interface>
+    '';
+
     d = self.design;
     px = n: "${toString n}px";
     status = pkgs.writeShellApplication {
@@ -185,7 +282,8 @@
             bat=$(props "/modules/kdeconnect/devices/$id/battery" org.kde.kdeconnect.device.battery)
             [ -n "$dev" ] && jq -cn --argjson d "$dev" --argjson b "''${bat:-null}" '$d + {battery: $b}'
           done | jq -sc 'map(select(.type == "phone" or .type == "tablet"))')
-          jq -cn --unbuffered --argjson devs "''${devs:-[]}" '
+          net=$(${lib.getExe netCmd} status 2>/dev/null)
+          jq -cn --unbuffered --argjson devs "''${devs:-[]}" --arg net "$net" '
             def tailnet: test("^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.");
             def addrs: .reachableAddresses // [];
             def via: if (addrs | length) > 0 and (addrs | all(tailnet)) then "Tailscale" else "LAN" end;
@@ -198,11 +296,12 @@
                    then "\nBattery \(.battery.charge)%" + (if .battery.isCharging then " · charging" else "" end)
                    else "" end)
               else "Not reachable · right-click to reconnect" end);
+            def withnet: if $net == "" then . else . + "\n\n" + $net end;
             if $devs == [] then {text: ""}
             else ($devs | map(select(low)) | first) as $low
               | {text: ("󰄜" + (if $low then "\n<span size=\u0027${toString (d.type.size.caption * 768)}\u0027>\($low.battery.charge)</span>" else "" end)),
                  class: (if $low then "low" elif ($devs | any(.isReachable)) then "connected" else "away" end),
-                 tooltip: ($devs | map(line) | join("\n\n"))}
+                 tooltip: ($devs | map(line) | join("\n\n") | withnet)}
             end'
         }
         while true; do
@@ -224,10 +323,14 @@
     };
   in {
     # KDEConnect uses UDP 1716 for discovery and TCP 1714-1764 for data.
-    # Trusted networks only (home Wi-Fi, cable, tailscale0): never
-    # announced to strangers on café Wi-Fi. From anywhere, pair the phone
-    # "by IP" with the tailnet address (hosts registry).
-    preferences.trustedNetworks = {
+    # Its own trusted-networks zone, the middle ground: open on the trusted
+    # networks (meadow, orchard, cable, tailscale0), plus the office Wi-Fi,
+    # the phone hotspot and Wi-Fi networks allowed at runtime from the bar
+    # (kdeconnect-network), where ONLY these ports open. Elsewhere the phone
+    # connects over Tailscale (customDevices).
+    preferences.trustedNetworks.zones.kdeconnect = {
+      connections = ["office" "hotspot"];
+      runtime = true;
       allowedTCPPortRanges = [
         {
           from = 1714;
@@ -248,7 +351,7 @@
         indicator = true;
       };
 
-      home.packages = [sendToPhone];
+      home.packages = [sendToPhone netCmd];
 
       # Launcher entries; the history picker needs vicinae's clipboard store.
       xdg.desktopEntries =
@@ -314,7 +417,8 @@
       };
 
       # Placed next to bluetooth by waybar.nix. Left: KDE Connect window.
-      # Right: reconnect now.
+      # Right: menu (reconnect now; allow / stop allowing KDE Connect on the
+      # current network).
       programs.waybar = lib.mkIf (config.preferences.desktopShell == "waybar") {
         settings.mainBar."custom/kdeconnect" = {
           exec = lib.getExe status;
@@ -322,7 +426,13 @@
           justify = "center";
           hide-empty-text = true;
           on-click = "${kdeconnect}/bin/kdeconnect-app";
-          on-click-right = "${kdeconnect}/bin/kdeconnect-cli --refresh";
+          menu = "on-click-right";
+          menu-file = "${menu}";
+          menu-actions = {
+            reconnect = "${kdeconnect}/bin/kdeconnect-cli --refresh";
+            allow = "${lib.getExe netCmd} allow";
+            revoke = "${lib.getExe netCmd} revoke";
+          };
         };
         style = lib.mkAfter ''
           #custom-kdeconnect {
