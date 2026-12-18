@@ -3,4 +3,6 @@
     <string name="app_name">Moss Lock</string>
     <string name="service_label">Moss: lock on double tap</string>
     <string name="service_description">Lets a double tap on Moss\'s home screen lock the phone. It reads nothing on the screen and receives no events.</string>
+    <string name="paused">Moss Lock paused. Open it again to turn it back on.</string>
+    <string name="resumed">Moss Lock on.</string>
 </resources>

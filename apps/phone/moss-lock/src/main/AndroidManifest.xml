@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Moss Lock: lets Moss's double tap lock the screen. One accessibility service that asks for
      no events and no window content (it only performs "lock screen"), and one receiver that
-     accepts the request from Moss only (sender identity, Android 14+). No other permission.
+     accepts the request from Moss only (sender identity, Android 14+). Opening "Moss Lock" pauses
+     the service (apps like InstaPay refuse to run while one is on) and turns it back on. The
+     one-tap turn-on needs WRITE_SECURE_SETTINGS, never granted by default: only over adb,
+     `adb shell pm grant nixconf.moss.lock android.permission.WRITE_SECURE_SETTINGS`; without
+     it the entry opens the accessibility settings instead.
      Kept out of Moss because Play Protect blocks sideloaded apps declaring an accessibility
      service: install this over adb. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
     <application
         android:allowBackup="false"
@@ -13,7 +22,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true">
 
-        <!-- Opening "Moss Lock" from a launcher jumps to the accessibility settings. -->
+        <!-- Opening "Moss Lock" from a launcher pauses or resumes the service. -->
         <activity
             android:name=".SetupActivity"
             android:exported="true"
