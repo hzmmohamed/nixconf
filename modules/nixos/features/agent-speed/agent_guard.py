@@ -157,6 +157,12 @@ MSG = {
     "heavy": "{k} of {n} heavy slots are busy right now. Run test suites, builds and "
              "typechecks as `heavy <cmd>` (or `heavy -c '<shell>'`), so they queue for "
              "a slot instead of slowing every agent on the machine.",
+    "server-bg": "This starts a server as a background command. Start supporting servers "
+                 "as services instead: `agent-svc up <name> --ready http://127.0.0.1:PORT/ -- "
+                 "<command>` (or `agent-svc up <name>` when .agent/services.toml defines it). It "
+                 "blocks until ready, keeps the logs (`agent-svc logs <name>`), and stops when "
+                 "your session ends or it has been idle 30 min. Run work against it with "
+                 "`agent-svc with <name> -- <job>`.",
     "flock": "`flock …heavy.lock` / `…tsc.lock` runs one heavy command at a time "
              "machine-wide; `heavy <cmd>` gives {n} slots and logs the queue time.",
 }
@@ -183,6 +189,9 @@ def check(cmd, background=False, state=None, now=None):
         if not bounded:
             warns.append(("poll-loop", MSG["poll-loop"]))
     tags = set(sl.classify(cmd))
+    detached = background or re.search(r"(?:^|[;&|]\s*)(?:nohup|setsid)\b|[^&]&\s*(?:$|;|\n|disown)", s)
+    if detached and sl.SERVER_RE.search(s) and "agent-svc" not in s:
+        warns.append(("server-bg", MSG["server-bg"]))
     if state is not None:
         if "edit-cmd" in tags or CHANGE_RE.search(s):
             state["last_change"] = now

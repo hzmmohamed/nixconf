@@ -11,6 +11,10 @@
 #                          duration) and fixed waits written into scripts
 #   heavy <cmd>            counting semaphore over flock'd slots in
 #                          /run/agent-heavy (half the cores, HEAVY_SLOTS)
+#   agent-svc              supporting servers as transient user units with
+#                          readiness, leases and session-bound lifetime
+#                          (docs/plans/2026-12-22-agent-svc.md); SessionEnd
+#                          hook + 5-minute idle reaper
 #   agent-time             transcript scan/report/usual durations; nightly
 #                          user timer; pushes daily rows to GreptimeDB when
 #                          `preferences.agents.time.greptimeUrl` is set
@@ -39,9 +43,9 @@ _: {
       } ''
         lib=$out/lib/agent-speed
         mkdir -p $lib $out/bin $out/share/agent-time
-        cp ${src}/speedlib.py ${src}/agent_guard.py ${src}/heavy.py ${src}/agent_time.py $lib/
+        cp ${src}/speedlib.py ${src}/agent_guard.py ${src}/heavy.py ${src}/agent_time.py ${src}/agent_svc.py $lib/
         cp ${src}/grafana/agent-time.json $out/share/agent-time/
-        for t in agent_guard:agent-guard heavy:heavy agent_time:agent-time; do
+        for t in agent_guard:agent-guard heavy:heavy agent_time:agent-time agent_svc:agent-svc; do
           mod=''${t%%:*} name=''${t#*:}
           printf 'import sys, %s\nif __name__ == "__main__":\n    sys.exit(%s.main(sys.argv))\n' "$mod" "$mod" > $lib/main-$name.py
           makeWrapper ${pkgs.python3}/bin/python3 $out/bin/$name \
@@ -102,6 +106,10 @@ _: {
         PostToolUse."Bash|Write|Edit|MultiEdit" = [(guard "post")];
       };
 
+      # Stop fires at every turn end, so only SessionEnd ends a session's
+      # services (leases taken for multi-turn use must survive turns).
+      preferences.agents.claudeHooks.SessionEnd = ["${agentSpeed}/bin/agent-svc hook session-end"];
+
       preferences.agents.claudeEnvRemove = otelKeys;
       preferences.agents.claudeEnv = lib.mkIf tel.enable {
         CLAUDE_CODE_ENABLE_TELEMETRY = "1";
@@ -135,6 +143,21 @@ _: {
             ExecStart = "${agentSpeed}/bin/agent-time scan 3";
             Environment = lib.optional (cfg.time.greptimeUrl != null) "AGENT_TIME_GREPTIME_URL=${cfg.time.greptimeUrl}";
           };
+        };
+        systemd.user.services.agent-svc-reap = {
+          Unit.Description = "agent-svc: stop idle and orphaned agent services";
+          Service = {
+            Type = "oneshot";
+            ExecStart = "${agentSpeed}/bin/agent-svc reap";
+          };
+        };
+        systemd.user.timers.agent-svc-reap = {
+          Unit.Description = "agent-svc idle reaper";
+          Timer = {
+            OnActiveSec = "5min";
+            OnUnitActiveSec = "5min";
+          };
+          Install.WantedBy = ["timers.target"];
         };
         systemd.user.timers.agent-time = {
           Unit.Description = "Nightly agent-time scan";
