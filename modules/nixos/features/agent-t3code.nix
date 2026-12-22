@@ -166,8 +166,8 @@
           # links it offline). Hosts can shorten the unload timeout.
           speechModelId = setting "handy-computer/parakeet-unified-en-0.6b-gguf" false;
           speechModelUnloadTimeout = setting "min_15" false;
-          # Labs: server-to-server links (`t3-link`). Must be on at both ends.
-          linkedEnvironmentsEnabled = setting true false;
+          # Server-to-server links (`t3-link`) are on by default since 0.1.17
+          # (no longer a Labs setting); `limits.linkedEnvironments` turns them off.
         }
         // lib.optionalAttrs androidHere {
           enableDeviceSupport = setting true false;

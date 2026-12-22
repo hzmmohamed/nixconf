@@ -109,6 +109,35 @@
       "frontend-design"
     ];
 
+    # impeccable (pinned flake input): its skill folder with the engine
+    # binary at the launcher's sibling path (bin/linux-x64), so the skill
+    # never downloads one at runtime. Version and digest come from the
+    # input's own engine manifest, so a lock bump moves both. The plugin's
+    # hooks (every Edit/Write and turn end) are deliberately not installed.
+    impeccableSkill = let
+      dir = "${inputs.impeccable}/plugin/skills/impeccable";
+      version = lib.trim (builtins.readFile "${dir}/scripts/VERSION");
+      asset = "impeccable-linux-x64";
+      sha256 = lib.pipe (builtins.readFile "${dir}/scripts/engine-checksums.txt") [
+        (lib.splitString "\n")
+        (map (lib.splitString " "))
+        (lib.findFirst (l: lib.take 2 l == [version asset]) (throw "impeccable: no ${asset} digest for engine ${version}"))
+        (l: lib.elemAt l 2)
+      ];
+      engine = pkgs.fetchurl {
+        url = "https://github.com/pbakaus/impeccable/releases/download/engine-v${version}/${asset}";
+        inherit sha256;
+      };
+    in
+      pkgs.runCommand "impeccable-skill-${version}" {} ''
+        cp -r ${dir} $out
+        chmod -R u+w $out
+        install -Dm755 ${engine} $out/scripts/bin/linux-x64/impeccable
+      '';
+    skills =
+      lib.genAttrs anthropicSkills (n: "${inputs.anthropic-skills}/skills/${n}")
+      // {impeccable = impeccableSkill;};
+
     # The tailnet ntfy topic: the registry service named "ntfy" (hosts-registry.nix),
     # URL as the phone builds it. null when no host serves one.
     ntfyUrl = let
@@ -730,7 +759,7 @@
     };
 
     config = {
-      preferences.agents.skillDirs = lib.genAttrs anthropicSkills (n: "${inputs.anthropic-skills}/skills/${n}");
+      preferences.agents.skillDirs = skills;
 
       # A copy, not a symlink into the store: Claude warns about managed
       # files that link outside /etc/claude-code.
@@ -757,7 +786,7 @@
           # own bundled binary and does not see these.)
           enableMcpIntegration = true;
           plugins.superpowers = "${inputs.superpowers}";
-          skills = lib.genAttrs anthropicSkills (n: "${inputs.anthropic-skills}/skills/${n}");
+          inherit skills;
         };
 
         # (NixOS lib has no lib.hm: spell out the DAG entry.)

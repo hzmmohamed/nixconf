@@ -57,6 +57,12 @@
       url = "github:obra/superpowers";
       flake = false;
     };
+    # impeccable design skill (agent-common.nix): the skill folder only, not
+    # its plugin's per-edit hooks; the engine binary is fetched by Nix.
+    impeccable = {
+      url = "github:pbakaus/impeccable";
+      flake = false;
+    };
 
     reticulum-flake = {
       url = "git+https://codeberg.org/adingbatponder/reticulum_nixos_flake.git";

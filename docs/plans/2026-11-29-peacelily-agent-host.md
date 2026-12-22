@@ -41,8 +41,9 @@ directions) and per environment:
   the runtime mode of anything A starts on B.
 - **Lifetime:** links last **30 days** (`MCP_CLIENT_SESSION_TTL = days(30)`),
   then must be linked again.
-- **Labs flag:** `linkedEnvironmentsEnabled` must be on at both ends. The
-  managed policy already sets it on every server.
+- **No Labs flag since 0.1.17:** links are on by default (the
+  `linkedEnvironmentsEnabled` setting is gone); only the managed policy's
+  `limits.linkedEnvironments = false` turns them off.
 - **Transport:** HTTPS only, so both ends need Tailscale Serve
   (`--tailscale-serve`). Every agent host has it.
 
