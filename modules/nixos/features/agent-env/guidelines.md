@@ -73,6 +73,7 @@ Time is the resource everything else is paid in. A command that waits is not wor
   `agent-svc up <name>`, never as background shell commands; run work against
   them with `agent-svc with <name> -- <job>` or a lease; never poll a log or
   sleep for readiness.
+- Search, don't enumerate: find files with `find`/`rg --files`, not hand-written path lists.
 - Scripts you write follow the same rules: wait on events (a ready signal, a PID, a
   file), never fixed timeouts or `networkidle`; time their own steps and print the slow ones.
 - When a command takes much longer than expected, stop and find out why before

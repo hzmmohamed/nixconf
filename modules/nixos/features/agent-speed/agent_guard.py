@@ -119,6 +119,10 @@ CI_WATCH_RE = re.compile(
     r"|(?:^|[;&|(]\s*)watch\s[^;&|\n]*\b(?:gh|glab)\s")
 CI_POLL_RE = re.compile(r"\bgh\s+(?:pr\s+checks|run\s+(?:view|list))\b|\bglab\s+(?:ci|pipeline)\b|\bglab\s+api\b[^;&|\n]*(?:pipelines|jobs)")
 FLOCK_LOCK_RE = re.compile(r"\bflock\b[^;&|\n]*(?:heavy|tsc)\.lock")
+# `for x in <literal list>; do ls|test -e|[ -f|cat|stat …`: probing hand-typed paths.
+FOR_LIST_RE = re.compile(r"\bfor\s+\w+\s+in\s+([^;\n]*?)\s*(?:;|\n)\s*do\b([\s\S]*?)\bdone\b")
+PROBE_RE = re.compile(r"(?:^|[\s;&|(])(?:ls|stat|cat|head|wc|test\s+-[efdsr])\b|\[\[?\s+-[efdsr]\s")
+ENUM_MIN = 8
 CHANGE_RE = re.compile(r"\bgit\s+(?:pull|rebase|checkout|switch|merge|reset|cherry-pick|am|restore|stash\s+(?:pop|apply))\b")
 
 
@@ -163,6 +167,9 @@ MSG = {
                  "blocks until ready, keeps the logs (`agent-svc logs <name>`), and stops when "
                  "your session ends or it has been idle 30 min. Run work against it with "
                  "`agent-svc with <name> -- <job>`.",
+    "enumerate": "Search instead of listing paths by hand: `find <root> -name <file>` or "
+                 "`rg --files -g '<glob>'` is shorter to write and can't miss a directory you "
+                 "didn't list.",
     "flock": "`flock …heavy.lock` / `…tsc.lock` runs one heavy command at a time "
              "machine-wide; `heavy <cmd>` gives {n} slots and logs the queue time.",
 }
@@ -188,6 +195,13 @@ def check(cmd, background=False, state=None, now=None):
         bounded = re.search(r"\btimeout\s+\d", s) and max(sl_) <= 2
         if not bounded:
             warns.append(("poll-loop", MSG["poll-loop"]))
+    for m in FOR_LIST_RE.finditer(s):
+        items = m.group(1)
+        if "$" in items or "`" in items:
+            continue  # a computed list ($(find …), "$@", $files) is not hand-written
+        if len(items.split()) >= ENUM_MIN and PROBE_RE.search(m.group(2)):
+            warns.append(("enumerate", MSG["enumerate"]))
+            break
     tags = set(sl.classify(cmd))
     detached = background or re.search(r"(?:^|[;&|]\s*)(?:nohup|setsid)\b|[^&]&\s*(?:$|;|\n|disown)", s)
     if detached and sl.SERVER_RE.search(s) and "agent-svc" not in s:
