@@ -34,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
-from multiprocessing import Pool
+import multiprocessing
 
 import speedlib as sl
 from speedlib import classify, norm, repo_wide_typecheck, short, test_scope
@@ -682,7 +682,10 @@ def scan(days):
     fs = transcripts()
     sys.stderr.write(f"{len(fs)} transcripts\n")
     R = []
-    with Pool(min(6, os.cpu_count() or 2), initializer=_init, initargs=(cutoff,)) as pool:
+    # fork: workers inherit the loaded modules (3.14's default forkserver
+    # would re-import the entry script)
+    ctx = multiprocessing.get_context("fork")
+    with ctx.Pool(min(6, os.cpu_count() or 2), initializer=_init, initargs=(cutoff,)) as pool:
         for r in pool.imap_unordered(analyse, fs, chunksize=4):
             if r:
                 R.append(r)

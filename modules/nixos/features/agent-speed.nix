@@ -43,7 +43,7 @@ _: {
         cp ${src}/grafana/agent-time.json $out/share/agent-time/
         for t in agent_guard:agent-guard heavy:heavy agent_time:agent-time; do
           mod=''${t%%:*} name=''${t#*:}
-          printf 'import sys, %s\nsys.exit(%s.main(sys.argv))\n' "$mod" "$mod" > $lib/main-$name.py
+          printf 'import sys, %s\nif __name__ == "__main__":\n    sys.exit(%s.main(sys.argv))\n' "$mod" "$mod" > $lib/main-$name.py
           makeWrapper ${pkgs.python3}/bin/python3 $out/bin/$name \
             --add-flags "-E -S $lib/main-$name.py" \
             --set-default AGENT_TIME_DASHBOARD $out/share/agent-time/agent-time.json
