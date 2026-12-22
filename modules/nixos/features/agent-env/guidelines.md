@@ -56,6 +56,24 @@ on a PR/MR or its pipeline, use T3's `watch_pull_request`, not a
 (including the local "glab budget" one; `glab-budget` shows the window),
 stop and back off; never retry in a loop.
 
+## Time
+
+Time is the resource everything else is paid in. A command that waits is not work.
+
+- Know how long a command usually takes before you run it (`agent-time usual
+  '<cmd>'`); size its timeout to that, and background anything longer than the
+  foreground limit from the start.
+- Never wait blind: no `sleep` to "give it time", no polling your own background job
+  (end the turn: you are woken when it finishes), no `pgrep -f` loops, no CI watching.
+- While iterating, run only the affected tests; run the full suite once at the end.
+  Don't rebuild to test where tests can read source.
+- Run independent checks at the same time, not one after another. Run test suites,
+  builds and typechecks as `heavy <cmd>`: it queues for a machine-wide slot.
+- Scripts you write follow the same rules: wait on events (a ready signal, a PID, a
+  file), never fixed timeouts or `networkidle`; time their own steps and print the slow ones.
+- When a command takes much longer than expected, stop and find out why before
+  running it again.
+
 ## Git
 
 The session context's `Git:` line (or `agent-git`) says where you are.
