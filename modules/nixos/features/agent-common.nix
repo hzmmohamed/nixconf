@@ -369,9 +369,27 @@
           (acc: ev: acc // {${ev} = (acc.${ev} or []) ++ cfg.claudeHooks.${ev};})
           builtin
           (lib.attrNames cfg.claudeHooks);
+        # One group per (event, matcher) from claudeToolHooks, after the
+        # match-all group.
+        matched = ev:
+          lib.mapAttrsToList (matcher: commands: {
+            inherit matcher;
+            hooks =
+              map (command: {
+                type = "command";
+                inherit command;
+              })
+              commands;
+          })
+          (cfg.claudeToolHooks.${ev} or {});
       in
-        lib.mapAttrs (_: group) merged;
+        lib.genAttrs (lib.unique (lib.attrNames merged ++ lib.attrNames cfg.claudeToolHooks))
+        (ev: lib.optionals (merged ? ${ev}) (group merged.${ev}) ++ matched ev);
+      # `env` keys: claudeEnvRemove (and claudeEnv's own keys) are dropped
+      # from the file first, then claudeEnv is set.
+      env = cfg.claudeEnv;
     };
+    claudeEnvKeys = builtins.toJSON (lib.unique (cfg.claudeEnvRemove ++ lib.attrNames cfg.claudeEnv));
 
     # Shared with the `xdg.configFile` install below (debugging: lets the
     # user `jq` what's about to be merged into settings.json).
@@ -401,14 +419,16 @@
           # deny/allow lists are unioned; for each managed hook event, previous
           # agent-notify / agent-status entries are replaced and the user's own
           # hooks kept.
-          new=$(jq -n --argjson cur "$cur" --slurpfile m ${claudeManagedSettingsFile} '
+          new=$(jq -n --argjson cur "$cur" --slurpfile m ${claudeManagedSettingsFile} --argjson envKeys ${lib.escapeShellArg claudeEnvKeys} '
             $m[0] as $m
             | $cur
             | .permissions = ((.permissions // {})
                 | .allow = (((.allow // []) + $m.permissions.allow) | unique))
             | .hooks = (reduce ($m.hooks | keys[]) as $ev ((.hooks // {});
-                .[$ev] = (((.[$ev] // []) | map(select(tojson | (contains("agent-notify") or contains("agent-status") or contains("agent-slow-watch") or contains("agent-net") or contains("agent-git")) | not)))
+                .[$ev] = (((.[$ev] // []) | map(select(tojson | (contains("agent-notify") or contains("agent-status") or contains("agent-slow-watch") or contains("agent-net") or contains("agent-git") or contains("agent-guard")) | not)))
                           + $m.hooks[$ev])))
+            | .env = (((.env // {}) | with_entries(select(.key as $k | $envKeys | index($k) | not))) + $m.env)
+            | if .env == {} then del(.env) else . end
           ')
           if [ "$new" = "$cur" ]; then return 0; fi
           tmp=$(mktemp "$f.XXXXXX")
@@ -615,6 +635,33 @@
           after the built-in group for that event (an event with no
           built-in commands gets its own group). Set by agent-env.nix
           (agent-net's network hooks); other features may add their own.
+        '';
+      };
+
+      claudeToolHooks = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.attrsOf (lib.types.listOf lib.types.str));
+        default = {};
+        example = lib.literalExpression ''{ PreToolUse.Bash = [ "/nix/store/.../bin/agent-guard pre" ]; }'';
+        description = ''
+          Claude Code hook commands for some tools only: event → matcher (a
+          tool-name regex such as `Bash` or `Write|Edit`) → commands. Each
+          (event, matcher) becomes its own hook group, so other tools never
+          pay for these. Set by agent-speed.nix (agent-guard).
+        '';
+      };
+
+      claudeEnv = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = {};
+        description = "Variables set in every account's settings.json `env` (Claude passes them to its process and tools).";
+      };
+
+      claudeEnvRemove = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [];
+        description = ''
+          `env` keys the merge owns: removed from settings.json unless
+          claudeEnv sets them (turning a feature off clears its variables).
         '';
       };
 
