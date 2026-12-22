@@ -47,6 +47,15 @@ unmetered, or offline. On metered, prefer work where the data already lives
 This is guidance, not a hard rule — when the network changed what you did,
 say so in one line, e.g. "skipped the 2.1 GB image pull: on the hotspot".
 
+## Forge API budget
+
+gitlab.com allows the user 100 API requests a minute across every token
+and machine, and T3 Code's own polling already uses much of it. To wait
+on a PR/MR or its pipeline, use T3's `watch_pull_request`, not a
+`glab`/`gh` loop; if you must poll, at most every 2 minutes. On a 429
+(including the local "glab budget" one; `glab-budget` shows the window),
+stop and back off; never retry in a loop.
+
 ## Git
 
 The session context's `Git:` line (or `agent-git`) says where you are.

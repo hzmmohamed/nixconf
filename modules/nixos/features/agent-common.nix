@@ -44,7 +44,7 @@
     # after 30 s, after GitLab has already rotated the refresh token, so the
     # stored one dies (`invalid_grant`). Without a session bus the delete
     # fails at once and glab carries on.
-    glab =
+    glabInner =
       if cfg.glabTokenInFile
       then
         pkgs.symlinkJoin {
@@ -57,6 +57,42 @@
           meta.mainProgram = "glab";
         }
       else pkgs.glab;
+
+    # Per-machine budget for GitLab API calls (agent-common/glab-budget.sh):
+    # calls without a terminal (T3 Code, agents) are refused with a "429"
+    # once the last 60 s hold `glabBudget.perMinute` calls, so T3 backs off
+    # and the rest of gitlab.com's 100/min per user stays free.
+    glabBudgetEnv = {
+      GLAB_BUDGET_CAP = toString cfg.glabBudget.perMinute;
+    };
+    glabGuard = pkgs.writeShellApplication {
+      name = "glab";
+      runtimeInputs = [pkgs.coreutils pkgs.util-linux];
+      runtimeEnv = glabBudgetEnv // {GLAB_BUDGET_REAL = lib.getExe glabInner;};
+      # Fails open by hand: errexit would turn a local hiccup into a failed glab.
+      bashOptions = [];
+      text = builtins.readFile ./agent-common/glab-budget.sh;
+    };
+    glabBudgetStatus = pkgs.writeShellApplication {
+      name = "glab-budget";
+      runtimeInputs = [pkgs.coreutils];
+      runtimeEnv = glabBudgetEnv;
+      bashOptions = [];
+      text = builtins.readFile ./agent-common/glab-budget-status.sh;
+    };
+    glab =
+      if cfg.glabBudget.perMinute == null
+      then glabInner
+      else
+        pkgs.symlinkJoin {
+          name = "glab-budget-${pkgs.glab.version}";
+          paths = [glabInner glabBudgetStatus];
+          postBuild = ''
+            rm $out/bin/glab
+            ln -s ${lib.getExe glabGuard} $out/bin/glab
+          '';
+          meta.mainProgram = "glab";
+        };
     system = pkgs.stdenv.hostPlatform.system;
     llm = inputs.llm-agents.packages.${system};
 
@@ -439,6 +475,20 @@
           hosts used without a graphical session, whose keyring is locked.
           Log in with `glab auth login --hostname gitlab.com --device
           --insecure-storage`.
+        '';
+      };
+
+      glabBudget.perMinute = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        default = 60;
+        description = ''
+          Background glab calls allowed per sliding 60 s on this machine
+          (calls without a terminal: T3 Code's PR/issue polling, agents).
+          gitlab.com allows 100 requests per minute per user across all
+          tokens; the rest is left for terminal use and integrations acting
+          as the user (e.g. CodeBuild runner registration). Above it glab
+          fails with "HTTP 429" at once and T3 backs off. `glab-budget`
+          shows the window. null disables the guard.
         '';
       };
 
