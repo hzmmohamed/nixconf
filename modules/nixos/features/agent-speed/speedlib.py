@@ -85,6 +85,15 @@ BUILD_RE = re.compile(r"\b(pnpm|npm|turbo|yarn)\b[^;&|]*\bbuild\b|\btsup\b|vite 
 TYPECHECK_RE = re.compile(r"\btsc\b|\btsgo\b|typecheck|type-check")
 
 
+# A command that starts a supporting server (dev server, stack, compose up).
+SERVER_RE = re.compile(
+    r"\b(?:pnpm|npm|yarn|bun)\b[^;&|\n]*?\s(?:run\s+)?(?:dev|serve|start|preview|watch)(?::[\w:-]+)?(?=\s|$|[;&|>])"
+    r"|\bdev:stack\b|\bvite(?:\s+(?!build\b)[\w-]+|\s*$)|\bnext\s+(?:dev|start)\b"
+    r"|\bdocker[- ]compose\b[^;&|\n]*\bup\b|\bhttp\.server\b|\buvicorn\b|\balchemy\s+dev\b"
+    r"|\bstorybook\s+dev\b|\bwrangler\s+dev\b")
+SVC_UP_RE = re.compile(r"^\s*(?:cd \S+\s*&&\s*)?(?:\w+=\S*\s+)*agent-svc\s+up\b")
+
+
 def classify(cmd):
     c = cmd
     tags = []

@@ -13,7 +13,7 @@ State (~/.local/state/agent-time/, private):
                             time, hook blocks/warnings (no command text)
     usual-durations.json    median/p75 per repo + normalised command, and across
                             repos ("*"); agent-guard reads it
-    hooks.jsonl, heavy.jsonl  written by agent-guard and heavy
+    hooks.jsonl, heavy.jsonl, services.jsonl  written by agent-guard, heavy, agent-svc
 
 With AGENT_TIME_GREPTIME_URL set (e.g. http://127.0.0.1:4000) and reachable,
 `scan` pushes the daily rows to GreptimeDB's InfluxDB line-protocol endpoint
@@ -95,6 +95,7 @@ def analyse(path):
     model = 0.0
     think_ms = 0
     fg = 0.0
+    svc_wait = 0.0  # foreground `agent-svc up`: readiness, not tool time
     fg_by = {}
     waits_excluded = 0.0
     pend = {}
@@ -186,6 +187,8 @@ def analyse(path):
                     tur = e.get("toolUseResult") if isinstance(e.get("toolUseResult"), dict) else {}
                     if HUMAN_OR_AGENT.match(name):
                         waits_excluded += d
+                    elif name == "Bash" and sl.SVC_UP_RE.search(inp.get("command", "") or ""):
+                        svc_wait += d
                     else:
                         fg += d
                         fg_by[name] = fg_by.get(name, 0) + d
@@ -203,6 +206,10 @@ def analyse(path):
                                      loop=bool(LOOP_RE.search(cmd)),
                                      scripts=SCRIPT_RUN_RE.findall(cmd))
                         rec_b["repo"] = sl.repo_of(cwd)
+                        if sl.SVC_UP_RE.search(cmd):
+                            rec_b["tags"].append("service-up")
+                        elif rec_b["bg"] and ("devserver" in rec_b["tags"] or sl.SERVER_RE.search(cmd)):
+                            rec_b["tags"].append("service")
                         if "test" in rec_b["tags"]:
                             rec_b["scope"] = test_scope(cmd)
                         rec_b["repo_tc"] = repo_wide_typecheck(cmd)
@@ -242,6 +249,7 @@ def analyse(path):
     if first is None:
         return None
     bgtime = 0.0
+    svctime = 0.0  # servers in the background: their own kind, not job time
     for tid, i in bg_launch.items():
         b = bash[i]
         if tid in bg_done:
@@ -249,7 +257,10 @@ def analyse(path):
             b["bg_status"] = bg_done[tid][1]
             if b["bg_status"] in ("killed", "failed"):
                 b["bg_killed"] = b["bg_status"] == "killed"
-            bgtime += b["bg_d"]
+            if "service" in b["tags"]:
+                svctime += b["bg_d"]
+            else:
+                bgtime += b["bg_d"]
         else:
             b["bg_d"] = None
     # serial streaks: consecutive foreground bash >=20s with no edits between
@@ -278,6 +289,7 @@ def analyse(path):
     rec.update(first=first, last=last, wall=round(last - first, 1), model=round(model, 1), think=round(think_ms / 1000, 1),
                fg=round(fg, 1), fg_by={k: round(v, 1) for k, v in sorted(fg_by.items(), key=lambda x: -x[1])[:8]},
                excluded_waits=round(waits_excluded, 1), human_idle=round(human_idle, 1), bg=round(bgtime, 1),
+               svc=round(svctime, 1), svc_wait=round(svc_wait, 1),
                bg_turn_wait=round(bg_turn_wait, 1), agent_msgs=agent_msgs, edits=edits, title=title,
                first_prompt=first_prompt, bash=bash, scripts=scripts, serial=serial)
     if sub:
@@ -323,6 +335,8 @@ avoidable-time rules (estimates, deliberately conservative):
   repo typecheck   repo-wide typechecks beyond the first two: 70% of their duration
   serial           streaks of >=2 slow (>=20 s) test/build/typecheck/lint/browser commands with no
                    edit between: 50% of (sum - longest)
+  service start    `agent-svc up` waiting for readiness: only the part beyond that command's usual
+                   start time; background servers count as services, neither waste nor job time
   script waits     waitForTimeout/setTimeout/time.sleep constants in scripts the agent wrote and
                    ran: 50% of (static budget x runs), capped at the runs' duration
 Out of scope (excluded): human idle, question/approval tools, Agent/Task waits, t3_thread_wait,
@@ -429,6 +443,14 @@ def evaluate(r, sink=None):
         cmd = b["cmd"]
         tags = set(b["tags"])
         t = b["t"]
+        if "service-up" in tags:
+            # readiness counts only beyond the service's usual start time
+            u = SVC_USUAL.get(sl.usual_key(cmd))
+            add(t, "service start wait", a=max(0.0, d - u) if u else 0.0, bl=d, c=1)
+            continue
+        if "service" in tags:
+            add(t, "services (background servers)", bl=d, c=1)
+            continue
         if b["loop"]:
             tgt = loop_target(cmd)
             if tgt == "other-thread lock":
@@ -485,6 +507,23 @@ def evaluate(r, sink=None):
     for fp, v in sc.items():
         add(v["t"], "script waits", a=min(0.5 * v["budget"] * v["runs"], v["rundur"]), c=v["runs"])
     return pat, cnt, blocked, sc
+
+
+SVC_USUAL = {}
+
+
+def prepare(R):
+    """Usual `agent-svc up` wait per command, for the service-start rule."""
+    g = collections.defaultdict(list)
+    for r in R:
+        for b in r["bash"]:
+            if "service-up" in b["tags"] and not b["bg"]:
+                g[sl.usual_key(b["cmd"])].append(b["d"])
+    SVC_USUAL.clear()
+    for k, v in g.items():
+        if len(v) >= 3:
+            v.sort()
+            SVC_USUAL[k] = v[len(v) // 2]
 
 
 def label(r):
@@ -605,6 +644,18 @@ def daily_rows(R, since):
             h[3] += e.get("run_s", 0)
     for d, (n, q, qmax, run) in sorted(heavy.items()):
         rows.append(dict(date=d, kind="heavy", runs=n, queue_s=round(q, 1), queue_max_s=round(qmax, 1), run_s=round(run, 1)))
+    svc = collections.defaultdict(lambda: [0, 0.0])
+    for e in _read_jsonl("services.jsonl"):
+        d = day(e.get("t", 0))
+        if d >= since:
+            ev = e.get("event", "?")
+            if ev == "down":
+                ev = "down:" + str(e.get("why", "?"))
+            x = svc[(d, ev)]
+            x[0] += 1
+            x[1] += e.get("wait_s", 0) or 0
+    for (d, ev), (n, w) in sorted(svc.items()):
+        rows.append(dict(date=d, kind="service", event=ev, count=n, wait_s=round(w, 1)))
     hooks = collections.Counter()
     for e in _read_jsonl("hooks.jsonl"):
         d = day(e.get("t", 0))
@@ -653,6 +704,10 @@ def line_protocol(rows):
             pt("agent_time_heavy_queue_seconds", r["queue_s"])
             pt("agent_time_heavy_queue_max_seconds", r["queue_max_s"])
             pt("agent_time_heavy_run_seconds", r["run_s"])
+        elif k == "service":
+            pt("agent_time_service_events", r["count"], event=r["event"])
+            if r["event"] == "ready":
+                pt("agent_time_service_ready_wait_seconds", r["wait_s"])
         elif k == "hook":
             pt("agent_time_hook_events", r["count"], kind=r["event"], rule=r["rule"])
     return "\n".join(out)
@@ -693,6 +748,7 @@ def scan(days):
     usual = usual_durations(R)
     _write_private("usual-durations.json", json.dumps({"version": 1, "generated": round(time.time()), "days": days, "commands": usual}))
     first_day = day(cutoff)
+    prepare(R)
     rows = daily_rows(R, first_day)
     allrows, new = merge_daily(rows, first_day, first_day)
     _write_private("daily.jsonl", "".join(json.dumps(r) + "\n" for r in allrows))
@@ -706,8 +762,8 @@ def report(R):
     print(RULES)
     tot = collections.Counter()
     for r in R:
-        for k in ["wall", "model", "fg", "bg", "bg_turn_wait", "human_idle", "excluded_waits"]:
-            tot[k] += r[k]
+        for k in ["wall", "model", "fg", "bg", "svc", "svc_wait", "bg_turn_wait", "human_idle", "excluded_waits"]:
+            tot[k] += r.get(k, 0)
     print(f"{len(R)} transcripts ({sum(r['sub'] for r in R)} native sub-agents); hours:",
           {k: round(v / 3600, 1) for k, v in tot.items()})
     P = collections.defaultdict(float)
@@ -733,6 +789,7 @@ def report(R):
         if k not in P:
             print(f"  {k:32} {BL[k]/60:7.1f} min  count={C[k]}")
     print(f"  background jobs (sum of durations) {tot['bg']/60:.1f} min; agent idle waiting on them {tot['bg_turn_wait']/60:.1f} min")
+    print(f"  services (background servers, own kind) {tot['svc']/60:.1f} min up; agent-svc readiness waits {tot['svc_wait']/60:.1f} min")
     print("\n== top 25 transcripts by estimated avoidable time")
     rows.sort(key=lambda x: -x[0])
     for a, r, pat, sc in rows[:25]:
@@ -825,6 +882,7 @@ def main(argv):
         return scan(float(a[1]) if len(a) > 1 else 21)
     if a[0] == "report":
         R = load_sessions()
+        prepare(R)
         if "--detail" in a:
             key = a[a.index("--detail") + 1]
             for r in R:

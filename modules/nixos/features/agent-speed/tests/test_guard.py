@@ -117,6 +117,19 @@ class Guard(Base):
             os.close(fd)
         self.assertPass("pnpm --filter x typecheck")
 
+    def test_warn_hand_enumerated_paths(self):
+        dirs = ("domain patterns patterns/review patterns/forms layout layout/grid data data/table nav "
+                "nav/tabs feedback overlays overlays/dialog charts maps maps/legend media inputs inputs/date "
+                "status network-space network-space/routes")
+        self.assertEqual(len(dirs.split()), 22)
+        self.assertWarn("for d in %s; do ls src/components/$d/i18n.ts 2>/dev/null; done" % dirs, "Search instead")
+        self.assertWarn("for f in a b c d e f g h; do [ -f \"$f/README.md\" ] && echo $f; done", "Search instead")
+
+    def test_short_or_computed_lists_pass(self):
+        self.assertPass("for d in domain patterns layout; do ls src/components/$d/i18n.ts 2>/dev/null; done")
+        self.assertPass("for f in $(find src -name i18n.ts); do ls -la $f; done")
+        self.assertPass("for f in a b c d e f g h i; do echo $f >> list.txt; done")
+
     # --- passes
     def test_short_sleep_passes(self):
         self.assertPass("sleep 2")
