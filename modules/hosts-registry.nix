@@ -68,6 +68,12 @@ in {
     gateway = "192.168.100.1";
     gatewayMac = null;
   };
+  # The other home's router: butternut is also cabled into it (`lan` on eno2),
+  # next to the trusted `orchard` Wi-Fi, so the TV can reach Jellyfin on either.
+  flake.networks.orchard = {
+    gateway = "192.168.1.1";
+    gatewayMac = "9c:69:d1:33:d2:7d";
+  };
 
   flake.hosts = {
     butternut = {

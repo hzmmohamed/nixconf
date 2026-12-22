@@ -10,7 +10,7 @@
 # device that isn't enrolled yet fails to start: the entry says so in a
 # notification instead of opening an empty tab. Where vicinae is on, its
 # "Save to kb" extension (vicinae/extensions/save-to-kb) keeps the link on
-# the clipboard: why first, then `kb add Item <name> --url <link> --why -`.
+# the clipboard: why first, then `kb add item <name> --url <link> --why -`.
 #
 # The remote: kb's `dir` remote at ~/kb-remote (`kb remote set dir
 # ~/kb-remote`), shared between hosts by Syncthing. It holds only encrypted,
