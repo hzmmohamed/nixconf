@@ -15,9 +15,29 @@
     ...
   }: let
     user = config.preferences.user.name;
-    gh = lib.getExe pkgs.gh;
     desktop = config.preferences.desktop.enable;
     inFile = config.preferences.github.tokenInFile;
+
+    # A token lookup for a named account (`gh auth token --user <login>`,
+    # which T3 Code's PR panel runs) asks the Secret Service first and only
+    # then reads hosts.yml. On a locked keyring that call waits forever for
+    # an unlock prompt, and T3 gives up after 10 s ("did not hand over a
+    # credential"). Without a session bus the lookup fails at once and gh
+    # reads hosts.yml, as glabTokenInFile does for glab (agent-common.nix).
+    ghPkg =
+      if inFile
+      then
+        pkgs.symlinkJoin {
+          name = "gh-${pkgs.gh.version}";
+          paths = [pkgs.gh];
+          nativeBuildInputs = [pkgs.makeWrapper];
+          postBuild = ''
+            wrapProgram $out/bin/gh --set DBUS_SESSION_BUS_ADDRESS unix:path=/nonexistent
+          '';
+          meta.mainProgram = "gh";
+        }
+      else pkgs.gh;
+    gh = lib.getExe ghPkg;
 
     login =
       "gh auth login --web --git-protocol ssh --hostname github.com"
@@ -39,7 +59,7 @@
 
     authCheck = pkgs.writeShellApplication {
       name = "github-auth-check";
-      runtimeInputs = [pkgs.gh pkgs.libnotify];
+      runtimeInputs = [ghPkg pkgs.libnotify];
       text = ''
         ${loggedIn} || notify-send -a GitHub -i dialog-password \
           "GitHub: not logged in" "Run: gh auth login"
@@ -61,6 +81,7 @@
     config.home-manager.users.${user} = {
       programs.gh = {
         enable = true;
+        package = ghPkg;
         settings = {
           git_protocol = "ssh";
           browser = lib.getExe browser;
