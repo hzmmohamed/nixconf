@@ -371,6 +371,8 @@
                   port = config.nixarr.transmission.uiPort;
                   useSsl = false;
                   musicDirectory = "${cfg.mediaDir}/torrents/lidarr";
+                  # Lidarr refuses a category next to a directory (400).
+                  musicCategory = "";
                 };
               };
             };
