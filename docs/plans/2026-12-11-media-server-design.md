@@ -14,6 +14,7 @@ Nixarr was picked over HolyArrs (young, Docker-only) and Nixflix.
 | Seerr (requests) | 5055 | loopback, tailnet | `seerr` |
 | Seerr, HTTPS | 8447 | tailnet (`tailscale serve`) | `media-server-tailscale-serve` |
 | Sonarr / Radarr | 8989 / 7878 | loopback, tailnet | `sonarr` / `radarr` |
+| Lidarr (music) | 8686 | loopback, tailnet | `lidarr` |
 | Prowlarr / Bazarr | 9696 / 6767 | loopback, tailnet | `prowlarr` / `bazarr` |
 | Transmission | 9091 | loopback, tailnet | `transmission` (+ `wg` with the VPN) |
 | Free-space guard | – | – | `media-space-guard.timer` |
@@ -151,6 +152,23 @@ key is missing; eval warns without `media_ui_password`):
   imports, not downloads. Optional extra: set that too (first-run steps).
 - Your user is in the `media` group (`nixarr.mediaUsers`): read/write the library from a
   shell or the file manager.
+
+## Music (Lidarr, added 2026-12-25)
+
+- `nixarr.lidarr`; library `<mediaDir>/library/music` = Jellyfin's **Music** library
+  (`media-server-setup`). Seerr has no music: albums are requested in Lidarr's own UI
+  (`http://butternut:8686`, tailnet, the `lidarr` login with `media_ui_password`).
+- Nixarr has no Lidarr download-client sync, so `media-settings` adds Transmission
+  (same `localhost:9091` as Sonarr/Radarr, into `torrents/lidarr`); Prowlarr gets Lidarr
+  as an app through Nixarr (`enable-nixarr-apps`) and syncs it the audio-capable
+  indexers (Knaben, The Pirate Bay; YTS is films only).
+- Quota: Lidarr has no Recyclarr. The root folder defaults new artists to the built-in
+  lossy **Standard** profile (MP3/AAC, ≈ 100 MB an album; Lossless is 3-5×) and to
+  monitoring **no** album, so adding an artist downloads nothing: monitor the albums you
+  want and search. `media-quality-profiles` keeps every artist on Standard, turns its
+  upgrades off and deletes the unused built-ins (Any, Lossless).
+- butternut pins `lidarr.servarr.com` and `api.lidarr.audio` like the other arr hosts
+  (`hosts/butternut/network.nix`, the unroutable Cloudflare range).
 
 ## Quota policy (both homes are metered)
 

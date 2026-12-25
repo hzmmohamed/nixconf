@@ -2,24 +2,27 @@
 
 Subcommands, each run by its own oneshot unit:
 
-  arr-jellyfin  Sonarr/Radarr root folders; Jellyfin's API key for Nixarr
-                (app "nixarr-py", the file nixarr-py clients read) and the
-                Movies/Shows libraries.
+  arr-jellyfin  Sonarr/Radarr/Lidarr root folders (Lidarr's: albums
+                monitored by hand); Jellyfin's API key for Nixarr (app
+                "nixarr-py", the file nixarr-py clients read) and the
+                Movies/Shows/Music libraries.
   seerr         Seerr: Jellyfin sign-in as the admin, external URL, library
                 selection, Radarr/Sonarr default servers (on the Recyclarr
                 profiles), ntfy on "request failed", "initialized".
                 Never fails: logs a warning, exits 0.
   settings      Everything else once set in the web UIs: arr logins and
                 AllowedHosts, Import Extra Files, Jellyfin and ntfy
-                notifications in Sonarr/Radarr; Bazarr (Sonarr/Radarr connection, language
+                notifications in Sonarr/Radarr/Lidarr, Lidarr's
+                Transmission client; Bazarr (Sonarr/Radarr connection, language
                 profile, providers, login); Jellyfin library/user options.
                 Never fails: logs a warning, exits 0.
   branding      Greenhouse (media-server-branding.nix): Jellyfin's server name,
                 Custom CSS and login disclaimer, set to what Nix built. Never
                 fails: logs a warning, exits 0.
   profiles      Quota guard: every movie/series and import list on the
-                Recyclarr profile, Seerr's Radarr/Sonarr servers too, then
-                the arrs' unused built-in profiles deleted so nothing can pick
+                Recyclarr profile, Seerr's Radarr/Sonarr servers too, every
+                artist on Lidarr's lossy profile (no upgrades), then the
+                arrs' unused built-in profiles deleted so nothing can pick
                 them again. Never fails: logs a warning, exits 0.
   jellyfin-public  Hardening before Tailscale Funnel exposes Jellyfin:
                 known proxies (real client addresses), remote bitrate cap,
@@ -50,6 +53,8 @@ JELLYFIN_AUTH = 'MediaBrowser Client="media-server-setup", Device="media-server-
 JELLYFIN_KEY_APP = "nixarr-py"
 SEERR_JELLYFIN = 2
 SEERR_NOT_CONFIGURED = 4
+# Jellyfin library types Seerr requests into (not music).
+SEERR_COLLECTIONS = ("movies", "tvshows")
 
 
 class ApiError(Exception):
@@ -155,7 +160,10 @@ def wait_until(probe, what, attempts=60, delay=5, sleep=time.sleep):
     return None
 
 
-# --- Sonarr / Radarr -------------------------------------------------------
+# --- Sonarr / Radarr / Lidarr ----------------------------------------------
+
+# Sonarr/Radarr speak API v3, Lidarr v1 (same shapes where both have them).
+V3 = "/api/v3"
 
 
 def ensure_root_folder(arr, name, path):
@@ -168,21 +176,54 @@ def ensure_root_folder(arr, name, path):
     return True
 
 
-# Profiles Radarr and Sonarr create on a fresh install (same names in both).
-# Only these are ever deleted, and only when nothing uses them.
+def ensure_lidarr_root_folder(arr, path, profile, metadata_profile, api="/api/v1"):
+    """Lidarr's root folder needs default profiles. Artists added there
+    monitor no album (a whole discography is many GB): each album is
+    monitored by hand. An existing folder is adopted as it is."""
+    folders = arr.get(f"{api}/rootfolder") or []
+    if any(norm(f.get("path", "")) == norm(path) for f in folders):
+        log.info("lidarr: root folder %s already there", path)
+        return False
+    qid = arr_profile_id(arr, profile, api)
+    mid = next((p["id"] for p in arr.get(f"{api}/metadataprofile") or [] if p.get("name") == metadata_profile), None)
+    if qid is None or mid is None:
+        raise ApiError(0, f"no quality profile '{profile}' or metadata profile '{metadata_profile}' yet")
+    arr.post(
+        f"{api}/rootfolder",
+        {
+            "name": "Music",
+            "path": path,
+            "defaultQualityProfileId": qid,
+            "defaultMetadataProfileId": mid,
+            "defaultMonitorOption": "none",
+            "defaultNewItemMonitorOption": "none",
+            "defaultTags": [],
+        },
+    )
+    log.info("lidarr: added root folder %s (profile '%s', albums monitored by hand)", path, profile)
+    return True
+
+
+# Profiles each arr creates on a fresh install. Only these are ever deleted,
+# and only when nothing uses them.
 ARR_BUILTIN_PROFILES = frozenset({"Any", "SD", "HD-720p", "HD-1080p", "Ultra-HD", "HD - 720p/1080p"})
+BUILTIN_PROFILES = {"lidarr": frozenset({"Any", "Lossless", "Standard"})}
 # kind -> (library endpoint, editor id field)
-ARR_ITEMS = {"radarr": ("/api/v3/movie", "movieIds"), "sonarr": ("/api/v3/series", "seriesIds")}
+ARR_ITEMS = {
+    "radarr": ("/api/v3/movie", "movieIds"),
+    "sonarr": ("/api/v3/series", "seriesIds"),
+    "lidarr": ("/api/v1/artist", "artistIds"),
+}
 
 
-def arr_profile_id(arr, name):
+def arr_profile_id(arr, name, api=V3):
     """Id of the quality profile called `name`, or None."""
-    return next((p["id"] for p in arr.get("/api/v3/qualityprofile") or [] if p.get("name") == name), None)
+    return next((p["id"] for p in arr.get(f"{api}/qualityprofile") or [] if p.get("name") == name), None)
 
 
-def move_to_profile(arr, kind, profile_id):
-    """Put every movie/series and import list on `profile_id`; returns the
-    titles moved."""
+def move_to_profile(arr, kind, profile_id, api=V3):
+    """Put every movie/series/artist and import list on `profile_id`;
+    returns the titles moved."""
     path, ids_field = ARR_ITEMS[kind]
     wrong = [i for i in arr.get(path) or [] if i.get("qualityProfileId") != profile_id]
     if wrong:
@@ -192,27 +233,41 @@ def move_to_profile(arr, kind, profile_id):
             kind,
             len(wrong),
             profile_id,
-            ", ".join(str(i.get("title")) for i in wrong),
+            ", ".join(str(i.get("title") or i.get("artistName")) for i in wrong),
         )
     else:
         log.info("%s: every title already on profile %s", kind, profile_id)
-    for il in arr.get("/api/v3/importlist") or []:
+    for il in arr.get(f"{api}/importlist") or []:
         if "qualityProfileId" in il and il["qualityProfileId"] != profile_id:
-            arr.put(f"/api/v3/importlist/{il['id']}", dict(il, qualityProfileId=profile_id))
+            arr.put(f"{api}/importlist/{il['id']}", dict(il, qualityProfileId=profile_id))
             log.info("%s: import list '%s' now on profile %s", kind, il.get("name"), profile_id)
-    return [i.get("title") for i in wrong]
+    return [i.get("title") or i.get("artistName") for i in wrong]
 
 
-def delete_builtin_profiles(arr, kind, keep_id, keep_ids=()):
-    """Delete the built-in profiles (ARR_BUILTIN_PROFILES) other than
-    `keep_id`/`keep_ids`. The arr refuses to delete a profile still in use
-    (titles, import lists, collections): that one is logged and kept."""
+def ensure_no_upgrades(arr, kind, profile_id, api=V3):
+    """Upgrades off on `profile_id` (each one is a second download). For
+    Lidarr: Recyclarr owns Sonarr/Radarr's profiles."""
+    p = arr.get(f"{api}/qualityprofile/{profile_id}") or {}
+    if not p.get("upgradeAllowed"):
+        log.info("%s: profile '%s' already without upgrades", kind, p.get("name"))
+        return False
+    arr.put(f"{api}/qualityprofile/{profile_id}", dict(p, upgradeAllowed=False))
+    log.info("%s: profile '%s': upgrades off", kind, p.get("name"))
+    return True
+
+
+def delete_builtin_profiles(arr, kind, keep_id, keep_ids=(), api=V3):
+    """Delete the built-in profiles (BUILTIN_PROFILES, else
+    ARR_BUILTIN_PROFILES) other than `keep_id`/`keep_ids`. The arr refuses to
+    delete a profile still in use (titles, import lists, collections): that
+    one is logged and kept."""
+    builtins = BUILTIN_PROFILES.get(kind, ARR_BUILTIN_PROFILES)
     deleted = []
-    for p in arr.get("/api/v3/qualityprofile") or []:
-        if p.get("name") not in ARR_BUILTIN_PROFILES or p["id"] == keep_id or p["id"] in keep_ids:
+    for p in arr.get(f"{api}/qualityprofile") or []:
+        if p.get("name") not in builtins or p["id"] == keep_id or p["id"] in keep_ids:
             continue
         try:
-            arr.delete(f"/api/v3/qualityprofile/{p['id']}")
+            arr.delete(f"{api}/qualityprofile/{p['id']}")
         except ApiError as e:
             log.info("%s: kept built-in profile '%s' (%s)", kind, p.get("name"), e)
             continue
@@ -332,8 +387,12 @@ def run_arr_jellyfin(cfg, transport=http):
                 {"X-Api-Key": read_secret(arr_cfg["api_key_file"])},
                 transport,
             )
-            wait_until(lambda: arr.get("/api/v3/system/status"), name)
-            ensure_root_folder(arr, name, arr_cfg["root_folder"])
+            api = arr_cfg.get("api", V3)
+            wait_until(lambda: arr.get(f"{api}/system/status"), name)
+            if name == "lidarr":
+                ensure_lidarr_root_folder(arr, arr_cfg["root_folder"], arr_cfg["profile"], arr_cfg["metadata_profile"], api)
+            else:
+                ensure_root_folder(arr, name, arr_cfg["root_folder"])
         except (ApiError, OSError, ValueError) as e:
             log.error("%s: root folder step failed: %s", name, e)
             failed.append(name)
@@ -570,7 +629,7 @@ def run_seerr(cfg, transport=http):
                 key = read_secret(jf_cfg["api_key_file"])
                 ids = jellyfin_library_ids(
                     jellyfin_key_api(jf_cfg["url"], key, transport),
-                    [lib["path"] for lib in jf_cfg["libraries"]],
+                    [lib["path"] for lib in jf_cfg["libraries"] if lib["collection_type"] in SEERR_COLLECTIONS],
                 )
             except (ApiError, ValueError) as e:
                 log.info("seerr: can't ask Jellyfin for library ids (%s); matching by name", e)
@@ -617,13 +676,17 @@ def run_profiles(cfg, transport=http):
     for kind, arr_cfg in (cfg.get("arr") or {}).items():
         try:
             arr = Api(arr_cfg["url"], {"X-Api-Key": read_secret(arr_cfg["api_key_file"])}, transport)
-            pid = arr_profile_id(arr, arr_cfg["profile"])
+            api = arr_cfg.get("api", V3)
+            pid = arr_profile_id(arr, arr_cfg["profile"], api)
             if pid is None:
                 log.warning("%s: profile '%s' missing (Recyclarr not run yet?); nothing moved", kind, arr_cfg["profile"])
                 continue
-            move_to_profile(arr, kind, pid)
-            if seerr_keep is not None:
-                delete_builtin_profiles(arr, kind, pid, seerr_keep.get(kind, set()))
+            if arr_cfg.get("no_upgrades"):
+                ensure_no_upgrades(arr, kind, pid, api)
+            move_to_profile(arr, kind, pid, api)
+            # Seerr only holds Radarr/Sonarr profiles.
+            if seerr_keep is not None or kind not in s:
+                delete_builtin_profiles(arr, kind, pid, (seerr_keep or {}).get(kind, set()), api)
         except (ApiError, OSError, ValueError, KeyError, TypeError) as e:
             log.warning("%s: profile step failed (retried next run): %s", kind, e)
 
@@ -674,6 +737,9 @@ def ensure_arr_auth(arr, kind, api, username, allowed_hosts, password=None):
     return sorted(changes)
 
 
+ARR_VIDEO = ("radarr", "sonarr")
+
+
 def ensure_media_management(arr, kind, extensions):
     """Import Extra Files (subtitles next to the video) on, hardlinks kept."""
     mm = arr.get("/api/v3/config/mediamanagement") or {}
@@ -701,18 +767,22 @@ NOTIFY_EVENTS = (
     "onMovieDelete",
     "onMovieFileDelete",
     "onMovieFileDeleteForUpgrade",
+    "onReleaseImport",
+    "onAlbumDelete",
+    "onArtistDelete",
+    "onTrackRetag",
 )
 
 
-def ensure_jellyfin_notification(arr, kind, host, port, api_key, name="Jellyfin"):
+def ensure_jellyfin_notification(arr, kind, host, port, api_key, name="Jellyfin", api=V3):
     """An Emby/Jellyfin connection (MediaBrowser) that refreshes the library
     on every import/rename/delete. Adopts the first existing one."""
-    existing = [n for n in arr.get("/api/v3/notification") or [] if n.get("implementation") == "MediaBrowser"]
+    existing = [n for n in arr.get(f"{api}/notification") or [] if n.get("implementation") == "MediaBrowser"]
     if existing:
         n, new = existing[0], False
     else:
         schema = next(
-            (s for s in arr.get("/api/v3/notification/schema") or [] if s.get("implementation") == "MediaBrowser"),
+            (s for s in arr.get(f"{api}/notification/schema") or [] if s.get("implementation") == "MediaBrowser"),
             None,
         )
         if schema is None:
@@ -731,32 +801,33 @@ def ensure_jellyfin_notification(arr, kind, host, port, api_key, name="Jellyfin"
             n[ev] = True
             changed.append(ev)
     if new:
-        arr.post("/api/v3/notification", n)
+        arr.post(f"{api}/notification", n)
         log.info("%s: added Jellyfin notification (%s:%s)", kind, host, port)
         return ["added"]
     if changed:
-        arr.put(f"/api/v3/notification/{n['id']}", n)
+        arr.put(f"{api}/notification/{n['id']}", n)
         log.info("%s: Jellyfin notification '%s': %s", kind, n.get("name"), ", ".join(changed))
     else:
         log.info("%s: Jellyfin notification '%s' already in place", kind, n.get("name"))
     return changed
 
 
-# Phone pushes (ntfy): "ready to watch" and failures only.
-NTFY_EVENTS = ("onDownload", "onUpgrade", "onHealthIssue", "onManualInteractionRequired")
+# Phone pushes (ntfy): "ready to watch/listen" and failures only (Lidarr:
+# onReleaseImport = album imported, onImportFailure = needs manual import).
+NTFY_EVENTS = ("onDownload", "onUpgrade", "onHealthIssue", "onManualInteractionRequired", "onReleaseImport", "onImportFailure")
 
 
-def ensure_arr_ntfy(arr, kind, server_url, topic, click_url=None, name="ntfy"):
+def ensure_arr_ntfy(arr, kind, server_url, topic, click_url=None, name="ntfy", api=V3):
     """An ntfy connection on `topic`: file imported/upgraded, health errors
     (not warnings) and imports needing manual action; every other event off
     (no grabs). Adopts an ntfy connection already on the topic (else the
     first ntfy one)."""
-    ntfys = [n for n in arr.get("/api/v3/notification") or [] if n.get("implementation") == "Ntfy"]
+    ntfys = [n for n in arr.get(f"{api}/notification") or [] if n.get("implementation") == "Ntfy"]
     on_topic = [n for n in ntfys if topic in (next((f.get("value") for f in n.get("fields") or [] if f.get("name") == "topics"), None) or [])]
     if on_topic or ntfys:
         n, new = (on_topic or ntfys)[0], False
     else:
-        schema = next((x for x in arr.get("/api/v3/notification/schema") or [] if x.get("implementation") == "Ntfy"), None)
+        schema = next((x for x in arr.get(f"{api}/notification/schema") or [] if x.get("implementation") == "Ntfy"), None)
         if schema is None:
             raise ApiError(0, "no Ntfy notification in the schema")
         n, new = dict(schema, name=name), True
@@ -779,14 +850,45 @@ def ensure_arr_ntfy(arr, kind, server_url, topic, click_url=None, name="ntfy"):
         n["includeHealthWarnings"] = False
         changed.append("includeHealthWarnings")
     if new:
-        arr.post("/api/v3/notification", n)
+        arr.post(f"{api}/notification", n)
         log.info("%s: added ntfy notification (%s/%s)", kind, server_url, topic)
         return ["added"]
     if changed:
-        arr.put(f"/api/v3/notification/{n['id']}", n)
+        arr.put(f"{api}/notification/{n['id']}", n)
         log.info("%s: ntfy notification '%s': %s", kind, n.get("name"), ", ".join(changed))
     else:
         log.info("%s: ntfy notification '%s' already in place", kind, n.get("name"))
+    return changed
+
+
+def ensure_download_client(arr, kind, implementation, fields, name=None, api=V3):
+    """A download client of `implementation` (e.g. Transmission) with
+    `fields`, enabled. Adopts the first existing one of that kind; other
+    fields stay as they are."""
+    existing = [c for c in arr.get(f"{api}/downloadclient") or [] if c.get("implementation") == implementation]
+    if existing:
+        c, new = existing[0], False
+    else:
+        schema = next((x for x in arr.get(f"{api}/downloadclient/schema") or [] if x.get("implementation") == implementation), None)
+        if schema is None:
+            raise ApiError(0, f"no {implementation} download client in the schema")
+        c, new = dict(schema, name=name or implementation), True
+    changed = [] if c.get("enable") else ["enable"]
+    c["enable"] = True
+    for f in c.get("fields") or []:
+        k = f.get("name")
+        if k in fields and f.get("value") != fields[k]:
+            f["value"] = fields[k]
+            changed.append(k)
+    if new:
+        arr.post(f"{api}/downloadclient", c)
+        log.info("%s: added %s download client", kind, implementation)
+        return ["added"]
+    if changed:
+        arr.put(f"{api}/downloadclient/{c['id']}", c)
+        log.info("%s: %s download client '%s': %s", kind, implementation, c.get("name"), ", ".join(changed))
+    else:
+        log.info("%s: %s download client '%s' already in place", kind, implementation, c.get("name"))
     return changed
 
 
@@ -1239,20 +1341,27 @@ def run_settings(cfg, transport=http):
         step(f"{kind} login", lambda kind=kind, a=a: ensure_arr_auth(arr_api(a), kind, a["api"], a["username"], auth["allowed_hosts"], password))
 
     for kind, a in (cfg.get("arr") or {}).items():
-        step(f"{kind} media management", lambda kind=kind, a=a: ensure_media_management(arr_api(a), kind, s["extra_file_extensions"]))
+        # Subtitle extensions: video arrs only.
+        if kind in ARR_VIDEO:
+            step(f"{kind} media management", lambda kind=kind, a=a: ensure_media_management(arr_api(a), kind, s["extra_file_extensions"]))
+        if a.get("download_client"):
+            dc = a["download_client"]
+            step(f"{kind} download client", lambda kind=kind, a=a, dc=dc: ensure_download_client(arr_api(a), kind, dc["implementation"], dc["fields"], api=a.get("api", V3)))
 
     notify = s.get("jellyfin_notify")
     if notify:
         for kind, a in (cfg.get("arr") or {}).items():
             step(
                 f"{kind} Jellyfin notification",
-                lambda kind=kind, a=a: ensure_jellyfin_notification(arr_api(a), kind, notify["host"], notify["port"], read_secret(notify["api_key_file"])),
+                lambda kind=kind, a=a: ensure_jellyfin_notification(
+                    arr_api(a), kind, notify["host"], notify["port"], read_secret(notify["api_key_file"]), api=a.get("api", V3)
+                ),
             )
 
     ntfy = s.get("ntfy")
     if ntfy:
         for kind, a in (cfg.get("arr") or {}).items():
-            step(f"{kind} ntfy", lambda kind=kind, a=a: ensure_arr_ntfy(arr_api(a), kind, ntfy["url"], ntfy["topic"], ntfy.get("click_url")))
+            step(f"{kind} ntfy", lambda kind=kind, a=a: ensure_arr_ntfy(arr_api(a), kind, ntfy["url"], ntfy["topic"], ntfy.get("click_url"), api=a.get("api", V3)))
 
     if s.get("bazarr"):
         step("bazarr", lambda: run_bazarr(s["bazarr"], transport))

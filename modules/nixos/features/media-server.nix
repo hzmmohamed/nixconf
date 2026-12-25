@@ -3,8 +3,8 @@
   self,
   ...
 }: {
-  # Home media server: Jellyfin + the arr stack (Sonarr, Radarr, Prowlarr,
-  # Bazarr, Seerr) and Transmission, through Nixarr (github:rasmus-kirk/nixarr).
+  # Home media server: Jellyfin + the arr stack (Sonarr, Radarr, Lidarr,
+  # Prowlarr, Bazarr, Seerr) and Transmission, through Nixarr (github:rasmus-kirk/nixarr).
   # Design, ports, quota policy and user steps:
   # docs/plans/2026-12-11-media-server-design.md.
   #
@@ -14,6 +14,7 @@
   #   Seerr         5055   loopback, tailnet; https://<host>.<tailnet>:<tailscaleServe.seerr>
   #   Sonarr        8989   loopback, tailnet (tailscale0 is a trusted interface)
   #   Radarr        7878   ”
+  #   Lidarr        8686   ” (music: no Seerr, request albums in its UI)
   #   Prowlarr      9696   ”
   #   Bazarr        6767   ”
   #   Transmission  9091   ” (rpc-whitelist: loopback, tailnet)
@@ -57,13 +58,13 @@
   # media filesystem has less than `minFreeGiB` free (the disk is shared with
   # nix builds and the binary cache).
   #
-  # Every service is its own systemd unit (jellyfin, sonarr, radarr, prowlarr,
-  # bazarr, seerr, transmission), so data-usage counts each by its cgroup.
+  # Every service is its own systemd unit (jellyfin, sonarr, radarr, lidarr,
+  # prowlarr, bazarr, seerr, transmission), so data-usage counts each by its cgroup.
   #
   # First-run setup is declarative (media-server/media_setup.py, idempotent,
   # adopts whatever was set up by hand, never deletes or duplicates):
-  #   media-server-setup  Sonarr/Radarr root folders; Jellyfin's Nixarr API
-  #                       key and the Movies/Shows libraries.
+  #   media-server-setup  Sonarr/Radarr/Lidarr root folders; Jellyfin's
+  #                       Nixarr API key and the Movies/Shows/Music libraries.
   #   media-seerr-setup   Seerr: Jellyfin sign-in, libraries, external URL,
   #                       Radarr/Sonarr default servers. Never fails; retried
   #                       daily (media-seerr-setup.timer).
@@ -71,11 +72,13 @@
   #                       with our size caps / x265 / no-upgrade overrides.
   #   media-quality-profiles  after every Recyclarr sync (and boot): titles,
   #                       import lists and Seerr servers onto the Recyclarr
-  #                       profiles; unused built-in profiles deleted.
+  #                       profiles, artists onto Lidarr's lossy "Standard"
+  #                       (upgrades off); unused built-in profiles deleted.
   #   media-settings      what used to be clicked in the web UIs: Sonarr/
-  #                       Radarr/Prowlarr Forms login + AllowedHosts, Import
-  #                       Extra Files (subtitles), Jellyfin notifications in
-  #                       Sonarr/Radarr; Bazarr's Sonarr/Radarr connection,
+  #                       Radarr/Lidarr/Prowlarr Forms login + AllowedHosts,
+  #                       Import Extra Files (subtitles), Jellyfin
+  #                       notifications in Sonarr/Radarr/Lidarr, Lidarr's
+  #                       Transmission client (Nixarr has no sync for it); Bazarr's Sonarr/Radarr connection,
   #                       "Arabic + English" profile (default, applied to
   #                       titles without one), providers, login; Jellyfin
   #                       real-time monitoring, subtitle/metadata languages.
@@ -83,12 +86,12 @@
   #                       Phone pushes on ntfy topic `ntfyTopic` (Sonarr/
   #                       Radarr: imported/upgraded, health errors, manual
   #                       import needed; Seerr: request failed).
-  #   prowlarr-sync-config  Nixarr's: Sonarr/Radarr apps + `indexers`
+  #   prowlarr-sync-config  Nixarr's: Sonarr/Radarr/Lidarr apps + `indexers`
   #                       (Knaben, YTS, The Pirate Bay); made non-fatal
   #                       here, retried daily.
   # Secrets come from sops (optional-secret pattern, per key):
   # secrets/<hostname>/media.yaml, keys jellyfin_admin_password (Jellyfin and
-  # Seerr sign-in), media_ui_password (Sonarr/Radarr/Prowlarr/Bazarr web
+  # Seerr sign-in), media_ui_password (Sonarr/Radarr/Lidarr/Prowlarr/Bazarr web
   # login), opensubtitles_username + opensubtitles_password, subdl_api_key
   # (Bazarr providers). A missing key skips its step; eval warns.
   flake.nixosModules.media-server = {
@@ -160,6 +163,10 @@
     # Recyclarr's guide-backed TRaSH profiles (the names they create).
     radarrProfile = "HD Bluray + WEB";
     sonarrProfile = "WEB-1080p";
+    # Lidarr's built-in lossy profile (MP3/AAC, ~100 MB an album; Lossless
+    # is 3-5x that). Lidarr has no Recyclarr: media-quality-profiles turns
+    # its upgrades off.
+    lidarrProfile = "Standard";
 
     jellyfinPort = config.nixarr.jellyfin.port;
     seerrPort = config.nixarr.seerr.port;
@@ -176,6 +183,7 @@
     libraries = {
       movies = "${cfg.mediaDir}/library/movies";
       shows = "${cfg.mediaDir}/library/shows";
+      music = "${cfg.mediaDir}/library/music";
     };
     arrPort = name: config.nixarr.${name}.port;
 
@@ -289,6 +297,11 @@
             collection_type = "tvshows";
             path = libraries.shows;
           }
+          {
+            name = "Music";
+            collection_type = "music";
+            path = libraries.music;
+          }
         ];
       };
     };
@@ -330,6 +343,30 @@
             root_folder = libraries.movies;
             profile = radarrProfile;
           };
+          lidarr =
+            {
+              url = "http://127.0.0.1:${toString (arrPort "lidarr")}";
+              api = "/api/v1";
+              api_key_file = "${secretsDir}/lidarr.api-key";
+              root_folder = libraries.music;
+              profile = lidarrProfile;
+              metadata_profile = "Standard";
+              no_upgrades = true;
+            }
+            # Same client as Nixarr sets in Sonarr/Radarr (localhost: Nixarr
+            # proxies the RPC port out of the VPN namespace), into its own
+            # folder (see the Sonarr/Radarr note below).
+            // lib.optionalAttrs cfg.torrent.enable {
+              download_client = {
+                implementation = "Transmission";
+                fields = {
+                  host = "localhost";
+                  port = config.nixarr.transmission.uiPort;
+                  useSsl = false;
+                  musicDirectory = "${cfg.mediaDir}/torrents/lidarr";
+                };
+              };
+            };
         };
         seerr = {
           url = "http://127.0.0.1:${toString seerrPort}";
@@ -365,10 +402,10 @@
                 if uiPasswordOn
                 then secretPath "media-ui-password"
                 else null;
-              apps = lib.genAttrs ["sonarr" "radarr" "prowlarr"] (name: {
+              apps = lib.genAttrs ["sonarr" "radarr" "lidarr" "prowlarr"] (name: {
                 url = "http://127.0.0.1:${toString (arrPort name)}";
                 api =
-                  if name == "prowlarr"
+                  if lib.elem name ["prowlarr" "lidarr"]
                   then "/api/v1"
                   else "/api/v3";
                 api_key_file = "${secretsDir}/${name}.api-key";
@@ -435,7 +472,7 @@
           };
       });
 
-    apiUnits = ["sonarr-api.service" "radarr-api.service"] ++ lib.optional jellyfinAdminOn "jellyfin-api.service";
+    apiUnits = ["sonarr-api.service" "radarr-api.service" "lidarr-api.service"] ++ lib.optional jellyfinAdminOn "jellyfin-api.service";
 
     spaceGuard = pkgs.writeShellApplication {
       name = "media-space-guard";
@@ -633,7 +670,7 @@
         ++ lib.optional (!jellyfinAdminOn)
         "media-server: secrets/${hostName}/media.yaml (key jellyfin_admin_password) is missing or not git-added; Jellyfin libraries and Seerr's Jellyfin sign-in are not set up declaratively."
         ++ lib.optional (!uiPasswordOn)
-        "media-server: secrets/${hostName}/media.yaml has no media_ui_password; the Sonarr/Radarr/Prowlarr/Bazarr web logins are not set declaratively (AllowedHosts still is)."
+        "media-server: secrets/${hostName}/media.yaml has no media_ui_password; the Sonarr/Radarr/Lidarr/Prowlarr/Bazarr web logins are not set declaratively (AllowedHosts still is)."
         ++ lib.optional (cfg.funnel.enable && !(jellyfinAdminOn && guestPasswordOn))
         "media-server: funnel.enable is set but secrets/${hostName}/media.yaml lacks jellyfin_admin_password or jellyfin_guest_password; Funnel stays closed."
         ++ lib.optional (cfg.funnel.enable && !config.services.tailscale.enable)
@@ -742,8 +779,11 @@
             config.fields.movieDirectory = "${cfg.mediaDir}/torrents/radarr";
           };
         };
-        # Registers Sonarr and Radarr as Prowlarr apps (indexers sync to
-        # them) and the indexers.
+        # Music: Lidarr, its library at <mediaDir>/library/music (Jellyfin's
+        # Music). Transmission, root folder, login: media_setup.py.
+        lidarr.enable = true;
+        # Registers Sonarr, Radarr and Lidarr as Prowlarr apps (indexers
+        # sync to each by category: YTS only to Radarr) and the indexers.
         prowlarr = {
           enable = true;
           settings-sync = {
@@ -787,6 +827,7 @@
       # clients still get the login (set on first visit, design doc).
       services.sonarr.settings.auth.required = "DisabledForLocalAddresses";
       services.radarr.settings.auth.required = "DisabledForLocalAddresses";
+      services.lidarr.settings.auth.required = "DisabledForLocalAddresses";
       services.prowlarr.settings.auth.required = "DisabledForLocalAddresses";
 
       # Nixarr opens the peer port on the host firewall whenever it is set;
@@ -876,9 +917,9 @@
       # profiles deleted (the size caps live on the Recyclarr profiles only).
       # Runs after each Recyclarr sync and at boot; never fails.
       systemd.services.media-quality-profiles = let
-        deps = ["sonarr-api.service" "radarr-api.service" "seerr-api.service"];
+        deps = ["sonarr-api.service" "radarr-api.service" "lidarr-api.service" "seerr-api.service"];
       in {
-        description = "Keep every movie/series and Seerr on the Recyclarr quality profiles";
+        description = "Keep every movie/series/artist and Seerr on the quota quality profiles";
         after = deps ++ ["recyclarr.service" "media-seerr-setup.service"];
         wants = deps;
         wantedBy = ["multi-user.target"];
@@ -910,7 +951,7 @@
       # The web-UI settings (header). Never fails; the timer retries.
       systemd.services.media-settings = let
         deps =
-          ["sonarr-api.service" "radarr-api.service" "prowlarr-api.service" "bazarr-api.service" "media-server-setup.service"]
+          ["sonarr-api.service" "radarr-api.service" "lidarr-api.service" "prowlarr-api.service" "bazarr-api.service" "media-server-setup.service"]
           ++ lib.optional jellyfinAdminOn "jellyfin.service";
       in {
         description = "Media server web-UI settings (logins, subtitles, Jellyfin notifications, Bazarr)";

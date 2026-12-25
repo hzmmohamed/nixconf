@@ -383,6 +383,94 @@ class ArrProfiles(Tmp):
         self.assertEqual(len(profiles), 8)
 
 
+class Lidarr(Tmp):
+    API = "/api/v1"
+
+    def world(self, artists=(), upgrade=True):
+        profiles = [
+            {"id": 1, "name": "Any", "upgradeAllowed": True},
+            {"id": 2, "name": "Lossless", "upgradeAllowed": True},
+            {"id": 3, "name": "Standard", "upgradeAllowed": upgrade},
+        ]
+        artists = [dict(a) for a in artists]
+        folders = []
+
+        def editor(body, q):
+            for a in artists:
+                if a["id"] in body["artistIds"]:
+                    a["qualityProfileId"] = body["qualityProfileId"]
+
+        routes = {
+            ("GET", f"{self.API}/rootfolder"): lambda b, q: [dict(f) for f in folders],
+            ("POST", f"{self.API}/rootfolder"): lambda b, q: folders.append(b),
+            ("GET", f"{self.API}/metadataprofile"): [{"id": 1, "name": "Standard"}, {"id": 2, "name": "None"}],
+            ("GET", f"{self.API}/qualityprofile"): lambda b, q: [dict(p) for p in profiles],
+            ("GET", f"{self.API}/artist"): lambda b, q: [dict(a) for a in artists],
+            ("PUT", f"{self.API}/artist/editor"): editor,
+            ("GET", f"{self.API}/importlist"): [],
+        }
+        for x in profiles:
+            routes[("GET", f"{self.API}/qualityprofile/{x['id']}")] = lambda b, q, x=x: dict(x)
+            routes[("PUT", f"{self.API}/qualityprofile/{x['id']}")] = lambda b, q, x=x: x.update(b)
+            routes[("DELETE", f"{self.API}/qualityprofile/{x['id']}")] = lambda b, q, x=x: profiles.remove(x)
+        return Fake(routes), profiles, artists, folders
+
+    def test_root_folder_monitors_nothing_then_adopted(self):
+        fake, _, _, folders = self.world()
+        arr = ms.Api("http://l", transport=fake)
+        self.assertTrue(ms.ensure_lidarr_root_folder(arr, "/srv/media/library/music", "Standard", "Standard"))
+        f = folders[0]
+        self.assertEqual((f["path"], f["defaultQualityProfileId"], f["defaultMetadataProfileId"]), ("/srv/media/library/music", 3, 1))
+        self.assertEqual((f["defaultMonitorOption"], f["defaultNewItemMonitorOption"]), ("none", "none"))
+        self.assertFalse(ms.ensure_lidarr_root_folder(arr, "/srv/media/library/music/", "Standard", "Standard"))
+        self.assertEqual(len(folders), 1)
+
+    def test_root_folder_needs_profiles(self):
+        fake, _, _, folders = self.world()
+        with self.assertRaises(ms.ApiError):
+            ms.ensure_lidarr_root_folder(ms.Api("http://l", transport=fake), "/m", "Nope", "Standard")
+        self.assertEqual(folders, [])
+
+    def test_profiles_no_upgrades_move_and_delete(self):
+        fake, profiles, artists, _ = self.world([{"id": 1, "artistName": "A", "qualityProfileId": 2}, {"id": 2, "artistName": "B", "qualityProfileId": 3}])
+        cfg = {
+            "arr": {"lidarr": {"url": "http://l", "api": self.API, "api_key_file": self.secret("lk", "l"), "profile": "Standard", "no_upgrades": True}},
+            # Seerr down: Lidarr's built-ins go anyway (Seerr holds none).
+            "seerr": {"url": "http://seerr", "api_key_file": self.secret("sk", "s"), "radarr": {"profile": "x"}},
+        }
+        ms.run_profiles(cfg, fake)
+        self.assertEqual({a["qualityProfileId"] for a in artists}, {3})
+        self.assertEqual([(p["name"], p["upgradeAllowed"]) for p in profiles], [("Standard", False)])
+        n = len(fake.calls)
+        ms.run_profiles(cfg, fake)
+        self.assertEqual([c for c in fake.calls[n:] if c[0] in ("PUT", "DELETE", "POST")], [])
+
+
+class DownloadClient(unittest.TestCase):
+    FIELDS = {"host": "localhost", "port": 9091, "musicDirectory": "/srv/media/torrents/lidarr"}
+
+    def schema(self):
+        return {"implementation": "Transmission", "enable": False, "fields": [{"name": "host", "value": "localhost"}, {"name": "port", "value": 9091}, {"name": "musicDirectory", "value": None}, {"name": "addPaused", "value": False}]}
+
+    def test_adds_from_schema(self):
+        fake = Fake({("GET", "/api/v1/downloadclient"): [], ("GET", "/api/v1/downloadclient/schema"): [self.schema()], ("POST", "/api/v1/downloadclient"): {}})
+        self.assertEqual(ms.ensure_download_client(ms.Api("http://l", transport=fake), "lidarr", "Transmission", self.FIELDS, api="/api/v1"), ["added"])
+        body = fake.made("POST", "/api/v1/downloadclient")[0][2]
+        self.assertTrue(body["enable"])
+        self.assertEqual(body["name"], "Transmission")
+        self.assertEqual({f["name"]: f["value"] for f in body["fields"]}["musicDirectory"], "/srv/media/torrents/lidarr")
+
+    def test_adopts_existing_keeps_other_fields(self):
+        dc = dict(self.schema(), id=4, name="Mine", enable=True)
+        dc["fields"] = [dict(f) for f in dc["fields"]]
+        dc["fields"][3]["value"] = True
+        fake = Fake({("GET", "/api/v1/downloadclient"): [dc], ("PUT", "/api/v1/downloadclient/4"): {}})
+        self.assertEqual(ms.ensure_download_client(ms.Api("http://l", transport=fake), "lidarr", "Transmission", self.FIELDS, api="/api/v1"), ["musicDirectory"])
+        body = fake.made("PUT", "/api/v1/downloadclient/4")[0][2]
+        self.assertEqual(body["name"], "Mine")
+        self.assertTrue({f["name"]: f["value"] for f in body["fields"]}["addPaused"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

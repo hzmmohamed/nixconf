@@ -17,7 +17,7 @@
 
     # The home ISP doesn't route to Cloudflare's 188.114.96.0/22 (connections
     # time out, 2026-12-11), and the arr apps' own servers resolve only there:
-    # Radarr's metadata (adding a movie fails, so Seerr requests fail),
+    # Radarr's and Lidarr's metadata (adding a movie fails, so Seerr requests fail),
     # Prowlarr's indexer definitions, the *.servarr.com update/notice feeds,
     # TheXEM. Cloudflare serves any proxied site on any of its addresses, so
     # pin these names to two that do route. Drop this when 188.114.96.x is
@@ -29,6 +29,8 @@
         "radarr.servarr.com"
         "sonarr.servarr.com"
         "prowlarr.servarr.com"
+        "lidarr.servarr.com"
+        "api.lidarr.audio" # Lidarr's metadata (adding an artist)
         "indexers.prowlarr.com"
         "thexem.info"
         "movies-api.accel.li" # YTS's API (yts.* mirrors redirect here)
