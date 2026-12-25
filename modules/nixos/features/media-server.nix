@@ -184,6 +184,8 @@
       movies = "${cfg.mediaDir}/library/movies";
       shows = "${cfg.mediaDir}/library/shows";
       music = "${cfg.mediaDir}/library/music";
+      # Family videos, filled by hand (no *arr, no Seerr, no metadata lookup).
+      home = "${cfg.mediaDir}/library/home";
     };
     arrPort = name: config.nixarr.${name}.port;
 
@@ -301,6 +303,11 @@
             name = "Music";
             collection_type = "music";
             path = libraries.music;
+          }
+          {
+            name = "Home Videos";
+            collection_type = "homevideos";
+            path = libraries.home;
           }
         ];
       };
@@ -833,6 +840,10 @@
       # Nixarr opens the peer port on the host firewall whenever it is set;
       # with the VPN it only matters inside the namespace.
       services.transmission.openPeerPorts = lib.mkForce false;
+
+      # Nixarr makes the *arr libraries; this one is ours. Setgid media, so
+      # files copied in by any media-group user stay readable by Jellyfin.
+      systemd.tmpfiles.rules = ["d ${libraries.home} 2775 root media -"];
 
       # The Tizen TV app on the home LAN: HTTP + client discovery, trusted
       # networks only (trusted-networks.nix), never globally.
