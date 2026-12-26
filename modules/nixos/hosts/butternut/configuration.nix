@@ -173,6 +173,10 @@
     # jellyfin_guest_password exists (design doc, "Public Jellyfin").
     preferences.media-server.funnel.enable = true;
 
+    # YouTube concerts into Jellyfin through Pinchflat (http://butternut:8945,
+    # tailnet; features/media-server-youtube.nix).
+    preferences.media-server.youtube.enable = true;
+
     # OpenRGB: no polling server; apply this profile at boot/resume.
     preferences.openrgb.profile = "night-time-coding";
 

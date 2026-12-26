@@ -293,33 +293,40 @@
         admin_username = jellyfinAdmin;
         admin_password_file = config.sops.secrets.jellyfin-admin-password.path;
         api_key_file = config.nixarr.jellyfin.api.apiKeyFile;
-        libraries = [
-          {
-            name = "Movies";
-            collection_type = "movies";
-            path = libraries.movies;
-          }
-          {
-            name = "Shows";
-            collection_type = "tvshows";
-            path = libraries.shows;
-          }
-          {
-            name = "Music";
-            collection_type = "music";
-            path = libraries.music;
-          }
-          {
-            name = "Home Videos";
+        libraries =
+          [
+            {
+              name = "Movies";
+              collection_type = "movies";
+              path = libraries.movies;
+            }
+            {
+              name = "Shows";
+              collection_type = "tvshows";
+              path = libraries.shows;
+            }
+            {
+              name = "Music";
+              collection_type = "music";
+              path = libraries.music;
+            }
+            {
+              name = "Home Videos";
+              collection_type = "homevideos";
+              path = libraries.home;
+            }
+            {
+              name = "Concerts";
+              collection_type = "movies";
+              path = libraries.concerts;
+            }
+          ]
+          # Pinchflat's downloads (media-server-youtube.nix).
+          ++ lib.optional cfg.youtube.enable {
+            name = "YouTube Concerts";
             collection_type = "homevideos";
-            path = libraries.home;
-          }
-          {
-            name = "Concerts";
-            collection_type = "movies";
-            path = libraries.concerts;
-          }
-        ];
+            path = cfg.youtube.library;
+          };
       };
     };
 
@@ -485,7 +492,7 @@
             jellyfin = {
               url = "http://127.0.0.1:${toString jellyfinPort}";
               api_key_file = config.nixarr.jellyfin.api.apiKeyFile;
-              library_paths = [libraries.movies libraries.shows libraries.concerts];
+              library_paths = [libraries.movies libraries.shows libraries.concerts] ++ lib.optional cfg.youtube.enable cfg.youtube.library;
               subtitle_languages = jellyfinSubtitleLanguages;
               metadata_language = "en";
               metadata_country = "US";
