@@ -641,11 +641,18 @@
             sort_name = "pirate bay";
             fields.baseUrl = "https://thepiratebay.org/";
           }
+          # Public-domain and freely licensed audio and film (old broadcasts,
+          # 78s, concert films). Its .torrent lists archive.org as a web
+          # seed, so it downloads with no peers; a bare magnet often stalls.
+          {
+            sort_name = "internet archive";
+            fields.noMagnet = true;
+          }
         ];
         description = ''
           Prowlarr indexers (Nixarr's `prowlarr.settings-sync.indexers`):
           `sort_name` picks the definition, the name defaults to the
-          definition's ("Knaben", "YTS", "The Pirate Bay"), so indexers added
+          definition's ("Knaben", "YTS", "The Pirate Bay", "Internet Archive"), so indexers added
           by hand under that name are adopted, not duplicated. Schemas:
           `doas nixarr show-prowlarr-schemas indexer | jq '.[] | select(.sortName == "eztv")'`.
           EZTV is left out: every mirror is behind Cloudflare's challenge
