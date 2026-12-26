@@ -28,6 +28,9 @@ Subcommands, each run by its own oneshot unit:
                 each finished download in its folder, hardlinked into the
                 video (Concerts) or music library by the files it holds,
                 once. Exits 1 only on a filing error.
+  pinchflat     The YouTube downloader's media profile (resolution, files,
+                Shorts): added when missing, the fields set here put back;
+                the rest stays as edited in its UI. Never fails.
   jellyfin-public  Hardening before Tailscale Funnel exposes Jellyfin:
                 known proxies (real client addresses), remote bitrate cap,
                 admins local-only, a guest user. Exits 1 while incomplete:
@@ -1389,6 +1392,33 @@ def run_settings(cfg, transport=http):
     return failed
 
 
+# --- pinchflat ---------------------------------------------------------------
+
+
+def ensure_pinchflat_profile(pf, want):
+    """The media profile named want["name"] with want's fields; other fields
+    (and other profiles) as they are. Returns the changed fields."""
+    found = next((p for p in (pf.get("/api/media_profiles") or {}).get("data") or [] if p.get("name") == want["name"]), None)
+    if found is None:
+        pf.post("/api/media_profiles", {"media_profile": want})
+        log.info("pinchflat: added media profile '%s'", want["name"])
+        return ["added"]
+    diff = {k: v for k, v in want.items() if found.get(k) != v}
+    if diff:
+        pf.put(f"/api/media_profiles/{found['id']}", {"media_profile": diff})
+        log.info("pinchflat: media profile '%s': %s", want["name"], ", ".join(sorted(diff)))
+    else:
+        log.info("pinchflat: media profile '%s' already in place", want["name"])
+    return sorted(diff)
+
+
+def run_pinchflat(cfg, transport=http):
+    c = cfg["pinchflat"]
+    pf = Api(c["url"], transport=transport)
+    wait_until(lambda: pf.get("/healthcheck"), "pinchflat")
+    ensure_pinchflat_profile(pf, c["profile"])
+
+
 # --- prowlarr-import --------------------------------------------------------
 
 VIDEO_EXT = frozenset({".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".vob", ".webm", ".mpg", ".mpeg", ".iso"})
@@ -1493,7 +1523,7 @@ def run_branding(cfg, transport=http):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings", "jellyfin-public", "branding", "prowlarr-import"])
+    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings", "jellyfin-public", "branding", "prowlarr-import", "pinchflat"])
     parser.add_argument("--config", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -1528,7 +1558,7 @@ def main(argv=None):
         return 0
 
     # The rest never fails the unit (and so never the deploy).
-    run = {"seerr": run_seerr, "profiles": run_profiles, "settings": run_settings, "branding": run_branding}[args.command]
+    run = {"seerr": run_seerr, "profiles": run_profiles, "settings": run_settings, "branding": run_branding, "pinchflat": run_pinchflat}[args.command]
     try:
         run(cfg)
     except Exception as e:  # noqa: BLE001

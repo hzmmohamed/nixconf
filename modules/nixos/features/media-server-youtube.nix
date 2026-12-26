@@ -8,7 +8,7 @@
 #
 # Quota (the home link is metered): every download goes through
 # base-config.txt (yt-dlp `--max-filesize`); pick the resolution (1080p or
-# 720p) in the media profile, and a download cutoff date on each source so a
+# 720p) with `youtube.resolution` (the Concerts media profile), and a download cutoff date on each source so a
 # channel's back catalogue isn't fetched. Pinchflat skips YouTube's ads by
 # downloading, which is against YouTube's terms; it breaks when YouTube
 # changes and nixpkgs' yt-dlp hasn't caught up.
@@ -23,6 +23,30 @@
     yt = cfg.youtube;
     stateDir = "/var/lib/pinchflat";
     secretsFile = "/run/pinchflat-secret/env";
+    setupScript = pkgs.writers.writePython3Bin "media-setup" {
+      flakeIgnore = ["E501"];
+    } (builtins.readFile ./media-server/media_setup.py);
+    # The "Concerts" media profile (media_setup.py `pinchflat`): these
+    # fields are Nix's (put back on every deploy), the rest is the UI's.
+    pinchflatConfig = pkgs.writers.writeJSON "media-pinchflat.json" {
+      pinchflat = {
+        url = "http://127.0.0.1:${toString config.services.pinchflat.port}";
+        profile = {
+          name = "Concerts";
+          preferred_resolution = yt.resolution;
+          media_container = "mp4";
+          # Moonfin's picture and the title/description.
+          download_thumbnail = true;
+          embed_thumbnail = true;
+          download_metadata = true;
+          embed_metadata = true;
+          shorts_behaviour = "exclude";
+          # Many concerts are recorded livestreams.
+          livestream_behaviour = "include";
+          output_path_template = "/{{ source_custom_name }}/{{ title }}.{{ ext }}";
+        };
+      };
+    };
     baseConfig = pkgs.writeText "pinchflat-base-config.txt" ''
       # Every Pinchflat download (media-server-youtube.nix): the quota cap.
       --max-filesize ${toString yt.maxFileGB}G
@@ -34,6 +58,11 @@
         type = lib.types.str;
         default = "${cfg.mediaDir}/library/youtube";
         description = "Pinchflat's MEDIA_PATH, Jellyfin's YouTube Concerts library.";
+      };
+      resolution = lib.mkOption {
+        type = lib.types.enum ["2160p" "1440p" "1080p" "720p" "480p"];
+        default = "1080p";
+        description = "The Concerts profile's resolution (the quota: ~1-3 GB a 2 h concert at 1080p).";
       };
       maxFileGB = lib.mkOption {
         type = lib.types.ints.positive;
@@ -63,6 +92,21 @@
         serviceConfig = {
           UMask = "0002";
           ReadWritePaths = [yt.library];
+        };
+      };
+
+      # The Concerts media profile through Pinchflat's API (open on loopback:
+      # no Basic Auth is set, the tailnet is the boundary). Never fails.
+      systemd.services.media-pinchflat-profile = {
+        description = "Pinchflat: the Concerts media profile";
+        after = ["pinchflat.service"];
+        wants = ["pinchflat.service"];
+        wantedBy = ["multi-user.target"];
+        restartTriggers = [setupScript pinchflatConfig];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${lib.getExe setupScript} pinchflat --config ${pinchflatConfig}";
         };
       };
 

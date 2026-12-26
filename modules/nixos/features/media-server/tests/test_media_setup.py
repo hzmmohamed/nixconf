@@ -537,6 +537,35 @@ class ProwlarrImport(Tmp):
         self.assertFalse((music / "Album (1963)" / "01.flac").exists())
 
 
+class PinchflatProfile(unittest.TestCase):
+    WANT = {"name": "Concerts", "preferred_resolution": "1080p", "shorts_behaviour": "exclude", "output_path_template": "/{{ source_custom_name }}/{{ title }}.{{ ext }}"}
+
+    def world(self, profiles):
+        def create(body, q):
+            profiles.append(dict(body["media_profile"], id=len(profiles) + 1))
+            return {"data": profiles[-1]}
+
+        routes = {("GET", "/api/media_profiles"): lambda b, q: {"data": [dict(x) for x in profiles]}, ("POST", "/api/media_profiles"): create}
+        for x in profiles:
+            routes[("PUT", f"/api/media_profiles/{x['id']}")] = lambda b, q, x=x: x.update(b["media_profile"])
+        return Fake(routes)
+
+    def test_creates_then_idempotent(self):
+        profiles = []
+        fake = self.world(profiles)
+        pf = ms.Api("http://pf", transport=fake)
+        self.assertEqual(ms.ensure_pinchflat_profile(pf, self.WANT), ["added"])
+        self.assertEqual(ms.ensure_pinchflat_profile(pf, self.WANT), [])
+        self.assertEqual(len(profiles), 1)
+
+    def test_puts_back_only_managed_fields(self):
+        profiles = [{"id": 3, "name": "Concerts", "preferred_resolution": "2160p", "shorts_behaviour": "exclude", "sub_langs": "ar", "output_path_template": self.WANT["output_path_template"]}]
+        fake = self.world(profiles)
+        self.assertEqual(ms.ensure_pinchflat_profile(ms.Api("http://pf", transport=fake), self.WANT), ["preferred_resolution"])
+        self.assertEqual(fake.made("PUT", "/api/media_profiles/3")[0][2], {"media_profile": {"preferred_resolution": "1080p"}})
+        self.assertEqual(profiles[0]["sub_langs"], "ar")
+
+
 if __name__ == "__main__":
     unittest.main()
 
