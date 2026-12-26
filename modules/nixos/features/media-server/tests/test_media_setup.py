@@ -60,6 +60,21 @@ class RootFolders(unittest.TestCase):
         self.assertEqual(fake.made("POST", "/api/v3/rootfolder"), [])
 
 
+class ExtraRootFolders(Tmp):
+    def test_adds_main_and_extra(self):
+        folders = [{"path": "/srv/media/library/movies"}]
+        fake = Fake(
+            {
+                ("GET", "/api/v3/system/status"): {},
+                ("GET", "/api/v3/rootfolder"): lambda b, q: list(folders),
+                ("POST", "/api/v3/rootfolder"): lambda b, q: folders.append(b),
+            }
+        )
+        cfg = {"arr": {"radarr": {"url": "http://r", "api_key_file": self.secret("rk", "r"), "root_folder": "/srv/media/library/movies", "extra_root_folders": ["/srv/media/library/concerts"]}}}
+        self.assertEqual(ms.run_arr_jellyfin(cfg, fake), [])
+        self.assertEqual([f["path"] for f in folders], ["/srv/media/library/movies", "/srv/media/library/concerts"])
+
+
 class JellyfinKey(Tmp):
     def routes(self, keys):
         def create(body, query):

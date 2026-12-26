@@ -392,7 +392,8 @@ def run_arr_jellyfin(cfg, transport=http):
             if name == "lidarr":
                 ensure_lidarr_root_folder(arr, arr_cfg["root_folder"], arr_cfg["profile"], arr_cfg["metadata_profile"], api)
             else:
-                ensure_root_folder(arr, name, arr_cfg["root_folder"])
+                for path in [arr_cfg["root_folder"], *arr_cfg.get("extra_root_folders", [])]:
+                    ensure_root_folder(arr, name, path)
         except (ApiError, OSError, ValueError) as e:
             log.error("%s: root folder step failed: %s", name, e)
             failed.append(name)

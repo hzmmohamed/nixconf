@@ -186,6 +186,11 @@
       music = "${cfg.mediaDir}/library/music";
       # Family videos, filled by hand (no *arr, no Seerr, no metadata lookup).
       home = "${cfg.mediaDir}/library/home";
+      # Filmed concerts (BBC Proms, Karajan's Unitel/DG films, …): a movies
+      # library of its own, so it is its own row in the apps. Radarr files
+      # there when it's picked as the root folder; files dropped in by hand
+      # are named "Title (Year)" for TMDb's match.
+      concerts = "${cfg.mediaDir}/library/concerts";
     };
     arrPort = name: config.nixarr.${name}.port;
 
@@ -309,6 +314,11 @@
             collection_type = "homevideos";
             path = libraries.home;
           }
+          {
+            name = "Concerts";
+            collection_type = "movies";
+            path = libraries.concerts;
+          }
         ];
       };
     };
@@ -348,6 +358,8 @@
             url = "http://127.0.0.1:${toString (arrPort "radarr")}";
             api_key_file = "${secretsDir}/radarr.api-key";
             root_folder = libraries.movies;
+            # Second root folder: pick it when adding a concert film.
+            extra_root_folders = [libraries.concerts];
             profile = radarrProfile;
           };
           lidarr =
@@ -473,7 +485,7 @@
             jellyfin = {
               url = "http://127.0.0.1:${toString jellyfinPort}";
               api_key_file = config.nixarr.jellyfin.api.apiKeyFile;
-              library_paths = [libraries.movies libraries.shows];
+              library_paths = [libraries.movies libraries.shows libraries.concerts];
               subtitle_languages = jellyfinSubtitleLanguages;
               metadata_language = "en";
               metadata_country = "US";
@@ -843,9 +855,9 @@
       # with the VPN it only matters inside the namespace.
       services.transmission.openPeerPorts = lib.mkForce false;
 
-      # Nixarr makes the *arr libraries; this one is ours. Setgid media, so
+      # Nixarr makes the *arr libraries; these are ours. Setgid media, so
       # files copied in by any media-group user stay readable by Jellyfin.
-      systemd.tmpfiles.rules = ["d ${libraries.home} 2775 root media -"];
+      systemd.tmpfiles.rules = map (d: "d ${d} 2775 root media -") [libraries.home libraries.concerts];
 
       # The Tizen TV app on the home LAN: HTTP + client discovery, trusted
       # networks only (trusted-networks.nix), never globally.
