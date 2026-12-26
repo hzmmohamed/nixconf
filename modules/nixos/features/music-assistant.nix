@@ -37,9 +37,10 @@
         default = [
           # Sources
           "jellyfin" # your library (Lidarr's and DroppedNeedle's albums)
-          "radiobrowser" # internet radio directory (BBC Radio 3, Classic FM, …)
+          # internet radio directory (BBC Radio 3, Classic FM, …). Not
+          # bbc_sounds: nixpkgs lacks its auntie-sounds dependency.
+          "radiobrowser"
           "tunein"
-          "bbc_sounds" # BBC radio live and on demand (the Proms on Radio 3)
           "internet_archive" # public-domain recordings
           "soundcloud"
           # Players (the browser player is built in)
