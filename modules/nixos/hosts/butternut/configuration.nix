@@ -104,6 +104,8 @@
       self.nixosModules.holyarrs
       # DroppedNeedle trial: music search + requests + player (features/droppedneedle.nix).
       self.nixosModules.droppedneedle
+      # Music Assistant: library + free streaming sources on the house's players (features/music-assistant.nix).
+      self.nixosModules.music-assistant
 
       self.nixosModules.powersave
 
@@ -167,6 +169,9 @@
 
     # DroppedNeedle trial (docs/plans/2026-12-25-droppedneedle-trial.md): https://<tailnet>:8449.
     preferences.droppedneedle.enable = true;
+
+    # Music Assistant: https://<tailnet>:8450; the TV plays over DLNA.
+    preferences.music-assistant.enable = true;
 
     # Public Jellyfin for a friend (Tailscale Funnel, :10000), fail-closed:
     # stays shut until the tailnet policy allows funnel and the sops key

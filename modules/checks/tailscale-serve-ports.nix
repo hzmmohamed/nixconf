@@ -23,7 +23,8 @@
         inherit (c.preferences.media-server.tailscaleServe) jellyfin seerr;
       }
       // lib.optionalAttrs (s ? holyarrs-tailscale-serve) {holyarrs = c.preferences.holyarrs.tailscaleServePort;}
-      // lib.optionalAttrs (s ? droppedneedle-tailscale-serve) {droppedneedle = c.preferences.droppedneedle.tailscaleServePort;};
+      // lib.optionalAttrs (s ? droppedneedle-tailscale-serve) {droppedneedle = c.preferences.droppedneedle.tailscaleServePort;}
+      // lib.optionalAttrs (s ? music-assistant-tailscale-serve) {music-assistant = c.preferences.music-assistant.tailscaleServePort;};
 
     clashes = host: let
       ports = servePorts self.nixosConfigurations.${host}.config;
