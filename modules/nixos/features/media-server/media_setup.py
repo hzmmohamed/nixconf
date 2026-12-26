@@ -12,8 +12,8 @@ Subcommands, each run by its own oneshot unit:
                 Never fails: logs a warning, exits 0.
   settings      Everything else once set in the web UIs: arr logins and
                 AllowedHosts, Import Extra Files, Jellyfin and ntfy
-                notifications in Sonarr/Radarr/Lidarr, Lidarr's
-                Transmission client; Bazarr (Sonarr/Radarr connection, language
+                notifications in Sonarr/Radarr/Lidarr, Transmission in
+                Lidarr and Prowlarr; Bazarr (Sonarr/Radarr connection, language
                 profile, providers, login); Jellyfin library/user options.
                 Never fails: logs a warning, exits 0.
   branding      Greenhouse (media-server-branding.nix): Jellyfin's server name,
@@ -1345,9 +1345,9 @@ def run_settings(cfg, transport=http):
         # Subtitle extensions: video arrs only.
         if kind in ARR_VIDEO:
             step(f"{kind} media management", lambda kind=kind, a=a: ensure_media_management(arr_api(a), kind, s["extra_file_extensions"]))
-        if a.get("download_client"):
-            dc = a["download_client"]
-            step(f"{kind} download client", lambda kind=kind, a=a, dc=dc: ensure_download_client(arr_api(a), kind, dc["implementation"], dc["fields"], api=a.get("api", V3)))
+
+    for kind, dc in (s.get("download_clients") or {}).items():
+        step(f"{kind} download client", lambda kind=kind, dc=dc: ensure_download_client(arr_api(dc), kind, dc["implementation"], dc["fields"], api=dc.get("api", V3)))
 
     notify = s.get("jellyfin_notify")
     if notify:

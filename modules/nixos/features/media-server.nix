@@ -369,32 +369,15 @@
             extra_root_folders = [libraries.concerts];
             profile = radarrProfile;
           };
-          lidarr =
-            {
-              url = "http://127.0.0.1:${toString (arrPort "lidarr")}";
-              api = "/api/v1";
-              api_key_file = "${secretsDir}/lidarr.api-key";
-              root_folder = libraries.music;
-              profile = lidarrProfile;
-              metadata_profile = "Standard";
-              no_upgrades = true;
-            }
-            # Same client as Nixarr sets in Sonarr/Radarr (localhost: Nixarr
-            # proxies the RPC port out of the VPN namespace), into its own
-            # folder (see the Sonarr/Radarr note below).
-            // lib.optionalAttrs cfg.torrent.enable {
-              download_client = {
-                implementation = "Transmission";
-                fields = {
-                  host = "localhost";
-                  port = config.nixarr.transmission.uiPort;
-                  useSsl = false;
-                  musicDirectory = "${cfg.mediaDir}/torrents/lidarr";
-                  # Lidarr refuses a category next to a directory (400).
-                  musicCategory = "";
-                };
-              };
-            };
+          lidarr = {
+            url = "http://127.0.0.1:${toString (arrPort "lidarr")}";
+            api = "/api/v1";
+            api_key_file = "${secretsDir}/lidarr.api-key";
+            root_folder = libraries.music;
+            profile = lidarrProfile;
+            metadata_profile = "Standard";
+            no_upgrades = true;
+          };
         };
         seerr = {
           url = "http://127.0.0.1:${toString seerrPort}";
@@ -441,6 +424,35 @@
               });
             };
             extra_file_extensions = "srt,ass,ssa,sub,idx";
+            # Transmission where Nixarr has no sync for it: Lidarr's grabs,
+            # and Prowlarr's search page (its grab button). Same client as
+            # Nixarr sets in Sonarr/Radarr (localhost: Nixarr proxies the
+            # RPC port out of the VPN namespace), each into its own folder
+            # (see the Sonarr/Radarr note below). Both refuse a category next
+            # to a directory (HTTP 400), hence the empty ones.
+            download_clients = lib.optionalAttrs cfg.torrent.enable (let
+              transmission = {
+                host = "localhost";
+                port = config.nixarr.transmission.uiPort;
+                useSsl = false;
+              };
+              client = name: fields: {
+                url = "http://127.0.0.1:${toString (arrPort name)}";
+                api = "/api/v1";
+                api_key_file = "${secretsDir}/${name}.api-key";
+                implementation = "Transmission";
+                fields = transmission // fields;
+              };
+            in {
+              lidarr = client "lidarr" {
+                musicDirectory = "${cfg.mediaDir}/torrents/lidarr";
+                musicCategory = "";
+              };
+              prowlarr = client "prowlarr" {
+                directory = "${cfg.mediaDir}/torrents/prowlarr";
+                category = "";
+              };
+            });
             ntfy =
               if ntfyOn
               then ntfy // {click_url = serveUrl cfg.tailscaleServe.jellyfin;}
@@ -871,7 +883,10 @@
 
       # Nixarr makes the *arr libraries; these are ours. Setgid media, so
       # files copied in by any media-group user stay readable by Jellyfin.
-      systemd.tmpfiles.rules = map (d: "d ${d} 2775 root media -") [libraries.home libraries.concerts];
+      systemd.tmpfiles.rules =
+        map (d: "d ${d} 2775 root media -") [libraries.home libraries.concerts]
+        # Prowlarr's grabs (download_clients): group media moves them out.
+        ++ lib.optional cfg.torrent.enable "d ${cfg.mediaDir}/torrents/prowlarr 0775 transmission media -";
 
       # The Tizen TV app on the home LAN: HTTP + client discovery, trusted
       # networks only (trusted-networks.nix), never globally.

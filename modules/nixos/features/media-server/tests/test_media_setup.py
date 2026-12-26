@@ -475,6 +475,20 @@ class DownloadClient(unittest.TestCase):
         self.assertEqual(body["name"], "Transmission")
         self.assertEqual({f["name"]: f["value"] for f in body["fields"]}["musicDirectory"], "/srv/media/torrents/lidarr")
 
+    def test_run_settings_adds_each_client(self):
+        with tempfile.TemporaryDirectory() as d:
+            key = pathlib.Path(d, "k")
+            key.write_text("K")
+            routes = {}
+            for app in ("lidarr", "prowlarr"):
+                routes[("GET", f"/{app}/api/v1/downloadclient")] = []
+                routes[("GET", f"/{app}/api/v1/downloadclient/schema")] = [self.schema()]
+                routes[("POST", f"/{app}/api/v1/downloadclient")] = {}
+            fake = Fake(routes)
+            dcs = {app: {"url": f"http://x/{app}", "api": "/api/v1", "api_key_file": str(key), "implementation": "Transmission", "fields": {"host": "localhost"}} for app in ("lidarr", "prowlarr")}
+            self.assertEqual(ms.run_settings({"settings": {"download_clients": dcs}}, fake), [])
+            self.assertEqual(len(fake.made("POST", "/prowlarr/api/v1/downloadclient")), 1)
+
     def test_adopts_existing_keeps_other_fields(self):
         dc = dict(self.schema(), id=4, name="Mine", enable=True)
         dc["fields"] = [dict(f) for f in dc["fields"]]
