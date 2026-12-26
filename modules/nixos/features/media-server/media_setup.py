@@ -28,7 +28,7 @@ Subcommands, each run by its own oneshot unit:
                 each finished download in its folder, hardlinked into the
                 video (Concerts) or music library by the files it holds,
                 once. Exits 1 only on a filing error.
-  pinchflat     The YouTube downloader's media profile (resolution, files,
+  pinchflat     The YouTube downloader's media profiles (resolution, files,
                 Shorts): added when missing, the fields set here put back;
                 the rest stays as edited in its UI. Never fails.
   jellyfin-public  Hardening before Tailscale Funnel exposes Jellyfin:
@@ -1416,7 +1416,8 @@ def run_pinchflat(cfg, transport=http):
     c = cfg["pinchflat"]
     pf = Api(c["url"], transport=transport)
     wait_until(lambda: pf.get("/healthcheck"), "pinchflat")
-    ensure_pinchflat_profile(pf, c["profile"])
+    for profile in c["profiles"]:
+        ensure_pinchflat_profile(pf, profile)
 
 
 # --- prowlarr-import --------------------------------------------------------

@@ -26,25 +26,33 @@
     setupScript = pkgs.writers.writePython3Bin "media-setup" {
       flakeIgnore = ["E501"];
     } (builtins.readFile ./media-server/media_setup.py);
-    # The "Concerts" media profile (media_setup.py `pinchflat`): these
-    # fields are Nix's (put back on every deploy), the rest is the UI's.
+    # Media profiles (media_setup.py `pinchflat`): these fields are Nix's
+    # (put back on every deploy), the rest is the UI's. One per resolution;
+    # each video/source picks one. Audio is always the best stream (yt-dlp
+    # takes it apart from the video), so 720p keeps the same sound. The codec
+    # (av01 video, opus audio: the smallest) is a global Pinchflat setting
+    # with no API (Settings > Codec Options).
+    profile = name: resolution: {
+      inherit name;
+      preferred_resolution = resolution;
+      media_container = "mp4";
+      # Moonfin's picture and the title/description.
+      download_thumbnail = true;
+      embed_thumbnail = true;
+      download_metadata = true;
+      embed_metadata = true;
+      shorts_behaviour = "exclude";
+      # Many concerts are recorded livestreams.
+      livestream_behaviour = "include";
+      output_path_template = "/{{ source_custom_name }}/{{ title }}.{{ ext }}";
+    };
     pinchflatConfig = pkgs.writers.writeJSON "media-pinchflat.json" {
       pinchflat = {
         url = "http://127.0.0.1:${toString config.services.pinchflat.port}";
-        profile = {
-          name = "Concerts";
-          preferred_resolution = yt.resolution;
-          media_container = "mp4";
-          # Moonfin's picture and the title/description.
-          download_thumbnail = true;
-          embed_thumbnail = true;
-          download_metadata = true;
-          embed_metadata = true;
-          shorts_behaviour = "exclude";
-          # Many concerts are recorded livestreams.
-          livestream_behaviour = "include";
-          output_path_template = "/{{ source_custom_name }}/{{ title }}.{{ ext }}";
-        };
+        profiles = [
+          (profile "Concerts" yt.resolution)
+          (profile "Concerts 720p" "720p")
+        ];
       };
     };
     baseConfig = pkgs.writeText "pinchflat-base-config.txt" ''
@@ -62,7 +70,7 @@
       resolution = lib.mkOption {
         type = lib.types.enum ["2160p" "1440p" "1080p" "720p" "480p"];
         default = "1080p";
-        description = "The Concerts profile's resolution (the quota: ~1-3 GB a 2 h concert at 1080p).";
+        description = "The Concerts profile's resolution (\"Concerts 720p\" is the smaller one). YouTube's AV1 at 1080p: ~0.3-1 GB an hour for a concert.";
       };
       maxFileGB = lib.mkOption {
         type = lib.types.ints.positive;
@@ -95,10 +103,10 @@
         };
       };
 
-      # The Concerts media profile through Pinchflat's API (open on loopback:
+      # The media profiles through Pinchflat's API (open on loopback:
       # no Basic Auth is set, the tailnet is the boundary). Never fails.
       systemd.services.media-pinchflat-profile = {
-        description = "Pinchflat: the Concerts media profile";
+        description = "Pinchflat: the Concerts media profiles";
         after = ["pinchflat.service"];
         wants = ["pinchflat.service"];
         wantedBy = ["multi-user.target"];
