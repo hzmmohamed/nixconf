@@ -24,6 +24,10 @@ Subcommands, each run by its own oneshot unit:
                 artist on Lidarr's lossy profile (no upgrades), then the
                 arrs' unused built-in profiles deleted so nothing can pick
                 them again. Never fails: logs a warning, exits 0.
+  prowlarr-import  What Prowlarr's search page grabbed (no arr tracks it):
+                each finished download in its folder, hardlinked into the
+                video (Concerts) or music library by the files it holds,
+                once. Exits 1 only on a filing error.
   jellyfin-public  Hardening before Tailscale Funnel exposes Jellyfin:
                 known proxies (real client addresses), remote bitrate cap,
                 admins local-only, a guest user. Exits 1 while incomplete:
@@ -35,10 +39,13 @@ Seerr's servers in `seerr`): the size caps depend on them.
 """
 
 import argparse
+import errno
 import hashlib
 import json
 import logging
+import os
 import pathlib
+import shutil
 import sys
 import time
 import urllib.error
@@ -1382,6 +1389,75 @@ def run_settings(cfg, transport=http):
     return failed
 
 
+# --- prowlarr-import --------------------------------------------------------
+
+VIDEO_EXT = frozenset({".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".vob", ".webm", ".mpg", ".mpeg", ".iso"})
+AUDIO_EXT = frozenset({".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".alac", ".ape", ".wv", ".dsf"})
+
+
+def download_kind(entry):
+    """"video" if the download holds a video file, else "music" if it holds
+    audio, else None (left where it is)."""
+    files = [entry] if entry.is_file() else [f for f in entry.rglob("*") if f.is_file()]
+    exts = {f.suffix.lower() for f in files}
+    if exts & VIDEO_EXT:
+        return "video"
+    if exts & AUDIO_EXT:
+        return "music"
+    return None
+
+
+def link_tree(src, dst):
+    """`dst` as a copy of `src` made of hardlinks (same filesystem, no extra
+    space; the seed keeps its file); a plain copy across filesystems."""
+
+    def place(a, b):
+        try:
+            os.link(a, b)
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+            shutil.copy2(a, b)
+
+    if src.is_file():
+        place(src, dst)
+        return
+    for d, _, names in os.walk(src):
+        out = dst / pathlib.Path(d).relative_to(src)
+        out.mkdir(parents=True, exist_ok=True)
+        for n in names:
+            place(pathlib.Path(d) / n, out / n)
+
+
+def import_downloads(src, music_dir, video_dir, done_file):
+    """File each new top-level entry of `src` (Transmission moves a torrent
+    there when it completes) into the music or video library, once: names
+    filed or skipped are kept in `done_file`, so a title removed from the
+    library isn't brought back. An existing destination is never touched.
+    Returns {name: kind} for what was filed this run."""
+    src, done_file = pathlib.Path(src), pathlib.Path(done_file)
+    done = set(done_file.read_text(encoding="utf-8").splitlines()) if done_file.exists() else set()
+    dirs = {"music": pathlib.Path(music_dir), "video": pathlib.Path(video_dir)}
+    filed = {}
+    for entry in sorted(src.iterdir()):
+        name = entry.name
+        if name.startswith(".") or name in done:
+            continue
+        kind = download_kind(entry)
+        if kind is None:
+            log.info("prowlarr-import: %s has no audio or video; left in %s", name, src)
+        elif (dirs[kind] / name).exists():
+            log.warning("prowlarr-import: %s already in the %s library; left alone", name, kind)
+        else:
+            link_tree(entry, dirs[kind] / name)
+            log.info("prowlarr-import: %s -> %s", name, dirs[kind] / name)
+            filed[name] = kind
+        done.add(name)
+        with done_file.open("a", encoding="utf-8") as f:
+            f.write(name + "\n")
+    return filed
+
+
 # Jellyfin branding (Greenhouse) ------------------------------------------------
 
 
@@ -1417,7 +1493,7 @@ def run_branding(cfg, transport=http):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings", "jellyfin-public", "branding"])
+    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings", "jellyfin-public", "branding", "prowlarr-import"])
     parser.add_argument("--config", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -1432,6 +1508,15 @@ def main(argv=None):
             return 1
         if failed:
             log.error("jellyfin-public: incomplete (%s); Funnel stays closed", ", ".join(failed))
+            return 1
+        return 0
+
+    if args.command == "prowlarr-import":
+        c = cfg["prowlarr_import"]
+        try:
+            import_downloads(c["src"], c["music"], c["video"], c["done_file"])
+        except OSError as e:
+            log.error("prowlarr-import: %s", e)
             return 1
         return 0
 

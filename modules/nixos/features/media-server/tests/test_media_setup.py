@@ -500,6 +500,43 @@ class DownloadClient(unittest.TestCase):
         self.assertTrue({f["name"]: f["value"] for f in body["fields"]}["addPaused"])
 
 
+class ProwlarrImport(Tmp):
+    def tree(self):
+        src, music, video = (self.dir / n for n in ("src", "music", "video"))
+        for d in (src, music, video):
+            d.mkdir()
+        (src / "Karajan 9 DVDrip" / "VIDEO_TS").mkdir(parents=True)
+        (src / "Karajan 9 DVDrip" / "VIDEO_TS" / "VTS_01_1.VOB").write_text("v")
+        (src / "Album (1963)").mkdir()
+        (src / "Album (1963)" / "01.flac").write_text("a")
+        (src / "Album (1963)" / "cover.jpg").write_text("c")
+        (src / "single.mp3").write_text("s")
+        (src / "notes.txt").write_text("n")
+        (src / ".partial").write_text("x")
+        return src, music, video, self.dir / "done"
+
+    def test_files_by_kind_as_hardlinks_once(self):
+        src, music, video, done = self.tree()
+        got = ms.import_downloads(src, music, video, done)
+        self.assertEqual(got, {"Album (1963)": "music", "Karajan 9 DVDrip": "video", "single.mp3": "music"})
+        vob = video / "Karajan 9 DVDrip" / "VIDEO_TS" / "VTS_01_1.VOB"
+        self.assertTrue(vob.samefile(src / "Karajan 9 DVDrip" / "VIDEO_TS" / "VTS_01_1.VOB"))
+        self.assertTrue((music / "Album (1963)" / "cover.jpg").exists())
+        self.assertTrue((music / "single.mp3").exists())
+        self.assertFalse((music / "notes.txt").exists() or (video / "notes.txt").exists())
+        # Second run: nothing new, nothing redone (even after the library copy is gone).
+        (music / "single.mp3").unlink()
+        self.assertEqual(ms.import_downloads(src, music, video, done), {})
+        self.assertFalse((music / "single.mp3").exists())
+
+    def test_existing_destination_is_left_alone(self):
+        src, music, video, done = self.tree()
+        (music / "Album (1963)").mkdir()
+        got = ms.import_downloads(src, music, video, done)
+        self.assertNotIn("Album (1963)", got)
+        self.assertFalse((music / "Album (1963)" / "01.flac").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -512,6 +512,16 @@
           };
       });
 
+    # Prowlarr's grabs (download_clients) into the libraries.
+    prowlarrImportConfig = pkgs.writers.writeJSON "media-prowlarr-import.json" {
+      prowlarr_import = {
+        src = "${cfg.mediaDir}/torrents/prowlarr";
+        music = libraries.music;
+        video = libraries.concerts;
+        done_file = "/var/lib/media-prowlarr-import/done";
+      };
+    };
+
     apiUnits = ["sonarr-api.service" "radarr-api.service" "lidarr-api.service"] ++ lib.optional jellyfinAdminOn "jellyfin-api.service";
 
     spaceGuard = pkgs.writeShellApplication {
@@ -1026,6 +1036,29 @@
           RandomizedDelaySec = "1h";
           Persistent = true;
         };
+      };
+
+      # Prowlarr's search-page grabs: no arr tracks them, so when Transmission
+      # moves a finished one into torrents/prowlarr, file it (video ->
+      # Concerts, audio -> Music, hardlinks) for Jellyfin to pick up. Once per
+      # download name; anything without audio or video stays put.
+      systemd.services.media-prowlarr-import = lib.mkIf cfg.torrent.enable {
+        description = "File Prowlarr's grabs into the Concerts/Music libraries";
+        serviceConfig = {
+          Type = "oneshot";
+          # Owner of the downloads: may hardlink them (protected_hardlinks).
+          User = "transmission";
+          Group = "media";
+          UMask = "0002";
+          StateDirectory = "media-prowlarr-import";
+          ExecStart = "${lib.getExe setupScript} prowlarr-import --config ${prowlarrImportConfig}";
+        };
+      };
+      systemd.paths.media-prowlarr-import = lib.mkIf cfg.torrent.enable {
+        wantedBy = ["paths.target"];
+        # A finished torrent arrives whole: Transmission renames it in from
+        # torrents/.incomplete (same filesystem).
+        pathConfig.PathChanged = "${cfg.mediaDir}/torrents/prowlarr";
       };
 
       # Nixarr's Prowlarr sync (apps, indexers) fails on any indexer Prowlarr
