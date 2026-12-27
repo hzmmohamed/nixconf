@@ -24,7 +24,8 @@
       }
       // lib.optionalAttrs (s ? holyarrs-tailscale-serve) {holyarrs = c.preferences.holyarrs.tailscaleServePort;}
       // lib.optionalAttrs (s ? droppedneedle-tailscale-serve) {droppedneedle = c.preferences.droppedneedle.tailscaleServePort;}
-      // lib.optionalAttrs (s ? music-assistant-tailscale-serve) {music-assistant = c.preferences.music-assistant.tailscaleServePort;};
+      // lib.optionalAttrs (s ? music-assistant-tailscale-serve) {music-assistant = c.preferences.music-assistant.tailscaleServePort;}
+      // lib.optionalAttrs (s ? suggestarr-tailscale-serve) {suggestarr = c.preferences.suggestarr.tailscaleServePort;};
 
     clashes = host: let
       ports = servePorts self.nixosConfigurations.${host}.config;

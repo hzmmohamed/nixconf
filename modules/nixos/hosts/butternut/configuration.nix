@@ -106,6 +106,8 @@
       self.nixosModules.droppedneedle
       # Music Assistant: library + free streaming sources on the house's players (features/music-assistant.nix).
       self.nixosModules.music-assistant
+      # SuggestArr: watch-history suggestions into Seerr, approved first (features/suggestarr.nix).
+      self.nixosModules.suggestarr
 
       self.nixosModules.powersave
 
@@ -172,6 +174,9 @@
 
     # Music Assistant: https://<tailnet>:8450; the TV plays over DLNA.
     preferences.music-assistant.enable = true;
+
+    # SuggestArr: https://<tailnet>:8451; suggestions wait for approval there.
+    preferences.suggestarr.enable = true;
 
     # Public Jellyfin for a friend (Tailscale Funnel, :10000), fail-closed:
     # stays shut until the tailnet policy allows funnel and the sops key
