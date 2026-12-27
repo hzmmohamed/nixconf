@@ -926,7 +926,12 @@
             vp9 = true;
             av1 = true;
           };
-          hardwareEncodingCodecs.hevc = true;
+          # Transcodes go out as H.264 (NVENC's default), not HEVC: Moonfin
+          # for Tizen shows a playback error on Jellyfin's HEVC stream (a VP9
+          # YouTube concert, 2026-12-27) and plays H.264 fine. A transcode
+          # only happens for what the client can't play as is (the TV plays
+          # H.264 and AV1 files directly).
+          hardwareEncodingCodecs.hevc = false;
         };
       };
       # The rest of the NVIDIA device set (immich/ai-server admit the same).
