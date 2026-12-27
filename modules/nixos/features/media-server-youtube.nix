@@ -55,6 +55,22 @@
         ];
       };
     };
+    # Re-encodes what the TV can't play as is (VP9) to H.264, once, right
+    # after Pinchflat's download (its lifecycle hook); also run by hand on
+    # any file: `media-tv-compat FILE...` (media-server/tv_compat.py).
+    tvCompatPy = pkgs.writers.writePython3Bin "media-tv-compat-py" {
+      flakeIgnore = ["E501"];
+    } (builtins.readFile ./media-server/tv_compat.py);
+    tvCompat = pkgs.writeShellScriptBin "media-tv-compat" ''
+      export TV_COMPAT_FFMPEG=${pkgs.jellyfin-ffmpeg}/bin/ffmpeg
+      export TV_COMPAT_FFPROBE=${pkgs.jellyfin-ffmpeg}/bin/ffprobe
+      export TV_COMPAT_NVENC=${
+        if cfg.nvenc
+        then "1"
+        else "0"
+      }
+      exec ${lib.getExe tvCompatPy} "$@"
+    '';
     baseConfig = pkgs.writeText "pinchflat-base-config.txt" ''
       # Every Pinchflat download (media-server-youtube.nix): the quota cap.
       --max-filesize ${toString yt.maxFileGB}G
@@ -92,6 +108,8 @@
         # One yt-dlp at a time per queue: gentler on YouTube's rate limits.
         extraConfig.YT_DLP_WORKER_CONCURRENCY = 1;
       };
+
+      environment.systemPackages = [tvCompat];
 
       systemd.services.pinchflat = {
         after = ["pinchflat-secret.service"];
@@ -143,6 +161,9 @@
         "d ${stateDir}/extras 0750 pinchflat media -"
         "d ${stateDir}/extras/yt-dlp-configs 0750 pinchflat media -"
         "L+ ${stateDir}/extras/yt-dlp-configs/base-config.txt - - - - ${baseConfig}"
+        # Pinchflat runs this after each event (args: event, media JSON).
+        "d ${stateDir}/extras/user-scripts 0750 pinchflat media -"
+        "L+ ${stateDir}/extras/user-scripts/lifecycle - - - - ${lib.getExe tvCompat}"
       ];
     };
   };
