@@ -74,6 +74,7 @@
       self.nixosModules.chromium
       self.nixosModules.removable-media # udisks2 + udiskie automount, eject
       self.nixosModules.network-ui # net-status (bar) + "Network" launcher picker
+      self.nixosModules.thunar-actions # declared right-click entries ("Copy path")
     ];
 
     # Turns on GUI bits of modules every host imports (gtk, tailscale tray).
