@@ -179,6 +179,15 @@
       }
     '';
 
+    # A Stop hook fires at every turn's end, also when the agent only paused
+    # for background work or answered another agent (agent-common/turn_state.py):
+    # prints idle | waiting | delegated for a transcript.
+    agentTurnState = pkgs.writeScriptBin "agent-turn-state" ''
+      #!${pkgs.python3}/bin/python3
+      ${builtins.readFile ./agent-common/turn_state.py}
+    '';
+    turnState = lib.getExe' agentTurnState "agent-turn-state";
+
     # "Claude done" only for turns that took at least this long (seconds).
     notifyDoneAfter = 45;
 
@@ -208,6 +217,11 @@
           cwd=$(q .cwd)
           project=$(project_label "''${cwd:-$PWD}")
           tool=$(q .tool_name)
+          turn_state() {
+            local t
+            t=$(q .transcript_path)
+            if [ -n "$t" ]; then ${turnState} "$t" 2>/dev/null || echo idle; else echo idle; fi
+          }
           agent=$(q .agent)
           agent=''${agent:-Claude}
           case "$event" in
@@ -230,11 +244,16 @@
             Notification)
               # The CLI's permission ping: PermissionRequest already sent it.
               case "$msg" in "Claude needs your permission"*) exit 0 ;; esac
+              # The idle ping comes after any turn's end: only a real stop.
+              case "$msg" in *"waiting for your input"*) [ "$(turn_state)" = idle ] || exit 0 ;; esac
               title="$agent needs input - $project"
               body=''${msg:-Waiting for input}
               prio=high
               ;;
             Stop)
+              # Not while background work will wake it again, nor when
+              # another agent asked (that agent is told, then tells you).
+              [ "$(turn_state)" = idle ] || exit 0
               # Only turns that ran a while: a quick answer you are looking
               # at needs no ping. Start time (epoch s): the JSON's `started`
               # (OpenCode's plugin), else the file agent-status writes.
@@ -328,6 +347,13 @@
         cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null || true)
         sid=$(printf '%s' "$sid" | tr -cd 'A-Za-z0-9_.-')
         if [ -z "$state" ] || [ -z "$sid" ]; then exit 0; fi
+        # A turn that ended to wait for background work is still working.
+        if [ "$state" = "done" ]; then
+          transcript=$(jq -r '.transcript_path // empty' <<<"$input" 2>/dev/null || true)
+          if [ -n "$transcript" ] && [ "$(${turnState} "$transcript" 2>/dev/null || true)" = waiting ]; then
+            state=working
+          fi
+        fi
         dir="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agent-status"
         f="$dir/$sid"
         if [ "$state" = end ]; then
@@ -910,5 +936,14 @@
           ++ claudeAccountWrappers;
       };
     };
+  };
+
+  # agent-common/turn_state.py's tests (the Stop hooks' "really done?" check).
+  perSystem = {pkgs, ...}: {
+    checks.agent-common = pkgs.runCommand "agent-common-check" {nativeBuildInputs = [pkgs.python3];} ''
+      cp -r ${./agent-common} agent-common
+      python3 -m unittest discover -s agent-common/tests -v
+      touch $out
+    '';
   };
 }
