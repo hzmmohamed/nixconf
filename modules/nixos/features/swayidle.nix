@@ -5,17 +5,8 @@
 #                  screenOffAfter idle  outputs off        } caffeine is on
 #                  activity             outputs on
 #                  before-sleep, `loginctl lock-session`   lock-screen (always)
-#   lock-screen  hyprlock (ext-session-lock, works on Sway) on the current
-#                wallpaper (set-wallpaper's state file; palette `surface`
-#                when there is none): an opaque disc with clock + date, dots
-#                under the date while typing, ring accent while verifying,
-#                error when wrong, warning with caps lock. Two plates
-#                (design/lock-screen, picks 1A 2B 3 4A): the ledger, bottom
-#                left (what finished / waits for you since the lock; names
-#                only on a trusted network, counts elsewhere) and the corner,
-#                bottom right (battery, phone, now playing), live from
-#                `lock-info` (lock-screen/lock_info.py). No blur, vignette,
-#                screenshot, fade, shadow or alpha. Mod4+Escape.
+#   lock-screen  hyprlock, with its plates and options (preferences.lockScreen):
+#                lock-screen/lock-screen.nix. Mod4+Escape.
 #   caffeine     pauses the idle lock and screen-off (before-sleep and manual
 #                locks still work): toggle, for a while, or until a process
 #                exits. State = the `caffeine.service` user unit; swayidle is
@@ -26,7 +17,7 @@
 #
 # Audio-based inhibition is deliberately left out: music runs as a daemon, so
 # "keep awake while audio plays" would mean "never lock while music plays".
-{self, ...}: {
+{...}: {
   flake.nixosModules.swayidle = {
     config,
     lib,
@@ -37,236 +28,6 @@
     user = config.preferences.user.name;
     swaymsg = "${pkgs.sway}/bin/swaymsg";
     minutes = s: "${toString (s / 60)} min";
-    d = self.design;
-
-    selfpkgs = self.packages.${pkgs.stdenv.hostPlatform.system};
-    px2pt = n: n * 3 / 4; # hyprlock font_size is in points at 96 dpi
-
-    # The plates' text: one script, Pango markup (lock-screen/lock_info.py,
-    # its tests run here). Sources reused from the bar; a missing one shows
-    # nothing.
-    lockInfo =
-      pkgs.runCommand "lock-info" {
-        nativeBuildInputs = [pkgs.makeWrapper pkgs.python3];
-        meta.mainProgram = "lock-info";
-      } ''
-        cp -r ${./lock-screen} src
-        chmod -R u+w src
-        (cd src && python3 -m unittest discover -s tests)
-        install -Dm644 src/lock_info.py $out/share/lock-info/lock_info.py
-        makeWrapper ${pkgs.python3}/bin/python3 $out/bin/lock-info \
-          --add-flags $out/share/lock-info/lock_info.py \
-          --set LOCK_INFO_MAIL_CMD ${lib.getExe selfpkgs.mail-unread-status} \
-          --set LOCK_INFO_BUILD_CMD ${lib.getExe selfpkgs.nix-build-status} \
-          --set LOCK_INFO_SYNC_CMD ${lib.optionalString config.services.syncthing.enable (lib.getExe selfpkgs.sync-status)} \
-          --set LOCK_INFO_PLAYERCTL ${lib.getExe pkgs.playerctl} \
-          --set LOCK_INFO_BUSCTL ${pkgs.systemd}/bin/busctl \
-          --set LOCK_INFO_MONO_FONT ${lib.escapeShellArg d.type.family.mono} \
-          --set LOCK_INFO_GLYPH_FONT ${lib.escapeShellArg d.type.family.glyph}
-      '';
-    lockInfoExe = lib.getExe lockInfo;
-
-    # Plate geometry (design/lock-screen): lock-info prints a fixed number of
-    # lines at LINE_PX (20), so each plate is a fixed-size shape.
-    edge = 48;
-    pad = d.space.lg;
-    linePx = 20;
-    ledgerLines = 8; # header + 6 rows + footer (lock_info.py LEDGER_ROWS)
-    cornerLines = 3;
-    ring = d.lock.ringThickness;
-    disc = 2 * d.lock.ringRadius; # outer diameter, ring included
-
-    # hyprlock's config, rendered per mode; ~/.config/hypr/hyprlock.conf links
-    # to the current one. lock-screen sources it from a runtime file that adds
-    # the wallpaper. No blur, fade, shadow or alpha anywhere.
-    mkHyprlockConfig = p: let
-      c = p.noHash;
-      rgb = name: "rgb(${c.${name}})";
-      info = what: "cmd[update:5000] ${lockInfoExe} ${what} fg=${c.fg} muted=${c.fgMuted} faint=${c.fgFaint} warning=${c.warning}";
-      plate = {
-        w,
-        h,
-        x,
-        halign,
-      }: ''
-        shape {
-          monitor =
-          size = ${toString (w - 2)}, ${toString (h - 2)}
-          position = ${toString x}, ${toString (edge + 1)}
-          halign = ${halign}
-          valign = bottom
-          color = ${rgb "surface"}
-          rounding = ${toString d.radius.panel}
-          border_size = 1
-          border_color = ${rgb "outlineVariant"}
-          zindex = 1
-        }
-      '';
-    in ''
-      general {
-        hide_cursor = true
-        ignore_empty_input = true
-        text_trim = false
-      }
-
-      animations {
-        enabled = false
-      }
-
-      # Under the wallpaper lock-screen adds: palette surface when there is none.
-      background {
-        monitor =
-        color = ${rgb "surface"}
-        blur_passes = 0
-        zindex = -2
-      }
-
-      # The disc: opaque surface circle, outline ring. The ring turns accent
-      # while verifying, error when wrong, warning with caps lock. Its own
-      # dots are drawn in surface (invisible): the small field shows them.
-      input-field {
-        monitor =
-        size = ${toString (disc - 2 * ring)}, ${toString (disc - 2 * ring)}
-        position = 0, 0
-        halign = center
-        valign = center
-        rounding = -1
-        outline_thickness = ${toString ring}
-        inner_color = ${rgb "surface"}
-        outer_color = ${rgb "outline"}
-        check_color = ${rgb "accent"}
-        fail_color = ${rgb "error"}
-        capslock_color = ${rgb "warning"}
-        font_color = ${rgb "surface"}
-        fade_on_empty = false
-        placeholder_text =
-        fail_text =
-        zindex = 2
-      }
-
-      # Typing: dots under the date (8 px, 4 px apart), only while there is input;
-      # warning with caps lock, error when wrong.
-      input-field {
-        monitor =
-        size = 160, 16
-        position = 0, -46
-        halign = center
-        valign = center
-        rounding = 0
-        outline_thickness = 0
-        inner_color = ${rgb "surface"}
-        font_color = ${rgb "fg"}
-        check_color = ${rgb "accent"}
-        fail_color = ${rgb "error"}
-        capslock_color = ${rgb "warning"}
-        swap_font_color = true
-        dots_size = 0.5
-        dots_spacing = 0.5
-        dots_center = true
-        fade_on_empty = true
-        fade_timeout = 0
-        placeholder_text =
-        fail_text =
-        zindex = 3
-      }
-
-      label {
-        monitor =
-        text = $TIME
-        font_family = ${d.type.family.ui}
-        font_size = ${toString (px2pt d.type.size.display)}
-        color = ${rgb "fg"}
-        position = 0, 22
-        halign = center
-        valign = center
-        zindex = 3
-      }
-
-      label {
-        monitor =
-        text = cmd[update:60000] ${pkgs.coreutils}/bin/date +'%A, %d %B'
-        font_family = ${d.type.family.ui}
-        font_size = ${toString (px2pt (d.lock.ringRadius / 6))}
-        color = ${rgb "fg"}
-        position = 0, -14
-        halign = center
-        valign = center
-        zindex = 3
-      }
-
-      # Ledger plate, bottom left: since the lock.
-      ${plate {
-        w = 420;
-        h = ledgerLines * linePx + 2 * pad;
-        x = edge + 1;
-        halign = "left";
-      }}
-      label {
-        monitor =
-        text = ${info "ledger"}
-        font_family = ${d.type.family.ui}
-        font_size = ${toString (px2pt d.type.size.body)}
-        color = ${rgb "fg"}
-        position = ${toString (edge + pad)}, ${toString (edge + pad)}
-        halign = left
-        valign = bottom
-        zindex = 2
-      }
-
-      # Corner plate, bottom right: battery, phone, now playing.
-      ${plate {
-        w = 280;
-        h = cornerLines * linePx + 2 * pad;
-        x = -(edge + 1);
-        halign = "right";
-      }}
-      label {
-        monitor =
-        text = ${info "corner"}
-        font_family = ${d.type.family.mono}
-        font_size = ${toString (px2pt d.type.size.body)}
-        color = ${rgb "fg"}
-        position = -${toString (edge + pad)}, ${toString (edge + pad)}
-        halign = right
-        valign = bottom
-        zindex = 2
-      }
-    '';
-
-    lockScreen = pkgs.writeShellApplication {
-      name = "lock-screen";
-      runtimeInputs = [pkgs.hyprlock pkgs.procps pkgs.jq pkgs.coreutils pkgs.gnugrep];
-      text = ''
-        # lock + before-sleep (or a keybind) may fire together: lock once.
-        if pgrep -u "$(id -u)" -x hyprlock >/dev/null; then exit 0; fi
-        dir="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/lock-screen"
-        mkdir -p "$dir"
-
-        # The per-mode config plus the current wallpaper (set-wallpaper's state).
-        conf="$dir/hyprlock.conf"
-        {
-          echo "source = $HOME/.config/hypr/hyprlock.conf"
-          wallpaper_state="''${XDG_STATE_HOME:-$HOME/.local/state}/wallpaper/current.json"
-          img="$(jq -r '.file // empty' "$wallpaper_state" 2>/dev/null || true)"
-          if [ -n "$img" ] && [ -r "$img" ] && [[ $img != *$'\n'* ]]; then
-            printf 'background {\n  monitor =\n  path = %s\n  blur_passes = 0\n  zindex = -1\n}\n' "''${img//#/##}"
-          fi
-        } >"$conf"
-
-        # The ledger's "since you locked": the lock time and the baselines.
-        ${lockInfoExe} snapshot || true
-
-        # Run hyprlock in the background and return once the session is
-        # locked (swayidle -w waits for us before sleeping), or it has exited.
-        log="$dir/hyprlock.log"
-        hyprlock --config "$conf" "$@" >"$log" 2>&1 &
-        pid=$!
-        exec 3< <(tail -n +1 -F --pid="$pid" "$log" 2>/dev/null)
-        tail_pid=$!
-        timeout 10 grep -q -m1 -F onLockLocked <&3 || true
-        kill "$tail_pid" 2>/dev/null || true
-      '';
-    };
 
     caffeine = pkgs.writeShellApplication {
       name = "caffeine";
@@ -480,7 +241,7 @@
     };
 
     caffeineExe = lib.getExe caffeine;
-    lockExe = lib.getExe lockScreen;
+    lockExe = cfg.lockCommand;
 
     # swayidle runs these through sh; small scripts keep systemd's ExecStart
     # free of nested quoting.
@@ -519,20 +280,10 @@
         default = caffeineExe;
         description = "The `caffeine` command (for the bar).";
       };
-      lockCommand = lib.mkOption {
-        type = lib.types.str;
-        readOnly = true;
-        default = lockExe;
-        description = "The `lock-screen` command.";
-      };
     };
 
     config = {
-      environment.systemPackages = [pkgs.hyprlock pkgs.swayidle lockScreen caffeine];
-
-      # hyprlock authenticates through its own PAM service (email.nix adds
-      # the keyring re-unlock). Not programs.hyprlock: that pulls in hypridle.
-      security.pam.services.hyprlock = {};
+      environment.systemPackages = [pkgs.swayidle caffeine];
 
       # Focus mode keeps the screen on; leaving it ends only a caffeine it
       # started.
@@ -543,11 +294,6 @@
         leave = ''
           [ -e "$FOCUS_STATE/caffeine" ] && ${caffeineExe} off
         '';
-      };
-
-      preferences.theme = {
-        files."hyprlock.conf" = mkHyprlockConfig;
-        links.".config/hypr/hyprlock.conf" = "hyprlock.conf";
       };
 
       home-manager.users.${user} = {

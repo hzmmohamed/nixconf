@@ -73,7 +73,7 @@ Each file exports one `flake.nixosModules.<name>`. Hosts pick which ones to impo
 | `sway` | Sway WM: keybinds, input (US+Arabic), gaps, brightness, XDG portals (wlr+gtk), env import for systemd/dbus | `wofi-theme` |
 | `hyprland` | Hyprland WM: keybinds, animations, monitors, dwindle layout | (home-manager `wayland.windowManager.hyprland`; unused, slated for removal) |
 | `waybar` | Right-side vertical status bar with Catppuccin Latte theme: rotated clock, persistent workspaces, expandable CPU/mem/temp drawer, battery, `custom/sharepoint` (when the sharepoint feature is imported) | |
-| `swayidle` | Screen lock (hyprlock: clock disc, "since you locked" ledger and battery/phone/music plates, `lock-screen/lock_info.py`) + idle timeout (5min lock, 10min DPMS off), caffeine | |
+| `swayidle` | Idle timeout (5min lock, 10min DPMS off), caffeine; the lock screen (hyprlock: clock disc + quiet plates, `preferences.lockScreen`) in `lock-screen/lock-screen.nix` + `lock_info.py` | |
 | `clipse` | Clipboard history (clipse); unused, slated for removal | |
 | `gammastep` | Blue light filter (Cairo coordinates) | |
 | `gaming` | Steam, Lutris, Heroic, Proton GE, DXVK, MangoHUD | |

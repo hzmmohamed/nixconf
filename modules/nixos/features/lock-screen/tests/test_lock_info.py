@@ -7,36 +7,46 @@ import json
 import os
 import re
 import stat
+import struct
 import sys
 import tempfile
 import time
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import lock_info as li  # noqa: E402
 
-C = {"fg": "4c4f69", "muted": "56586d", "faint": "7c7f93", "warning": "af4816"}
+C = {"fg": "4c4f69", "muted": "56586d", "faint": "7c7f93", "warning": "af4816", "surface": "eff1f5", "border": "bcc0cc"}
 T0 = 1_766_930_520.0  # a fixed lock time
+ALL = {"sources": ["agents", "builds", "mail", "sync"], "maxRows": 4, "stillWorking": True}
 
 
 def visible(markup: str) -> str:
-    """The text Pango would draw."""
-    text = re.sub(r"<[^>]+>", "", markup)
-    return text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-
-
-def lines(markup: str) -> list[str]:
-    return visible(markup).split("\n")
-
-
-def src(agents=(), mail=None, builds=0, sync=0):
-    return {"agents": list(agents), "mail": dict(mail or {}), "builds": builds, "sync": sync}
+    return re.sub(r"<[^>]+>", "", markup).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
 
 
 def agent(state, project, t):
     return {"state": state, "project": project, "t": t}
+
+
+def png_pixels(data: bytes) -> tuple[int, int, list[bytes]]:
+    """Decode our own filter-0 RGBA PNG: (width, height, rows)."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h = struct.unpack(">II", data[16:24])
+    idat = data.index(b"IDAT")
+    (n,) = struct.unpack(">I", data[idat - 4 : idat])
+    raw = zlib.decompress(data[idat + 4 : idat + 4 + n])
+    stride = 1 + 4 * w
+    return w, h, [raw[i * stride + 1 : (i + 1) * stride] for i in range(h)]
+
+
+def exe(path: Path, body: str) -> Path:
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
 
 
 class TempDir(unittest.TestCase):
@@ -60,17 +70,23 @@ class Sources(TempDir):
         got = sorted(li.read_agents(d), key=lambda a: a["state"])
         self.assertEqual([(a["state"], a["project"]) for a in got], [("done", ""), ("input", "alpha")])
 
-    def test_missing_dirs_are_empty(self):
+    def test_missing_sources_are_nothing(self):
         self.assertEqual(li.read_agents(self.dir / "nope"), [])
         self.assertFalse(li.trusted(self.dir / "nope"))
         self.assertIsNone(li.read_battery(self.dir / "nope"))
+        with mock.patch.dict(os.environ, {"LOCK_INFO_MAIL_CMD": str(self.dir / "absent"), "LOCK_INFO_BUILD_CMD": ""}):
+            self.assertEqual(li.run_json("LOCK_INFO_MAIL_CMD"), {})
+            self.assertEqual(li.run_json("LOCK_INFO_BUILD_CMD"), {})
 
-    def test_trusted(self):
+    def test_names_modes(self):
         d = self.dir / "trusted"
         d.mkdir()
-        self.assertFalse(li.trusted(d))
-        (d / "wlo1").write_text("home\n")
-        self.assertTrue(li.trusted(d))
+        with mock.patch.dict(os.environ, {"TRUSTED_NETWORKS_DIR": str(d)}):
+            self.assertFalse(li.show_names("trusted"))
+            self.assertTrue(li.show_names("always"))
+            (d / "wlo1").write_text("home\n")
+            self.assertTrue(li.show_names("trusted"))
+            self.assertFalse(li.show_names("never"))
 
     def test_parsers(self):
         self.assertEqual(li.parse_mail({"tooltip": "personal: 3\nwork: 12"}), {"personal": 3, "work": 12})
@@ -80,177 +96,155 @@ class Sources(TempDir):
         self.assertEqual(li.parse_sync({"class": "syncing", "tooltip": "Syncing: 14 item(s), 3 MiB left"}), 14)
         self.assertEqual(li.parse_sync({"class": "idle"}), 0)
         self.assertIsNone(li.parse_sync({"class": "down"}))
-        self.assertIsNone(li.parse_sync({}))
-
-    def test_missing_command_is_nothing(self):
-        with mock.patch.dict(os.environ, {"LOCK_INFO_MAIL_CMD": str(self.dir / "absent")}):
-            self.assertEqual(li.run_json("LOCK_INFO_MAIL_CMD"), {})
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("LOCK_INFO_BUILD_CMD", None)
-            self.assertEqual(li.run_json("LOCK_INFO_BUILD_CMD"), {})
 
     def test_command_output(self):
-        exe = self.dir / "fake-status"
-        exe.write_text('#!/bin/sh\necho \'{"text":"3","class":"build"}\'\n')
-        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
-        with mock.patch.dict(os.environ, {"LOCK_INFO_BUILD_CMD": str(exe)}):
+        e = exe(self.dir / "fake", '#!/bin/sh\necho \'{"text":"3","class":"build"}\'\n')
+        with mock.patch.dict(os.environ, {"LOCK_INFO_BUILD_CMD": str(e)}):
             self.assertEqual(li.parse_builds(li.run_json("LOCK_INFO_BUILD_CMD")), 3)
 
 
 class Deltas(unittest.TestCase):
     def test_mail_counts_above_the_lowest(self):
-        s = li.new_state(T0, src(mail={"personal": 3, "work": 10}))
-        s = li.advance(s, T0 + 60, src(mail={"personal": 5, "work": 10}))
-        self.assertEqual(li.mail_new(s), 2)
-        self.assertEqual(s["mail_t"], T0 + 60)
-        # Read on the phone (count drops), then one more arrives: 1 new.
-        s = li.advance(s, T0 + 120, src(mail={"personal": 0, "work": 10}))
-        s = li.advance(s, T0 + 180, src(mail={"personal": 1, "work": 10}))
-        self.assertEqual(li.mail_new(s), 1)
+        st = {}
+        li.mail_fold(st, T0, {"personal": 3, "work": 10})
+        self.assertEqual(li.mail_new(st), 0)
+        li.mail_fold(st, T0 + 60, {"personal": 5, "work": 10})
+        self.assertEqual((li.mail_new(st), st["t"]), (2, T0 + 60))
+        li.mail_fold(st, T0 + 120, {"personal": 0, "work": 10})  # read on the phone
+        li.mail_fold(st, T0 + 180, {"personal": 1, "work": 10})
+        self.assertEqual(li.mail_new(st), 1)
 
     def test_builds_finish_on_drop(self):
-        s = li.new_state(T0, src(builds=0))
-        s = li.advance(s, T0 + 60, src(builds=2))
-        s = li.advance(s, T0 + 120, src(builds=1))
-        self.assertEqual(s["builds_done"], 1)
-        s = li.advance(s, T0 + 420, src(builds=0))
-        self.assertEqual(s["builds_done"], 2)
-        self.assertEqual(s["builds_t"], T0 + 420)
-        self.assertEqual(s["builds_took"], 360)
+        st = {}
+        li.builds_fold(st, T0, 0)
+        li.builds_fold(st, T0 + 60, 2)
+        li.builds_fold(st, T0 + 120, 1)
+        self.assertEqual(st["done"], 1)
+        li.builds_fold(st, T0 + 420, 0)
+        self.assertEqual((st["done"], st["t"], st["took"]), (2, T0 + 420, 360))
 
     def test_sync_spell(self):
-        s = li.new_state(T0, src(sync=0))
-        s = li.advance(s, T0 + 10, src(sync=14))
-        s = li.advance(s, T0 + 20, src(sync=3))
-        self.assertEqual(s["sync_done"], 0)
-        s = li.advance(s, T0 + 30, src(sync=0))
-        self.assertEqual((s["sync_done"], s["sync_t"]), (14, T0 + 30))
-        # Syncthing unreachable: nothing changes.
-        s2 = li.advance(s, T0 + 40, src(sync=None))
-        self.assertEqual(s2["sync_done"], 14)
+        st = {}
+        for t, n in ((T0, 0), (T0 + 10, 14), (T0 + 20, 3)):
+            li.sync_fold(st, t, n)
+        self.assertNotIn("done", st)
+        li.sync_fold(st, T0 + 30, 0)
+        self.assertEqual((st["done"], st["t"]), (14, T0 + 30))
+        li.sync_fold(st, T0 + 40, None)  # Syncthing unreachable: nothing changes
+        self.assertEqual(st["done"], 14)
 
 
 class Ledger(unittest.TestCase):
-    def state(self, **kw):
-        s = li.new_state(T0, src())
-        s.update(kw)
-        return s
+    def lines(self, st, names=True, opts=ALL, now=T0 + 600):
+        with mock.patch.object(li, "ledger_state", return_value=st), mock.patch.object(li, "write_if_changed"):
+            return li.ledger_lines(opts, {"now": now, "palette": C, "names": names})
 
-    def test_nothing_new(self):
-        out = li.render_ledger(self.state(), [], True, T0 + 38 * 60, C)
-        ls = lines(out)
-        self.assertEqual(len(ls), li.LEDGER_ROWS + 2)
-        self.assertIn(f"Since you locked at {li.hhmm(T0)} · 38 min", ls[0])
-        self.assertIn("Nothing new", ls[1])
-        self.assertNotIn("still working", out)
+    def test_quiet_when_nothing_new(self):
+        # Working agents alone don't make a plate.
+        st = {"locked_at": T0, "agents": {"sessions": [agent("working", "a", time.time())]}}
+        self.assertEqual(self.lines(st), [])
 
     def test_needs_first_then_newest(self):
-        agents = [
-            agent("done", "nixconf", T0 + 2040),
-            agent("input", "routelab", T0 + 1740),
-            agent("done", "old", T0 - 100),  # before the lock: not news
-            agent("working", "a", time.time()),
-            agent("working", "b", time.time()),
-        ]
-        s = self.state(builds_done=1, builds_t=T0 + 1200, builds_took=360, mail_base={"personal": 0}, mail_now={"personal": 2}, mail_t=T0 + 960, sync_done=14, sync_t=T0 + 180)
-        out = li.render_ledger(s, agents, True, T0 + 38 * 60, C)
-        ls = lines(out)
+        st = {
+            "locked_at": T0,
+            "agents": {"sessions": [agent("done", "nixconf", T0 + 2040), agent("input", "routelab", T0 + 1740), agent("done", "old", T0 - 100), agent("working", "a", time.time()), agent("working", "b", time.time())]},
+            "builds": {"done": 1, "t": T0 + 1200, "took": 360},
+            "mail": {"base": {"personal": 0}, "now": {"personal": 2}, "t": T0 + 960},
+            "sync": {"done": 14, "t": T0 + 180},
+        }
+        opts = dict(ALL, maxRows=6)
+        ls = [visible(x) for x in self.lines(st, opts=opts, now=T0 + 38 * 60)]
+        self.assertIn(f"Since you locked at {li.hhmm(T0)} · 38 min", ls[0])
         self.assertIn("routelab · waiting for you", ls[1])
         self.assertIn("nixconf · finished", ls[2])
         self.assertIn("1 build finished", ls[3])
         self.assertIn("6 min", ls[3])
-        self.assertIn("2 new mails · personal", ls[4])
+        self.assertIn("personal · 2 new mails", ls[4])
         self.assertIn("14 files synced", ls[5])
-        self.assertNotIn("old", out)
-        self.assertIn("2 agents still working", ls[-1])
-        # The waiting row is in the warning colour.
-        first_row = out.split("\n")[1]
-        self.assertIn('foreground="#af4816"', first_row)
+        self.assertIn("2 agents still working", ls[6])
+        self.assertFalse(any("old" in x for x in ls))
+        raw = self.lines(st, opts=opts)
+        self.assertIn('foreground="#af4816"', raw[1])  # the waiting row: warning
 
-    def test_counts_only_away_from_home(self):
-        agents = [agent("input", "routelab", T0 + 60), agent("done", "nixconf", T0 + 90)]
-        s = self.state(mail_base={"personal": 0}, mail_now={"personal": 2}, mail_t=T0 + 30)
-        out = li.render_ledger(s, agents, False, T0 + 600, C)
-        self.assertNotIn("routelab", out)
-        self.assertNotIn("nixconf", out)
-        self.assertNotIn("personal", out)
-        self.assertIn("1 agent waiting for you", out)
-        self.assertIn("1 agent finished", out)
-        self.assertIn("2 new mails", out)
+    def test_counts_only_without_names(self):
+        st = {
+            "locked_at": T0,
+            "agents": {"sessions": [agent("input", "routelab", T0 + 60), agent("done", "nixconf", T0 + 90)]},
+            "mail": {"base": {"personal": 0}, "now": {"personal": 2}, "t": T0 + 30},
+        }
+        out = "\n".join(self.lines(st, names=False))
+        for secret in ("routelab", "nixconf", "personal"):
+            self.assertNotIn(secret, out)
+        for text in ("1 agent waiting for you", "1 agent finished", "2 new mails"):
+            self.assertIn(text, out)
 
-    def test_overflow(self):
-        agents = [agent("done", f"p{i}", T0 + i) for i in range(1, 10)]
-        ls = lines(li.render_ledger(self.state(), agents, True, T0 + 600, C))
-        self.assertEqual(len(ls), li.LEDGER_ROWS + 2)
-        self.assertIn("and 4 more", ls[li.LEDGER_ROWS])
+    def test_max_rows_and_toggles(self):
+        st = {"locked_at": T0, "agents": {"sessions": [agent("done", f"p{i}", T0 + i) for i in range(1, 10)]}, "sync": {"done": 3, "t": T0}}
+        ls = [visible(x) for x in self.lines(st)]
+        self.assertEqual(len(ls), 1 + 4)  # header + maxRows, no footer (nothing working)
         self.assertIn("p9 · finished", ls[1])
+        self.assertIn("and 7 more", ls[4])
+        agents_only = dict(ALL, sources=["agents"], maxRows=20)
+        self.assertFalse(any("synced" in visible(x) for x in self.lines(st, opts=agents_only)))
 
     def test_markup_is_escaped_and_clipped(self):
-        agents = [agent("input", "<b>&evil" + "x" * 80, T0 + 5)]
-        out = li.render_ledger(self.state(), agents, True, T0 + 60, C)
+        st = {"locked_at": T0, "agents": {"sessions": [agent("input", "<b>&evil" + "x" * 80, T0 + 5)]}}
+        out = "\n".join(self.lines(st))
         self.assertNotIn("<b>&evil", out)
         self.assertIn("&lt;b&gt;&amp;evil", out)
         self.assertIn("…", out)
         self.assertEqual(out.count("<span"), out.count("</span>"))
-        self.assertEqual(out.count("<b>"), out.count("</b>"))
+
+    def test_state_round_trip(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"LOCK_INFO_DIR": d, "AGENT_STATUS_DIR": d + "/none", "LOCK_INFO_MAIL_CMD": ""}):
+            st = li.ledger_state({"sources": ["agents", "mail"]}, T0, fresh=True)
+            self.assertEqual(st["locked_at"], T0)
+            li.write_if_changed(li.state_path(), json.dumps(st).encode())
+            self.assertEqual(li.ledger_state({"sources": ["agents"]}, T0 + 60)["locked_at"], T0)
 
     def test_duration(self):
-        self.assertEqual(li.duration(59), "0 min")
-        self.assertEqual(li.duration(38 * 60), "38 min")
-        self.assertEqual(li.duration(65 * 60), "1 h 5 min")
-        self.assertEqual(li.duration(120 * 60), "2 h")
+        self.assertEqual([li.duration(s) for s in (59, 38 * 60, 65 * 60, 7200)], ["0 min", "38 min", "1 h 5 min", "2 h"])
 
 
 class Corner(TempDir):
     def battery(self, **files):
         b = self.dir / "BAT0"
         b.mkdir(exist_ok=True)
+        for old in b.iterdir():
+            old.unlink()
         for k, v in files.items():
             (b / k).write_text(f"{v}\n")
-        (self.dir / "AC").mkdir(exist_ok=True)
         return li.read_battery(self.dir)
 
-    def test_battery_discharging(self):
+    def test_battery(self):
         bat = self.battery(capacity=64, status="Discharging", energy_now=32_000_000, energy_full=50_000_000, power_now=10_000_000)
-        self.assertEqual(li.battery_line(bat), "64 % · 3 h 12 left")
-
-    def test_battery_charging_and_full(self):
+        self.assertEqual(li.battery_text(bat), ("64 %", "3 h 12 left"))
         bat = self.battery(capacity=50, status="Charging", charge_now=2_000_000, charge_full=4_000_000, current_now=2_000_000)
-        self.assertEqual(li.battery_line(bat), "50 % · full in 1 h 00")
-        bat = self.battery(capacity=100, status="Full")
-        self.assertIsNone(li.battery_line(bat))
+        self.assertEqual(li.battery_text(bat), ("50 %", "full 1 h 00"))
+        self.assertIsNone(li.battery_text(self.battery(capacity=100, status="Full")))
 
-    def test_corner_is_fixed_size(self):
-        playing = {"title": "Says", "artist": "Nils Frahm", "position": 192, "length": 519}
-        out = li.render_corner(None, {"charge": 81, "charging": False}, playing, C)
-        ls = lines(out)
-        self.assertEqual(len(ls), 3)
-        self.assertEqual(set(ls[0]), {li.NBSP})
-        self.assertIn("Phone 81 %", ls[1])
-        self.assertIn("Says · Nils Frahm", ls[2])
-        self.assertIn("3:12 / 8:39", ls[2])
-        for ln in ls:
-            self.assertEqual(len(ln), li.CORNER_CHARS, repr(ln))
+    def corner(self, lines=("battery", "phone", "nowPlaying"), **reads):
+        table = {k: (g, reads.get(k, lambda: None)) for k, (g, _) in li.CORNER_LINES.items()}
+        with mock.patch.dict(li.CORNER_LINES, table):
+            return li.corner_lines({"lines": list(lines)}, {"palette": C})
 
-    def test_corner_nothing(self):
-        ls = lines(li.render_corner(None, None, None, C))
-        self.assertEqual(len(ls), 3)
-        self.assertTrue(all(set(ln) == {li.NBSP} for ln in ls))
+    def test_quiet_when_empty(self):
+        self.assertEqual(self.corner(), [])
 
-    def test_long_title_is_cut(self):
-        playing = {"title": "T" * 80, "artist": "A", "position": None, "length": None}
-        ls = lines(li.render_corner(None, None, playing, C))
-        self.assertEqual(len(ls[2]), li.CORNER_CHARS)
-        self.assertIn("…", ls[2])
+    def test_lines_fixed_width_and_toggles(self):
+        ls = self.corner(phone=lambda: ("Phone 81 %", ""), nowPlaying=lambda: ("T" * 80, "3:12"))
+        self.assertEqual(len(ls), 2)
+        for x in ls:
+            self.assertEqual(len(visible(x)), li.CORNER_CHARS, repr(visible(x)))
+        self.assertIn("…", visible(ls[1]))
+        self.assertEqual(len(self.corner(lines=["phone"], phone=lambda: ("Phone 81 %", ""), nowPlaying=lambda: ("x", ""))), 1)
 
     def test_playerctl_fixture(self):
-        exe = self.dir / "playerctl"
-        exe.write_text("#!/bin/sh\nprintf 'Playing\\tSays\\tNils Frahm\\t192000000\\t519000000\\n'\n")
-        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
-        with mock.patch.dict(os.environ, {"LOCK_INFO_PLAYERCTL": str(exe)}):
-            self.assertEqual(li.read_playing(), {"title": "Says", "artist": "Nils Frahm", "position": 192, "length": 519})
-        exe.write_text("#!/bin/sh\nprintf 'Paused\\tSays\\tNils\\t1\\t2\\n'\n")
-        with mock.patch.dict(os.environ, {"LOCK_INFO_PLAYERCTL": str(exe)}):
+        e = exe(self.dir / "playerctl", "#!/bin/sh\nprintf 'Playing\\tSays\\tNils Frahm\\t192000000\\n'\n")
+        with mock.patch.dict(os.environ, {"LOCK_INFO_PLAYERCTL": str(e)}):
+            self.assertEqual(li.playing_text(li.read_playing()), ("Says · Nils Frahm", "3:12"))
+        exe(e, "#!/bin/sh\nprintf 'Paused\\tSays\\tNils\\t1\\n'\n")
+        with mock.patch.dict(os.environ, {"LOCK_INFO_PLAYERCTL": str(e)}):
             self.assertIsNone(li.read_playing())
 
     def test_busctl_fixture(self):
@@ -261,22 +255,47 @@ class Corner(TempDir):
             "/modules/kdeconnect/devices/abc/battery": {"data": [{"charge": {"data": 81}, "isCharging": {"data": False}}]},
         }
         (self.dir / "replies.json").write_text(json.dumps(replies))
-        exe = self.dir / "busctl"
-        exe.write_text(
-            f"#!{sys.executable}\nimport json, sys\n"
-            f"r = json.load(open({str(self.dir / 'replies.json')!r}))\n"
-            "a = sys.argv[1:]\npath = a[4]\n"
-            "print(json.dumps(r['devices'] if a[6] == 'devices' else r.get(path, {})))\n"
+        e = exe(
+            self.dir / "busctl",
+            f"#!{sys.executable}\nimport json, sys\nr = json.load(open({str(self.dir / 'replies.json')!r}))\n"
+            "a = sys.argv[1:]\nprint(json.dumps(r['devices'] if a[6] == 'devices' else r.get(a[4], {})))\n",
         )
-        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
-        with mock.patch.dict(os.environ, {"LOCK_INFO_BUSCTL": str(exe)}):
+        with mock.patch.dict(os.environ, {"LOCK_INFO_BUSCTL": str(e)}):
             self.assertEqual(li.read_phone(), {"charge": 81, "charging": False})
 
 
+class Png(unittest.TestCase):
+    def test_empty_plate_is_transparent(self):
+        w, h, rows = png_pixels(li.plate_png(280, 0, (1, 2, 3), (4, 5, 6)))
+        self.assertEqual((w, h), (280, 280))
+        self.assertTrue(all(set(r) == {0} for r in rows))
+
+    def test_plate_at_the_bottom(self):
+        fill, border = (239, 241, 245), (188, 192, 204)
+        w, h, rows = png_pixels(li.plate_png(100, 44, fill, border))
+        self.assertEqual((w, h), (100, 100))
+        self.assertTrue(all(set(r) == {0} for r in rows[:56]))
+        mid = rows[56 + 22]
+        px = [mid[i : i + 4] for i in range(0, len(mid), 4)]
+        self.assertEqual(px[0], bytes((*border, 255)))
+        self.assertEqual(px[50], bytes((*fill, 255)))
+        self.assertEqual(px[-1], bytes((*border, 255)))
+        top = rows[56]
+        self.assertEqual(top[4 * 50 : 4 * 51], bytes((*border, 255)))  # top edge
+        self.assertEqual(top[3], 0)  # rounded corner: clear
+        self.assertEqual(rows[-1][3], 0)
+        self.assertEqual(rows[-1][-1], 0)
+
+
 class Commands(TempDir):
-    def test_snapshot_then_ledger(self):
+    def test_snapshot_and_render(self):
+        cfg = {"names": "trusted", "plates": {"ledger": dict(ALL, width=420), "corner": {"width": 280, "lines": []}}}
+        (self.dir / "cfg.json").write_text(json.dumps(cfg))
+        (self.dir / "palette.json").write_text(json.dumps(C))
         env = {
-            "LOCK_INFO_STATE": str(self.dir / "state.json"),
+            "LOCK_INFO_CONFIG": str(self.dir / "cfg.json"),
+            "LOCK_INFO_PALETTE": str(self.dir / "palette.json"),
+            "LOCK_INFO_DIR": str(self.dir / "out"),
             "AGENT_STATUS_DIR": str(self.dir / "agents"),
             "TRUSTED_NETWORKS_DIR": str(self.dir / "trusted"),
             "LOCK_INFO_MAIL_CMD": "",
@@ -285,16 +304,24 @@ class Commands(TempDir):
         }
         with mock.patch.dict(os.environ, env):
             self.assertEqual(li.main(["lock-info", "snapshot"]), 0)
-            self.assertIn("locked_at", json.loads((self.dir / "state.json").read_text()))
-            with mock.patch("sys.stdout") as out:
-                self.assertEqual(li.main(["lock-info", "ledger", "warning=af4816", "faint=#bad"]), 0)
-            printed = "".join(c.args[0] for c in out.write.call_args_list)
-            self.assertIn("Nothing new", printed)
+            out = self.dir / "out"
+            w, _, rows = png_pixels((out / "ledger.png").read_bytes())
+            self.assertEqual(w, 420)
+            self.assertTrue(all(set(r) == {0} for r in rows))  # nothing new: no plate
+            (self.dir / "agents").mkdir()
+            (self.dir / "agents" / "s1").write_text("input\nalpha\n")
+            mtime = (out / "ledger.png").stat().st_mtime_ns
+            with mock.patch("builtins.print") as p:
+                self.assertEqual(li.main(["lock-info", "render", "ledger"]), 0)
+            self.assertIn("1 agent waiting for you", visible(p.call_args.args[0]))
+            self.assertNotEqual((out / "ledger.png").stat().st_mtime_ns, mtime)
             with mock.patch("sys.stderr"):
-                self.assertEqual(li.main(["lock-info", "bogus"]), 2)
+                self.assertEqual(li.main(["lock-info", "render", "nope"]), 2)
 
-    def test_colours_reject_junk(self):
-        self.assertEqual(li.colours(["fg=4c4f69", "x=red", "y=#123456", "z"]), {"fg": "4c4f69"})
+    def test_palette_rejects_junk(self):
+        (self.dir / "p.json").write_text(json.dumps({"fg": "4c4f69", "x": "red", "y": "#123456"}))
+        with mock.patch.dict(os.environ, {"LOCK_INFO_PALETTE": str(self.dir / "p.json")}):
+            self.assertEqual(li.palette(), {"fg": "4c4f69"})
 
 
 if __name__ == "__main__":
