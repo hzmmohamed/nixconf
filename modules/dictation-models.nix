@@ -10,6 +10,8 @@
 #                    fallback download
 #   whisperSmall     Whisper small q5_1 (GGML, multilingual offline, 190 MB)
 #   sileroVadOnnx    Silero VAD v6.2 (ONNX, 2.3 MB) for client-side segmenting
+#   sileroVadGgml    Silero VAD v6.2 (GGML, ~0.9 MB) for whisper-server --vad
+#                    (dictation-server, and transcribe's local fallback)
 {...}: {
   flake.dictationModels = pkgs: rec {
     parakeetArchive = {
@@ -38,6 +40,11 @@
       name = "silero-vad-v6.2.3.onnx";
       url = "https://github.com/snakers4/silero-vad/raw/v6.2.3/src/silero_vad/data/silero_vad.onnx";
       hash = "sha256-GhU6IvRQnikqlOZ9b5uF6N6yW0mIaCt+F0xlJ52HiOM=";
+    };
+
+    sileroVadGgml = pkgs.fetchurl {
+      url = "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin";
+      hash = "sha256-KqJpt4XutTqCmDogUB3ffB2cSOM6tjpBORrGyff7aYc=";
     };
   };
 }

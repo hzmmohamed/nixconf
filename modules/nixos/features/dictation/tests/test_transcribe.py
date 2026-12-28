@@ -66,11 +66,11 @@ class Run(unittest.TestCase):
             (bindir / name).chmod(0o755)
         self.env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_LOG": str(self.tmp / "log")}
 
-    def run_on(self, servers):
+    def run_on(self, servers, **env):
         src = self.tmp / "talk.m4a"
         src.write_text("audio")
         r = subprocess.run([sys.executable, str(HERE / "transcribe.py"), str(src)], capture_output=True, text=True,
-                           env={**self.env, "TRANSCRIBE_SERVERS": servers}, timeout=30)
+                           env={**self.env, "TRANSCRIBE_SERVERS": servers, **env}, timeout=30)
         return r, self.tmp / "talk.txt", (self.tmp / "log").read_text()
 
     def test_writes_txt_next_to_the_file(self):
@@ -90,6 +90,35 @@ class Run(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertFalse(out.exists())
         self.assertIn("No transcription server reachable", log)
+
+    def test_falls_back_to_a_local_server_and_stops_it(self):
+        fake = self.tmp / "bin" / "whisper-server"
+        pidfile = self.tmp / "local.pid"
+        fake.write_text(f"""#!{sys.executable}
+import http.server, json, os, sys
+open({str(pidfile)!r}, "w").write(str(os.getpid()))
+args = sys.argv[1:]
+assert "--vad-model" in args, args
+port = int(args[args.index("--port") + 1])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers()
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.dumps({{"language": "arabic", "segments": [{{"start": 0, "end": 1, "text": " local"}}]}}).encode()
+        self.send_response(200); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+""")
+        fake.chmod(0o755)
+        r, out, log = self.run_on("http://127.0.0.1:1", TRANSCRIBE_LOCAL_SERVER=str(fake),
+                                  TRANSCRIBE_LOCAL_MODEL="small.bin", TRANSCRIBE_VAD_MODEL="vad.bin")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out.read_text(), "local\n")
+        self.assertIn("on this machine", log)
+        pid = int(pidfile.read_text())
+        self.assertFalse(Path(f"/proc/{pid}").exists())  # stopped and reaped
 
 
 if __name__ == "__main__":

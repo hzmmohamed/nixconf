@@ -5,15 +5,22 @@
 Sends the audio to the first reachable whisper.cpp server (the dictation
 `servers`, dictation-server on butternut) as 16 kHz mono MP3 (32 kb/s:
 ~14 MB an hour, so a long recording is cheap over the tailnet), language
-detected by Whisper. The text is split into paragraphs at pauses. No
-server reachable: a notification says so; nothing runs locally.
+detected by Whisper. The text is split into paragraphs at pauses.
+
+No server reachable: this machine runs its own whisper-server for the one
+file (Whisper small, Vulkan iGPU or CPU, the dictation feature's offline
+model; slower and less accurate than butternut's large-v3-turbo) and stops
+it afterwards. Without a local model: a notification says so.
 
 Environment (set by the dictation feature):
     TRANSCRIBE_SERVERS   space-separated base URLs, tried in order
     TRANSCRIBE_PROMPT    Whisper initial prompt (the fleet vocabulary)
+    TRANSCRIBE_LOCAL_SERVER, TRANSCRIBE_LOCAL_MODEL, TRANSCRIBE_VAD_MODEL,
+    TRANSCRIBE_THREADS   the local fallback (unset: no fallback)
 """
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -45,6 +52,34 @@ def reachable(url, timeout=20):
             return True
     except OSError:
         return False
+
+
+def local_server():
+    """(process, url) of a whisper-server for this run, or None."""
+    exe, model = os.environ.get("TRANSCRIBE_LOCAL_SERVER"), os.environ.get("TRANSCRIBE_LOCAL_MODEL")
+    if not exe or not model:
+        return None
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    args = [exe, "--host", "127.0.0.1", "--port", str(port), "--model", model,
+            "--threads", os.environ.get("TRANSCRIBE_THREADS", "4"), "--suppress-nst"]
+    if os.environ.get("TRANSCRIBE_VAD_MODEL"):
+        args += ["--vad", "--vad-model", os.environ["TRANSCRIBE_VAD_MODEL"]]
+    try:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    url = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline and proc.poll() is None:
+        if reachable(url, timeout=2):
+            return proc, url
+        time.sleep(0.2)
+    proc.kill()
+    proc.wait()
+    return None
 
 
 def paragraphs(segments):
@@ -87,10 +122,27 @@ def main(argv):
     servers = os.environ.get("TRANSCRIBE_SERVERS", "").split()
     nid = notify(title, "Looking for the transcription server…")
     server = next((s for s in servers if reachable(s)), None)
+    local = None
     if not server:
-        notify(title, "No transcription server reachable (" + (", ".join(servers) or "none set")
-               + "). Nothing was transcribed.", nid, persistent=True)
-        return 1
+        notify(title, "No server reachable: starting Whisper small on this machine…", nid)
+        local = local_server()
+        if not local:
+            notify(title, "No transcription server reachable (" + (", ".join(servers) or "none set")
+                   + ") and no local model. Nothing was transcribed.", nid, persistent=True)
+            return 1
+        server = local[1]
+    try:
+        return run(src, out, title, nid, server, local is not None)
+    finally:
+        if local:
+            local[0].terminate()
+            try:
+                local[0].wait(10)
+            except subprocess.TimeoutExpired:
+                local[0].kill()
+
+
+def run(src, out, title, nid, server, on_device):
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="transcribe-") as tmp:
         mp3 = Path(tmp) / "audio.mp3"
@@ -102,7 +154,8 @@ def main(argv):
             notify(title, "Could not read the audio: " + (enc.stderr.strip().splitlines() or ["ffmpeg failed"])[-1],
                    nid, persistent=True)
             return 1
-        notify(title, f"Transcribing on {server.split('//')[-1].split(':')[0]}…", nid)
+        where = "this machine (Whisper small, slower)" if on_device else server.split("//")[-1].split(":")[0]
+        notify(title, f"Transcribing on {where}…", nid)
         body, ctype = multipart({"response_format": "verbose_json", "language": "auto",
                                  "prompt": os.environ.get("TRANSCRIBE_PROMPT", "")}, mp3)
         req = urllib.request.Request(server.rstrip("/") + "/inference", data=body,
@@ -123,7 +176,7 @@ def main(argv):
     os.replace(part, out)
     lang = answer.get("language", "")
     notify(title, f"Ready · {out.name}" + (f" ({lang})" if lang else "")
-           + f", {int(time.monotonic() - t0)} s", nid, persistent=True)
+           + f", {int(time.monotonic() - t0)} s" + (" on this machine" if on_device else ""), nid, persistent=True)
     return 0
 
 

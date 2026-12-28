@@ -320,14 +320,20 @@
     exe = lib.getExe dictate;
 
     # `transcribe <file>`: audio/video -> <name>.txt next to it, on the
-    # first reachable `servers` entry only (dictation/transcribe.py).
+    # first reachable `servers` entry, else on this machine with Whisper
+    # small (`localMultilingual`; dictation/transcribe.py).
     transcribe = pkgs.writeShellApplication {
       name = "transcribe";
       runtimeInputs = [pkgs.python3 pkgs.ffmpeg-headless pkgs.libnotify];
       text = ''
         export TRANSCRIBE_SERVERS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.servers)}
         export TRANSCRIBE_PROMPT=${lib.escapeShellArg cfg.prompt}
-        exec python3 -I ${./dictation/transcribe.py} "$@"
+        ${lib.optionalString cfg.localMultilingual ''
+          export TRANSCRIBE_LOCAL_SERVER=${lib.getExe' cfg.localWhisperPackage "whisper-server"}
+          export TRANSCRIBE_LOCAL_MODEL=${whisperSmall}
+          export TRANSCRIBE_VAD_MODEL=${(self.dictationModels pkgs).sileroVadGgml}
+          export TRANSCRIBE_THREADS=${toString cfg.threads}
+        ''}        exec python3 -I ${./dictation/transcribe.py} "$@"
       '';
     };
   in {
