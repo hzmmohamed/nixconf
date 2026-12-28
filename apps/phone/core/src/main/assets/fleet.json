@@ -31,6 +31,10 @@
         {
           "name": "seerr",
           "url": "https://butternut.tail1a9f7c.ts.net:8447/"
+        },
+        {
+          "name": "t3",
+          "url": "https://butternut.tail1a9f7c.ts.net/"
         }
       ],
       "tailnetName": "butternut"

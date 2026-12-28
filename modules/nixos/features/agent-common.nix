@@ -138,31 +138,70 @@
       lib.genAttrs anthropicSkills (n: "${inputs.anthropic-skills}/skills/${n}")
       // {impeccable = impeccableSkill;};
 
-    # The tailnet ntfy topic: the registry service named "ntfy" (hosts-registry.nix),
-    # URL as the phone builds it. null when no host serves one.
-    ntfyUrl = let
+    # A registry service's URL, as the phone builds it (hosts-registry.nix):
+    # the first match among `hosts`, null when none serves it.
+    serviceUrl = name: hosts: let
       hits = lib.concatMap (n:
         map (s: {inherit n s;})
-        (lib.filter (s: s.name == "ntfy") (self.hosts.${n}.services or [])))
-      (lib.attrNames self.hosts);
+        (lib.filter (s: s.name == name) (self.hosts.${n}.services or [])))
+      hosts;
     in
       if hits == []
       then null
       else let
         inherit (lib.head hits) n s;
-      in "${s.scheme or "http"}://${self.hosts.${n}.tailnetName or n}.${self.tailnet.domain}:${toString s.port}${s.path or "/"}";
+        scheme = s.scheme or "http";
+        port = lib.optionalString (!(scheme == "https" && s.port == 443)) ":${toString s.port}";
+      in "${scheme}://${self.hosts.${n}.tailnetName or n}.${self.tailnet.domain}${port}${s.path or "/"}";
+
+    # The tailnet ntfy topic: wherever the registry has an "ntfy" service.
+    ntfyUrl = serviceUrl "ntfy" (lib.attrNames self.hosts);
+    # Tapping a push opens this host's T3 Code, when the registry lists one.
+    t3Url = serviceUrl "t3" (lib.optional (self.hosts ? ${config.networking.hostName}) config.networking.hostName);
+
+    # Push titles name the repo, plus the branch when it isn't the default
+    # one ("nixconf · fix-notifications"), not a T3 worktree's directory
+    # name. Local git only; falls back to the directory's basename.
+    projectLabel = ''
+      project_label() {
+        local d=''${1:-$PWD} common repo branch default
+        if ! common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+          basename "$d"
+          return 0
+        fi
+        repo=$(basename "$(dirname "$common")")
+        branch=$(git -C "$d" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+        default=$(git -C "$d" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
+        case "$branch" in
+          "" | main | master | "''${default#origin/}") printf '%s\n' "$repo" ;;
+          *) printf '%s · %s\n' "$repo" "$branch" ;;
+        esac
+      }
+    '';
+
+    # A Stop hook fires at every turn's end, also when the agent only paused
+    # for background work or answered another agent (agent-common/turn_state.py):
+    # prints idle | waiting | delegated for a transcript.
+    agentTurnState = pkgs.writeScriptBin "agent-turn-state" ''
+      #!${pkgs.python3}/bin/python3
+      ${builtins.readFile ./agent-common/turn_state.py}
+    '';
+    turnState = lib.getExe' agentTurnState "agent-turn-state";
 
     # "Claude done" only for turns that took at least this long (seconds).
     notifyDoneAfter = 45;
 
     agentNotify = pkgs.writeShellApplication {
       name = "agent-notify";
-      runtimeInputs = [pkgs.jq pkgs.libnotify pkgs.curl pkgs.coreutils];
+      runtimeInputs = [pkgs.jq pkgs.libnotify pkgs.curl pkgs.coreutils pkgs.git];
       text = ''
         # Usage: Claude Code hook (JSON on stdin), or `agent-notify TITLE [BODY]`.
+        # Other agents send the same JSON with an `agent` name (OpenCode's
+        # notify plugin, agent-opencode.nix).
         # Nested judge sessions (double-shot-latte's Stop hook runs
         # `claude --print` with this set) are not the user's work.
         [ "''${CLAUDE_HOOK_JUDGE_MODE:-}" = true ] && exit 0
+        ${projectLabel}
         host=$(uname -n)
         urgency=normal
         prio=default
@@ -172,27 +211,62 @@
         else
           input=""
           if [ ! -t 0 ]; then input=$(cat || true); fi
-          field() { jq -r --arg k "$1" '.[$k] // empty' <<<"$input" 2>/dev/null || true; }
-          event=$(field hook_event_name)
-          msg=$(field message)
-          cwd=$(field cwd)
-          project=$(basename "''${cwd:-$PWD}")
+          q() { jq -r "$1 // empty" <<<"$input" 2>/dev/null || true; }
+          event=$(q .hook_event_name)
+          msg=$(q .message)
+          cwd=$(q .cwd)
+          project=$(project_label "''${cwd:-$PWD}")
+          tool=$(q .tool_name)
+          turn_state() {
+            local t
+            t=$(q .transcript_path)
+            if [ -n "$t" ]; then ${turnState} "$t" 2>/dev/null || echo idle; else echo idle; fi
+          }
+          agent=$(q .agent)
+          agent=''${agent:-Claude}
           case "$event" in
+            # Under T3 (Agent SDK) approvals and questions never reach the
+            # Notification hook; these two cover them, in the CLI too.
+            PreToolUse | PermissionRequest)
+              # A question can reach both: PreToolUse (matcher
+              # AskUserQuestion) owns it.
+              [ "$event" = PermissionRequest ] && [ "$tool" = AskUserQuestion ] && exit 0
+              title="$agent needs input - $project"
+              if [ "$tool" = AskUserQuestion ]; then
+                body=$(q '.tool_input.questions[0].question')
+                body=''${body:-Claude has a question}
+              else
+                what=$(q '.tool_input.description // .tool_input.command // .tool_input.file_path // .tool_input.url')
+                body="Approve $tool''${what:+: $(printf '%s' "$what" | head -c 200)}"
+              fi
+              prio=high
+              ;;
             Notification)
-              title="Claude needs input - $project"
+              # The CLI's permission ping: PermissionRequest already sent it.
+              case "$msg" in "Claude needs your permission"*) exit 0 ;; esac
+              # The idle ping comes after any turn's end: only a real stop.
+              case "$msg" in *"waiting for your input"*) [ "$(turn_state)" = idle ] || exit 0 ;; esac
+              title="$agent needs input - $project"
               body=''${msg:-Waiting for input}
               prio=high
               ;;
             Stop)
+              # Not while background work will wake it again, nor when
+              # another agent asked (that agent is told, then tells you).
+              [ "$(turn_state)" = idle ] || exit 0
               # Only turns that ran a while: a quick answer you are looking
-              # at needs no ping. Start time is written by agent-status.
-              sid=$(field session_id | tr -cd 'A-Za-z0-9_.-')
+              # at needs no ping. Start time (epoch s): the JSON's `started`
+              # (OpenCode's plugin), else the file agent-status writes.
+              started=$(q .started | tr -cd '0-9')
+              sid=$(q .session_id | tr -cd 'A-Za-z0-9_.-')
               start="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agent-status/$sid.start"
-              if [ -n "$sid" ] && [ -r "$start" ]; then
-                elapsed=$(( $(date +%s) - $(cat "$start" 2>/dev/null || echo 0) ))
-                [ "$elapsed" -lt ${toString notifyDoneAfter} ] && exit 0
+              if [ -z "$started" ] && [ -n "$sid" ] && [ -r "$start" ]; then
+                started=$(tr -cd '0-9' <"$start" 2>/dev/null || true)
               fi
-              title="Claude done - $project"
+              if [ -n "$started" ] && [ $(( $(date +%s) - started )) -lt ${toString notifyDoneAfter} ]; then
+                exit 0
+              fi
+              title="$agent done - $project"
               body="Finished on $host"
               urgency=low
               ;;
@@ -214,7 +288,8 @@
           esac
           # The host tag lets a subscriber skip its own pushes (agent-ntfy-listen).
           curl -fsS --max-time 10 -H "Title: $title" -H "Priority: $prio" \
-            -H "Tags: robot,$host" -d "$body" "$url" >/dev/null 2>&1 || true
+            -H "Tags: robot,$host" ${lib.optionalString (t3Url != null) "-H ${lib.escapeShellArg "Click: ${t3Url}"}"} \
+            -d "$body" "$url" >/dev/null 2>&1 || true
         fi
         exit 0
       '';
@@ -272,6 +347,13 @@
         cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null || true)
         sid=$(printf '%s' "$sid" | tr -cd 'A-Za-z0-9_.-')
         if [ -z "$state" ] || [ -z "$sid" ]; then exit 0; fi
+        # A turn that ended to wait for background work is still working.
+        if [ "$state" = "done" ]; then
+          transcript=$(jq -r '.transcript_path // empty' <<<"$input" 2>/dev/null || true)
+          if [ -n "$transcript" ] && [ "$(${turnState} "$transcript" 2>/dev/null || true)" = waiting ]; then
+            state=working
+          fi
+        fi
         dir="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agent-status"
         f="$dir/$sid"
         if [ "$state" = end ]; then
@@ -302,9 +384,10 @@
     slowSeconds = 90;
     agentSlowWatch = pkgs.writeShellApplication {
       name = "agent-slow-watch";
-      runtimeInputs = [pkgs.jq pkgs.coreutils pkgs.util-linux];
+      runtimeInputs = [pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.git];
       text = ''
         # Usage: Claude Code hook (JSON on stdin): agent-slow-watch arm|disarm
+        ${projectLabel}
         mode=''${1:-}
         input=""
         if [ ! -t 0 ]; then input=$(cat || true); fi
@@ -322,7 +405,7 @@
           arm)
             mkdir -p "$dir" || exit 0
             echo "$$" >"$marker" || exit 0
-            project=$(basename "''${cwd:-$PWD}")
+            project=$(project_label "''${cwd:-$PWD}")
             short=$(printf '%s' "$cmd" | head -c 120)
             # shellcheck disable=SC2016 # expanded by the inner sh, not here
             setsid -f sh -c '
@@ -390,6 +473,7 @@
           PreToolUse = [(status "working") (slow "arm")];
           PostToolUse = [(slow "disarm")];
           Notification = [(status "input") (lib.getExe agentNotify)];
+          PermissionRequest = [(status "input") (lib.getExe agentNotify)];
           Stop = [(status "done") (lib.getExe agentNotify)];
           SessionEnd = [(status "end")];
         };
@@ -545,6 +629,12 @@
         type = lib.types.attrsOf lib.types.path;
         default = {};
         description = "Every skill installed for the owner's Claude (name → directory); agent-env adds its own. Other users' config dirs (the isolation mode's project users) link the same set.";
+      };
+      notify = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        default = agentNotify;
+        description = "`agent-notify`: desktop notification + ntfy push, from a Claude-style hook JSON on stdin or `TITLE [BODY]`.";
       };
       claudeSettingsMerge = lib.mkOption {
         type = lib.types.package;
@@ -760,6 +850,10 @@
 
     config = {
       preferences.agents.skillDirs = skills;
+      # A question waits on the user like an approval (agent-notify). No
+      # agent-status here: the match-all PreToolUse group sets "working" in
+      # parallel.
+      preferences.agents.claudeToolHooks.PreToolUse.AskUserQuestion = [(lib.getExe agentNotify)];
 
       # A copy, not a symlink into the store: Claude warns about managed
       # files that link outside /etc/claude-code.
@@ -842,5 +936,14 @@
           ++ claudeAccountWrappers;
       };
     };
+  };
+
+  # agent-common/turn_state.py's tests (the Stop hooks' "really done?" check).
+  perSystem = {pkgs, ...}: {
+    checks.agent-common = pkgs.runCommand "agent-common-check" {nativeBuildInputs = [pkgs.python3];} ''
+      cp -r ${./agent-common} agent-common
+      python3 -m unittest discover -s agent-common/tests -v
+      touch $out
+    '';
   };
 }
