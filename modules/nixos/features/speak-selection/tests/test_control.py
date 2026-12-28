@@ -18,6 +18,9 @@ FAKES = {
     "gdbus": '#!/bin/sh\necho "gdbus $*" >> "$FAKE_LOG"\n',
     # Reads everything, then holds like a player still draining its buffer.
     "pw-cat": '#!/bin/sh\ncat > "$FAKE_PLAYED"\nsleep "${FAKE_HOLD:-0}"\n',
+    # The output path is the last argument; the PCM goes there as is.
+    "ffmpeg": '#!/bin/sh\nfor a; do out=$a; done\ncat > "$out"\n',
+    "pdftotext": '#!/bin/sh\nprintf "A hyphen-\\nated word. The end.\\n"\n',
 }
 
 
@@ -129,6 +132,57 @@ class Control(unittest.TestCase):
         self.assertEqual(self.run_cmd("pause").returncode, 0)
         self.assertEqual(self.run_cmd("stop").returncode, 0)
         self.assertFalse((self.tmp / "played").exists())
+
+    def test_speaks_a_file(self):
+        f = self.tmp / "note.md"
+        f.write_text("# Title\n\nSome *text* here.\n")
+        r = self.run_cmd("file", str(f), FAKE_PRIMARY="")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertGreater((self.tmp / "played").stat().st_size, 0)
+
+    def test_file_replaces_what_is_speaking(self):
+        p = self.start_speaker()
+        f = self.tmp / "note.txt"
+        f.write_text("Another text.")
+        r = self.run_cmd("file", str(f))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(p.wait(timeout=5), -15)
+        self.assertEqual(self.log().count("Speaking"), 2)
+
+    def test_pdf_text_joins_hyphenated_words(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ss", SCRIPT)
+        ss = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ss)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = self.env["PATH"]
+        try:
+            self.assertIn("hyphenated word", ss.file_text(str(self.tmp / "paper.pdf")))
+        finally:
+            os.environ["PATH"] = old
+
+    def test_render_writes_opus_next_to_the_file(self):
+        f = self.tmp / "paper.pdf"
+        f.write_text("")
+        r = self.run_cmd("render", str(f))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self.tmp / "paper.opus"
+        self.assertGreater(out.stat().st_size, 0)
+        self.assertFalse((self.tmp / ".paper.opus.part").exists())
+        self.assertIn("Ready", self.log())
+        # Silent: never takes the speaker's lock or plays.
+        self.assertFalse((self.tmp / "played").exists())
+
+    def test_render_nothing_to_read(self):
+        f = self.tmp / "empty.txt"
+        f.write_text("*** ---")
+        r = self.run_cmd("render", str(f))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.tmp / "empty.opus").exists())
+        self.assertIn("Nothing to read", self.log())
+
+    def test_file_needs_a_path(self):
+        self.assertEqual(self.run_cmd("file").returncode, 2)
 
 
 if __name__ == "__main__":
