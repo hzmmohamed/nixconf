@@ -122,8 +122,13 @@ in {
           port = 8447;
           scheme = "https";
         }
-        # TODO(user): butternut's T3 is not served on the tailnet yet; add a `t3`
-        # entry once it is (Moss then opens it from the "waiting" hint).
+        # agent-t3code's tailscale serve (https 443 -> 127.0.0.1:3773): Moss
+        # opens it from the "waiting" hint, agent-notify's Click header.
+        {
+          name = "t3";
+          port = 443;
+          scheme = "https";
+        }
       ];
       # Home build server: hazel offloads its builds here (nix.buildMachines),
       # and `deploy butternut` from hazel builds on butternut itself.
