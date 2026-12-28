@@ -2,6 +2,7 @@
   flake.nixosModules.kdeconnect = {
     config,
     lib,
+    options,
     pkgs,
     ...
   }: let
@@ -62,6 +63,7 @@
     # clipboard; images land in its downloads.
     #   send-to-phone           the current clipboard (text, else an image)
     #   send-to-phone --pick    pick a text entry from vicinae's clipboard history
+    #   send-to-phone FILE...   these files (Thunar's "Send to phone")
     #   SEND_TO_PHONE_LAUNCHER  dmenu command for --pick
     #                           default: vicinae dmenu -p "Send to <phone>"
     # --pick reads vicinae 0.23's store read-only: clipboard.db for the list,
@@ -116,6 +118,19 @@
           kdeconnect-cli --device "$device" --share="$1" >/dev/null
           notify "Sent to $label" "$2"
         }
+
+        if [ $# -gt 0 ] && [ "$1" != "--pick" ]; then
+          failed=0
+          for f in "$@"; do
+            kdeconnect-cli --device "$device" --share="$f" >/dev/null || failed=$((failed + 1))
+          done
+          if [ "$failed" -gt 0 ]; then
+            notify "Send to $label" "$failed of $# could not be sent."
+            exit 1
+          fi
+          notify "Sent to $label" "$(if [ $# -eq 1 ]; then basename -- "$1"; else echo "$# files"; fi)"
+          exit 0
+        fi
 
         if [ "''${1:-}" = "--pick" ]; then
           if [ -n "''${SEND_TO_PHONE_LAUNCHER:-}" ]; then
@@ -222,121 +237,134 @@
         done
       '';
     };
-  in {
-    # KDEConnect uses UDP 1716 for discovery and TCP 1714-1764 for data.
-    # Trusted networks only (home Wi-Fi, cable, tailscale0): never
-    # announced to strangers on café Wi-Fi. From anywhere, pair the phone
-    # "by IP" with the tailnet address (hosts registry).
-    preferences.trustedNetworks = {
-      allowedTCPPortRanges = [
-        {
-          from = 1714;
-          to = 1764;
-        }
-      ];
-      allowedUDPPortRanges = [
-        {
-          from = 1714;
-          to = 1764;
-        }
-      ];
-    };
+  in
+    lib.mkMerge [
+      # Thunar right-click (thunar-actions, where the desktop is on).
+      (lib.optionalAttrs (options.preferences ? thunar) {
+        preferences.thunar.actions.send-to-phone = {
+          name = "Send to phone";
+          icon = "smartphone";
+          description = "Send the selected files to the phone (KDE Connect)";
+          command = "${lib.getExe sendToPhone} %F";
+          directories = false;
+        };
+      })
+      {
+        # KDEConnect uses UDP 1716 for discovery and TCP 1714-1764 for data.
+        # Trusted networks only (home Wi-Fi, cable, tailscale0): never
+        # announced to strangers on café Wi-Fi. From anywhere, pair the phone
+        # "by IP" with the tailnet address (hosts registry).
+        preferences.trustedNetworks = {
+          allowedTCPPortRanges = [
+            {
+              from = 1714;
+              to = 1764;
+            }
+          ];
+          allowedUDPPortRanges = [
+            {
+              from = 1714;
+              to = 1764;
+            }
+          ];
+        };
 
-    home-manager.users.${user} = {
-      services.kdeconnect = {
-        enable = true;
-        indicator = true;
-      };
-
-      home.packages = [sendToPhone];
-
-      # Launcher entries; the history picker needs vicinae's clipboard store.
-      xdg.desktopEntries =
-        {
-          send-clipboard-to-phone = {
-            name = "Send Clipboard to ${phoneName}";
-            genericName = "KDE Connect";
-            comment = "Copy the current clipboard (text or image) to the phone";
-            exec = "${lib.getExe sendToPhone}";
-            icon = "kdeconnect";
-            categories = ["Utility"];
-            terminal = false;
+        home-manager.users.${user} = {
+          services.kdeconnect = {
+            enable = true;
+            indicator = true;
           };
-        }
-        // lib.optionalAttrs hasVicinae {
-          send-history-to-phone = {
-            name = "Send from Clipboard History to ${phoneName}";
-            genericName = "KDE Connect";
-            comment = "Pick an earlier clipboard entry and copy it to the phone";
-            exec = "${lib.getExe sendToPhone} --pick";
-            icon = "kdeconnect";
-            categories = ["Utility"];
-            terminal = false;
+
+          home.packages = [sendToPhone];
+
+          # Launcher entries; the history picker needs vicinae's clipboard store.
+          xdg.desktopEntries =
+            {
+              send-clipboard-to-phone = {
+                name = "Send Clipboard to ${phoneName}";
+                genericName = "KDE Connect";
+                comment = "Copy the current clipboard (text or image) to the phone";
+                exec = "${lib.getExe sendToPhone}";
+                icon = "kdeconnect";
+                categories = ["Utility"];
+                terminal = false;
+              };
+            }
+            // lib.optionalAttrs hasVicinae {
+              send-history-to-phone = {
+                name = "Send from Clipboard History to ${phoneName}";
+                genericName = "KDE Connect";
+                comment = "Pick an earlier clipboard entry and copy it to the phone";
+                exec = "${lib.getExe sendToPhone} --pick";
+                icon = "kdeconnect";
+                categories = ["Utility"];
+                terminal = false;
+              };
+            };
+
+          # KDE Connect needs WAYLAND_DISPLAY which is only available after sway
+          # imports the environment. Wait for sway-session.target.
+          systemd.user.services.kdeconnect = {
+            Unit = {
+              After = ["sway-session.target"];
+              PartOf = ["graphical-session.target"];
+              Requisite = ["sway-session.target"];
+            };
+            Service.ExecStartPre = lib.mkIf (phoneAddrs != []) [(lib.getExe seedCustomDevices)];
+          };
+          systemd.user.services.kdeconnect-indicator = {
+            Unit = {
+              After = ["sway-session.target"];
+              PartOf = ["graphical-session.target"];
+              Requisite = ["sway-session.target"];
+            };
+          };
+
+          systemd.user.services.kdeconnect-reconnect = {
+            Unit = {
+              Description = "Re-announce KDE Connect while a paired device is unreachable";
+              After = ["kdeconnect.service"];
+              Requisite = ["sway-session.target"];
+            };
+            Service = {
+              Type = "oneshot";
+              ExecStart = lib.getExe reconnect;
+            };
+          };
+          systemd.user.timers.kdeconnect-reconnect = {
+            Unit.PartOf = ["sway-session.target"];
+            Timer = {
+              OnActiveSec = "1min";
+              OnUnitActiveSec = "1min";
+            };
+            Install.WantedBy = ["sway-session.target"];
+          };
+
+          # Placed next to bluetooth by waybar.nix. Left: KDE Connect window.
+          # Right: reconnect now.
+          programs.waybar = lib.mkIf (config.preferences.desktopShell == "waybar") {
+            settings.mainBar."custom/kdeconnect" = {
+              exec = lib.getExe status;
+              return-type = "json";
+              justify = "center";
+              hide-empty-text = true;
+              on-click = "${kdeconnect}/bin/kdeconnect-app";
+              on-click-right = "${kdeconnect}/bin/kdeconnect-cli --refresh";
+            };
+            style = lib.mkAfter ''
+              #custom-kdeconnect {
+                padding: ${px d.bar.itemPaddingY} 0;
+                margin: ${px d.bar.itemMarginY} ${px d.bar.itemMarginX};
+                border-radius: ${px d.bar.radius};
+                color: @fg-faint;
+              }
+              #custom-kdeconnect:hover { background: @tint; }
+              #custom-kdeconnect:active { background: @tint-pressed; }
+              #custom-kdeconnect.connected { color: @accent; }
+              #custom-kdeconnect.low { color: @warning; }
+            '';
           };
         };
-
-      # KDE Connect needs WAYLAND_DISPLAY which is only available after sway
-      # imports the environment. Wait for sway-session.target.
-      systemd.user.services.kdeconnect = {
-        Unit = {
-          After = ["sway-session.target"];
-          PartOf = ["graphical-session.target"];
-          Requisite = ["sway-session.target"];
-        };
-        Service.ExecStartPre = lib.mkIf (phoneAddrs != []) [(lib.getExe seedCustomDevices)];
-      };
-      systemd.user.services.kdeconnect-indicator = {
-        Unit = {
-          After = ["sway-session.target"];
-          PartOf = ["graphical-session.target"];
-          Requisite = ["sway-session.target"];
-        };
-      };
-
-      systemd.user.services.kdeconnect-reconnect = {
-        Unit = {
-          Description = "Re-announce KDE Connect while a paired device is unreachable";
-          After = ["kdeconnect.service"];
-          Requisite = ["sway-session.target"];
-        };
-        Service = {
-          Type = "oneshot";
-          ExecStart = lib.getExe reconnect;
-        };
-      };
-      systemd.user.timers.kdeconnect-reconnect = {
-        Unit.PartOf = ["sway-session.target"];
-        Timer = {
-          OnActiveSec = "1min";
-          OnUnitActiveSec = "1min";
-        };
-        Install.WantedBy = ["sway-session.target"];
-      };
-
-      # Placed next to bluetooth by waybar.nix. Left: KDE Connect window.
-      # Right: reconnect now.
-      programs.waybar = lib.mkIf (config.preferences.desktopShell == "waybar") {
-        settings.mainBar."custom/kdeconnect" = {
-          exec = lib.getExe status;
-          return-type = "json";
-          justify = "center";
-          hide-empty-text = true;
-          on-click = "${kdeconnect}/bin/kdeconnect-app";
-          on-click-right = "${kdeconnect}/bin/kdeconnect-cli --refresh";
-        };
-        style = lib.mkAfter ''
-          #custom-kdeconnect {
-            padding: ${px d.bar.itemPaddingY} 0;
-            margin: ${px d.bar.itemMarginY} ${px d.bar.itemMarginX};
-            border-radius: ${px d.bar.radius};
-            color: @fg-faint;
-          }
-          #custom-kdeconnect:hover { background: @tint; }
-          #custom-kdeconnect:active { background: @tint-pressed; }
-          #custom-kdeconnect.connected { color: @accent; }
-          #custom-kdeconnect.low { color: @warning; }
-        '';
-      };
-    };
-  };
+      }
+    ];
 }
