@@ -2,8 +2,8 @@
 # "Sign with Xournal++", place the signature (Image tool, or draw it with the
 # pen), then File → Export as PDF. With the vault on the host, `sign-pdf`
 # first asks for the master password and exports the entry "Signature"'s
-# attachment signature.png to $XDG_RUNTIME_DIR (RAM); it is deleted when
-# Xournal++ closes. Obsidian and Element are opt-in per host:
+# attachment signature.png to $XDG_RUNTIME_DIR (RAM) and copies its path
+# (Image tool's dialog: Ctrl+L, Ctrl+V); it is deleted when Xournal++ closes. Obsidian and Element are opt-in per host:
 #   preferences.office.obsidian.enable = true;
 #   preferences.office.element.enable = true;
 {...}: {
@@ -25,7 +25,7 @@
     # first .keyx in KeePassXC's data dir, if any.
     signPdf = pkgs.writeShellApplication {
       name = "sign-pdf";
-      runtimeInputs = [config.preferences.vault.package pkgs.xournalpp pkgs.zenity pkgs.libnotify pkgs.findutils pkgs.coreutils];
+      runtimeInputs = [config.preferences.vault.package pkgs.xournalpp pkgs.zenity pkgs.wl-clipboard pkgs.libnotify pkgs.findutils pkgs.coreutils];
       text = ''
         umask 077
         sig=''${XDG_RUNTIME_DIR:?}/signature.png
@@ -38,7 +38,9 @@
           if printf '%s\n' "$pw" | keepassxc-cli attachment-export -q "''${args[@]}" \
             ${lib.escapeShellArg "${config.preferences.vault.path}/${config.preferences.vault.database}"} \
             Signature signature.png "$sig" 2>"$err"; then
-            notify-send -a Xournal++ "Signature ready" "Image tool → $sig (deleted when Xournal++ closes)"
+            # Paste into the Image tool's file dialog: Ctrl+L, Ctrl+V.
+            wl-copy -n "$sig" || true
+            notify-send -a Xournal++ "Signature ready" "Path copied: in the Image tool's dialog press Ctrl+L, Ctrl+V. Deleted when Xournal++ closes."
           else
             notify-send -a Xournal++ -u critical "Couldn't export the signature" "$(head -c 300 "$err")"
           fi
