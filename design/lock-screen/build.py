@@ -183,12 +183,12 @@ def q(num, question, opts, rec, why, principles, details):
         r = val == rec
         lbl = f"<b>{num}{val}</b> {label}" if len(val) == 1 else label
         c = f" <small>· {cost}</small>" if cost else ""
-        o += (f'<label{" class=\"rec\"" if r else ""}><input type="radio" name="q{num}" value="{val}"><span>{lbl}{c}</span>'
+        o += (f'<label{" class=\"rec\"" if r else ""}><input type="radio" name="q{num}" value="{val}"{" checked" if r else ""}><span>{lbl}{c}</span>'
               + ('<span class="rv-tag">Recommended</span>' if r else "") + "</label>")
     pr = "".join(f'<span class="rv-principle">{p}</span>' for p in principles)
     recl = f"{num}{rec}" if len(rec) == 1 else rec
     det = "".join(f"<li>{x}</li>" for x in details)
-    return (f'<article class="rv-q" data-q="{num}" data-status="open"><h3><b>{num}</b>{question}</h3><div class="rv-opts">{o}</div>'
+    return (f'<article class="rv-q" data-q="{num}" data-status="decided"><h3><b>{num}</b>{question}</h3><div class="rv-opts">{o}</div>'
             f'<p class="rv-why" data-why><b>Why {recl}:</b> {why} {pr}</p>'
             f'<details><summary>What {recl} gives up, and why not the others</summary><ul class="rv-notes">{det}</ul></details></article>')
 
@@ -301,7 +301,7 @@ nav = ('<nav class="rv-nav"><a href="#decide">Decide</a><a href="#compare">Compa
 
 page = (head + "<body>\n"
         + '<header class="rv-top"><div class="rv-wrap"><div class="rv-title"><h1>Lock screen</h1>'
-        + '<span>Round 1 · 4 decisions open · design system: design/_kit/kit.css</span></div>' + nav + "</div></header>\n"
+        + '<span>Round 1 · all decided (1A 2B 3:yes 4A) · design system: design/_kit/kit.css</span></div>' + nav + "</div></header>\n"
         + '<main class="rv-wrap">' + decide + compare + views + appendix + "</main>\n" + script + "\n</body>\n</html>\n")
 (here / "lock-screen.html").write_text(page)
 print("wrote", here / "lock-screen.html")
