@@ -27,6 +27,13 @@ Picked by the owner on 2026-12-28 (round 1). Page: `design/lock-screen/lock-scre
 - Plates take the panel tokens (surface, 1 px outline-variant, radius.panel,
   padding 12) and palette colours from the theme state, light and dark.
 
+## Owner direction (2026-12-28, after the pick)
+
+- More aesthetic, not noisy; a place to try new ideas.
+- Every piece toggleable in config (`preferences.lockScreen.*`), calm defaults.
+- A plate with nothing to say is not drawn (this replaces the "Nothing new" state).
+- Each widget is a self-contained entry, so a new idea is one entry plus one toggle.
+
 ## Rejected
 
 - 1B Status board: seven equal cards; what needs you doesn't stand out.
