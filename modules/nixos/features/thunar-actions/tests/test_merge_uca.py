@@ -49,6 +49,11 @@ class Merge(unittest.TestCase):
         moved = once[:end] + "<action>\n\t<unique-id>sharepoint-x</unique-id>\n</action>\n" + once[end:]
         self.assertEqual(m.merge(moved, COPY), moved)
 
+    def test_drops_stale_stock_terminal(self):
+        stock = THEIRS.replace("</actions>", "<action>\n\t<unique-id>99-1</unique-id>\n\t<command>"
+                               "exo-open --working-directory %f --launch TerminalEmulator</command>\n</action>\n</actions>")
+        self.assertEqual(ids(m.merge(stock, COPY)), ["123-1", "nixconf-copy-path"])
+
     def test_unparsable_starts_fresh(self):
         self.assertEqual(ids(m.merge("<actions><action>", COPY)), ["nixconf-copy-path"])
 

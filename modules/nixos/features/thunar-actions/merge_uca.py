@@ -38,11 +38,18 @@ def parses(text):
         return False
 
 
+# Thunar's stock entries that can't work here, by their exact default command
+# ("Open Terminal Here" needs exo-open; desktop.nix ships its own).
+STALE = {"exo-open --working-directory %f --launch TerminalEmulator"}
+
+
 def is_ours(blk):
+    """Ours to rewrite: our prefix, or a stale stock entry (dropped)."""
     try:
-        return (ET.fromstring(blk).findtext("unique-id") or "").startswith(PREFIX)
+        a = ET.fromstring(blk)
     except ET.ParseError:
         return False
+    return (a.findtext("unique-id") or "").startswith(PREFIX) or (a.findtext("command") or "").strip() in STALE
 
 
 def merge(xml_text, actions):

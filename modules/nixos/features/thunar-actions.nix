@@ -4,8 +4,9 @@
 # added in Thunar's own dialog, and SharePoint's submenu, are kept as they
 # are. Removing a key removes its entry on the next switch.
 #
-# Ships "Copy path": the selected files' and folders' full paths, one per
-# line, on the Wayland clipboard.
+# Ships "Copy path" (full paths, one per line, on the Wayland clipboard) and
+# "Copy repo path" (relative to the git repo). Other entries live with their
+# tool: "Open terminal here" (desktop), "Open in VSCodium" (vscode).
 {...}: {
   flake.nixosModules.thunar-actions = {
     config,
@@ -20,6 +21,23 @@
       name = "thunar-copy-path";
       runtimeInputs = [pkgs.wl-clipboard];
       text = ''printf '%s\n' "$@" | wl-copy -n'';
+    };
+
+    # Relative to the git repo holding each path; outside a repo, absolute.
+    copyRepoPath = pkgs.writeShellApplication {
+      name = "thunar-copy-repo-path";
+      runtimeInputs = [pkgs.wl-clipboard pkgs.git pkgs.coreutils];
+      text = ''
+        for p in "$@"; do
+          d=$p
+          [ -d "$d" ] || d=$(dirname -- "$d")
+          if top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null); then
+            realpath --relative-to="$top" -- "$p"
+          else
+            printf '%s\n' "$p"
+          fi
+        done | wl-copy -n
+      '';
     };
 
     actionsJson = pkgs.writeText "thunar-actions.json" (builtins.toJSON cfg.actions);
@@ -65,6 +83,12 @@
         icon = "edit-copy";
         description = "Copy the full path of the selection";
         command = "${lib.getExe copyPath} %F";
+      };
+      preferences.thunar.actions.copy-repo-path = {
+        name = "Copy repo path";
+        icon = "edit-copy";
+        description = "Copy the path relative to its git repository";
+        command = "${lib.getExe copyRepoPath} %F";
       };
 
       home-manager.users.${user} = {lib, ...}: {
