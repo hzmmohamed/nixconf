@@ -349,9 +349,9 @@
     # gnome-keyring as secret-service provider for OAuth2 tokens and VS Code secrets
     services.gnome.gnome-keyring.enable = true;
 
-    # PAM: auto-unlock keyring on login, re-unlock after swaylock
+    # PAM: auto-unlock keyring on login, re-unlock after the lock screen (hyprlock)
     security.pam.services.greetd.enableGnomeKeyring = true;
-    security.pam.services.swaylock.enableGnomeKeyring = true;
+    security.pam.services.hyprlock.enableGnomeKeyring = true;
 
     # The keyring daemon is started and unlocked by PAM (gkr-pam) at greetd login.
     # Don't also run home-manager's services.gnome-keyring: that spawned a second
