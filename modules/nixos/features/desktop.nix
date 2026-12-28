@@ -1,6 +1,7 @@
 {self, ...}: {
   flake.nixosModules.desktop = {
     config,
+    lib,
     pkgs,
     ...
   }: let
@@ -74,10 +75,30 @@
       self.nixosModules.chromium
       self.nixosModules.removable-media # udisks2 + udiskie automount, eject
       self.nixosModules.network-ui # net-status (bar) + "Network" launcher picker
+      self.nixosModules.thunar-actions # declared right-click entries ("Copy path")
     ];
 
     # Turns on GUI bits of modules every host imports (gtk, tailscale tray).
     preferences.desktop.enable = true;
+
+    # Thunar right-click: kitty in the folder (a file: its folder). Replaces
+    # Thunar's stock "Open Terminal Here", which needs exo-open.
+    preferences.thunar.actions.open-terminal = {
+      name = "Open terminal here";
+      icon = "utilities-terminal";
+      description = "Open a terminal in this folder";
+      command =
+        lib.getExe (pkgs.writeShellApplication {
+          name = "thunar-terminal-here";
+          text = ''
+            d=$1
+            [ -d "$d" ] || d=$(dirname -- "$d")
+            cd -- "$d"
+            exec ${lib.getExe selfpkgs.terminal}
+          '';
+        })
+        + " %f";
+    };
 
     environment.systemPackages = [
       selfpkgs.terminal

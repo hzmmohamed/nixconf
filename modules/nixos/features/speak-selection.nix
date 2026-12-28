@@ -22,6 +22,7 @@
   flake.nixosModules.speak-selection = {
     config,
     lib,
+    options,
     pkgs,
     ...
   }: let
@@ -41,7 +42,7 @@
         cp ${./speak-selection/textprep.py} $out/share/speak-selection/textprep.py
         makeWrapper ${python}/bin/python3 $out/bin/speak-selection \
           --add-flags "-I $out/share/speak-selection/speak-selection.py" \
-          --prefix PATH : ${lib.makeBinPath [pkgs.wl-clipboard pkgs.libnotify pkgs.glib pkgs.pipewire]} \
+          --prefix PATH : ${lib.makeBinPath [pkgs.wl-clipboard pkgs.libnotify pkgs.glib pkgs.pipewire pkgs.poppler-utils pkgs.ffmpeg-headless]} \
           --set SPEAK_MODEL ${tts.kokoro} \
           --set SPEAK_SPEAKER ${toString tts.voice.speaker} \
           --set SPEAK_SPEED ${toString cfg.speed} \
@@ -65,6 +66,34 @@
         type = lib.types.ints.positive;
         default = 4;
         description = "CPU threads for synthesis.";
+      };
+    };
+
+    # Thunar right-click (thunar-actions, where the desktop is on): read a
+    # file aloud now, or render it to <name>.opus next to it.
+    config.preferences = lib.optionalAttrs (options.preferences ? thunar) {
+      thunar.actions = let
+        readable = {
+          patterns = "*.txt;*.md;*.markdown;*.pdf;*.TXT;*.MD;*.PDF";
+          directories = false;
+        };
+      in {
+        read-aloud =
+          readable
+          // {
+            name = "Read aloud";
+            icon = "audio-speakers";
+            description = "Read this file aloud (${cfg.key} stops, ${pauseKey} pauses)";
+            command = "${exe} file %f";
+          };
+        make-audio-file =
+          readable
+          // {
+            name = "Make audio file";
+            icon = "audio-x-generic";
+            description = "Write this file as speech to an .opus file next to it";
+            command = "${exe} render %f";
+          };
       };
     };
 

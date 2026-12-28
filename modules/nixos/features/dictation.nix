@@ -83,6 +83,7 @@
   flake.nixosModules.dictation = {
     config,
     lib,
+    options,
     pkgs,
     ...
   }: let
@@ -317,6 +318,24 @@
     };
 
     exe = lib.getExe dictate;
+
+    # `transcribe <file>`: audio/video -> <name>.txt next to it, on the
+    # first reachable `servers` entry, else on this machine with Whisper
+    # small (`localMultilingual`; dictation/transcribe.py).
+    transcribe = pkgs.writeShellApplication {
+      name = "transcribe";
+      runtimeInputs = [pkgs.python3 pkgs.ffmpeg-headless pkgs.libnotify];
+      text = ''
+        export TRANSCRIBE_SERVERS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.servers)}
+        export TRANSCRIBE_PROMPT=${lib.escapeShellArg cfg.prompt}
+        ${lib.optionalString cfg.localMultilingual ''
+          export TRANSCRIBE_LOCAL_SERVER=${lib.getExe' cfg.localWhisperPackage "whisper-server"}
+          export TRANSCRIBE_LOCAL_MODEL=${whisperSmall}
+          export TRANSCRIBE_VAD_MODEL=${(self.dictationModels pkgs).sileroVadGgml}
+          export TRANSCRIBE_THREADS=${toString cfg.threads}
+        ''}        exec python3 -I ${./dictation/transcribe.py} "$@"
+      '';
+    };
   in {
     options.preferences.dictation = {
       servers = lib.mkOption {
@@ -588,10 +607,38 @@
     };
 
     config = lib.mkMerge [
+      # Thunar right-click "Transcribe" (thunar-actions, where the desktop is on).
+      (lib.optionalAttrs (options.preferences ? thunar) {
+        preferences.thunar.actions.transcribe = {
+          name = "Transcribe";
+          icon = "audio-input-microphone";
+          description = "Write the speech in this recording to a .txt file next to it";
+          command = "${lib.getExe transcribe} %f";
+          patterns = lib.concatMapStringsSep ";" (e: "*.${e};*.${lib.toUpper e}") [
+            "m4a"
+            "mp3"
+            "ogg"
+            "opus"
+            "oga"
+            "wav"
+            "flac"
+            "aac"
+            "amr"
+            "3gp"
+            "webm"
+            "mp4"
+            "mkv"
+            "mov"
+            "avi"
+          ];
+          directories = false;
+        };
+      })
       {
         home-manager.users.${user} = {
           home.packages = [
             dictate
+            transcribe
             # "Dictation drafts" in the launcher: copy / type / retranscribe /
             # discard a draft, switch the mode.
             (pkgs.makeDesktopItem {

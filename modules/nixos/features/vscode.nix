@@ -6,6 +6,7 @@
   flake.nixosModules.vscode = {
     config,
     lib,
+    options,
     pkgs,
     ...
   }: let
@@ -101,6 +102,16 @@
     settingsPath = "/home/${user}/.config/VSCodium/User";
   in {
     environment.systemPackages = [vscodium];
+
+    # Thunar right-click (thunar-actions, where the desktop is on).
+    preferences = lib.optionalAttrs (options.preferences ? thunar) {
+      thunar.actions.open-codium = {
+        name = "Open in VSCodium";
+        icon = "vscodium";
+        description = "Open this folder or file in VSCodium";
+        command = "${lib.getExe vscodium} %F";
+      };
+    };
 
     # Write settings.json as a mutable file (not a nix store symlink) so
     # VSCodium can still save UI changes. Re-written on each nixos-rebuild

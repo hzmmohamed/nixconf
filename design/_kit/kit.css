@@ -19,7 +19,12 @@
    Data usage (2026-12-03): NEW chart series tokens (--series-1..4, --series-other) from the
    dataviz reference palette, validated for adjacent stacks in both modes (the desktop's ANSI pastels
    fail colour-blind separation); NEW .web (a report page in a Firefox tab), .tabs, .tbl, .swatch,
-   .tip.pango (waybar tooltips are Pango text: one mono font, colour spans, no images). */
+   .tip.pango (waybar tooltips are Pango text: one mono font, colour spans, no images).
+   Lock screen (2026-12-28, design/lock-screen): .lock (the wallpaper behind the locker), .lock-disc
+   mirroring modules/nixos/features/swayidle.nix (swaylock-effects: opaque surface disc, outline ring,
+   accent key segment, clock at type.size.display, date at radius / 6) and design-tokens.nix lock.*;
+   .lock-plate = the panel tokens (surface, hairline outline-variant, radius.panel, padding 12) on the
+   lock screen: NEW. Glyphs i-mail, i-music, i-bat, i-phone, i-agent, i-sun: drawn stand-ins. */
 .app {
   --surface: light-dark(#eff1f5, #1e1e2e);
   --surface-container-low: light-dark(#e6e9ef, #181825);
@@ -261,3 +266,41 @@
 .app .qs-tile.on { background: var(--sysacc); color: var(--sysonacc); }
 .app .widget { border-radius: 24px; background: var(--surface); color: var(--fg); padding: 14px 16px; }
 .app .sys-notif { background: var(--systile); border-radius: 20px; padding: 14px 16px; }
+
+/* ---- lock screen (swayidle.nix, design-tokens.nix lock.*) ---- */
+.app.light { color-scheme: light; } .app.dark { color-scheme: dark; }
+.app { --size-display: 32px; --lock-ring-radius: 120px; --lock-ring: 4px; }
+.app .i-mail { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4h11v8h-11zM2.5 4.5L8 9l5.5-4.5'/%3E%3C/svg%3E"); }
+.app .i-music { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12V3.5l7-1.5V10.5M6 12a1.8 1.8 0 1 1-3.6 0 1.8 1.8 0 0 1 3.6 0zM13 10.5a1.8 1.8 0 1 1-3.6 0 1.8 1.8 0 0 1 3.6 0z'/%3E%3C/svg%3E"); }
+.app .i-bat { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 5h10.5v6H2zM14 7v2M4 7v2'/%3E%3C/svg%3E"); }
+.app .i-phone { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 1.5h6v13H5zM7.3 12.5h1.4'/%3E%3C/svg%3E"); }
+.app .i-agent { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 5.5h9v7h-9zM8 5.5V3M6 8.5v1M10 8.5v1M1.5 8.5v1.5M14.5 8.5v1.5'/%3E%3C/svg%3E"); }
+.app .i-sun { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 10.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1'/%3E%3C/svg%3E"); }
+/* the wallpaper behind the locker: a stand-in drawn from palette tones */
+.app .lock { position: absolute; inset: 0; overflow: hidden;
+  background: radial-gradient(120% 80% at 20% 110%, color-mix(in srgb, var(--ansi-green) 45%, var(--surface-container)) 0 38%, transparent 38.2%),
+    radial-gradient(90% 70% at 85% 115%, color-mix(in srgb, var(--ansi-cyan) 40%, var(--surface-container-high)) 0 45%, transparent 45.2%),
+    linear-gradient(180deg, color-mix(in srgb, var(--ansi-blue) 22%, var(--surface)) 0%, color-mix(in srgb, var(--ansi-yellow) 18%, var(--surface-container)) 70%); }
+/* swaylock-effects indicator: opaque disc, surface rim, outline ring (accent segment per key) */
+.app .lock-disc { position: absolute; left: 50%; top: 50%; width: calc(2 * var(--lock-ring-radius)); height: calc(2 * var(--lock-ring-radius));
+  margin: calc(-1 * var(--lock-ring-radius)) 0 0 calc(-1 * var(--lock-ring-radius)); border-radius: var(--radius-pill);
+  background: var(--surface); border: var(--lock-ring) solid var(--outline); box-shadow: 0 0 0 1px var(--surface), inset 0 0 0 1px var(--surface);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg); text-align: center; }
+.app .lock-disc .clock { font-size: var(--size-display); line-height: 1.1; }
+.app .lock-disc .date { font-size: calc(var(--lock-ring-radius) / 6); color: var(--fg); }
+.app .lock-disc.typing { border-color: transparent;
+  background: linear-gradient(var(--surface), var(--surface)) padding-box,
+    conic-gradient(from 40deg, var(--accent) 0 30deg, var(--outline) 30deg) border-box; }
+.app .lock-dots { display: flex; gap: var(--space-sm); justify-content: center; margin-top: var(--space-md); }
+.app .lock-dots i { width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--fg); }
+.app .lock-field { width: 240px; height: 32px; border-radius: var(--radius-control); background: var(--surface); border: 2px solid var(--focus);
+  display: flex; align-items: center; padding: 0 var(--space-md); letter-spacing: 3px; color: var(--fg); }
+/* NEW: an information plate on the lock screen = the panel tokens */
+.app .lock-plate { position: absolute; background: var(--surface); color: var(--fg); border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-panel); padding: var(--space-lg); }
+.app .lock-plate .hd { font-size: var(--size-caption); color: var(--fg-muted); margin-bottom: var(--space-sm); }
+.app .lock-row { display: flex; align-items: baseline; gap: var(--space-md); padding: var(--space-xs) 0; }
+.app .lock-row .t { font-family: var(--font-mono); font-size: var(--size-caption); color: var(--fg-faint); width: 36px; flex: none; }
+.app .lock-row .i { align-self: center; }
+.app .lock-row.needs { color: var(--warning); }
+.app .lock-row.needs .t { color: var(--warning); }

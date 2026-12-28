@@ -4,6 +4,11 @@
                               selection (the clipboard if it is empty)
     speak-selection pause     pause / resume
     speak-selection stop      stop if speaking
+    speak-selection file <f>  speak a .txt/.md/.pdf file (stops what is
+                              speaking first; the same keys stop/pause it)
+    speak-selection render <f>
+                              write <f> as speech to <f-stem>.opus next to
+                              it, in the background (silent, no lock)
 
 One voice at a time: the speaker holds an flock on
 $XDG_RUNTIME_DIR/speak-selection.pid (its pid inside) and leads its own
@@ -21,10 +26,12 @@ import array
 import fcntl
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -39,15 +46,16 @@ KEY = os.environ.get("SPEAK_KEY", "Mod4+t")
 
 # --- notifications (one, replaced in place, closed when speech ends) ---
 
-def notify(body: str, transient: bool = False) -> None:
+def notify(body: str, transient: bool = False, idfile: Path = NOTIFY_ID,
+           title: str = "Speak selection") -> None:
     args = ["notify-send", "--app-name=Speak selection", "--icon=audio-speakers",
-            "--print-id", "Speak selection", body]
+            "--print-id", title, body]
     if transient:
         args[1:1] = ["--expire-time=2500", "--transient"]
     else:
         args[1:1] = ["--expire-time=0"]
     try:
-        old = NOTIFY_ID.read_text().strip()
+        old = idfile.read_text().strip()
         if old:
             args[1:1] = [f"--replace-id={old}"]
     except OSError:
@@ -57,13 +65,13 @@ def notify(body: str, transient: bool = False) -> None:
     except (OSError, subprocess.SubprocessError):
         return
     if out.isdigit() and not transient:
-        NOTIFY_ID.write_text(out)
+        idfile.write_text(out)
 
 
-def close_notification() -> None:
+def close_notification(idfile: Path = NOTIFY_ID) -> None:
     try:
-        nid = NOTIFY_ID.read_text().strip()
-        NOTIFY_ID.unlink()
+        nid = idfile.read_text().strip()
+        idfile.unlink()
     except OSError:
         return
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
@@ -154,12 +162,81 @@ def engine():
     return tts.sample_rate, synth
 
 
-def speak(lock_fd: int) -> int:
+def file_text(path: str) -> str:
+    """A text/Markdown file as is; a PDF as its text, words split at line
+    ends joined again."""
+    if path.lower().endswith(".pdf"):
+        text = subprocess.run(["pdftotext", "-enc", "UTF-8", path, "-"],
+                              capture_output=True, text=True, timeout=300).stdout
+        return re.sub(r"(\w)-\n(\w)", r"\1\2", text)
+    return Path(path).read_text(encoding="utf-8", errors="replace")
+
+
+def hms(sec: float) -> str:
+    m, s = divmod(int(sec), 60)
+    h, m = divmod(m, 60)
+    return f"{h} h {m:02d} min" if h else f"{m} min {s:02d} s" if m else f"{s} s"
+
+
+def render(path: str) -> int:
+    """<path> as Opus speech next to it, written to a hidden .part file first."""
+    src = Path(path)
+    out = src.with_suffix(".opus")
+    idfile = RUN / f"speak-selection-render-{os.getpid()}.notify"
+    title = f"Audio file · {out.name}"
+    try:
+        parts = textprep.chunks(file_text(path))
+    except (OSError, subprocess.SubprocessError) as e:
+        notify(f"Could not read {src.name}: {e}", idfile=idfile, title=title)
+        return 1
+    if not parts:
+        notify(f"Nothing to read in {src.name}", transient=True, idfile=idfile, title=title)
+        return 0
+    try:
+        os.nice(10)  # leave the desk responsive; this may take a while
+    except OSError:
+        pass
+    notify(f"Rendering · 0 of {len(parts)}", idfile=idfile, title=title)
+    tmp = out.with_name(f".{out.name}.part")
+    t0 = shown = time.monotonic()
+    samples = 0
+    rate, synth = engine()
+    enc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "f32le",
+                            "-ar", str(rate), "-ac", "1", "-i", "-", "-c:a", "libopus",
+                            "-b:a", "32k", "-application", "voip", "-f", "ogg", str(tmp)],
+                           stdin=subprocess.PIPE)
+    try:
+        for i, part in enumerate(parts, 1):
+            pcm = synth(part)
+            samples += len(pcm) // 4
+            enc.stdin.write(pcm)
+            if time.monotonic() - shown > 5:
+                shown = time.monotonic()
+                notify(f"Rendering · {i} of {len(parts)} · {hms(samples / rate)} so far",
+                       idfile=idfile, title=title)
+        enc.stdin.close()
+        ok = enc.wait() == 0
+    except BrokenPipeError:
+        ok = False
+        enc.wait()
+    if not ok:
+        tmp.unlink(missing_ok=True)
+        notify("Rendering failed (ffmpeg)", idfile=idfile, title=title)
+        return 1
+    os.replace(tmp, out)
+    took = time.monotonic() - t0
+    notify(f"Ready · {hms(samples / rate)} of speech, rendered in {hms(took)}",
+           idfile=idfile, title=title)
+    print(f"{out}: {samples / rate:.0f} s of speech in {took:.0f} s", file=sys.stderr)
+    return 0
+
+
+def speak(lock_fd: int, text: str | None = None) -> int:
     os.ftruncate(lock_fd, 0)
     os.write(lock_fd, f"{os.getpid()}\n".encode())
     PAUSED.unlink(missing_ok=True)
 
-    text = selection()
+    text = selection() if text is None else text
     if not text.strip():
         notify("Nothing selected", transient=True)
         return 0
@@ -204,7 +281,10 @@ def main(argv: list[str]) -> int:
     if cmd == "pause":
         pause()
         return 0
-    if cmd != "toggle":
+    if cmd == "render" and len(argv) == 3:
+        RUN.mkdir(parents=True, exist_ok=True)
+        return render(argv[2])
+    if cmd not in ("toggle", "file") or (cmd == "file") != (len(argv) == 3):
         print(__doc__, file=sys.stderr)
         return 2
     RUN.mkdir(parents=True, exist_ok=True)
@@ -212,14 +292,23 @@ def main(argv: list[str]) -> int:
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        os.close(fd)
         stop()
-        return 0
+        if cmd == "toggle":
+            os.close(fd)
+            return 0
+        fcntl.flock(fd, fcntl.LOCK_EX)  # a file replaces what was speaking
+    text = None
+    if cmd == "file":
+        try:
+            text = file_text(argv[2])
+        except (OSError, subprocess.SubprocessError) as e:
+            notify(f"Could not read {Path(argv[2]).name}: {e}", transient=True)
+            return 1
     try:
         os.setsid()
     except PermissionError:
         pass  # already a group leader
-    return speak(fd)
+    return speak(fd, text)
 
 
 if __name__ == "__main__":

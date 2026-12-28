@@ -77,10 +77,7 @@
       url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q8_0.bin";
       hash = "sha256-MX62nBFnPJ3h4fDUWbJTmZgE7HGsTCPBfs9fviTiWaE=";
     };
-    sileroVad = pkgs.fetchurl {
-      url = "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin";
-      hash = "sha256-KqJpt4XutTqCmDogUB3ffB2cSOM6tjpBORrGyff7aYc=";
-    };
+    sileroVad = (self.dictationModels pkgs).sileroVadGgml;
 
     server = lib.escapeShellArgs ([
         (lib.getExe' cfg.package "whisper-server")
