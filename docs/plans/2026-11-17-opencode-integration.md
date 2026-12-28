@@ -1304,7 +1304,7 @@ New module `modules/nixos/features/agent-opencode.nix`, imported by butternut (h
 
 **Deferred:**
 - `opencode-seed-projects` (§6.4; the API calls need checking first)
-- notify and direnv plugins (§7.6)
+- the direnv plugin (§7.6); notify is done: `features/agent-opencode/notify.ts` (2026-12-28; permission.asked, form.created, session.status)
 - global `AGENTS.md`, file agents and commands
 - system layer `/etc/opencode` (§2.9)
 - the switch to HM master `cli` / `validateFiles` once HM 26.11 is in use

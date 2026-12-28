@@ -37,6 +37,12 @@
     claudePkg = inputs.claude-code.packages.${system}.claude-code;
     hmCfg = config.home-manager.users.${user};
 
+    # Server plugin (a store directory with index.ts; plan §7.6): pushes via
+    # agent-notify when a session needs input or finishes.
+    notifyPlugin =
+      pkgs.writeTextDir "index.ts" (builtins.replaceStrings ["@agentNotify@"] [(lib.getExe agents.notify)]
+        (builtins.readFile ./agent-opencode/notify.ts));
+
     # cli.json content (TUI). Merged over the app-owned cli.json while set.
     cliSettings = {
       "$schema" = "https://opencode.ai/v2/cli.json";
@@ -221,6 +227,9 @@
       # ~/.claude/skills (anthropic skills from agent-common) is read
       # automatically; Claude Code plugins are not, so add superpowers.
       skills = ["${inputs.superpowers}/skills"];
+
+      # Pushes for OpenCode sessions (needs input / done), via agent-notify.
+      plugins = [notifyPlugin];
 
       mcp.servers = mcpServers;
 
