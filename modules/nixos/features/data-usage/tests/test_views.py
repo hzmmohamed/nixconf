@@ -41,3 +41,15 @@ class Project(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MediaCategory(unittest.TestCase):
+    def test_media_server_units_are_media(self):
+        for name in ("transmission", "pinchflat", "jellyfin", "sonarr-api", "media-settings", "music-assistant", "slskd"):
+            self.assertEqual(views.category("unit", name, name), "media", name)
+
+    def test_others_stay_put(self):
+        self.assertEqual(views.category("unit", "nix-daemon", "nix"), "nix")
+        self.assertEqual(views.category("unit", "firefox", "firefox"), "desktop")
+        self.assertEqual(views.category("unit", "musicd", "musicd"), "desktop")
+        self.assertEqual(views.category("thread", "jellyfin", "node"), "agents")

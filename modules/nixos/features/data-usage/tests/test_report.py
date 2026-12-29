@@ -47,7 +47,7 @@ class BarSlots(unittest.TestCase):
         tmpl = report.TEMPLATE.read_text()
         col = re.search(r"const COL = \{(.*?)\};", tmpl, re.S).group(1)
         slots = sorted({int(n) for n in re.findall(r"var\(--data-(\d+)\)", col)})
-        self.assertEqual(len(slots), 4)
+        self.assertEqual(len(slots), 5)
         tokens = json.loads(TOKENS_JSON.read_text())
         for mode in ("light", "dark"):
             marks = tokens["data"][mode]
@@ -90,7 +90,7 @@ class ReportData(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_report_series_order(self):
-        self.assertEqual(report.SERIES, ["agents", "ci", "nix", "desktop", "untraced"])
+        self.assertEqual(report.SERIES, ["agents", "ci", "nix", "media", "desktop", "untraced"])
         today = self.data["views"]["quota"]["days"][-1]
         self.assertEqual(today["date"], TODAY.isoformat())
         self.assertEqual(list(today["gb"]), report.SERIES)
@@ -153,7 +153,7 @@ class ReportData(unittest.TestCase):
         used = set(re.findall(r"var\((--[A-Za-z0-9-]+)\)", report.TEMPLATE.read_text()))
         self.assertTrue(used)
         self.assertEqual(used - defined, set())
-        for name in ("--data-1", "--data-2", "--data-3", "--data-7", "--data-none", "--surface-container-low"):
+        for name in ("--data-1", "--data-2", "--data-3", "--data-6", "--data-7", "--data-none", "--surface-container-low"):
             self.assertIn(f"var({name})", page)
 
     def test_burnup_keeps_series_and_status_apart(self):

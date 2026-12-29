@@ -146,6 +146,7 @@ def tooltip(ctx: Ctx) -> tuple:
         "agents": f"{html.escape(ths[0]['title'][:28])} {ths[0]['gb']:.1f}" if ths else "",
         "ci": f"{views.ci_jobs(ctx.store, lo, hi, 'all')} jobs",
         "nix": "",
+        "media": "",
         "desktop": f"{cats['untraced'] / GB:.1f} not traced" if cats["untraced"] else "",
     }
     lines += ["", "Today"]

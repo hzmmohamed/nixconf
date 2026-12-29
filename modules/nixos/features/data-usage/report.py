@@ -17,8 +17,9 @@ import userdb
 import views
 from store import GB
 
-SERIES = ["agents", "ci", "nix", "desktop", "untraced"]
-SERIES_LABEL = {"agents": "Agents", "ci": "CI and containers", "nix": "Nix", "desktop": "Desktop apps",
+SERIES = ["agents", "ci", "nix", "media", "desktop", "untraced"]
+SERIES_LABEL = {"agents": "Agents", "ci": "CI and containers", "nix": "Nix", "media": "Media server",
+                "desktop": "Desktop apps",
                 "untraced": "Not traced"}
 TEMPLATE = Path(__file__).resolve().parent / "report.html.tmpl"
 PERIOD_DAYS = 30  # what the non-quota views look back over

@@ -8,8 +8,13 @@ from store import GB, scope_label, scope_sql  # noqa: F401 - scope_label re-expo
 NIX_VIA = "nix (via nix-daemon)"
 DOCKER_EST = "docker build (estimated)"
 CI_UNITS = {"docker", "containerd", "gitlab-runner"}
-CATEGORIES = ("agents", "ci", "nix", "desktop")
-CATEGORY_LABEL = {"agents": "agents", "ci": "CI jobs", "nix": "nix", "desktop": "other", "untraced": "not traced"}
+# The media server (features/media-server*.nix, droppedneedle, music-assistant):
+# its units, matched by name or by the part before the first "-" (sonarr-api,
+# media-settings, ...).
+MEDIA_UNITS = {"media", "jellyfin", "sonarr", "radarr", "lidarr", "prowlarr", "bazarr", "seerr",
+               "transmission", "pinchflat", "recyclarr", "slskd", "droppedneedle", "music-assistant"}
+CATEGORIES = ("agents", "ci", "nix", "media", "desktop")
+CATEGORY_LABEL = {"agents": "agents", "ci": "CI jobs", "nix": "nix", "media": "media", "desktop": "other", "untraced": "not traced"}
 
 
 def category(kind: str, name: str, program: str) -> str:
@@ -23,6 +28,8 @@ def category(kind: str, name: str, program: str) -> str:
         return "ci"
     if kind == "unit" and name == "nix-daemon":
         return "nix"
+    if kind == "unit" and (name in MEDIA_UNITS or name.split("-", 1)[0] in MEDIA_UNITS):
+        return "media"
     return "desktop"
 
 
