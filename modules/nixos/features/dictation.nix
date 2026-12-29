@@ -53,7 +53,8 @@
 # crash, dead battery: the audio is there); delivered and cancelled drafts
 # are compressed to Opus and pruned after `drafts.keepDays`. `dictate
 # drafts` lists them, `dictate recover` delivers them, the launcher entry
-# "Dictation drafts" does both; pending drafts are announced at login and
+# "Dictation drafts" does both, and "Paste last dictation" (`dictate last`)
+# pastes the newest one again when its paste missed; pending drafts are announced at login and
 # at each session start. Delivered text is also appended to
 # ~/<journalDir>/YYYY-MM-DD.md (time + session id).
 #
@@ -661,6 +662,16 @@
               exec = "${exe} menu";
               categories = ["Utility"];
               keywords = ["dictation" "dictate" "voice" "speech" "transcript" "draft" "recover"];
+            })
+            # The way back when a paste missed: one step, no draft to find.
+            (pkgs.makeDesktopItem {
+              name = "dictation-paste-last";
+              desktopName = "Paste last dictation";
+              comment = "Paste the newest dictation again, into the focused window";
+              icon = "edit-paste";
+              exec = "${exe} last";
+              categories = ["Utility"];
+              keywords = ["dictation" "dictate" "voice" "again" "missed"];
             })
           ];
 

@@ -25,6 +25,8 @@ and `cancelled` drafts are compressed to Opus and pruned after keep_days.
   dictate-stream file WAV [--stream] [--mode M] [--realtime] [--overlay]
   dictate-stream drafts [--json]
   dictate-stream recover [ID | --latest] [--type | --copy] [--all] [--fresh]
+                        (exit 3: still running; --copy takes the text so far)
+  dictate-stream last   paste the newest dictation again
   dictate-stream discard ID
   dictate-stream prune [--check]   prune old drafts; --check: notify pending
   dictate-stream push [--all | ID] upload delivered drafts to the training lab
@@ -1932,6 +1934,9 @@ def cmd_file(args):
         sys.exit(1)
 
 
+EXIT_RUNNING = 3  # recover: the draft's session is still running
+
+
 def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0):
     """Transcribe what a draft has not delivered (or all of it) and deliver it."""
     commits = d.commits()
@@ -1992,11 +1997,15 @@ def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0):
         log(f"{failed} of {len(pieces)} segments failed; the draft stays pending")
         return False
     print(text)
-    if how in ("type", "copy") and text:
+    if how and not text:
+        record(False)
+        log("there is no text in this draft")
+        return False
+    if how:
         if delay:
             time.sleep(delay)
         got = deliver(text + (" " if how == "type" and CFG["append_space"] else ""),
-                      "copy" if how == "copy" else None)
+                      how if how in ("copy", "paste") else None)
         if not got:
             record(False)
             d.save(status="pending", complete=True, error="couldn't type or copy the text")
@@ -2035,14 +2044,32 @@ def cmd_recover(args):
         log("no draft to recover")
         return
     how = "type" if args.type else "copy" if args.copy else None
-    ok = True
+    ok, running = True, False
     for d in drafts:
         if d.status in ("recording", "transcribing"):
-            log(f"{d.id} is still running; skipped")
+            # Its session still delivers it: copying takes nothing away.
+            running, text = True, d.transcript()
+            if how == "copy" and not args.fresh and text and copy_text(text):
+                log("This dictation is still being transcribed: copied the text so far")
+            else:
+                log("This dictation is still running: nothing was done")
             continue
         ok = recover_draft(d, how, args.all, args.fresh, args.delay) and ok
     if not ok:
         sys.exit(1)
+    if running:
+        sys.exit(EXIT_RUNNING)
+
+
+def cmd_last(args):
+    """Paste the newest dictation again, whole: its first paste missed."""
+    for d in list_drafts():
+        if d.needs_attention or (d.status == "done" and d.transcript()):
+            if not recover_draft(d, "paste", scope_all=True, delay=args.delay):
+                sys.exit(1)
+            return
+    log("no dictation to paste")
+    sys.exit(1)
 
 
 def cmd_drafts(args):
@@ -2185,6 +2212,8 @@ def main():
     v.add_argument("--fresh", action="store_true", help="re-transcribe everything (ignore saved text)")
     v.add_argument("--delay", type=float, default=0.0, help="wait before typing (launcher focus)")
     v.add_argument("--list", action="store_true", help=argparse.SUPPRESS)
+    la = sub.add_parser("last")
+    la.add_argument("--delay", type=float, default=0.0, help="wait before pasting (launcher focus)")
     ls = sub.add_parser("drafts")
     ls.add_argument("--json", action="store_true")
     x = sub.add_parser("discard")
@@ -2203,7 +2232,7 @@ def main():
     args = ap.parse_args()
     if args.cmd == "recover" and args.list:
         args.cmd, args.json = "drafts", False
-    {"record": cmd_record, "file": cmd_file, "recover": cmd_recover, "drafts": cmd_drafts,
+    {"record": cmd_record, "file": cmd_file, "recover": cmd_recover, "last": cmd_last, "drafts": cmd_drafts,
      "discard": cmd_discard, "prune": cmd_prune, "input": cmd_input, "push": cmd_push}[args.cmd](args)
 
 
