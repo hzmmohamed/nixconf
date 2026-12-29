@@ -3,8 +3,9 @@
 #
 #   Mod4+d  hold: record while held, stop on release
 #           tap:  latch (toggle mode), tap again to stop
-#   Mod4+Ctrl+d  cancel: the text already typed stays, the segment in
-#                flight is discarded
+#   Mod4+Ctrl+d  cancel, while recording or transcribing: the text already
+#                typed stays, nothing more is typed, the draft is kept
+#                (Mod4+d while transcribing only says so)
 #
 #   Mod4+Alt+d   switch the mode of the next sessions (also in the picker)
 #   Mod4+Alt+m   next mic (live in a session, kept for the next ones)
@@ -19,12 +20,15 @@
 #           default: record, watch the timer, stop around
 #           `overlay.longSessionMinutes`, continue
 #   stream  each segment is typed with wtype at its pause, in order
-# (a space between segments, none before punctuation). The engine, chosen
+# (a space between segments, none before punctuation). Only into the window
+# the session started in: from another one, the text is copied and a notice
+# says so. The engine, chosen
 # once per session:
 #   1. the first reachable `servers` entry: whisper.cpp `whisper-server`
 #      (dictation-server feature; butternut's RTX 3050 runs Whisper
 #      large-v3-turbo, multilingual), over the cable or the tailnet; kept
-#      warm for the session;
+#      warm for the session, and left for this machine when it fails or
+#      is too slow (e.g. it lost its GPU);
 #   2. otherwise this machine: Parakeet TDT 0.6B v2 (int8 ONNX, sherpa-onnx)
 #      on the CPU for English, a session-only whisper-server with Whisper
 #      small (Vulkan iGPU or CPU) for other languages.
@@ -49,7 +53,8 @@
 # crash, dead battery: the audio is there); delivered and cancelled drafts
 # are compressed to Opus and pruned after `drafts.keepDays`. `dictate
 # drafts` lists them, `dictate recover` delivers them, the launcher entry
-# "Dictation drafts" does both; pending drafts are announced at login and
+# "Dictation drafts" does both, and "Paste last dictation" (`dictate last`)
+# pastes the newest one again when its paste missed; pending drafts are announced at login and
 # at each session start. Delivered text is also appended to
 # ~/<journalDir>/YYYY-MM-DD.md (time + session id).
 #
@@ -66,6 +71,10 @@
 # the level and the minute rule on `surface` and `surfaceContainer`: all
 # pairs in the contrast contract
 # (extra/theme-palette.py CONTRACT); sizes from `self.design`.
+#
+# Idle: a session holds a logind idle inhibitor (swayidle obeys it) from the key press until the
+# text is delivered, so the screen neither locks nor turns off while you talk
+# (`maxSeconds` bounds a forgotten one). Locking by hand still works.
 #
 # Battery: no model is resident while idle. The local engine is a
 # socket-activated user service: the press itself sends GET /ready (model
@@ -259,6 +268,7 @@
         swaymsg = lib.getExe' pkgs.sway "swaymsg";
         wl-paste = lib.getExe' pkgs.wl-clipboard "wl-paste";
         wtype = lib.getExe pkgs.wtype;
+        idle-inhibit = "${lib.getExe' pkgs.systemd "systemd-inhibit"} --what=idle --mode=block --who=Dictation --why=Dictating ${lib.getExe' pkgs.coreutils "sleep"} infinity";
         wl-copy = lib.getExe' pkgs.wl-clipboard "wl-copy";
         notify-send = lib.getExe' pkgs.libnotify "notify-send";
         systemctl = lib.getExe' pkgs.systemd "systemctl";
@@ -288,6 +298,7 @@
         else "0"
       }
       cfg_tap_ms=${toString cfg.tapMs}
+      cfg_cancel_key=${lib.escapeShellArg "Super+Ctrl+${lib.toUpper keyName}"}
       cfg_mode="${cfg.mode}"
       cfg_mode_file="$HOME/${cfg.journalDir}/mode"
       cfg_long_sec=${toString (cfg.overlay.longSessionMinutes * 60)}
@@ -318,6 +329,7 @@
     };
 
     exe = lib.getExe dictate;
+    keyName = lib.last (lib.splitString "+" cfg.key);
 
     # `transcribe <file>`: audio/video -> <name>.txt next to it, on the
     # first reachable `servers` entry, else on this machine with Whisper
@@ -346,7 +358,7 @@
           whisper.cpp servers (dictation-server feature), tried in order and
           probed in parallel at each key press; the first reachable one
           transcribes the session's segments (the local engine takes over if
-          it fails mid-session). Empty or none reachable: the local engine.
+          it fails or is too slow mid-session). Empty or none reachable: the local engine.
         '';
       };
 
@@ -651,6 +663,16 @@
               categories = ["Utility"];
               keywords = ["dictation" "dictate" "voice" "speech" "transcript" "draft" "recover"];
             })
+            # The way back when a paste missed: one step, no draft to find.
+            (pkgs.makeDesktopItem {
+              name = "dictation-paste-last";
+              desktopName = "Paste last dictation";
+              comment = "Paste the newest dictation again, into the focused window";
+              icon = "edit-paste";
+              exec = "${exe} last";
+              categories = ["Utility"];
+              keywords = ["dictation" "dictate" "voice" "again" "missed"];
+            })
           ];
 
           # Local engine: socket-activated, exits when idle.
@@ -687,7 +709,7 @@
               ${cfg.key} = lib.mkForce null;
               "--no-repeat ${cfg.key}" = "exec ${exe} press";
               "--release ${cfg.key}" = "exec ${exe} release";
-              "Mod4+Ctrl+${lib.last (lib.splitString "+" cfg.key)}" = "exec ${exe} cancel";
+              "Mod4+Ctrl+${keyName}" = "exec ${exe} cancel";
             }
             // lib.optionalAttrs (cfg.modeKey != null) {
               ${cfg.modeKey} = "exec ${exe} mode toggle";

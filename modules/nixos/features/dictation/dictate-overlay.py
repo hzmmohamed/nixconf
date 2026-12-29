@@ -37,7 +37,7 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 DEMO = {
     "t": 754.0, "level": 0.62, "speech": True, "lang": "EN",
-    "backend": "butternut GPU", "input": "soundcore P40i", "warning": "",
+    "backend": "butternut", "input": "soundcore P40i", "warning": "",
     "mic_key": "Mod4+Mod1+m",
     "mode": "batch", "done": 3, "total": 4,
     "failed": 0, "state": "recording",

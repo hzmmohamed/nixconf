@@ -7,6 +7,8 @@ before `max_segment_sec`. Each segment is transcribed as soon as it closes
 engine) while recording goes on. Two modes, same pipeline:
   batch   the text is pasted at once, at the end (default)
   stream  each segment is typed as soon as it is transcribed, in order
+Text only goes to the window focused at the start. With the focus elsewhere,
+stream holds it until the focus is back; at the end it is copied instead.
 
 Drafts: every session records into ~/.local/state/dictation/drafts/<id>/
 (persistent disk): audio.pcm (raw s16le 16 kHz mono, append-only, fsynced
@@ -18,10 +20,13 @@ cancelled. A draft stays `pending` until its text is typed or copied; `done`
 and `cancelled` drafts are compressed to Opus and pruned after keep_days.
 
   dictate-stream record [--lang L] [--t0 MS] [--mode M]
-                        live session (SIGUSR1/SIGTERM stop, SIGUSR2 cancels)
+                        live session (SIGUSR1/SIGTERM stop, SIGUSR2 cancels,
+                        also while it transcribes)
   dictate-stream file WAV [--stream] [--mode M] [--realtime] [--overlay]
   dictate-stream drafts [--json]
   dictate-stream recover [ID | --latest] [--type | --copy] [--all] [--fresh]
+                        (exit 3: still running; --copy takes the text so far)
+  dictate-stream last   paste the newest dictation again
   dictate-stream discard ID
   dictate-stream prune [--check]   prune old drafts; --check: notify pending
   dictate-stream push [--all | ID] upload delivered drafts to the training lab
@@ -74,6 +79,27 @@ def set_pdeathsig():
     children started from the main thread."""
     import ctypes
     ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)
+
+
+def hold_idle():
+    """A child that holds off the idle lock and screen-off until
+    release_idle(), or until this process dies: hands-off speech is no
+    keyboard activity, and a locked screen takes neither the stop key nor the
+    text. A logind inhibitor, which swayidle obeys (Sway ignores a Wayland
+    one without a visible window). Main thread only (set_pdeathsig). None:
+    without it."""
+    try:
+        return subprocess.Popen(shlex.split(CFG["bin"]["idle-inhibit"]), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                preexec_fn=set_pdeathsig)
+    except (KeyError, OSError):
+        return None
+
+
+def release_idle(proc):
+    if proc:
+        proc.terminate()
+        proc.wait()
 
 
 # --- input --------------------------------------------------------------------
@@ -671,8 +697,17 @@ def free_port():
     return port
 
 
+# A server gets SLOW_GRACE s plus SLOW_FACTOR of the segment's length to
+# answer. A healthy one needs well under a second; one that lost its GPU still
+# answers, but takes 20 s and more, while this machine's engine is ~10x faster
+# than speech.
+SLOW_GRACE = 3.0
+SLOW_FACTOR = 0.25
+
+
 class Backends:
-    """The session's backend: probed once, falls back to local on failure."""
+    """The session's backend: probed once, falls back to local when the
+    server fails or is too slow."""
 
     def __init__(self, lang, on_change=None):
         self.lang = lang
@@ -688,7 +723,7 @@ class Backends:
         if not self.ready.is_set():
             return "connecting…"
         if self.url:
-            return f"{host_label(self.url)} GPU"
+            return host_label(self.url)
         if self.lang == CFG["local_lang"]:
             return "local CPU"
         return "local iGPU" if CFG.get("whisper_model") else "no engine"
@@ -724,24 +759,15 @@ class Backends:
             self._start_local_whisper()
 
     def _start_local_whisper(self):
-        """A resident whisper-server (Vulkan iGPU) for this session only."""
+        """A resident whisper-server (Vulkan iGPU) for this session only.
+        Returns once it answers, also for a second worker that finds it
+        still loading."""
         with self.lock:
-            if self.local_whisper or self.stopped:
+            if self.stopped:
                 return
-            port = free_port()
-            # Started from a worker thread, so no PDEATHSIG: a shell holds
-            # our pipe and stops the server when it closes (session end or
-            # crash alike).
-            watchdog = 'exec 3<&0; "$@" </dev/null & p=$!; read -r _ <&3; kill $p'
-            proc = subprocess.Popen(
-                ["/bin/sh", "-c", watchdog, "sh", CFG["bin"]["whisper-server"],
-                 "--host", "127.0.0.1", "--port", str(port),
-                 "--model", CFG["whisper_model"], "--threads", str(CFG["threads"]),
-                 "--suppress-nst"],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True)
-            self.local_whisper = (proc, f"http://127.0.0.1:{port}")
-        url = self.local_whisper[1]
+            if not self.local_whisper:
+                self.local_whisper = self._spawn_local_whisper()
+        proc, url = self.local_whisper
         for _ in range(300):
             if proc.poll() is not None:
                 log("local whisper-server exited")
@@ -751,6 +777,22 @@ class Backends:
                 return
             except OSError:
                 time.sleep(0.1)
+
+    @staticmethod
+    def _spawn_local_whisper():
+        port = free_port()
+        # Started from a worker thread, so no PDEATHSIG: a shell holds
+        # our pipe and stops the server when it closes (session end or
+        # crash alike).
+        watchdog = 'exec 3<&0; "$@" </dev/null & p=$!; read -r _ <&3; kill $p'
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", watchdog, "sh", CFG["bin"]["whisper-server"],
+             "--host", "127.0.0.1", "--port", str(port),
+             "--model", CFG["whisper_model"], "--threads", str(CFG["threads"]),
+             "--suppress-nst"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        return proc, f"http://127.0.0.1:{port}"
 
     def keepalive(self):
         """Keep the server (or the local engine) from idle-stopping."""
@@ -771,6 +813,32 @@ class Backends:
         return parse_inference(json.loads(http_request(url + "/inference", "POST", body,
                                                        headers, timeout=120)))
 
+    def _remote(self, url, samples, prompt):
+        """The server's answer, or TimeoutError when it is too slow or
+        another segment already made the session leave it."""
+        if self.lang != CFG["local_lang"] and not CFG.get("whisper_model"):
+            return self._whisper(url, samples, prompt)  # nothing to move to
+        box, done = {}, threading.Event()
+
+        def ask():
+            try:
+                box["answer"] = self._whisper(url, samples, prompt)
+            except Exception as err:
+                box["error"] = err
+            done.set()
+
+        threading.Thread(target=ask, daemon=True).start()
+        budget = SLOW_GRACE + SLOW_FACTOR * len(samples) / RATE
+        deadline = time.monotonic() + budget
+        while not done.wait(0.05):
+            if self.url != url:
+                raise TimeoutError("the session left this server")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"no answer in {budget:.0f} s")
+        if "error" in box:
+            raise box["error"]
+        return box["answer"]
+
     def _local(self, samples):
         if self.lang == CFG["local_lang"]:
             data = http_request("/inference", "POST", wav_bytes(samples),
@@ -779,8 +847,7 @@ class Backends:
             return json.loads(data)["text"], None
         if not CFG.get("whisper_model"):
             raise OSError(f"no local model for '{self.lang}' (needs a server)")
-        if not self.local_whisper:
-            self._start_local_whisper()
+        self._start_local_whisper()
         return self._whisper(self.local_whisper[1], samples, "")
 
     def transcribe(self, samples, prompt=""):
@@ -789,7 +856,7 @@ class Backends:
         url = self.url
         if url:
             try:
-                return self._whisper(url, samples, prompt)
+                return self._remote(url, samples, prompt)
             except (OSError, ValueError, KeyError) as err:
                 log(f"{host_label(url)} failed ({err}); local engine from now on")
                 with self.lock:
@@ -832,19 +899,27 @@ TERMINALS = ("kitty", "foot", "alacritty", "wezterm", "ghostty", "konsole",
              "terminal", "xterm")
 
 
-def focused_app():
+def focused_window():
+    """The focused window: {id: Sway con_id, or None (an empty workspace, no
+    Sway), app: app_id or X11 class, lower case}."""
     try:
         out = subprocess.run([CFG["bin"]["swaymsg"], "-t", "get_tree", "-r"],
                              capture_output=True, timeout=3)
         stack = [json.loads(out.stdout)]
     except (OSError, ValueError, subprocess.SubprocessError):
-        return ""
+        return {"id": None, "app": ""}
     while stack:
         n = stack.pop()
         if n.get("focused"):
-            return (n.get("app_id") or (n.get("window_properties") or {}).get("class") or "").lower()
+            app = n.get("app_id") or (n.get("window_properties") or {}).get("class") or ""
+            window = n.get("type") in ("con", "floating_con")
+            return {"id": n.get("id") if window else None, "app": app.lower()}
         stack += n.get("nodes", []) + n.get("floating_nodes", [])
-    return ""
+    return {"id": None, "app": ""}
+
+
+def focused_app():
+    return focused_window()["app"]
 
 
 def save_clipboard():
@@ -916,6 +991,16 @@ def deliver(text, how=None):
             notify(f"Couldn't type; copied to the clipboard: {text[:200]}")
             return "clipboard"
         return None
+
+
+def copy_for_later(text):
+    """The focus left the window the dictation is for: never type into
+    another one. How it got out, like deliver()."""
+    if not copy_text(text):
+        return None
+    notify("You moved to another window, so the text was copied, not typed. "
+           "Paste it where it belongs.", "normal", 8000)
+    return "clipboard"
 
 
 def journal_append(sid, text, when=None, note=""):
@@ -1287,7 +1372,7 @@ def first_words(text, n=60):
 class Session:
     """Segments in, transcripts out in order; every step lands in the draft."""
 
-    def __init__(self, draft, mode, overlay, stream_print):
+    def __init__(self, draft, mode, overlay, stream_print, target=None):
         self.draft = draft
         self.sid = draft.meta["sid"]
         self.lang = draft.meta["lang"]
@@ -1303,6 +1388,10 @@ class Session:
         self.results = {}
         self.meta = {}  # index -> (start, end, closed_wall)
         self.typed = ""  # stream: what was typed this session
+        self.target = target  # con_id the text is for; None: any focused window
+        self.held = ""  # stream: text waiting for the focus to come back
+        self.held_ids = []  # its segments
+        self.told_held = False
         self.texts = []  # every transcribed segment, in order
         self.lines = []  # last committed texts (overlay, stream mode)
         self.failures = 0
@@ -1429,17 +1518,34 @@ class Session:
                     self.next_commit += 1
             self.push()
 
+    def away(self):
+        """The focus is not on the window this dictation started in."""
+        return self.target is not None and focused_window()["id"] != self.target
+
+    def _mark_delivered(self, ids):
+        self.draft.set_commits([dict(c, delivered=True) if c["i"] in ids else c
+                                for c in self.draft.commits()])
+
     def _commit(self, i, start, end, closed, text, ok, conf=None):
-        delivered = False
+        delivered, out, earlier = False, "", []
         if ok:
             self.texts.append(text)
             if self.mode == "stream" and text:
-                out = joined(self.typed, text)
-                if deliver(out):
-                    self.typed += out
-                    delivered = True
+                self.held += joined(self.held or self.typed, text)
+                if self.away():
+                    self.held_ids.append(i)
+                    if not self.told_held:
+                        self.told_held = True
+                        notify("You moved to another window: typing waits until you are back.",
+                               "low", 5000)
                 else:
-                    self.failures += 1
+                    out, self.held = self.held, ""
+                    earlier, self.held_ids = self.held_ids, []
+                    if deliver(out):
+                        self.typed += out
+                        delivered = True
+                    else:
+                        self.failures += 1
         else:
             self.failures += 1
         lat = time.time() - closed
@@ -1447,18 +1553,24 @@ class Session:
         self.draft.sync()  # audio up to here is on disk before the commit is
         self.draft.add_commit(commit_entry(i, start, end, ok, text,
                                            delivered or (ok and not text), conf))
+        if delivered and earlier:
+            self._mark_delivered(earlier)
         if text:
             with self.lock:
                 self.lines.append(text)
                 del self.lines[:-3]
             if delivered and self.journal:
-                journal_append(self.sid, text)
+                journal_append(self.sid, out.strip())
         if self.stream_print:
             print(f"[{fmt_t(start / RATE)}.{int(start / RATE * 10) % 10}"
                   f"–{fmt_t(end / RATE)}.{int(end / RATE * 10) % 10}] #{i} "
                   f"+{lat:.2f}s {'' if ok else '(FAILED) '}{text}", flush=True)
 
     # end -------------------------------------------------------------------
+    def request_cancel(self):
+        """From the signal handler: nothing more is typed, drain() returns."""
+        self.cancelled = True
+
     def drain(self):
         """Wait until every dispatched segment is committed."""
         while True:
@@ -1511,8 +1623,11 @@ class Session:
                     self.state = "typing"
                 self.push()
                 # Batch pastes the whole text at once (typing it trickles in).
-                how = deliver(text + (" " if CFG["append_space"] else ""),
-                              "paste" if CFG["output"] in ("type", "paste") else None)
+                if self.away():
+                    how = copy_for_later(text)
+                else:
+                    how = deliver(text + (" " if CFG["append_space"] else ""),
+                                  "paste" if CFG["output"] in ("type", "paste") else None)
                 if how:
                     d.set_commits([dict(c, delivered=True) for c in d.commits()])
                     d.save(delivered=how)
@@ -1520,7 +1635,17 @@ class Session:
                         journal_append(self.sid, text)
                 else:
                     reason = "couldn't type or copy the text"
-        elif self.typed and CFG["append_space"]:
+        elif self.held:
+            text = self.held.strip()
+            how = copy_for_later(text)
+            if how:
+                self._mark_delivered(self.held_ids)
+                d.save(delivered=how)
+                if self.journal:
+                    journal_append(self.sid, text)
+            else:
+                reason = "couldn't copy the text"
+        elif self.typed and CFG["append_space"] and not self.away():
             deliver(" ")
         self.close_overlay()
         if reason:
@@ -1535,6 +1660,16 @@ class Session:
         else:
             d.save(status="done", complete=True, error=None, duration=duration)
         return "done"
+
+
+def finish(sess):
+    """Wait for the last segments, then deliver; a cancel meanwhile keeps the
+    draft and types nothing. The final status."""
+    sess.drain()
+    if sess.cancelled:
+        sess.cancel()
+        return "cancelled"
+    return sess.conclude()
 
 
 def stats(lat):
@@ -1557,7 +1692,7 @@ def segment_all(samples, offset=0):
 # --- commands -----------------------------------------------------------------
 def cmd_record(args):
     rec = RECORDER
-    stop = {"why": None}
+    stop = {"why": None, "sess": None}
     if rec is None:
         write_state("idle")
         Bar().refresh()
@@ -1566,7 +1701,13 @@ def cmd_record(args):
         return
 
     def on_signal(sig, _frame):
-        stop["why"] = "cancel" if sig == signal.SIGUSR2 else "stop"
+        # Also while transcribing, long after the recorder ended.
+        if sig == signal.SIGUSR2:
+            stop["why"] = "cancel"
+            if stop["sess"]:
+                stop["sess"].request_cancel()
+        elif stop["why"] != "cancel":
+            stop["why"] = "stop"
         try:
             rec.terminate()
         except OSError:
@@ -1578,7 +1719,9 @@ def cmd_record(args):
     lang = args.lang or os.environ.get("DICTATE_LANG") or CFG["default_lang"]
     mode = args.mode or CFG["mode"]
     t0 = (args.t0 / 1000.0) if args.t0 else time.time()
-    app = focused_app()  # the recorder is already running: this costs no audio
+    awake = hold_idle()
+    window = focused_window()  # the recorder is already running: this costs no audio
+    app = window["app"]
     draft = Draft.create(lang, mode, "mic", journal=True, t0=t0, app=app,
                          tier=tier_for(app, CFG.get("work_apps", []), args.tier))
     mic = INPUT["label"]
@@ -1589,7 +1732,9 @@ def cmd_record(args):
     except OSError:
         pass
     publish_live(INPUT, rec.pid)  # `input --next` moves this recorder
-    sess = Session(draft, mode, overlay=CFG["overlay"]["enable"], stream_print=False)
+    sess = Session(draft, mode, overlay=CFG["overlay"]["enable"], stream_print=False,
+                   target=window["id"])
+    stop["sess"] = sess
     seg = Segmenter(Vad(CFG["vad_model"]), CFG["pause_ms"], CFG["max_segment_sec"])
     bar = Bar()
     bar.refresh()
@@ -1727,8 +1872,8 @@ def cmd_record(args):
     for s in seg.flush():
         sess.submit(s, time.time())
     sess.push()
-    sess.drain()
-    status = sess.conclude()
+    status = finish(sess)
+    release_idle(awake)
     write_state("idle")
     bar.refresh()
     log(f"{status}: {stats(sess.latencies)}")
@@ -1793,6 +1938,9 @@ def cmd_file(args):
         sys.exit(1)
 
 
+EXIT_RUNNING = 3  # recover: the draft's session is still running
+
+
 def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0):
     """Transcribe what a draft has not delivered (or all of it) and deliver it."""
     commits = d.commits()
@@ -1853,11 +2001,15 @@ def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0):
         log(f"{failed} of {len(pieces)} segments failed; the draft stays pending")
         return False
     print(text)
-    if how in ("type", "copy") and text:
+    if how and not text:
+        record(False)
+        log("there is no text in this draft")
+        return False
+    if how:
         if delay:
             time.sleep(delay)
         got = deliver(text + (" " if how == "type" and CFG["append_space"] else ""),
-                      "copy" if how == "copy" else None)
+                      how if how in ("copy", "paste") else None)
         if not got:
             record(False)
             d.save(status="pending", complete=True, error="couldn't type or copy the text")
@@ -1896,14 +2048,32 @@ def cmd_recover(args):
         log("no draft to recover")
         return
     how = "type" if args.type else "copy" if args.copy else None
-    ok = True
+    ok, running = True, False
     for d in drafts:
         if d.status in ("recording", "transcribing"):
-            log(f"{d.id} is still running; skipped")
+            # Its session still delivers it: copying takes nothing away.
+            running, text = True, d.transcript()
+            if how == "copy" and not args.fresh and text and copy_text(text):
+                log("This dictation is still being transcribed: copied the text so far")
+            else:
+                log("This dictation is still running: nothing was done")
             continue
         ok = recover_draft(d, how, args.all, args.fresh, args.delay) and ok
     if not ok:
         sys.exit(1)
+    if running:
+        sys.exit(EXIT_RUNNING)
+
+
+def cmd_last(args):
+    """Paste the newest dictation again, whole: its first paste missed."""
+    for d in list_drafts():
+        if d.needs_attention or (d.status == "done" and d.transcript()):
+            if not recover_draft(d, "paste", scope_all=True, delay=args.delay):
+                sys.exit(1)
+            return
+    log("no dictation to paste")
+    sys.exit(1)
 
 
 def cmd_drafts(args):
@@ -2046,6 +2216,8 @@ def main():
     v.add_argument("--fresh", action="store_true", help="re-transcribe everything (ignore saved text)")
     v.add_argument("--delay", type=float, default=0.0, help="wait before typing (launcher focus)")
     v.add_argument("--list", action="store_true", help=argparse.SUPPRESS)
+    la = sub.add_parser("last")
+    la.add_argument("--delay", type=float, default=0.0, help="wait before pasting (launcher focus)")
     ls = sub.add_parser("drafts")
     ls.add_argument("--json", action="store_true")
     x = sub.add_parser("discard")
@@ -2064,7 +2236,7 @@ def main():
     args = ap.parse_args()
     if args.cmd == "recover" and args.list:
         args.cmd, args.json = "drafts", False
-    {"record": cmd_record, "file": cmd_file, "recover": cmd_recover, "drafts": cmd_drafts,
+    {"record": cmd_record, "file": cmd_file, "recover": cmd_recover, "last": cmd_last, "drafts": cmd_drafts,
      "discard": cmd_discard, "prune": cmd_prune, "input": cmd_input, "push": cmd_push}[args.cmd](args)
 
 

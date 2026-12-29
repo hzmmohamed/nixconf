@@ -5,7 +5,8 @@
 #   dictate release    key up: held >= tap threshold -> stop; a short tap
 #                      latches (toggle mode: press again to stop)
 #   dictate toggle     start / stop (for a single binding or a script)
-#   dictate cancel     stop; nothing more is typed (the draft is kept)
+#   dictate cancel     stop recording or transcribing; nothing more is typed
+#                      (the draft is kept)
 #   dictate mode [batch|stream|toggle]
 #                      the mode of the next sessions: batch types the text at
 #                      the end, stream types each segment at its pause
@@ -17,6 +18,7 @@
 #   dictate recover [ID|--latest] [--type|--copy] [--all] [--fresh]
 #                      transcribe what a draft has not delivered; print it,
 #                      type it or copy it (no ID: every pending draft)
+#   dictate last       paste the newest dictation again (its paste missed)
 #   dictate discard ID delete a draft
 #   dictate input [auto|NODE|next]
 #                      list the mics and which one the next session uses, or
@@ -157,7 +159,7 @@ start() {
   refresh_bar
 }
 
-# Called with the lock held and state == recording.
+# Called with the lock held and state == recording (cancel: or transcribing).
 stop() {
   put state transcribing
   kill -USR1 "$(get pid)" 2>/dev/null || put state idle
@@ -187,7 +189,8 @@ status() {
         $((sec / 60)) $((sec % 60)) | jq -Rs .)"
     ;;
   transcribing)
-    printf '{"text":"󰔟","class":"transcribing","tooltip":"Transcribing the draft"}\n'
+    printf '{"text":"󰔟","class":"transcribing","tooltip":%s}\n' \
+      "$(jq -Rn --arg k "$cfg_cancel_key" '"Transcribing the draft. Click, or \($k), to cancel (the recording is kept)"')"
     ;;
   *) printf '{"text":""}\n' ;;
   esac
@@ -210,10 +213,25 @@ input_menu() {
   notify low 3000 "Next dictation records from $label"
 }
 
+# recover_and_tell DONE FAILED ARGS...: run `recover ARGS` and say how it went.
+recover_and_tell() {
+  local ok=$1 failed=$2 err rc=0
+  shift 2
+  err=$("$cfg_stream" recover "$@" 2>&1 >/dev/null) || rc=$?
+  case $rc in
+  0) [[ -z $ok ]] || notify low 3000 "$ok" ;;
+  3) # still running: its last line says what was (not) done
+    err=$(tail -n 1 <<<"$err")
+    notify normal 6000 "${err#dictate: }"
+    ;;
+  *) notify critical 8000 "$failed: $(tail -n 2 <<<"$err")" ;;
+  esac
+}
+
 # Launcher picker (vicinae dmenu, same pattern as Drives / Network): drafts,
 # newest first, then the mode switch; a draft opens its actions.
 menu() {
-  local launcher drafts entries choice line id action err
+  local launcher drafts entries choice line id action
   read -ra launcher <<<"${DICTATE_LAUNCHER:-vicinae dmenu -p Dictation --no-quick-look}"
   drafts=$("$cfg_stream" drafts --json) || drafts='[]'
   # "<menu line>\t<draft id or action>"
@@ -248,23 +266,14 @@ menu() {
     "Retranscribe and copy" "Discard" | "${launcher[@]}") || exit 0
   case "$action" in
   "Copy text")
-    if err=$("$cfg_stream" recover "$id" --copy 2>&1 >/dev/null); then
-      notify low 3000 "Copied the draft's text"
-    else
-      notify critical 8000 "Couldn't copy: $(tail -n 2 <<<"$err")"
-    fi
+    recover_and_tell "Copied the draft's text" "Couldn't copy" "$id" --copy
     ;;
   "Type text"*)
-    err=$("$cfg_stream" recover "$id" --type --delay 0.5 2>&1 >/dev/null) ||
-      notify critical 8000 "Couldn't type: $(tail -n 2 <<<"$err")"
+    recover_and_tell "" "Couldn't type" "$id" --type --delay 0.5
     ;;
   "Retranscribe and copy")
     notify low 3000 "Transcribing the draft again…"
-    if err=$("$cfg_stream" recover "$id" --fresh --copy 2>&1 >/dev/null); then
-      notify low 3000 "Transcribed again and copied"
-    else
-      notify critical 8000 "Retranscription failed: $(tail -n 2 <<<"$err")"
-    fi
+    recover_and_tell "Transcribed again and copied" "Retranscription failed" "$id" --fresh --copy
     ;;
   Discard)
     [[ $(printf '%s\n' "Keep it" "Discard this draft for good" | "${launcher[@]}") == Discard* ]] || return 0
@@ -279,7 +288,10 @@ press | toggle)
   lock
   case "$(current_state)" in
   recording) stop ;;
-  transcribing) ;;
+  transcribing)
+    unlock
+    notify normal 5000 "Still transcribing the last dictation. $cfg_cancel_key cancels it (the recording is kept)."
+    ;;
   *) start ;;
   esac
   ;;
@@ -297,7 +309,7 @@ release)
   ;;
 cancel)
   lock
-  [[ $(current_state) == recording ]] || exit 0
+  [[ $(current_state) != idle ]] || exit 0
   cancel
   ;;
 status) status ;;
@@ -307,6 +319,11 @@ file)
     exit 2
   }
   DICTATE_LANG=$(current_lang) exec "$cfg_stream" "$@"
+  ;;
+last)
+  # From the launcher: the delay gives the focus back to the window.
+  err=$("$cfg_stream" last --delay 0.5 2>&1 >/dev/null) ||
+    notify critical 8000 "Couldn't paste: $(tail -n 1 <<<"$err")"
   ;;
 recover | drafts | discard) exec "$cfg_stream" "$@" ;;
 input)
@@ -362,7 +379,7 @@ backends)
   "$cfg_stream" drafts
   ;;
 *)
-  echo "usage: dictate press|release|toggle|cancel|mode|tier|input|status|drafts|recover|discard|menu|file WAV|backends" >&2
+  echo "usage: dictate press|release|toggle|cancel|mode|tier|input|status|drafts|recover|last|discard|menu|file WAV|backends" >&2
   exit 2
   ;;
 esac
