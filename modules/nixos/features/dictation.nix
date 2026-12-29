@@ -20,7 +20,9 @@
 #           default: record, watch the timer, stop around
 #           `overlay.longSessionMinutes`, continue
 #   stream  each segment is typed with wtype at its pause, in order
-# (a space between segments, none before punctuation). The engine, chosen
+# (a space between segments, none before punctuation). Only into the window
+# the session started in: from another one, the text is copied and a notice
+# says so. The engine, chosen
 # once per session:
 #   1. the first reachable `servers` entry: whisper.cpp `whisper-server`
 #      (dictation-server feature; butternut's RTX 3050 runs Whisper

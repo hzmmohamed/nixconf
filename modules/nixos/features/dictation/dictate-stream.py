@@ -7,6 +7,8 @@ before `max_segment_sec`. Each segment is transcribed as soon as it closes
 engine) while recording goes on. Two modes, same pipeline:
   batch   the text is pasted at once, at the end (default)
   stream  each segment is typed as soon as it is transcribed, in order
+Text only goes to the window focused at the start. With the focus elsewhere,
+stream holds it until the focus is back; at the end it is copied instead.
 
 Drafts: every session records into ~/.local/state/dictation/drafts/<id>/
 (persistent disk): audio.pcm (raw s16le 16 kHz mono, append-only, fsynced
@@ -891,19 +893,27 @@ TERMINALS = ("kitty", "foot", "alacritty", "wezterm", "ghostty", "konsole",
              "terminal", "xterm")
 
 
-def focused_app():
+def focused_window():
+    """The focused window: {id: Sway con_id, or None (an empty workspace, no
+    Sway), app: app_id or X11 class, lower case}."""
     try:
         out = subprocess.run([CFG["bin"]["swaymsg"], "-t", "get_tree", "-r"],
                              capture_output=True, timeout=3)
         stack = [json.loads(out.stdout)]
     except (OSError, ValueError, subprocess.SubprocessError):
-        return ""
+        return {"id": None, "app": ""}
     while stack:
         n = stack.pop()
         if n.get("focused"):
-            return (n.get("app_id") or (n.get("window_properties") or {}).get("class") or "").lower()
+            app = n.get("app_id") or (n.get("window_properties") or {}).get("class") or ""
+            window = n.get("type") in ("con", "floating_con")
+            return {"id": n.get("id") if window else None, "app": app.lower()}
         stack += n.get("nodes", []) + n.get("floating_nodes", [])
-    return ""
+    return {"id": None, "app": ""}
+
+
+def focused_app():
+    return focused_window()["app"]
 
 
 def save_clipboard():
@@ -975,6 +985,16 @@ def deliver(text, how=None):
             notify(f"Couldn't type; copied to the clipboard: {text[:200]}")
             return "clipboard"
         return None
+
+
+def copy_for_later(text):
+    """The focus left the window the dictation is for: never type into
+    another one. How it got out, like deliver()."""
+    if not copy_text(text):
+        return None
+    notify("You moved to another window, so the text was copied, not typed. "
+           "Paste it where it belongs.", "normal", 8000)
+    return "clipboard"
 
 
 def journal_append(sid, text, when=None, note=""):
@@ -1346,7 +1366,7 @@ def first_words(text, n=60):
 class Session:
     """Segments in, transcripts out in order; every step lands in the draft."""
 
-    def __init__(self, draft, mode, overlay, stream_print):
+    def __init__(self, draft, mode, overlay, stream_print, target=None):
         self.draft = draft
         self.sid = draft.meta["sid"]
         self.lang = draft.meta["lang"]
@@ -1362,6 +1382,10 @@ class Session:
         self.results = {}
         self.meta = {}  # index -> (start, end, closed_wall)
         self.typed = ""  # stream: what was typed this session
+        self.target = target  # con_id the text is for; None: any focused window
+        self.held = ""  # stream: text waiting for the focus to come back
+        self.held_ids = []  # its segments
+        self.told_held = False
         self.texts = []  # every transcribed segment, in order
         self.lines = []  # last committed texts (overlay, stream mode)
         self.failures = 0
@@ -1488,17 +1512,34 @@ class Session:
                     self.next_commit += 1
             self.push()
 
+    def away(self):
+        """The focus is not on the window this dictation started in."""
+        return self.target is not None and focused_window()["id"] != self.target
+
+    def _mark_delivered(self, ids):
+        self.draft.set_commits([dict(c, delivered=True) if c["i"] in ids else c
+                                for c in self.draft.commits()])
+
     def _commit(self, i, start, end, closed, text, ok, conf=None):
-        delivered = False
+        delivered, out, earlier = False, "", []
         if ok:
             self.texts.append(text)
             if self.mode == "stream" and text:
-                out = joined(self.typed, text)
-                if deliver(out):
-                    self.typed += out
-                    delivered = True
+                self.held += joined(self.held or self.typed, text)
+                if self.away():
+                    self.held_ids.append(i)
+                    if not self.told_held:
+                        self.told_held = True
+                        notify("You moved to another window: typing waits until you are back.",
+                               "low", 5000)
                 else:
-                    self.failures += 1
+                    out, self.held = self.held, ""
+                    earlier, self.held_ids = self.held_ids, []
+                    if deliver(out):
+                        self.typed += out
+                        delivered = True
+                    else:
+                        self.failures += 1
         else:
             self.failures += 1
         lat = time.time() - closed
@@ -1506,12 +1547,14 @@ class Session:
         self.draft.sync()  # audio up to here is on disk before the commit is
         self.draft.add_commit(commit_entry(i, start, end, ok, text,
                                            delivered or (ok and not text), conf))
+        if delivered and earlier:
+            self._mark_delivered(earlier)
         if text:
             with self.lock:
                 self.lines.append(text)
                 del self.lines[:-3]
             if delivered and self.journal:
-                journal_append(self.sid, text)
+                journal_append(self.sid, out.strip())
         if self.stream_print:
             print(f"[{fmt_t(start / RATE)}.{int(start / RATE * 10) % 10}"
                   f"–{fmt_t(end / RATE)}.{int(end / RATE * 10) % 10}] #{i} "
@@ -1574,8 +1617,11 @@ class Session:
                     self.state = "typing"
                 self.push()
                 # Batch pastes the whole text at once (typing it trickles in).
-                how = deliver(text + (" " if CFG["append_space"] else ""),
-                              "paste" if CFG["output"] in ("type", "paste") else None)
+                if self.away():
+                    how = copy_for_later(text)
+                else:
+                    how = deliver(text + (" " if CFG["append_space"] else ""),
+                                  "paste" if CFG["output"] in ("type", "paste") else None)
                 if how:
                     d.set_commits([dict(c, delivered=True) for c in d.commits()])
                     d.save(delivered=how)
@@ -1583,7 +1629,17 @@ class Session:
                         journal_append(self.sid, text)
                 else:
                     reason = "couldn't type or copy the text"
-        elif self.typed and CFG["append_space"]:
+        elif self.held:
+            text = self.held.strip()
+            how = copy_for_later(text)
+            if how:
+                self._mark_delivered(self.held_ids)
+                d.save(delivered=how)
+                if self.journal:
+                    journal_append(self.sid, text)
+            else:
+                reason = "couldn't copy the text"
+        elif self.typed and CFG["append_space"] and not self.away():
             deliver(" ")
         self.close_overlay()
         if reason:
@@ -1658,7 +1714,8 @@ def cmd_record(args):
     mode = args.mode or CFG["mode"]
     t0 = (args.t0 / 1000.0) if args.t0 else time.time()
     awake = hold_idle()
-    app = focused_app()  # the recorder is already running: this costs no audio
+    window = focused_window()  # the recorder is already running: this costs no audio
+    app = window["app"]
     draft = Draft.create(lang, mode, "mic", journal=True, t0=t0, app=app,
                          tier=tier_for(app, CFG.get("work_apps", []), args.tier))
     mic = INPUT["label"]
@@ -1669,7 +1726,8 @@ def cmd_record(args):
     except OSError:
         pass
     publish_live(INPUT, rec.pid)  # `input --next` moves this recorder
-    sess = Session(draft, mode, overlay=CFG["overlay"]["enable"], stream_print=False)
+    sess = Session(draft, mode, overlay=CFG["overlay"]["enable"], stream_print=False,
+                   target=window["id"])
     stop["sess"] = sess
     seg = Segmenter(Vad(CFG["vad_model"]), CFG["pause_ms"], CFG["max_segment_sec"])
     bar = Bar()
