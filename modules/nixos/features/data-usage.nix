@@ -56,11 +56,13 @@
           --suffix PATH : /etc/profiles/per-user/${user}/bin:${lib.makeBinPath ([pkgs.git pkgs.libnotify pkgs.xdg-utils pkgs.bash pkgs.systemd] ++ lib.optional tailscale.enable tailscale.package)}
       '';
     exe = lib.getExe cli;
-    # Refresh, then open the report (optionally at a tab anchor). A script, so
-    # the launcher's Exec= stays a bare path (desktop entries forbid ; ' $).
+    # Open the report (optionally at a tab anchor) at once: the refresh timer
+    # keeps it at most 5 minutes old, and a refresh takes 10-30 s. Only when
+    # there is no report yet, refresh first. A script, so the launcher's Exec=
+    # stays a bare path (desktop entries forbid ; ' $).
     openScript = pkgs.writeShellScript "data-usage-open" ''
-      err=$(${exe} refresh 2>&1 >/dev/null) || true
       report="$HOME/.local/state/data-usage/report.html"
+      [ -e "$report" ] || err=$(${exe} refresh 2>&1 >/dev/null) || true
       if [ ! -e "$report" ]; then
         # Never fail silently: say why there is nothing to open.
         ${pkgs.libnotify}/bin/notify-send -a "Data usage" -i network-transmit-receive "No report yet" \
