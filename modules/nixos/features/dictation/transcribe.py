@@ -1,4 +1,5 @@
-"""transcribe: an audio or video file -> <name>.txt next to it. Stdlib only.
+"""transcribe: an audio or video file -> <name>.txt next to it (a name that
+is taken is never overwritten: "<name> (transcript).txt"). Stdlib only.
 
     transcribe <file>
 
@@ -18,6 +19,7 @@ Environment (set by the dictation feature):
     TRANSCRIBE_LOCAL_SERVER, TRANSCRIBE_LOCAL_MODEL, TRANSCRIBE_VAD_MODEL,
     TRANSCRIBE_THREADS   the local fallback (unset: no fallback)
 """
+import itertools
 import json
 import os
 import socket
@@ -100,6 +102,13 @@ def paragraphs(segments):
     return paras
 
 
+def free_name(out):
+    """`out`, or "<name> (transcript).txt", "(transcript 2)"... when taken."""
+    names = (out.with_name(f"{out.stem} (transcript{f' {n}' if n > 1 else ''}){out.suffix}")
+             for n in itertools.count(1))
+    return next(p for p in itertools.chain([out], names) if not os.path.lexists(p))
+
+
 def multipart(fields, file_path):
     boundary = f"----transcribe{os.getpid()}{int(time.time())}"
     out = []
@@ -171,6 +180,7 @@ def run(src, out, title, nid, server, on_device):
     if not text:
         notify(title, "No speech found.", nid, persistent=True)
         return 0
+    out = free_name(out)
     part = out.with_name(f".{out.name}.part")
     part.write_text(text + "\n", encoding="utf-8")
     os.replace(part, out)
