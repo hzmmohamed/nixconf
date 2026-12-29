@@ -3,8 +3,9 @@
 #
 #   Mod4+d  hold: record while held, stop on release
 #           tap:  latch (toggle mode), tap again to stop
-#   Mod4+Ctrl+d  cancel: the text already typed stays, the segment in
-#                flight is discarded
+#   Mod4+Ctrl+d  cancel, while recording or transcribing: the text already
+#                typed stays, nothing more is typed, the draft is kept
+#                (Mod4+d while transcribing only says so)
 #
 #   Mod4+Alt+d   switch the mode of the next sessions (also in the picker)
 #   Mod4+Alt+m   next mic (live in a session, kept for the next ones)
@@ -289,6 +290,7 @@
         else "0"
       }
       cfg_tap_ms=${toString cfg.tapMs}
+      cfg_cancel_key=${lib.escapeShellArg "Super+Ctrl+${lib.toUpper keyName}"}
       cfg_mode="${cfg.mode}"
       cfg_mode_file="$HOME/${cfg.journalDir}/mode"
       cfg_long_sec=${toString (cfg.overlay.longSessionMinutes * 60)}
@@ -319,6 +321,7 @@
     };
 
     exe = lib.getExe dictate;
+    keyName = lib.last (lib.splitString "+" cfg.key);
 
     # `transcribe <file>`: audio/video -> <name>.txt next to it, on the
     # first reachable `servers` entry, else on this machine with Whisper
@@ -688,7 +691,7 @@
               ${cfg.key} = lib.mkForce null;
               "--no-repeat ${cfg.key}" = "exec ${exe} press";
               "--release ${cfg.key}" = "exec ${exe} release";
-              "Mod4+Ctrl+${lib.last (lib.splitString "+" cfg.key)}" = "exec ${exe} cancel";
+              "Mod4+Ctrl+${keyName}" = "exec ${exe} cancel";
             }
             // lib.optionalAttrs (cfg.modeKey != null) {
               ${cfg.modeKey} = "exec ${exe} mode toggle";

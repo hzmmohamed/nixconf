@@ -5,7 +5,8 @@
 #   dictate release    key up: held >= tap threshold -> stop; a short tap
 #                      latches (toggle mode: press again to stop)
 #   dictate toggle     start / stop (for a single binding or a script)
-#   dictate cancel     stop; nothing more is typed (the draft is kept)
+#   dictate cancel     stop recording or transcribing; nothing more is typed
+#                      (the draft is kept)
 #   dictate mode [batch|stream|toggle]
 #                      the mode of the next sessions: batch types the text at
 #                      the end, stream types each segment at its pause
@@ -157,7 +158,7 @@ start() {
   refresh_bar
 }
 
-# Called with the lock held and state == recording.
+# Called with the lock held and state == recording (cancel: or transcribing).
 stop() {
   put state transcribing
   kill -USR1 "$(get pid)" 2>/dev/null || put state idle
@@ -187,7 +188,8 @@ status() {
         $((sec / 60)) $((sec % 60)) | jq -Rs .)"
     ;;
   transcribing)
-    printf '{"text":"󰔟","class":"transcribing","tooltip":"Transcribing the draft"}\n'
+    printf '{"text":"󰔟","class":"transcribing","tooltip":%s}\n' \
+      "$(jq -Rn --arg k "$cfg_cancel_key" '"Transcribing the draft. Click, or \($k), to cancel (the recording is kept)"')"
     ;;
   *) printf '{"text":""}\n' ;;
   esac
@@ -279,7 +281,10 @@ press | toggle)
   lock
   case "$(current_state)" in
   recording) stop ;;
-  transcribing) ;;
+  transcribing)
+    unlock
+    notify normal 5000 "Still transcribing the last dictation. $cfg_cancel_key cancels it (the recording is kept)."
+    ;;
   *) start ;;
   esac
   ;;
@@ -297,7 +302,7 @@ release)
   ;;
 cancel)
   lock
-  [[ $(current_state) == recording ]] || exit 0
+  [[ $(current_state) != idle ]] || exit 0
   cancel
   ;;
 status) status ;;

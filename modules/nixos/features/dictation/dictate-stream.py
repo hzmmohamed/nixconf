@@ -18,7 +18,8 @@ cancelled. A draft stays `pending` until its text is typed or copied; `done`
 and `cancelled` drafts are compressed to Opus and pruned after keep_days.
 
   dictate-stream record [--lang L] [--t0 MS] [--mode M]
-                        live session (SIGUSR1/SIGTERM stop, SIGUSR2 cancels)
+                        live session (SIGUSR1/SIGTERM stop, SIGUSR2 cancels,
+                        also while it transcribes)
   dictate-stream file WAV [--stream] [--mode M] [--realtime] [--overlay]
   dictate-stream drafts [--json]
   dictate-stream recover [ID | --latest] [--type | --copy] [--all] [--fresh]
@@ -1498,6 +1499,10 @@ class Session:
                   f"+{lat:.2f}s {'' if ok else '(FAILED) '}{text}", flush=True)
 
     # end -------------------------------------------------------------------
+    def request_cancel(self):
+        """From the signal handler: nothing more is typed, drain() returns."""
+        self.cancelled = True
+
     def drain(self):
         """Wait until every dispatched segment is committed."""
         while True:
@@ -1576,6 +1581,16 @@ class Session:
         return "done"
 
 
+def finish(sess):
+    """Wait for the last segments, then deliver; a cancel meanwhile keeps the
+    draft and types nothing. The final status."""
+    sess.drain()
+    if sess.cancelled:
+        sess.cancel()
+        return "cancelled"
+    return sess.conclude()
+
+
 def stats(lat):
     if not lat:
         return "no segments"
@@ -1596,7 +1611,7 @@ def segment_all(samples, offset=0):
 # --- commands -----------------------------------------------------------------
 def cmd_record(args):
     rec = RECORDER
-    stop = {"why": None}
+    stop = {"why": None, "sess": None}
     if rec is None:
         write_state("idle")
         Bar().refresh()
@@ -1605,7 +1620,13 @@ def cmd_record(args):
         return
 
     def on_signal(sig, _frame):
-        stop["why"] = "cancel" if sig == signal.SIGUSR2 else "stop"
+        # Also while transcribing, long after the recorder ended.
+        if sig == signal.SIGUSR2:
+            stop["why"] = "cancel"
+            if stop["sess"]:
+                stop["sess"].request_cancel()
+        elif stop["why"] != "cancel":
+            stop["why"] = "stop"
         try:
             rec.terminate()
         except OSError:
@@ -1629,6 +1650,7 @@ def cmd_record(args):
         pass
     publish_live(INPUT, rec.pid)  # `input --next` moves this recorder
     sess = Session(draft, mode, overlay=CFG["overlay"]["enable"], stream_print=False)
+    stop["sess"] = sess
     seg = Segmenter(Vad(CFG["vad_model"]), CFG["pause_ms"], CFG["max_segment_sec"])
     bar = Bar()
     bar.refresh()
@@ -1766,8 +1788,7 @@ def cmd_record(args):
     for s in seg.flush():
         sess.submit(s, time.time())
     sess.push()
-    sess.drain()
-    status = sess.conclude()
+    status = finish(sess)
     write_state("idle")
     bar.refresh()
     log(f"{status}: {stats(sess.latencies)}")
