@@ -7,7 +7,7 @@ from support import load, script
 class HoldIdle(unittest.TestCase):
     def test_holds_until_released(self):
         ds = load()
-        ds.CFG["bin"]["idle-inhibit"] = str(script(ds.tmp / "bin" / "inhibit", "exec sleep 60"))
+        ds.CFG["bin"]["idle-inhibit"] = str(script(ds.tmp / "bin" / "inhibit", "[ $1 = --what=idle ] && exec sleep 60")) + " --what=idle"
         p = ds.hold_idle()
         self.assertIsNone(p.poll())
         ds.release_idle(p)

@@ -82,12 +82,14 @@ def set_pdeathsig():
 
 
 def hold_idle():
-    """A child that holds off the idle lock and screen-off (a Wayland idle
-    inhibitor) until release_idle(), or until this process dies: hands-off
-    speech is no keyboard activity, and a locked screen takes neither the
-    stop key nor the text. Main thread only (set_pdeathsig). None: without it."""
+    """A child that holds off the idle lock and screen-off until
+    release_idle(), or until this process dies: hands-off speech is no
+    keyboard activity, and a locked screen takes neither the stop key nor the
+    text. A logind inhibitor, which swayidle obeys (Sway ignores a Wayland
+    one without a visible window). Main thread only (set_pdeathsig). None:
+    without it."""
     try:
-        return subprocess.Popen([CFG["bin"]["idle-inhibit"]], stdin=subprocess.DEVNULL,
+        return subprocess.Popen(shlex.split(CFG["bin"]["idle-inhibit"]), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 preexec_fn=set_pdeathsig)
     except (KeyError, OSError):
@@ -695,15 +697,17 @@ def free_port():
     return port
 
 
-# A server gets this long plus the segment's own length to answer. A healthy
-# one needs well under a second; one that lost its GPU still answers, but
-# slower than speech, while this machine's engine is ~10x faster than speech.
+# A server gets SLOW_GRACE s plus SLOW_FACTOR of the segment's length to
+# answer. A healthy one needs well under a second; one that lost its GPU still
+# answers, but takes 20 s and more, while this machine's engine is ~10x faster
+# than speech.
 SLOW_GRACE = 3.0
+SLOW_FACTOR = 0.25
 
 
 class Backends:
     """The session's backend: probed once, falls back to local when the
-    server fails or is slower than speech."""
+    server fails or is too slow."""
 
     def __init__(self, lang, on_change=None):
         self.lang = lang
@@ -810,8 +814,8 @@ class Backends:
                                                        headers, timeout=120)))
 
     def _remote(self, url, samples, prompt):
-        """The server's answer, or TimeoutError when it is slower than speech
-        or another segment already made the session leave it."""
+        """The server's answer, or TimeoutError when it is too slow or
+        another segment already made the session leave it."""
         if self.lang != CFG["local_lang"] and not CFG.get("whisper_model"):
             return self._whisper(url, samples, prompt)  # nothing to move to
         box, done = {}, threading.Event()
@@ -824,7 +828,7 @@ class Backends:
             done.set()
 
         threading.Thread(target=ask, daemon=True).start()
-        budget = SLOW_GRACE + len(samples) / RATE
+        budget = SLOW_GRACE + SLOW_FACTOR * len(samples) / RATE
         deadline = time.monotonic() + budget
         while not done.wait(0.05):
             if self.url != url:

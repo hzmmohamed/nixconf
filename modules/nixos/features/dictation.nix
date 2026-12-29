@@ -28,7 +28,7 @@
 #      (dictation-server feature; butternut's RTX 3050 runs Whisper
 #      large-v3-turbo, multilingual), over the cable or the tailnet; kept
 #      warm for the session, and left for this machine when it fails or
-#      answers slower than speech (e.g. it lost its GPU);
+#      is too slow (e.g. it lost its GPU);
 #   2. otherwise this machine: Parakeet TDT 0.6B v2 (int8 ONNX, sherpa-onnx)
 #      on the CPU for English, a session-only whisper-server with Whisper
 #      small (Vulkan iGPU or CPU) for other languages.
@@ -72,7 +72,7 @@
 # pairs in the contrast contract
 # (extra/theme-palette.py CONTRACT); sizes from `self.design`.
 #
-# Idle: a session holds a Wayland idle inhibitor from the key press until the
+# Idle: a session holds a logind idle inhibitor (swayidle obeys it) from the key press until the
 # text is delivered, so the screen neither locks nor turns off while you talk
 # (`maxSeconds` bounds a forgotten one). Locking by hand still works.
 #
@@ -268,7 +268,7 @@
         swaymsg = lib.getExe' pkgs.sway "swaymsg";
         wl-paste = lib.getExe' pkgs.wl-clipboard "wl-paste";
         wtype = lib.getExe pkgs.wtype;
-        idle-inhibit = lib.getExe' pkgs.wlinhibit "wlinhibit";
+        idle-inhibit = "${lib.getExe' pkgs.systemd "systemd-inhibit"} --what=idle --mode=block --who=Dictation --why=Dictating ${lib.getExe' pkgs.coreutils "sleep"} infinity";
         wl-copy = lib.getExe' pkgs.wl-clipboard "wl-copy";
         notify-send = lib.getExe' pkgs.libnotify "notify-send";
         systemctl = lib.getExe' pkgs.systemd "systemctl";
@@ -358,7 +358,7 @@
           whisper.cpp servers (dictation-server feature), tried in order and
           probed in parallel at each key press; the first reachable one
           transcribes the session's segments (the local engine takes over if
-          it fails, or is slower than speech, mid-session). Empty or none reachable: the local engine.
+          it fails or is too slow mid-session). Empty or none reachable: the local engine.
         '';
       };
 

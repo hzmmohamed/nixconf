@@ -44,13 +44,19 @@ class SlowServer(unittest.TestCase):
         self.server.delay = 8
         b, out, t = self.backends(), {}, time.monotonic()
         threads = [threading.Thread(target=lambda s=s: out.update({s: b.transcribe(self.audio(s))[0]}))
-                   for s in (0.1, 20)]  # the long one alone could wait 20 s
+                   for s in (0.1, 20)]  # the long one alone would wait 5 s
         for th in threads:
             th.start()
         for th in threads:
             th.join(12)
         self.assertEqual(out, {0.1: "local", 20: "local"})
         self.assertLess(time.monotonic() - t, 4)
+
+    def test_a_long_segment_does_not_wait_its_own_length(self):
+        self.server.delay = 9
+        b, t = self.backends(), time.monotonic()
+        self.assertEqual(b.transcribe(self.audio(20))[0], "local")
+        self.assertLess(time.monotonic() - t, 8)
 
     def test_without_a_local_engine_it_waits(self):
         self.server.delay = 1
