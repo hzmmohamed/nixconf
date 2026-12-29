@@ -22,6 +22,7 @@
 
       self.nixosModules.sway
       self.nixosModules.swayidle
+      self.nixosModules.displays
       self.nixosModules.gammastep
       self.nixosModules.waybar
       self.nixosModules.darkman

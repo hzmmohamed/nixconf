@@ -468,10 +468,12 @@
             lib.mapAttrs (
               _name: m:
                 if m.enabled
-                then {
-                  resolution = "${toString m.width}x${toString m.height}@${toString m.refreshRate}Hz";
-                  position = "${toString m.x} ${toString m.y}";
-                }
+                then
+                  {position = "${toString m.x} ${toString m.y}";}
+                  // lib.optionalAttrs (m.width != null && m.height != null) {
+                    resolution = "${toString m.width}x${toString m.height}${lib.optionalString (m.refreshRate != null) "@${toString m.refreshRate}Hz"}";
+                  }
+                  // lib.optionalAttrs (m.scale != null) {scale = toString m.scale;}
                 else {
                   disable = "";
                 }

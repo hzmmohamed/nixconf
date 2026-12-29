@@ -22,6 +22,7 @@
 
       self.nixosModules.sway
       self.nixosModules.swayidle
+      self.nixosModules.displays
       self.nixosModules.gammastep
       self.nixosModules.waybar
       self.nixosModules.darkman
@@ -122,6 +123,9 @@
 
     time.timeZone = "Africa/Cairo";
 
+    # 14" 1080p built-in panel: slight scale bump for readability.
+    preferences.monitors."eDP-1".scale = 1.25;
+
     preferences.bibata-cursor.enable = true;
 
     # SharePoint (TfC), same layout as butternut (features/sharepoint.nix).
@@ -199,11 +203,6 @@
     home-manager.users.${config.preferences.user.name} = {
       # SSH client config for the other hosts (port, user, cable preference
       # for `ssh butternut`) comes from the hosts registry (/etc/ssh/ssh_config).
-
-      # 14" 1080p built-in panel — slight scale bump for readability
-      wayland.windowManager.sway.config.output."eDP-1" = {
-        scale = "1.25";
-      };
 
       # Host-specific sway keybindings
       wayland.windowManager.sway.config.keybindings = lib.mkOptionDefault {

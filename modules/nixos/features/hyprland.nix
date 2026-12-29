@@ -43,11 +43,18 @@
           lib.mapAttrsToList
           (
             name: m: let
-              resolution = "${toString m.width}x${toString m.height}@${toString m.refreshRate}";
+              resolution =
+                if m.width != null && m.height != null
+                then "${toString m.width}x${toString m.height}${lib.optionalString (m.refreshRate != null) "@${toString m.refreshRate}"}"
+                else "preferred";
               position = "${toString m.x}x${toString m.y}";
+              scale =
+                if m.scale != null
+                then toString m.scale
+                else "1";
             in "${name},${
               if m.enabled
-              then "${resolution},${position},1"
+              then "${resolution},${position},${scale}"
               else "disable"
             }"
           )
