@@ -69,6 +69,10 @@
 # pairs in the contrast contract
 # (extra/theme-palette.py CONTRACT); sizes from `self.design`.
 #
+# Idle: a session holds a Wayland idle inhibitor from the key press until the
+# text is delivered, so the screen neither locks nor turns off while you talk
+# (`maxSeconds` bounds a forgotten one). Locking by hand still works.
+#
 # Battery: no model is resident while idle. The local engine is a
 # socket-activated user service: the press itself sends GET /ready (model
 # loads while you speak) and it exits after `localIdleSec`.
@@ -261,6 +265,7 @@
         swaymsg = lib.getExe' pkgs.sway "swaymsg";
         wl-paste = lib.getExe' pkgs.wl-clipboard "wl-paste";
         wtype = lib.getExe pkgs.wtype;
+        idle-inhibit = lib.getExe' pkgs.wlinhibit "wlinhibit";
         wl-copy = lib.getExe' pkgs.wl-clipboard "wl-copy";
         notify-send = lib.getExe' pkgs.libnotify "notify-send";
         systemctl = lib.getExe' pkgs.systemd "systemctl";

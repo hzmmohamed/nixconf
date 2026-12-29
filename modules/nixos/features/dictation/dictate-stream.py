@@ -77,6 +77,25 @@ def set_pdeathsig():
     ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)
 
 
+def hold_idle():
+    """A child that holds off the idle lock and screen-off (a Wayland idle
+    inhibitor) until release_idle(), or until this process dies: hands-off
+    speech is no keyboard activity, and a locked screen takes neither the
+    stop key nor the text. Main thread only (set_pdeathsig). None: without it."""
+    try:
+        return subprocess.Popen([CFG["bin"]["idle-inhibit"]], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                preexec_fn=set_pdeathsig)
+    except (KeyError, OSError):
+        return None
+
+
+def release_idle(proc):
+    if proc:
+        proc.terminate()
+        proc.wait()
+
+
 # --- input --------------------------------------------------------------------
 # WirePlumber 0.5 exposes each connected Bluetooth headset as a virtual
 # source `bluez_input.<MAC>` (a loopback), present even while the headset is
@@ -1638,6 +1657,7 @@ def cmd_record(args):
     lang = args.lang or os.environ.get("DICTATE_LANG") or CFG["default_lang"]
     mode = args.mode or CFG["mode"]
     t0 = (args.t0 / 1000.0) if args.t0 else time.time()
+    awake = hold_idle()
     app = focused_app()  # the recorder is already running: this costs no audio
     draft = Draft.create(lang, mode, "mic", journal=True, t0=t0, app=app,
                          tier=tier_for(app, CFG.get("work_apps", []), args.tier))
@@ -1789,6 +1809,7 @@ def cmd_record(args):
         sess.submit(s, time.time())
     sess.push()
     status = finish(sess)
+    release_idle(awake)
     write_state("idle")
     bar.refresh()
     log(f"{status}: {stats(sess.latencies)}")
