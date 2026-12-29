@@ -4,7 +4,8 @@
 #   dictate press      key down: start a session, or stop if already latched
 #   dictate release    key up: held >= tap threshold -> stop; a short tap
 #                      latches (toggle mode: press again to stop)
-#   dictate toggle     start / stop (for a single binding or a script)
+#   dictate toggle     start (latched) / stop (for a single binding or a script)
+#   dictate stop       stop and deliver; never starts one (click on the bar)
 #   dictate cancel     stop recording or transcribing; nothing more is typed
 #                      (the draft is kept)
 #   dictate mode [batch|stream|toggle]
@@ -23,8 +24,12 @@
 #   dictate input [auto|NODE|next]
 #                      list the mics and which one the next session uses, or
 #                      choose one (auto: newest headset, else the default)
-#   dictate menu       launcher picker: drafts (copy / type / retranscribe /
-#                      discard), the mic, the mode switch and the next tier
+#   dictate lang [keyboard|en|ar|...|mixed]
+#                      the spoken language of the next sessions: from the
+#                      keyboard layout, always that one, or several at once
+#   dictate menu       launcher picker: paste the last text again, the mic,
+#                      the language, the mode, the next tier, then the drafts
+#                      (copy / type / retranscribe / discard)
 #   dictate file WAV [--stream] [--mode M] [--realtime] [--overlay]
 #                      run the pipeline on a 16-bit WAV and print the text
 #                      (--stream: each segment as it commits, with times)
@@ -76,12 +81,50 @@ current_state() {
   echo "$s"
 }
 
+# What Whisper knows.
+languages=" en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue "
+
+# keyboard | mixed | a language code (sticky, `dictate lang`)
+lang_choice() {
+  local l
+  l=$(cat "$cfg_lang_file" 2>/dev/null || true)
+  if [[ $l == mixed || ( $l =~ ^[a-z]+$ && $languages == *" $l "* ) ]]; then echo "$l"; else echo keyboard; fi
+}
+
+lang_name() {
+  case "$1" in
+  keyboard) echo "follows the keyboard" ;;
+  mixed) echo "mixed (detected as you speak)" ;;
+  en) echo "always English" ;;
+  ar) echo "always Arabic" ;;
+  *) echo "always $(lang_label "$1")" ;;
+  esac
+}
+
+set_lang() {
+  mkdir -p "$(dirname "$cfg_lang_file")"
+  printf '%s\n' "$1" >"$cfg_lang_file"
+  notify low 3000 "Dictation language: $(lang_name "$1")"
+}
+
 current_lang() {
   if [[ -n $lang_override ]]; then
     echo "$lang_override"
     return
   fi
   local layout
+  layout=$(lang_choice)
+  case "$layout" in
+  keyboard) ;;
+  mixed) # Whisper detects it, segment by segment
+    echo auto
+    return
+    ;;
+  *)
+    echo "$layout"
+    return
+    ;;
+  esac
   layout=$(swaymsg -t get_inputs -r 2>/dev/null | jq -r '
     [.[] | select(.type == "keyboard")] as $k
     | (([$k[] | select((.xkb_layout_names | length) > 1)] + $k)[0].xkb_active_layout_name) // ""
@@ -134,7 +177,7 @@ set_tier() {
   esac
 }
 
-start() {
+start() { # [latched]: no key is held, so no release will come
   local lang t0 tier_args=()
   lang=$(current_lang)
   t0=$(now_ms)
@@ -146,10 +189,14 @@ start() {
   put t0 "$t0"
   put lang "$lang"
   put mode "$mode"
+  [[ ${1:-} != latched ]] || put latched 1
   put state recording
   # dictate-stream starts the recorder before anything else; it stops on
-  # SIGUSR1 (flushing the last segment) and cancels on SIGUSR2.
+  # SIGUSR1 (flushing the last segment) and cancels on SIGUSR2. Until it can
+  # listen, a signal would kill it: ignored, it reads the state instead
+  # (missed_request).
   (
+    trap '' USR1 USR2
     exec 9>&-
     exec setsid "$cfg_stream" record --lang "$lang" --t0 "$t0" --mode "$mode" "${tier_args[@]}" \
       </dev/null >"$state_dir/session.log" 2>&1
@@ -165,6 +212,10 @@ stop() {
   kill -USR1 "$(get pid)" 2>/dev/null || put state idle
   unlock
   refresh_bar
+}
+
+still_transcribing() {
+  notify normal 5000 "Still transcribing the last dictation. $cfg_cancel_key cancels it (the recording is kept)."
 }
 
 cancel() {
@@ -184,13 +235,13 @@ status() {
     ((sec >= cfg_long_sec)) && class='"recording","long"'
     printf '{"text":"󰍬\\n<span size='"'"'%spx'"'"'>%02d:%02d</span>","class":[%s],"tooltip":%s}\n' \
       "$cfg_caption_px" $((sec / 60)) $((sec % 60)) "$class" \
-      "$(printf 'Dictating (%s, %s) from %s for %02d:%02d: release, or press again, to stop' \
+      "$(printf 'Dictating (%s, %s) from %s for %02d:%02d. Click to stop (or %s), right-click to cancel.' \
         "$(lang_label "$(get lang)")" "$(mode_label "$(get mode)")" "$(get input)" \
-        $((sec / 60)) $((sec % 60)) | jq -Rs .)"
+        $((sec / 60)) $((sec % 60)) "$cfg_key" | jq -Rs .)"
     ;;
   transcribing)
     printf '{"text":"󰔟","class":"transcribing","tooltip":%s}\n' \
-      "$(jq -Rn --arg k "$cfg_cancel_key" '"Transcribing the draft. Click, or \($k), to cancel (the recording is kept)"')"
+      "$(jq -Rn --arg k "$cfg_cancel_key" '"Transcribing the draft. Right-click, or \($k), to cancel (the recording is kept)."')"
     ;;
   *) printf '{"text":""}\n' ;;
   esac
@@ -200,9 +251,11 @@ status() {
 input_menu() {
   local launcher entries choice node label
   read -ra launcher <<<"${DICTATE_LAUNCHER:-vicinae dmenu -p Microphone --no-quick-look}"
-  entries=$("$cfg_stream" input --json | jq -r '
+  local auto="the newest headset, else the default input"
+  [[ ${cfg_auto_headset:-1} == 1 ]] || auto="the default input, never a headset"
+  entries=$("$cfg_stream" input --json | jq -r --arg auto "$auto" '
     .preferred as $p
-    | "Automatic: the newest headset, else the default input\(if $p == null then "  (chosen)" else "" end)\tauto",
+    | "Automatic: \($auto)\(if $p == null then "  (chosen)" else "" end)\tauto",
       (.inputs[] | "\(.label)  ·  \(if .kind == "headset" then "Bluetooth headset" else "microphone" end)\(if .name == $p then "  (chosen)" else "" end)\t\(.name)")
   ')
   choice=$(cut -f1 <<<"$entries" | "${launcher[@]}") || exit 0
@@ -211,6 +264,26 @@ input_menu() {
   [[ -n $node ]] || exit 1
   label=$("$cfg_stream" input --set "$node")
   notify low 3000 "Next dictation records from $label"
+}
+
+lang_menu() {
+  local launcher entries choice l now
+  read -ra launcher <<<"${DICTATE_LAUNCHER:-vicinae dmenu -p Language --no-quick-look}"
+  now=$(lang_choice)
+  entries=$(for l in keyboard en ar mixed; do
+    printf 'Language %s%s\t%s\n' "$(lang_name "$l")" "$([[ $l != "$now" ]] || echo "  (chosen)")" "$l"
+  done)
+  choice=$(cut -f1 <<<"$entries" | "${launcher[@]}") || exit 0
+  [[ -n $choice ]] || exit 0
+  l=$(awk -F'\t' -v c="$choice" '$1 == c { print $2; exit }' <<<"$entries")
+  [[ -n $l ]] || exit 1
+  set_lang "$l"
+}
+
+paste_last() { # from the launcher: the delay gives the focus back to the window
+  local err
+  err=$("$cfg_stream" last --delay 0.5 2>&1 >/dev/null) ||
+    notify critical 8000 "Couldn't paste: $(tail -n 1 <<<"$err")"
 }
 
 # recover_and_tell DONE FAILED ARGS...: run `recover ARGS` and say how it went.
@@ -228,24 +301,26 @@ recover_and_tell() {
   esac
 }
 
-# Launcher picker (vicinae dmenu, same pattern as Drives / Network): drafts,
-# newest first, then the mode switch; a draft opens its actions.
+# Launcher picker (vicinae dmenu, same pattern as Drives / Network): what is
+# always there first, then the drafts, newest first; a draft opens its actions.
 menu() {
   local launcher drafts entries choice line id action
   read -ra launcher <<<"${DICTATE_LAUNCHER:-vicinae dmenu -p Dictation --no-quick-look}"
   drafts=$("$cfg_stream" drafts --json) || drafts='[]'
   # "<menu line>\t<draft id or action>"
-  entries=$(jq -r '
+  entries="Paste last dictation"$'\t'"@last"
+  entries+=$'\n'"Microphone: $("$cfg_stream" input --json | jq -r '.current.label + (if .preferred then "" else " (automatic)" end)'): change"$'\t'"@input"
+  entries+=$'\n'"Language: $(lang_name "$(lang_choice)"): change"$'\t'"@lang"
+  entries+=$'\n'"Mode: $(mode_label "$(current_mode)") ($(current_mode)): switch"$'\t'"@mode"
+  entries+=$'\n'"Next dictation: work"$'\t'"@tier-work"
+  entries+=$'\n'"Next dictation: personal"$'\t'"@tier-personal"
+  entries+=$'\n'$(jq -r '
     def st: {pending: "Not delivered", interrupted: "Interrupted", done: "Delivered",
              cancelled: "Cancelled", recording: "Recording", transcribing: "Transcribing"}[.] // .;
     def mmss: (. | floor) as $s | "\($s / 60 | floor | tostring | if length < 2 then "0" + . else . end):\($s % 60 | tostring | if length < 2 then "0" + . else . end)";
     .[] | "\(.status | st)  ·  \(.duration | mmss)  ·  \(.id[5:10]) \(.id[11:13]):\(.id[13:15])  ·  \(if .words == "" then "(not transcribed yet)" else .words end)  #\(.id[-4:])\t\(.id)"
   ' <<<"$drafts")
-  entries+=$'\n'"Microphone: $("$cfg_stream" input --json | jq -r '.current.label + (if .preferred then "" else " (automatic)" end)'): change"$'\t'"@input"
-  entries+=$'\n'"Mode: $(mode_label "$(current_mode)") ($(current_mode)): switch"$'\t'"@mode"
-  entries+=$'\n'"Next dictation: work"$'\t'"@tier-work"
-  entries+=$'\n'"Next dictation: personal"$'\t'"@tier-personal"
-  choice=$(cut -f1 <<<"${entries#$'\n'}" | "${launcher[@]}") || exit 0
+  choice=$(cut -f1 <<<"$entries" | "${launcher[@]}") || exit 0
   [[ -n $choice ]] || exit 0
   line=$(awk -F'\t' -v c="$choice" '$1 == c { print; exit }' <<<"$entries")
   id=$(cut -f2 <<<"$line")
@@ -258,10 +333,11 @@ menu() {
     set_tier "${id#@tier-}"
     return
   fi
-  if [[ $id == @input ]]; then
-    input_menu
-    return
-  fi
+  case "$id" in
+  @last) paste_last && return ;;
+  @input) input_menu && return ;;
+  @lang) lang_menu && return ;;
+  esac
   action=$(printf '%s\n' "Copy text" "Type text into the focused window" \
     "Retranscribe and copy" "Discard" | "${launcher[@]}") || exit 0
   case "$action" in
@@ -290,9 +366,19 @@ press | toggle)
   recording) stop ;;
   transcribing)
     unlock
-    notify normal 5000 "Still transcribing the last dictation. $cfg_cancel_key cancels it (the recording is kept)."
+    still_transcribing
     ;;
-  *) start ;;
+  *) if [[ $cmd == toggle ]]; then start latched; else start; fi ;;
+  esac
+  ;;
+stop)
+  lock
+  case "$(current_state)" in
+  recording) stop ;;
+  transcribing)
+    unlock
+    still_transcribing
+    ;;
   esac
   ;;
 release)
@@ -320,14 +406,15 @@ file)
   }
   DICTATE_LANG=$(current_lang) exec "$cfg_stream" "$@"
   ;;
-last)
-  # From the launcher: the delay gives the focus back to the window.
-  err=$("$cfg_stream" last --delay 0.5 2>&1 >/dev/null) ||
-    notify critical 8000 "Couldn't paste: $(tail -n 1 <<<"$err")"
-  ;;
+last) paste_last ;;
 recover | drafts | discard) exec "$cfg_stream" "$@" ;;
 input)
   if [[ ${2:-} == next ]]; then
+    # Sway forgets the release of a held key once another is pressed: go on
+    # latched (the panel then says how to stop).
+    lock
+    [[ $(current_state) != recording ]] || put latched 1
+    unlock
     exec "$cfg_stream" input --next
   elif [[ -n ${2:-} ]]; then
     label=$("$cfg_stream" input --set "$2")
@@ -335,6 +422,20 @@ input)
   else
     exec "$cfg_stream" input
   fi
+  ;;
+lang)
+  case "${2:-}" in
+  "") echo "$(lang_name "$(lang_choice)"); now: $(current_lang)" ;;
+  keyboard | auto) set_lang keyboard ;;
+  *)
+    if [[ $2 == mixed || ( $2 =~ ^[a-z]+$ && $languages == *" $2 "* ) ]]; then
+      set_lang "$2"
+    else
+      echo "usage: dictate lang [keyboard|mixed|en|ar|... (a Whisper language code)]" >&2
+      exit 2
+    fi
+    ;;
+  esac
   ;;
 mode)
   case "${2:-}" in
@@ -379,7 +480,7 @@ backends)
   "$cfg_stream" drafts
   ;;
 *)
-  echo "usage: dictate press|release|toggle|cancel|mode|tier|input|status|drafts|recover|last|discard|menu|file WAV|backends" >&2
+  echo "usage: dictate press|release|toggle|stop|cancel|mode|tier|input|lang|status|drafts|recover|last|discard|menu|file WAV|backends" >&2
   exit 2
   ;;
 esac

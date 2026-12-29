@@ -196,8 +196,8 @@ class Inputs(unittest.TestCase):
 
     def test_silence_warning_names_key(self):
         self.assertEqual(ds.silence_warning("Earbuds", "Mod4+m"),
-                         ("Earbuds sends silence. Mod4+M: next mic",
-                          "No sound from Earbuds. Press Mod4+M for the next mic."))
+                         ("Earbuds sends silence. Super+M: next mic",
+                          "No sound from Earbuds. Press Super+M for the next mic."))
 
     def test_silence_warning_without_key(self):
         panel = "Earbuds sends silence. Pick another mic in “Dictation drafts” → Microphone."

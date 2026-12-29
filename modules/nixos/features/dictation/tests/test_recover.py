@@ -93,16 +93,17 @@ drafts) echo '[{{"id":"2026-01-02_030405-abcd","status":"transcribing","duration
 input) echo '{{"preferred":null,"current":{{"label":"mic"}}}}' ;;
 *) echo "dictate: {err}" >&2; exit {code} ;;
 esac""")
-        # The first list: the draft; the second: its first action (Copy text).
-        script(tmp / "pick", "head -n 1")
+        # The list: the draft, below the settings; then its action.
+        script(tmp / "pick", f"tee -a {tmp}/menu | grep -m1 -E '#abcd|^Copy text'")
         env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp), HOME=str(tmp), DICTATE_LANG="en",
                    DICTATE_LAUNCHER=str(tmp / "pick"), PATH=f"{tmp}:{os.environ['PATH']}")
         preamble = (f"set -euo pipefail; cfg_servers= cfg_local_socket= cfg_stream={tmp}/stream "
-                    f"cfg_mode=batch cfg_mode_file={tmp}/mode cfg_waybar_signal=8 cfg_overlay=1; . \"$0\"")
+                    f"cfg_mode=batch cfg_mode_file={tmp}/mode cfg_lang_file={tmp}/lang cfg_waybar_signal=8 cfg_overlay=1; . \"$0\"")
         r = subprocess.run(["bash", "-c", preamble, str(HERE / "dictate.sh"), *args], env=env,
                            capture_output=True, text=True, timeout=20)
         log = tmp / "log"
-        return r, log.read_text() if log.exists() else "", (tmp / "args").read_text()
+        return r, log.read_text() if log.exists() else "", (tmp / "args").read_text() + (
+            (tmp / "menu").read_text() if (tmp / "menu").exists() else "")
 
     def test_copy_done(self):
         self.assertIn("Copied the draft's text", self.dictate("menu")[1])
@@ -115,6 +116,12 @@ esac""")
 
     def test_copy_failure_is_an_error(self):
         self.assertIn("critical", self.dictate("menu", code=1, err="boom")[1])
+
+    def test_the_menu_starts_with_what_does_not_scroll_away(self):
+        lines = self.dictate("menu")[2].splitlines()
+        at = {k: next(i for i, x in enumerate(lines) if x.startswith(k)) for k in (
+            "Paste last dictation", "Microphone", "Language", "Mode", "Next dictation: work", "Transcribing")}
+        self.assertEqual(sorted(at, key=at.get), list(at))
 
     def test_last_pastes_after_the_launcher_closed(self):
         r, said, args = self.dictate("last")

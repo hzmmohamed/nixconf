@@ -1,16 +1,17 @@
 """dictate-overlay: live feedback for a dictation session (GTK4, layer shell).
 
-A small opaque panel at the top right, next to the vertical bar: a dot and a
+A small opaque panel at the top left (--position): a dot and a
 running timer (mm:ss; warning colour past --long-session-sec, with a note
 that it is a good moment to stop), the input level and the mic it records
 from (with a warning when that mic sends only silence), language and backend,
 the last committed text (stream mode) or the draft's progress (batch mode),
-and the transcription progress after stop. It never takes keyboard focus and
+the keys that stop and cancel, and the transcription progress and time left
+after stop. It never takes keyboard focus and
 lets pointer input through, so wtype keeps typing into the focused window.
 
 Input: one JSON object per line on stdin, sent by dictate-stream ~15 times a
-second ({t, level, speech, lang, mode, backend, tier, input, mic_key, warning, lines,
-done, total, failed, state}); EOF
+second ({t, level, speech, lang, mode, backend, tier, input, mic_key, stop_key,
+cancel_key, latched, warning, lines, done, total, failed, eta, state}); EOF
 closes it. Look: the palette CSS rendered per mode by the dictation feature
 (--css, from the theme state dir); every colour and size lives there.
 
@@ -38,7 +39,7 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 DEMO = {
     "t": 754.0, "level": 0.62, "speech": True, "lang": "EN",
     "backend": "butternut", "input": "soundcore P40i", "warning": "",
-    "mic_key": "Mod4+Mod1+m",
+    "mic_key": "Super+Alt+M", "stop_key": "Super+D", "cancel_key": "Super+Ctrl+D", "latched": True,
     "mode": "batch", "done": 3, "total": 4,
     "failed": 0, "state": "recording",
     "lines": ["Ask not what your country can do for you.",
@@ -60,10 +61,64 @@ def joined(lines):
     return out
 
 
+def left(eta):
+    """` · about 20 s left`, or nothing when it is a matter of moments."""
+    if eta is None or eta < 5:
+        return ""
+    if eta < 90:
+        return f" · about {-(-int(eta) // 10) * 10} s left"
+    return f" · about {-(-int(eta) // 60)} min left"
+
+
+def describe(msg):
+    """The panel's lines: status, warn (something needs the user) and hint
+    (the keys that work now)."""
+    state, batch = msg.get("state", "recording"), msg.get("mode") == "batch"
+    done, total = int(msg.get("done", 0)), int(msg.get("total", 0))
+    failed = int(msg.get("failed", 0))
+    recording = state == "recording"
+    if state == "typing":
+        status = "Pasting…" if batch else "Typing…"
+    elif not recording and done < total:
+        status = f"Transcribing {done + 1} of {total}{left(msg.get('eta'))}"
+    elif not recording:
+        status = "Finishing…"
+    elif batch:
+        status = (f"Draft saved · {done} of {total} parts transcribed" if total else
+                  "Recording to a draft; the text is pasted when you stop.")
+    elif done < total:
+        status = "Transcribing…"
+    else:
+        status = "" if msg.get("lines") else "Speak; text is typed at each pause."
+    warn = msg.get("warning") or "" if recording else ""
+    if failed and not warn:
+        warn = f"{failed} part{'s' if failed > 1 else ''} failed; the recording is kept"
+    stop, cancel = msg.get("stop_key"), msg.get("cancel_key")
+    hint = ""
+    if recording:
+        hint = " · ".join(x for x in (
+            (f"{stop} stops" if stop else "") if msg.get("latched") else "Let go to stop",
+            f"{cancel} cancels" if cancel else "") if x)
+    elif state == "finishing" and cancel:
+        hint = f"{cancel} cancels, the recording is kept"
+    return {"status": status, "warn": warn, "hint": hint}
+
+
+def clock(msg, since):
+    """The timer: the recording's length, standing still once it has ended."""
+    return msg.get("t", 0.0) + (since if msg.get("state", "recording") == "recording" else 0)
+
+
+# The panel keeps clear of the notifications (top right) and the battery
+# warning (top centre).
+POSITIONS = {"top-left": ("TOP", "LEFT"), "top": ("TOP",), "top-right": ("TOP", "RIGHT"),
+             "bottom-left": ("BOTTOM", "LEFT"), "bottom": ("BOTTOM",), "bottom-right": ("BOTTOM", "RIGHT")}
+
+
 class Overlay:
     def __init__(self, app, args):
         self.args = args
-        self.t_base, self.t_mono = 0.0, time.monotonic()
+        self.msg, self.t_mono = {}, time.monotonic()
         self.state = "recording"
         self.minute = 0
         self.cue_until = 0.0
@@ -88,7 +143,7 @@ class Overlay:
             LayerShell.set_namespace(win, "dictation")
             LayerShell.set_layer(win, LayerShell.Layer.OVERLAY)
             LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.NONE)
-            for edge in (LayerShell.Edge.TOP, LayerShell.Edge.RIGHT):
+            for edge in (getattr(LayerShell.Edge, e) for e in POSITIONS[args.position]):
                 LayerShell.set_anchor(win, edge, True)
                 LayerShell.set_margin(win, edge, args.margin)
 
@@ -122,13 +177,15 @@ class Overlay:
         self.older = self.label("older", lines=1, chars=width_chars)
         self.latest = self.label("latest", lines=3, chars=width_chars)
         self.status = self.label("status", lines=1, chars=width_chars)
+        self.warn = self.label("warn", lines=2, chars=width_chars)
+        self.hint = self.label("status", lines=1, chars=width_chars)
         self.note = self.label("note", lines=2, chars=width_chars)
         self.note.set_ellipsize(0)
         mins = int(args.long_session_sec // 60)
         self.note.set_text(f"Past {mins} min: a good moment to stop. "
                            "Everything so far is saved in the draft.")
         self.note.set_visible(False)
-        for w in (self.older, self.latest, self.status, self.note):
+        for w in (self.older, self.latest, self.status, self.warn, self.note, self.hint):
             root.append(w)
 
         win.connect("realize", self.on_realize)
@@ -153,7 +210,7 @@ class Overlay:
             pass
 
     def update(self, msg):
-        self.t_base, self.t_mono = msg.get("t", 0.0), time.monotonic()
+        self.msg, self.t_mono = msg, time.monotonic()
         self.state = msg.get("state", "recording")
         # Fast attack, slow release: a calm meter.
         lv = float(msg.get("level", 0.0))
@@ -162,9 +219,6 @@ class Overlay:
         parts = (msg.get("lang", ""), msg.get("tier", ""), msg.get("backend", ""))
         self.meta.set_text(" · ".join(x for x in parts if x))
         key = msg.get("mic_key")
-        if key:  # Mod4+m -> Mod4+M
-            mods, _, last = key.rpartition("+")
-            key = f"{mods}+{last.upper()}" if mods else last.upper()
         self.mic.set_text(f"Mic: {msg.get('input', '')}" + (f"   {key} ⇄" if key else ""))
         self.mic.set_visible(bool(msg.get("input")))
         lines = msg.get("lines") or []
@@ -172,44 +226,20 @@ class Overlay:
         self.older.set_visible(len(lines) > 1)
         self.latest.set_text(lines[-1] if lines else "")
         self.latest.set_visible(bool(lines))
-        done, total = int(msg.get("done", 0)), int(msg.get("total", 0))
-        failed = int(msg.get("failed", 0))
         finishing = self.state in ("finishing", "typing")
-        batch = msg.get("mode") == "batch"
-        if self.state == "typing":
-            status = "Pasting…" if batch else "Typing…"
-        elif msg.get("warning") and self.state == "recording":
-            status = msg["warning"]
-        elif finishing and done < total:
-            status = f"Transcribing {done + 1}/{total} segments…"
-        elif finishing:
-            status = "Finishing…"
-        elif batch:
-            status = ("Recording to a draft; the text is pasted when you stop."
-                      if not total else
-                      f"Draft saved · {done} of {total} segments transcribed")
-        elif done < total:
-            status = "Transcribing…"
-        elif not lines:
-            status = "Speak; text is typed at each pause."
-        else:
-            status = ""
-        if failed:
-            status += f" ({failed} failed, kept in the draft)"
-        self.status.set_text(status)
-        self.status.set_visible(bool(status))
+        for w, text in ((getattr(self, k), v) for k, v in describe(msg).items()):
+            w.set_text(text)
+            w.set_visible(bool(text))
         for w, cls in ((self.dot, "finishing"), (self.timer, "finishing")):
             (w.add_css_class if finishing else w.remove_css_class)(cls)
         self.tick()
         return False
 
-    def elapsed(self):
-        if self.state == "finishing":
-            return self.t_base
-        return self.t_base + time.monotonic() - self.t_mono
-
     def tick(self):
-        t = self.elapsed()
+        t = clock(self.msg, time.monotonic() - self.t_mono)
+        # Waiting: the dot breathes, so a slow step doesn't look frozen.
+        dim = self.state != "recording" and int(time.monotonic()) % 2 == 1
+        (self.dot.add_css_class if dim else self.dot.remove_css_class)("dim")
         self.timer.set_text(fmt(t))
         now = time.monotonic()
         m = int(t // 60)
@@ -229,6 +259,7 @@ def main():
     ap.add_argument("--css", default="")
     ap.add_argument("--width", type=int, default=320)
     ap.add_argument("--margin", type=int, default=8)
+    ap.add_argument("--position", choices=sorted(POSITIONS), default="top-left")
     ap.add_argument("--long-session-sec", type=float, default=600)
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--demo-mode", default="batch")
