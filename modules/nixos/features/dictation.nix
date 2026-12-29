@@ -24,7 +24,8 @@
 #   1. the first reachable `servers` entry: whisper.cpp `whisper-server`
 #      (dictation-server feature; butternut's RTX 3050 runs Whisper
 #      large-v3-turbo, multilingual), over the cable or the tailnet; kept
-#      warm for the session;
+#      warm for the session, and left for this machine when it fails or
+#      answers slower than speech (e.g. it lost its GPU);
 #   2. otherwise this machine: Parakeet TDT 0.6B v2 (int8 ONNX, sherpa-onnx)
 #      on the CPU for English, a session-only whisper-server with Whisper
 #      small (Vulkan iGPU or CPU) for other languages.
@@ -346,7 +347,7 @@
           whisper.cpp servers (dictation-server feature), tried in order and
           probed in parallel at each key press; the first reachable one
           transcribes the session's segments (the local engine takes over if
-          it fails mid-session). Empty or none reachable: the local engine.
+          it fails, or is slower than speech, mid-session). Empty or none reachable: the local engine.
         '';
       };
 

@@ -671,8 +671,15 @@ def free_port():
     return port
 
 
+# A server gets this long plus the segment's own length to answer. A healthy
+# one needs well under a second; one that lost its GPU still answers, but
+# slower than speech, while this machine's engine is ~10x faster than speech.
+SLOW_GRACE = 3.0
+
+
 class Backends:
-    """The session's backend: probed once, falls back to local on failure."""
+    """The session's backend: probed once, falls back to local when the
+    server fails or is slower than speech."""
 
     def __init__(self, lang, on_change=None):
         self.lang = lang
@@ -688,7 +695,7 @@ class Backends:
         if not self.ready.is_set():
             return "connecting…"
         if self.url:
-            return f"{host_label(self.url)} GPU"
+            return host_label(self.url)
         if self.lang == CFG["local_lang"]:
             return "local CPU"
         return "local iGPU" if CFG.get("whisper_model") else "no engine"
@@ -724,24 +731,15 @@ class Backends:
             self._start_local_whisper()
 
     def _start_local_whisper(self):
-        """A resident whisper-server (Vulkan iGPU) for this session only."""
+        """A resident whisper-server (Vulkan iGPU) for this session only.
+        Returns once it answers, also for a second worker that finds it
+        still loading."""
         with self.lock:
-            if self.local_whisper or self.stopped:
+            if self.stopped:
                 return
-            port = free_port()
-            # Started from a worker thread, so no PDEATHSIG: a shell holds
-            # our pipe and stops the server when it closes (session end or
-            # crash alike).
-            watchdog = 'exec 3<&0; "$@" </dev/null & p=$!; read -r _ <&3; kill $p'
-            proc = subprocess.Popen(
-                ["/bin/sh", "-c", watchdog, "sh", CFG["bin"]["whisper-server"],
-                 "--host", "127.0.0.1", "--port", str(port),
-                 "--model", CFG["whisper_model"], "--threads", str(CFG["threads"]),
-                 "--suppress-nst"],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True)
-            self.local_whisper = (proc, f"http://127.0.0.1:{port}")
-        url = self.local_whisper[1]
+            if not self.local_whisper:
+                self.local_whisper = self._spawn_local_whisper()
+        proc, url = self.local_whisper
         for _ in range(300):
             if proc.poll() is not None:
                 log("local whisper-server exited")
@@ -751,6 +749,22 @@ class Backends:
                 return
             except OSError:
                 time.sleep(0.1)
+
+    @staticmethod
+    def _spawn_local_whisper():
+        port = free_port()
+        # Started from a worker thread, so no PDEATHSIG: a shell holds
+        # our pipe and stops the server when it closes (session end or
+        # crash alike).
+        watchdog = 'exec 3<&0; "$@" </dev/null & p=$!; read -r _ <&3; kill $p'
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", watchdog, "sh", CFG["bin"]["whisper-server"],
+             "--host", "127.0.0.1", "--port", str(port),
+             "--model", CFG["whisper_model"], "--threads", str(CFG["threads"]),
+             "--suppress-nst"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        return proc, f"http://127.0.0.1:{port}"
 
     def keepalive(self):
         """Keep the server (or the local engine) from idle-stopping."""
@@ -771,6 +785,32 @@ class Backends:
         return parse_inference(json.loads(http_request(url + "/inference", "POST", body,
                                                        headers, timeout=120)))
 
+    def _remote(self, url, samples, prompt):
+        """The server's answer, or TimeoutError when it is slower than speech
+        or another segment already made the session leave it."""
+        if self.lang != CFG["local_lang"] and not CFG.get("whisper_model"):
+            return self._whisper(url, samples, prompt)  # nothing to move to
+        box, done = {}, threading.Event()
+
+        def ask():
+            try:
+                box["answer"] = self._whisper(url, samples, prompt)
+            except Exception as err:
+                box["error"] = err
+            done.set()
+
+        threading.Thread(target=ask, daemon=True).start()
+        budget = SLOW_GRACE + len(samples) / RATE
+        deadline = time.monotonic() + budget
+        while not done.wait(0.05):
+            if self.url != url:
+                raise TimeoutError("the session left this server")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"no answer in {budget:.0f} s")
+        if "error" in box:
+            raise box["error"]
+        return box["answer"]
+
     def _local(self, samples):
         if self.lang == CFG["local_lang"]:
             data = http_request("/inference", "POST", wav_bytes(samples),
@@ -779,8 +819,7 @@ class Backends:
             return json.loads(data)["text"], None
         if not CFG.get("whisper_model"):
             raise OSError(f"no local model for '{self.lang}' (needs a server)")
-        if not self.local_whisper:
-            self._start_local_whisper()
+        self._start_local_whisper()
         return self._whisper(self.local_whisper[1], samples, "")
 
     def transcribe(self, samples, prompt=""):
@@ -789,7 +828,7 @@ class Backends:
         url = self.url
         if url:
             try:
-                return self._whisper(url, samples, prompt)
+                return self._remote(url, samples, prompt)
             except (OSError, ValueError, KeyError) as err:
                 log(f"{host_label(url)} failed ({err}); local engine from now on")
                 with self.lock:
