@@ -15,6 +15,7 @@ here = root / "design/dictation-panel"
 kit = (root / "design/_kit/kit.css").read_text()
 W, H = 1536, 864
 head, rest = tpl.split("<body>", 1)
+head = head.replace("picked while you were away", "picked by the agent, to confirm")
 head = head.replace("FEATURE — design review, round 1", "Dictation — design review, round 1")
 head = re.sub(r"(/\* kit:start[\s\S]*?\*/)[\s\S]*?(/\* kit:end \*/)", lambda m: m.group(1) + "\n" + kit + "\n" + m.group(2), head)
 script = re.search(r"<script>[\s\S]*</script>", rest).group(0)
@@ -288,12 +289,16 @@ nav = ('<nav class="rv-nav"><a href="#decide">Decide</a><a href="#compare">Compa
        + "".join(f'<a href="#{v[0]}"{" class=rec" if v[0] in RECOMMENDED else ""}>{v[2]}</a>' for v in VIEWS) + '<a href="#appendix">Appendix</a></nav>')
 
 
+# Round 1 answers: 1 to 4 by the owner, 5 by the agent (not yet confirmed).
+PICKS = {1: ("A", "decided"), 2: ("A", "decided"), 3: ("A", "decided"), 4: ("yes", "decided"), 5: ("A", "agent")}
+
+
 def question(n, title, opts, why, principles, detail_items):
-    o = "".join(f'<label{" class=rec" if k == 0 else ""}><input type="radio" name="q{n}" value="{v}"><span>{t}</span>'
+    o = "".join(f'<label{" class=rec" if k == 0 else ""}><input type="radio" name="q{n}" value="{v}"{" checked" if v == PICKS[n][0] else ""}><span>{t}</span>'
                 f'{"<span class=rv-tag>Recommended</span>" if k == 0 else ""}</label>' for k, (v, t) in enumerate(opts))
     p = "".join(f'<span class="rv-principle">{x}</span>' for x in principles)
     d = "".join(f"<li>{x}</li>" for x in detail_items)
-    return (f'<article class="rv-q" data-q="{n}" data-status="open"><h3><b>{n}</b>{title}</h3><div class="rv-opts">{o}</div>'
+    return (f'<article class="rv-q" data-q="{n}" data-status="{PICKS[n][1]}"><h3><b>{n}</b>{title}</h3><div class="rv-opts">{o}</div>'
             f'<p class="rv-why" data-why>{why} {p}</p><details><summary>What it gives up, and why not the others</summary><ul class="rv-notes">{d}</ul></details></article>')
 
 
@@ -362,7 +367,7 @@ appendix = ('<section class="rv-view" id="appendix"><details><summary>Design sys
             "<li>4: the engine sends the words only in stream mode today.</li><li>All drafts shown are made up.</li></ul></details></section>")
 
 page = (head + '<body>\n<header class="rv-top"><div class="rv-wrap"><div class="rv-title"><h1>Dictation</h1>'
-        + "<span>Round 1 · 5 decisions open · design system: design/_kit/kit.css</span></div>" + nav + "</div></header>\n"
+        + "<span>Round 1 · 1 to 4 decided, 5 to confirm · design system: design/_kit/kit.css</span></div>" + nav + "</div></header>\n"
         + '<main class="rv-wrap">' + decide + compare + views + appendix + "</main>\n" + script + "\n</body>\n</html>\n")
 (here / "dictation-panel.html").write_text(page)
 print("wrote", here / "dictation-panel.html")
