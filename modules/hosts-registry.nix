@@ -129,6 +129,33 @@ in {
           port = 443;
           scheme = "https";
         }
+        # features/media-server.nix: the arr web UIs and Transmission, plain
+        # http on the tailnet (tailscale0 is trusted), Nixarr's default ports.
+        {
+          name = "sonarr";
+          port = 8989;
+        }
+        {
+          name = "radarr";
+          port = 7878;
+        }
+        {
+          name = "lidarr";
+          port = 8686;
+        }
+        {
+          name = "prowlarr";
+          port = 9696;
+        }
+        {
+          name = "bazarr";
+          port = 6767;
+        }
+        {
+          name = "transmission";
+          port = 9091;
+          path = "/transmission/web/";
+        }
       ];
       # Home build server: hazel offloads its builds here (nix.buildMachines),
       # and `deploy butternut` from hazel builds on butternut itself.

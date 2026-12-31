@@ -35,6 +35,30 @@
         {
           "name": "t3",
           "url": "https://butternut.tail1a9f7c.ts.net/"
+        },
+        {
+          "name": "sonarr",
+          "url": "http://butternut.tail1a9f7c.ts.net:8989/"
+        },
+        {
+          "name": "radarr",
+          "url": "http://butternut.tail1a9f7c.ts.net:7878/"
+        },
+        {
+          "name": "lidarr",
+          "url": "http://butternut.tail1a9f7c.ts.net:8686/"
+        },
+        {
+          "name": "prowlarr",
+          "url": "http://butternut.tail1a9f7c.ts.net:9696/"
+        },
+        {
+          "name": "bazarr",
+          "url": "http://butternut.tail1a9f7c.ts.net:6767/"
+        },
+        {
+          "name": "transmission",
+          "url": "http://butternut.tail1a9f7c.ts.net:9091/transmission/web/"
         }
       ],
       "tailnetName": "butternut"
