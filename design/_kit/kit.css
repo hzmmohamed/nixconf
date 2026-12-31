@@ -24,7 +24,11 @@
    mirroring modules/nixos/features/swayidle.nix (swaylock-effects: opaque surface disc, outline ring,
    accent key segment, clock at type.size.display, date at radius / 6) and design-tokens.nix lock.*;
    .lock-plate = the panel tokens (surface, hairline outline-variant, radius.panel, padding 12) on the
-   lock screen: NEW. Glyphs i-mail, i-music, i-bat, i-phone, i-agent, i-sun: drawn stand-ins. */
+   lock screen: NEW. Glyphs i-mail, i-music, i-bat, i-phone, i-agent, i-sun: drawn stand-ins.
+   Dictation (2027-01-01, design/dictation-panel): .dict and its parts mirror mkOverlayCss in
+   modules/nixos/features/dictation.nix (panel tokens, 320 px, meter = osd bar). NEW: .wave (the
+   last seconds of sound, accent where speech was recognised), .dict-actions. Glyph i-mic. No new
+   colour tokens. hazel shows the same roles in a wallpaper palette. */
 .app {
   --surface: light-dark(#eff1f5, #1e1e2e);
   --surface-container-low: light-dark(#e6e9ef, #181825);
@@ -304,3 +308,23 @@
 .app .lock-row .i { align-self: center; }
 .app .lock-row.needs { color: var(--warning); }
 .app .lock-row.needs .t { color: var(--warning); }
+
+/* ---- dictation panel (dictation.nix mkOverlayCss) ---- */
+.app .i-mic { --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round'%3E%3Crect x='6' y='1.5' width='4' height='8' rx='2'/%3E%3Cpath d='M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5'/%3E%3C/svg%3E"); }
+.app .dict { position: absolute; background: var(--surface); border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-panel); padding: var(--space-lg); display: flex; flex-direction: column; gap: var(--space-sm); }
+.app .dict .head { display: flex; align-items: center; gap: var(--space-md); }
+.app .dict .dot { width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--error); flex: none; }
+.app .dict .dot.wait { background: var(--fg-muted); } .app .dict .dot.done { background: var(--success); }
+.app .dict .dot.warnd { background: var(--warning); }
+.app .dict .timer { font-size: var(--size-title); font-weight: 500; }
+.app .dict .line { font-size: var(--size-caption); color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app .dict .line.warn { color: var(--warning); font-weight: 500; }
+/* NEW */
+.app .wave { display: flex; align-items: center; justify-content: flex-end; gap: 2px; height: 20px; flex: 1; min-width: 0; }
+.app .wave b { width: 2px; border-radius: var(--radius-pill); background: var(--outline-variant); flex: none; }
+.app .wave b.s { background: var(--accent); }
+.app .dict .words { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: 34px; }
+.app .dict-actions { display: flex; gap: var(--space-sm); margin-top: var(--space-sm); }
+.app .dict-actions .action { white-space: nowrap; }
+.app .dict-actions .action.main { background: var(--inverse-surface); color: var(--on-inverse-surface); border-color: var(--inverse-surface); }
