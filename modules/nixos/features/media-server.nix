@@ -240,7 +240,12 @@
     # (above the release-group tiers, ~1600–1800), so a small HEVC encode wins
     # within a resolution. Jellyfin transcodes HEVC on the GPU if needed.
     x265Score = 2000;
-    recyclarrProfile = trashId: x265TrashId: goldenRuleGroup: {
+    # TRaSH's "LQ" release-group CF lists YTS/YIFY, worldmkv, MeGusta … and
+    # scores it -10000, which rejects exactly the small (~0.7–2.5 GB) 1080p
+    # encodes the quota wants. Neutral instead: LQ groups are still outranked
+    # by every scored release tier, and "LQ (Release Title)" (upscales, cams
+    # …) keeps its -10000.
+    recyclarrProfile = trashId: x265TrashId: lqTrashId: goldenRuleGroup: {
       profile = {
         trash_id = trashId;
         reset_unmatched_scores.enabled = true;
@@ -261,32 +266,20 @@
             }
           ];
         }
+        {
+          trash_ids = [lqTrashId]; # LQ
+          assign_scores_to = [
+            {
+              trash_id = trashId;
+              score = 0;
+            }
+          ];
+        }
       ];
       custom_format_groups.skip = [goldenRuleGroup]; # [Optional] Golden Rule HD
     };
-    radarrBase = recyclarrProfile "d1d67249d3890e49bc12e275d989a7e9" "dc98083864ea246d05a42df0d05f81cc" "f8bf8eab4617f12dfdbd16303d8da245";
-    # TRaSH's "LQ" release-group CF lists YTS/YIFY and scores it -10000, which
-    # rejects exactly the small (~1.5–2.5 GB) 1080p films the quota wants.
-    # Neutral instead: LQ groups are still outranked by every scored release
-    # tier, and "LQ (Release Title)" (upscales, cams …) keeps its -10000.
-    radarrRecyclarr =
-      radarrBase
-      // {
-        custom_formats =
-          radarrBase.custom_formats
-          ++ [
-            {
-              trash_ids = ["90a6f9a284dff5103f6346090e6280c8"]; # LQ
-              assign_scores_to = [
-                {
-                  trash_id = "d1d67249d3890e49bc12e275d989a7e9";
-                  score = 0;
-                }
-              ];
-            }
-          ];
-      };
-    sonarrRecyclarr = recyclarrProfile "72dae194fc92bf828f32cde7744e51a1" "47435ece6b99a0b477caf360e79ba0bb" "158188097a58d7687dee647e04af0da3";
+    radarrRecyclarr = recyclarrProfile "d1d67249d3890e49bc12e275d989a7e9" "dc98083864ea246d05a42df0d05f81cc" "90a6f9a284dff5103f6346090e6280c8" "f8bf8eab4617f12dfdbd16303d8da245";
+    sonarrRecyclarr = recyclarrProfile "72dae194fc92bf828f32cde7744e51a1" "47435ece6b99a0b477caf360e79ba0bb" "9c11cd3f07101cdba90a2d81cf0e56b4" "158188097a58d7687dee647e04af0da3";
 
     setupScript = pkgs.writers.writePython3Bin "media-setup" {
       flakeIgnore = ["E501"];
