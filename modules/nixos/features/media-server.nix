@@ -204,36 +204,42 @@
     perMinute = gb: minutes: builtins.floor (gb * 1024.0 * 10 / minutes) / 10.0;
     movieMax = perMinute cfg.sizeCap.movieGB 120;
     episodeMax = perMinute cfg.sizeCap.episodeGB 45;
-    # One cap for every allowed quality; "preferred" (what Radarr/Sonarr rank
-    # best) at 60 % of it, so smaller wins among equals; the floor keeps junk
-    # out (TRaSH's own minimums, e.g. 50.8 MB/min for Bluray-1080p, sit above
-    # the cap and would block every Bluray encode).
-    sizes = max: floor720: floor1080:
-      map (name: {
-        inherit name max;
-        min =
-          if lib.hasSuffix "1080p" name
-          then floor1080
-          else floor720;
-        preferred = builtins.floor (max * 6) / 10.0;
-      }) ["Bluray-1080p" "WEBDL-1080p" "WEBRip-1080p" "Bluray-720p" "WEBDL-720p" "WEBRip-720p"];
-    movieSizes = sizes movieMax 4 8;
-    episodeSizes = sizes episodeMax 4 8;
-
     # Profile qualities: 1080p first, 720p as fallback; Bluray and WEB of a
     # resolution grouped, so custom-format scores (x265, release tiers) pick
-    # between them, not the source. Unlisted qualities (Remux, 2160p, HDTV,
-    # SD, BR-DISK) are disabled by Recyclarr.
-    profileQualities = [
+    # between them, not the source. Unlisted qualities (Remux, 2160p, SD,
+    # BR-DISK, HDTV except below) are disabled by Recyclarr. `extra1080`
+    # joins the 1080p group.
+    profileQualities = extra1080: [
       {
         name = "1080p";
-        qualities = ["Bluray-1080p" "WEBDL-1080p" "WEBRip-1080p"];
+        qualities = ["Bluray-1080p" "WEBDL-1080p" "WEBRip-1080p"] ++ extra1080;
       }
       {
         name = "720p";
         qualities = ["Bluray-720p" "WEBDL-720p" "WEBRip-720p"];
       }
     ];
+    movieQualities = profileQualities [];
+    # Sonarr parses some small x265 encodes (MeGusta's "1080p HEVC x265") as
+    # HDTV-1080p: allowed, under the same cap.
+    episodeQualities = profileQualities ["HDTV-1080p"];
+
+    # One cap for every allowed quality; "preferred" (what Radarr/Sonarr rank
+    # best) at 60 % of it, so smaller wins among equals; the floor (8 MB/min
+    # at 1080p, 4 at 720p) keeps junk out (TRaSH's own minimums, e.g. 50.8
+    # MB/min for Bluray-1080p, sit above the cap and would block every Bluray
+    # encode).
+    sizes = max: qualities:
+      map (name: {
+        inherit name max;
+        min =
+          if lib.hasSuffix "1080p" name
+          then 8
+          else 4;
+        preferred = builtins.floor (max * 6) / 10.0;
+      }) (lib.concatMap (g: g.qualities) qualities);
+    movieSizes = sizes movieMax movieQualities;
+    episodeSizes = sizes episodeMax episodeQualities;
 
     # TRaSH's HD profiles score x265 (HD) -10000 through the "[Optional]
     # Golden Rule HD" CF group: skip that group and score x265 (HD) up instead
@@ -245,7 +251,7 @@
     # encodes the quota wants. Neutral instead: LQ groups are still outranked
     # by every scored release tier, and "LQ (Release Title)" (upscales, cams
     # …) keeps its -10000.
-    recyclarrProfile = trashId: x265TrashId: lqTrashId: goldenRuleGroup: {
+    recyclarrProfile = qualities: trashId: x265TrashId: lqTrashId: goldenRuleGroup: {
       profile = {
         trash_id = trashId;
         reset_unmatched_scores.enabled = true;
@@ -254,7 +260,7 @@
           allowed = false;
           until_quality = "1080p";
         };
-        qualities = profileQualities;
+        inherit qualities;
       };
       custom_formats = [
         {
@@ -278,8 +284,8 @@
       ];
       custom_format_groups.skip = [goldenRuleGroup]; # [Optional] Golden Rule HD
     };
-    radarrRecyclarr = recyclarrProfile "d1d67249d3890e49bc12e275d989a7e9" "dc98083864ea246d05a42df0d05f81cc" "90a6f9a284dff5103f6346090e6280c8" "f8bf8eab4617f12dfdbd16303d8da245";
-    sonarrRecyclarr = recyclarrProfile "72dae194fc92bf828f32cde7744e51a1" "47435ece6b99a0b477caf360e79ba0bb" "9c11cd3f07101cdba90a2d81cf0e56b4" "158188097a58d7687dee647e04af0da3";
+    radarrRecyclarr = recyclarrProfile movieQualities "d1d67249d3890e49bc12e275d989a7e9" "dc98083864ea246d05a42df0d05f81cc" "90a6f9a284dff5103f6346090e6280c8" "f8bf8eab4617f12dfdbd16303d8da245";
+    sonarrRecyclarr = recyclarrProfile episodeQualities "72dae194fc92bf828f32cde7744e51a1" "47435ece6b99a0b477caf360e79ba0bb" "9c11cd3f07101cdba90a2d81cf0e56b4" "158188097a58d7687dee647e04af0da3";
 
     setupScript = pkgs.writers.writePython3Bin "media-setup" {
       flakeIgnore = ["E501"];
