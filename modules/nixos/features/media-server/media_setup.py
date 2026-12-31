@@ -24,6 +24,11 @@ Subcommands, each run by its own oneshot unit:
                 artist on Lidarr's lossy profile (no upgrades), then the
                 arrs' unused built-in profiles deleted so nothing can pick
                 them again. Never fails: logs a warning, exits 0.
+  sizes         Checks that the size caps Recyclarr was given are what
+                Radarr/Sonarr hold: Radarr's quality definitions, Sonarr 5's
+                sizes on the quality profile. Run after every Recyclarr
+                sync (its ExecStartPost); exits 1 on any mismatch, so a cap
+                that didn't land is a failed unit. Changes nothing.
   prowlarr-import  What Prowlarr's search page grabbed (no arr tracks it):
                 each finished download in its folder, hardlinked into the
                 video (Concerts) or music library by the files it holds,
@@ -700,6 +705,72 @@ def run_profiles(cfg, transport=http):
                 delete_builtin_profiles(arr, kind, pid, (seerr_keep or {}).get(kind, set()), api)
         except (ApiError, OSError, ValueError, KeyError, TypeError) as e:
             log.warning("%s: profile step failed (retried next run): %s", kind, e)
+
+
+# --- sizes: did Recyclarr's size caps land? ---------------------------------
+
+# Radarr/Sonarr store MB per minute with one decimal; a little slack for floats.
+SIZE_SLACK = 0.05
+
+
+def held_sizes(arr, size_cfg):
+    """quality name -> (min, max, preferred) as the arr holds them: Radarr's
+    (and Sonarr 4's) global quality definitions, or with `profile_api` the
+    items of quality profile `profile` (Sonarr 5 stores sizes per profile).
+    None stands for unlimited."""
+
+    def triple(x):
+        return (x.get("minSize"), x.get("maxSize"), x.get("preferredSize"))
+
+    if "profile_api" not in size_cfg:
+        return {(d.get("quality") or {}).get("name"): triple(d) for d in arr.get(f"{V3}/qualitydefinition") or []}
+    api = size_cfg["profile_api"]
+    profile = next((p for p in arr.get(f"{api}/qualityprofile") or [] if p.get("name") == size_cfg["profile"]), None)
+    if profile is None:
+        raise ApiError(0, f"quality profile '{size_cfg['profile']}' missing")
+    held = {}
+
+    def walk(items):
+        for i in items or []:
+            if i.get("quality"):
+                held[i["quality"].get("name")] = triple(i)
+            walk(i.get("items"))
+
+    walk(profile.get("items"))
+    return held
+
+
+def size_mismatches(held, wanted):
+    """What differs between `wanted` ([{name, min, max, preferred}]) and
+    `held` (held_sizes): one line each."""
+    bad = []
+    for q in wanted:
+        have = held.get(q["name"])
+        if have is None:
+            bad.append(f"{q['name']}: no size held")
+            continue
+        for field, got in zip(("min", "max", "preferred"), have):
+            if got is None or abs(got - q[field]) > SIZE_SLACK:
+                bad.append(f"{q['name']}: {field} {'unlimited' if got is None else got}, want {q[field]}")
+    return bad
+
+
+def run_sizes(cfg, transport=http, environ=os.environ):
+    """Every configured arr's sizes checked; returns the mismatches (and
+    unreachable arrs) as lines, empty when every cap is in place."""
+    failed = []
+    for kind, c in (cfg.get("sizes") or {}).items():
+        try:
+            arr = Api(c["url"], {"X-Api-Key": environ[c["api_key_env"]]}, transport)
+            bad = size_mismatches(held_sizes(arr, c), c["qualities"])
+        except (ApiError, OSError, ValueError, KeyError, TypeError) as e:
+            failed.append(f"{kind}: sizes unreadable: {e}")
+            continue
+        if bad:
+            failed += [f"{kind}: {b}" for b in bad]
+        else:
+            log.info("%s: sizes in place (%s)", kind, ", ".join(f"{q['name']} max {q['max']}" for q in c["qualities"]))
+    return failed
 
 
 # --- settings: what used to be clicked in the web UIs -----------------------
@@ -1524,7 +1595,7 @@ def run_branding(cfg, transport=http):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "settings", "jellyfin-public", "branding", "prowlarr-import", "pinchflat"])
+    parser.add_argument("command", choices=["arr-jellyfin", "seerr", "profiles", "sizes", "settings", "jellyfin-public", "branding", "prowlarr-import", "pinchflat"])
     parser.add_argument("--config", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -1550,6 +1621,12 @@ def main(argv=None):
             log.error("prowlarr-import: %s", e)
             return 1
         return 0
+
+    if args.command == "sizes":
+        failed = run_sizes(cfg)
+        for f in failed:
+            log.error("%s", f)
+        return 1 if failed else 0
 
     if args.command == "arr-jellyfin":
         failed = run_arr_jellyfin(cfg)

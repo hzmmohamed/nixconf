@@ -50,7 +50,8 @@
   # Quota policy (both homes are metered; the quota counts GB, not speed),
   # with or without the VPN: small files, not slow downloads. Size caps
   # (`sizeCap`, ~4 GB a film, ~1.5 GB an episode) through Recyclarr's
-  # quality-definition overrides, x265 1080p preferred, 720p fallback, no
+  # size overrides (Radarr: quality definitions; Sonarr 5: on the quality
+  # profile, checked after every sync), x265 1080p preferred, 720p fallback, no
   # upgrades (each one is a second download), every title on the Recyclarr
   # profiles (media-quality-profiles). Download speed uncapped by default;
   # upload ~zero, seeding stops on completion (ratio 0), public trackers only
@@ -69,7 +70,9 @@
   #                       Radarr/Sonarr default servers. Never fails; retried
   #                       daily (media-seerr-setup.timer).
   #   recyclarr           TRaSH 1080p profiles + quality definitions, daily,
-  #                       with our size caps / x265 / no-upgrade overrides.
+  #                       with our size caps / x265 / no-upgrade overrides;
+  #                       then `media-setup sizes` checks the caps are what
+  #                       Radarr/Sonarr hold (fails the unit otherwise).
   #   media-quality-profiles  after every Recyclarr sync (and boot): titles,
   #                       import lists and Seerr servers onto the Recyclarr
   #                       profiles, artists onto Lidarr's lossy "Standard"
@@ -214,6 +217,8 @@
           else floor720;
         preferred = builtins.floor (max * 6) / 10.0;
       }) ["Bluray-1080p" "WEBDL-1080p" "WEBRip-1080p" "Bluray-720p" "WEBDL-720p" "WEBRip-720p"];
+    movieSizes = sizes movieMax 4 8;
+    episodeSizes = sizes episodeMax 4 8;
 
     # Profile qualities: 1080p first, 720p as fallback; Bluray and WEB of a
     # resolution grouped, so custom-format scores (x265, release tiers) pick
@@ -513,6 +518,26 @@
       });
 
     # Prowlarr's grabs (download_clients) into the libraries.
+    # What `media-setup sizes` expects Radarr/Sonarr to hold once Recyclarr
+    # ran: the same lists Recyclarr gets, read with the API keys from
+    # Recyclarr's own environment.
+    sizesConfig = pkgs.writers.writeJSON "media-sizes.json" {
+      sizes = {
+        radarr = {
+          url = "http://127.0.0.1:${toString (arrPort "radarr")}";
+          api_key_env = "RADARR_API_KEY";
+          qualities = movieSizes;
+        };
+        sonarr = {
+          url = "http://127.0.0.1:${toString (arrPort "sonarr")}";
+          api_key_env = "SONARR_API_KEY";
+          profile = sonarrProfile;
+          profile_api = "/api/v5";
+          qualities = episodeSizes;
+        };
+      };
+    };
+
     prowlarrImportConfig = pkgs.writers.writeJSON "media-prowlarr-import.json" {
       prowlarr_import = {
         src = "${cfg.mediaDir}/torrents/prowlarr";
@@ -800,7 +825,7 @@
               api_key = "!env_var RADARR_API_KEY";
               quality_definition = {
                 type = "movie";
-                qualities = sizes movieMax 4 8;
+                qualities = movieSizes;
               };
               quality_profiles = [radarrRecyclarr.profile]; # HD Bluray + WEB
               inherit (radarrRecyclarr) custom_formats custom_format_groups;
@@ -808,11 +833,19 @@
             sonarr.series = {
               base_url = "http://127.0.0.1:${toString (arrPort "sonarr")}";
               api_key = "!env_var SONARR_API_KEY";
-              quality_definition = {
-                type = "series";
-                qualities = sizes episodeMax 4 8;
-              };
-              quality_profiles = [sonarrRecyclarr.profile]; # WEB-1080p
+              # Sonarr 5 keeps sizes on each quality profile, and Recyclarr
+              # then prefers the TRaSH profile's own size reference over an
+              # instance-wide `quality_definition`, silently: the caps sit
+              # on the profile itself.
+              quality_profiles = [
+                (sonarrRecyclarr.profile
+                  // {
+                    quality_definition = {
+                      type = "series";
+                      qualities = episodeSizes;
+                    };
+                  })
+              ]; # WEB-1080p
               inherit (sonarrRecyclarr) custom_formats custom_format_groups;
             };
           };
@@ -998,18 +1031,25 @@
           ExecStart = "${lib.getExe setupScript} profiles --config ${setupConfig}";
         };
       };
-      systemd.services.recyclarr.unitConfig.OnSuccess = ["media-quality-profiles.service"];
+      # After each sync: the caps must be what Radarr/Sonarr hold, or the
+      # unit fails (`systemctl --failed`) instead of a sync that "succeeded"
+      # without them. `journalctl -u recyclarr` shows the check either way.
+      systemd.services.recyclarr = {
+        unitConfig.OnSuccess = ["media-quality-profiles.service"];
+        serviceConfig.ExecStartPost = "${lib.getExe setupScript} sizes --config ${sizesConfig}";
+      };
 
       # Recyclarr only runs on its daily timer, so a deploy that changes its
       # config (size caps, scores) took up to a day to reach Radarr/Sonarr.
       # This stays active and is restarted by a deploy whenever the Recyclarr
-      # config differs, kicking off one sync right away.
+      # config (or what its size check expects) differs, kicking off one sync
+      # right away.
       systemd.services.recyclarr-on-change = {
         description = "Run Recyclarr once when its configuration changed";
         after = ["sonarr-api.service" "radarr-api.service"];
         wants = ["sonarr-api.service" "radarr-api.service"];
         wantedBy = ["multi-user.target"];
-        restartTriggers = [(builtins.toJSON config.nixarr.recyclarr.configuration)];
+        restartTriggers = [(builtins.toJSON config.nixarr.recyclarr.configuration) sizesConfig];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
