@@ -26,7 +26,11 @@ and `cancelled` drafts are compressed to Opus and pruned after keep_days.
   dictate-stream drafts [--json]
   dictate-stream recover [ID | --latest] [--type | --copy] [--all] [--fresh]
                         (exit 3: still running; --copy takes the text so far)
-  dictate-stream last   paste the newest dictation again
+  dictate-stream act paste|retry|again|last|mic [ID] [--show] [--delay S] [--lang L]
+                        what the panel's buttons and the launcher do; says how
+                        it went as a panel message (on stdout, or --show: in a
+                        panel of its own)
+  dictate-stream play ID         play the recording; again: stop it
   dictate-stream discard ID
   dictate-stream prune [--check]   prune old drafts; --check: notify pending
   dictate-stream push [--all | ID] upload delivered drafts to the training lab
@@ -328,12 +332,13 @@ def key_label(key):
 
 
 def silence_warning(mic, key):
-    """(panel text, notification text) for a mic that sends only zeros."""
+    """(panel text, its second line, notice) for a mic that sends only zeros.
+    The panel names the key to the next mic itself."""
     if key:
-        return (f"{mic} sends silence. {key_label(key)}: next mic",
+        return ("The mic sends only silence.", mic,
                 f"No sound from {mic}. Press {key_label(key)} for the next mic.")
-    panel = f"{mic} sends silence. Pick another mic in “Dictation drafts” → Microphone."
-    return panel, f"No sound from {mic}. {panel}"
+    pick = "Pick another in “Dictation” in the launcher."
+    return "The mic sends only silence.", pick, f"No sound from {mic}. {pick}"
 
 
 def publish_live(inp, pid=None):
@@ -1005,7 +1010,8 @@ def paste_text(text):
 
 
 def deliver(text, how=None):
-    """Type / paste / copy / print `text`; how it got out, or None."""
+    """Type / paste / copy / print `text`; how it got out ("clipboard": the
+    window didn't take it, so it was copied), or None."""
     mode = how or CFG["output"]
     if mode == "none":
         return "none"
@@ -1022,20 +1028,162 @@ def deliver(text, how=None):
         subprocess.run([CFG["bin"]["wtype"], "--", text], check=True, timeout=180)
         return "typed"
     except (OSError, subprocess.SubprocessError):
-        if copy_text(text):
-            notify(f"Couldn't type; copied to the clipboard: {text[:200]}")
-            return "clipboard"
-        return None
+        return "clipboard" if copy_text(text) else None
 
 
-def copy_for_later(text):
-    """The focus left the window the dictation is for: never type into
-    another one. How it got out, like deliver()."""
-    if not copy_text(text):
-        return None
-    notify("You moved to another window, so the text was copied, not typed. "
-           "Paste it where it belongs.", "normal", 8000)
-    return "clipboard"
+def app_name(app):
+    """What the launcher calls the app of a window (its app_id): "T3 Code"."""
+    if not app:
+        return ""
+    data = [os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")]
+    data += (os.environ.get("XDG_DATA_DIRS") or "").split(":")
+    for folder in (os.path.join(d, "applications") for d in data if d):
+        try:
+            entry = next((n for n in os.listdir(folder) if n.lower() == app.lower() + ".desktop"), None)
+            if entry:
+                with open(os.path.join(folder, entry), encoding="utf-8") as f:
+                    app = next(line[5:].strip() for line in f if line.startswith("Name="))
+                    return app[:1].upper() + app[1:]
+        except (OSError, StopIteration, ValueError):
+            pass
+    last = app.rsplit(".", 1)[-1]
+    return last[:1].upper() + last[1:]
+
+
+def ending(kind, draft="", app="", text="", stopped="", mic="", failed=0, total=0,
+           dead_mic=False, moved=True):
+    """What the panel says when a dictation (or one of its buttons) is done:
+    {title, body, right, dot, ms, buttons}. Good news leaves by itself (`ms`);
+    trouble stays, with its fix as a button. `stopped`: why the session
+    ended without being asked to."""
+    why = f"Stopped by itself: {stopped}." if stopped else ""
+    fix = {"paste": ("Paste here", ["paste", draft]), "rest": ("Paste the rest", ["paste", draft]),
+           "retry": ("Try again", ["retry", draft]), "again": ("Try again", ["again", draft]),
+           "mic": ("Next mic", ["mic"])}
+
+    def e(title, body="", dot="warnd", buttons=(), ms=None, right=""):
+        if dead_mic and not buttons:
+            buttons, ms = ["mic"], None
+        shown = [{"label": fix[b][0], "do": fix[b][1]} for b in buttons]
+        out = {"title": title, "body": body, "right": right, "dot": dot,
+               "buttons": shown + [{"label": "Close"}] if shown else []}
+        return out | {"ms": 10000 if stopped else ms} if ms else out
+
+    if kind in ("pasted", "typed"):
+        n = len(text.split())
+        return e(kind.capitalize() + (f" into {app}" if app else ""), why or text, "done", ms=3000,
+                 right=f"{n} word{'s' if n != 1 else ''}")
+    if kind == "copied":
+        return e("Copied, not pasted", why or ("You moved to another window." if moved else
+                                               "The window didn't take it."), buttons=["paste"])
+    if kind == "missing":
+        return e(f"{failed} of {total} parts are missing" if total > 1 else "The text is missing",
+                 "The recording is safe. " + ("The rest was typed." if app else "Nothing was pasted."),
+                 buttons=["retry", "rest"] if text else ["retry"])
+    if kind == "empty":
+        return e("No words recognised", why or "The recording is safe.", buttons=["again"])
+    if kind == "undelivered":
+        return e("Couldn't paste", "The text is kept.", buttons=["paste"])
+    if kind == "again":
+        return e("Transcribed again", text, "done", buttons=["paste"])
+    if kind == "nothing":
+        if dead_mic:
+            return e("No sound from the mic", f"{mic}: check that it is on and not muted.")
+        return e("Nothing heard", why or f"From {mic or 'the mic'}.", "wait", ms=4000)
+    if kind == "cancelled":
+        return e("Cancelled", f"The recording is kept for {CFG['keep_days']} days.", "wait", ms=3000)
+    return e(*{"working": ("One moment…", "", "wait"),
+               "running": ("Still being transcribed", "It is pasted when it is ready.", "wait", (), 5000),
+               "none": ("Nothing to paste", "There is no dictation yet.", "wait", (), 5000),
+               "gone": ("This recording is gone", "", "wait", (), 5000),
+               "no-mic": ("No microphone", "Connect the headset, then dictate again.", "warnd", (), 8000),
+               "mic": ("Next dictation", f"Records from {mic}.", "done", (), 4000),
+               "broken": ("That didn't work", "The recording is safe: open “Dictation” in the launcher.",
+                          "warnd", (), 10000)}[kind])
+
+
+# The command behind the panel's buttons (the config comes with the environment).
+ACT = [os.path.abspath(sys.argv[0]), "act"]
+PANEL_PID = os.path.join(STATE_DIR, "panel")
+PANEL = None  # this process's panel
+
+
+class Panel:
+    """dictate-overlay, one at a time. It outlives this process while it shows
+    an ending; a new one takes its place."""
+
+    def __init__(self):
+        global PANEL
+        PANEL, self.proc, self.lock = self, None, threading.Lock()
+        os.makedirs(STATE_DIR, exist_ok=True)
+        try:
+            with open(PANEL_PID) as f:
+                old = int(f.read())
+            with open(f"/proc/{old}/cmdline", "rb") as f:
+                if b"dictate-overlay" in f.read():
+                    os.kill(old, signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+        try:
+            argv = shlex.split(CFG["bin"]["overlay"])
+            argv += ["--css", CFG["overlay"]["css"],
+                     "--long-session-sec", str(CFG["overlay"]["long_session_sec"])]
+            with open(os.path.join(STATE_DIR, "overlay.log"), "w") as err:
+                self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err)
+            with open(PANEL_PID, "w") as f:
+                f.write(str(self.proc.pid))
+        except (KeyError, OSError) as err:
+            log(f"overlay: {err}")
+
+    def up(self):
+        return bool(self.proc and self.proc.stdin and self.proc.poll() is None)
+
+    def send(self, msg):
+        """False: nobody sees it."""
+        line = (json.dumps(msg, ensure_ascii=False) + "\n").encode()
+        with self.lock:
+            if not self.up():
+                return False
+            try:
+                self.proc.stdin.write(line)
+                self.proc.stdin.flush()
+                return True
+            except (OSError, ValueError):
+                return False
+
+    def close(self):
+        with self.lock:
+            if self.proc and self.proc.stdin:
+                try:
+                    self.proc.stdin.close()
+                except OSError:
+                    pass
+                self.proc.stdin = None
+
+
+def tell(e, last=True):
+    """Show an ending in the panel, or without one as a notice (a paste that
+    worked needs none)."""
+    seen = bool(PANEL and PANEL.send({"ending": dict(e, act=ACT)}))
+    if PANEL and last:
+        PANEL.close()
+    if seen or not last or (e["dot"] == "done" and e.get("ms") == 3000):
+        return
+    fix = [b["do"][0] for b in e["buttons"] if b.get("do")]
+    lost = bool({"retry", "again"} & set(fix))
+    notify(f"{e['title']}. {e['body']}" + (" Open “Dictation” in the launcher." if lost else ""),
+           "critical" if lost else "normal", 0 if lost else 8000)
+
+
+def stop_sound():
+    """The session stopped without being asked to: the user may be talking and
+    looking elsewhere."""
+    if CFG.get("stop_sound"):
+        try:
+            subprocess.Popen([CFG["bin"]["pw-play"], "--volume", "0.5", CFG["stop_sound"]],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (KeyError, OSError) as err:
+            log(f"sound: {err}")
 
 
 def journal_append(sid, text, when=None, note=""):
@@ -1078,12 +1226,12 @@ class Bar:
                 self.pid = None
 
 
-def write_input(label):
-    """The session's mic, for the bar tooltip."""
+def write_fact(name, value):
+    """The session's mic (`input`) and computer (`backend`), for the bar tooltip."""
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
-        with open(os.path.join(STATE_DIR, "input"), "w") as f:
-            f.write(label)
+        with open(os.path.join(STATE_DIR, name), "w") as f:
+            f.write(value)
     except OSError:
         pass
 
@@ -1365,25 +1513,33 @@ def find_draft(ident):
     raise SystemExit(f"dictate: {'no' if not hits else 'more than one'} draft matches '{ident}'")
 
 
+def touched(d):
+    try:
+        return os.path.getmtime(d.file("meta.json"))
+    except OSError:
+        return os.path.getmtime(d.path)
+
+
+def kept_until(d, keep_days=None):
+    """When a delivered or cancelled draft is deleted; None: not before it is
+    delivered. With a training lab (lab_url), a delivered draft not uploaded
+    yet is kept until unsent_days: butternut being off must not lose it."""
+    if d.status not in TERMINAL:
+        return None
+    days = CFG["keep_days"] if keep_days is None else keep_days
+    if CFG.get("lab_url") and d.status == "done" and not d.meta.get("uploaded"):
+        days = max(days, CFG.get("unsent_days", 30))
+    return touched(d) + days * 86400
+
+
 def prune(keep_days=None):
-    """Drop delivered/cancelled drafts older than keep_days, and empty ones.
-    With a training lab (lab_url), a delivered draft not uploaded yet is kept
-    until unsent_days: butternut being off must not lose it."""
-    keep = CFG["keep_days"] if keep_days is None else keep_days
-    unsent = CFG.get("unsent_days", 30)
+    """Drop what is past kept_until(), and empty drafts."""
     now = time.time()
     removed = 0
     for d in list_drafts():
-        st = d.status
-        try:
-            age = now - os.path.getmtime(d.file("meta.json"))
-        except OSError:
-            age = now - os.path.getmtime(d.path)
-        empty = st == "interrupted" and d.duration() < 0.5 and not d.commits()
-        limit = keep
-        if CFG.get("lab_url") and st == "done" and not d.meta.get("uploaded"):
-            limit = max(keep, unsent)
-        if (st in TERMINAL and age > limit * 86400) or (empty and age > 60):
+        until = kept_until(d, keep_days)
+        empty = d.status == "interrupted" and d.duration() < 0.5 and not d.commits()
+        if (until and until < now) or (empty and now - touched(d) > 60):
             d.discard()
             removed += 1
     prune_journal(now)
@@ -1438,8 +1594,7 @@ def push(d, url, timeout=10):
 def attention_notice(exclude=None):
     n = len([d for d in list_drafts() if d.needs_attention and d.path != exclude])
     if n:
-        notify(f"{n} dictation draft{'s' if n > 1 else ''} not delivered: open "
-               "“Dictation drafts” in the launcher, or run `dictate recover --latest --type`.",
+        notify(f"{n} dictation{'s' if n > 1 else ''} not pasted yet: open “Dictation” in the launcher.",
                "normal", 10000)
     return n
 
@@ -1473,45 +1628,34 @@ class Session:
         self.held = ""  # stream: text waiting for the focus to come back
         self.held_ids = []  # its segments
         self.told_held = False
+        self.told_clipboard = False
         self.texts = []  # every transcribed segment, in order
-        self.lines = []  # last committed texts (overlay, stream mode)
+        self.lines = []  # last committed texts (panel)
         self.failures = 0
-        self.error = None  # why the session stopped itself (no sound, no audio)
+        self.stopped = ""  # why the session ended without being asked to
+        self.dead_mic = False  # because the mic gave no sound
         self.cancelled = False
         self.latencies = []
         self.waiting_audio = 0  # samples not transcribed yet
         self.spent = [0.0, 0]  # seconds of work, samples: the engine's speed
         self.recorded = None  # length of the recording once it has ended
-        self.quiet = False  # stopped because nothing was said
-        self.quiet_note = ""
+        self.quiet_note = ("", "")
         self.work = queue.Queue()
         self.workers = [threading.Thread(target=self._worker, daemon=True)
                         for _ in range(CFG["workers"])]
         for w in self.workers:
             w.start()
-        self.overlay = None
-        self.ov_lock = threading.Lock()
-        if overlay and CFG["bin"].get("overlay"):
-            self._spawn_overlay()
+        self.panel = Panel() if overlay and CFG["bin"].get("overlay") else None
         self.level = 0.0
         self.speaking = False
-        self.warning = ""
+        self.warning = ("", "")  # the mic is silent: text, second line
         self.state = "recording"
         threading.Thread(target=self.backends.probe, daemon=True).start()
 
-    # overlay ---------------------------------------------------------------
-    def _spawn_overlay(self):
-        try:
-            argv = shlex.split(CFG["bin"]["overlay"])
-            argv += ["--css", CFG["overlay"]["css"],
-                     "--long-session-sec", str(CFG["overlay"]["long_session_sec"])]
-            self.overlay = subprocess.Popen(
-                argv,
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                stderr=open(os.path.join(STATE_DIR, "overlay.log"), "w"),
-                preexec_fn=set_pdeathsig)
-        except OSError as err:
-            log(f"overlay: {err}")
+    # panel -----------------------------------------------------------------
+    def seen(self):
+        """Whether a panel shows the warnings (else: notices)."""
+        return bool(self.panel and self.panel.up())
 
     def eta(self):
         """Seconds until everything is transcribed at the speed seen, or None."""
@@ -1532,38 +1676,32 @@ class Session:
                 self.draft.save(backend=self.backends.label)
             except OSError:
                 pass
+            write_fact("backend", self.backends.label)
         self.push()
 
     def push(self):
-        ov = self.overlay
-        if not ov or ov.poll() is not None:
+        if not self.seen():
             return
+        warning, more = self.warning if self.warning[0] else self.quiet_note
         with self.lock:
             msg = {"t": round(time.time() - self.t0, 2) if self.recorded is None else self.recorded, "level": round(self.level, 3),
-                   "speech": self.speaking, "lang": "Mixed" if self.lang == "auto" else self.lang.upper(), "mode": self.mode,
-                   "backend": self.backends.label, "input": self.input,
+                   "speech": self.speaking, "lang": self.lang, "mode": self.mode,
                    "mic_key": key_label(CFG.get("mic_key") or ""), "eta": self.eta(),
                    "stop_key": CFG.get("stop_key"), "cancel_key": CFG.get("cancel_key"),
                    "latched": os.path.exists(os.path.join(STATE_DIR, "latched")),
-                   "warning": self.warning or self.quiet_note, "tier": self.draft.meta.get("tier", "personal"),
-                   "lines": self.lines[-3:] if self.mode == "stream" else [],
+                   "warning": warning, "more": more, "silent": bool(self.warning[0]), "tier": self.draft.meta.get("tier", "personal"),
+                   "lines": self.lines[-3:],
                    "done": self.next_commit, "total": self.next_index,
                    "failed": self.failures, "state": self.state}
-        line = (json.dumps(msg, ensure_ascii=False) + "\n").encode()
-        with self.ov_lock:
-            try:
-                ov.stdin.write(line)
-                ov.stdin.flush()
-            except (OSError, ValueError):
-                self.overlay = None
+        self.panel.send(msg)
 
-    def close_overlay(self):
-        if self.overlay:
-            with self.ov_lock:
-                try:
-                    self.overlay.stdin.close()
-                except OSError:
-                    pass
+    def tell(self, kind, **facts):
+        """The last thing the user sees of this session."""
+        if self.draft.meta["source"] == "mic":
+            tell(ending(kind, draft=self.draft.id, stopped=self.stopped, mic=self.input,
+                        dead_mic=self.dead_mic, **facts))
+        elif self.panel:
+            self.panel.close()
 
     # audio in --------------------------------------------------------------
     def submit(self, seg, now_wall):
@@ -1645,7 +1783,11 @@ class Session:
                 else:
                     out, self.held = self.held, ""
                     earlier, self.held_ids = self.held_ids, []
-                    if deliver(out):
+                    how = deliver(out)
+                    if how == "clipboard" and not self.told_clipboard:
+                        self.told_clipboard = True
+                        notify("The window doesn't take typed text: it was copied instead.")
+                    if how:
                         self.typed += out
                         delivered = True
                     else:
@@ -1691,14 +1833,15 @@ class Session:
     def cancel(self):
         self.cancelled = True
         self._stop_workers()
-        self.close_overlay()
         self.draft.close_audio()
         if self.draft.duration() < 0.5 and not self.texts:
             self.draft.discard()
+            if self.panel:
+                self.panel.close()
             return
         self.draft.save(status="cancelled", duration=round(self.draft.duration(), 2))
-        notify(f"Cancelled; the recording is kept for {CFG['keep_days']} days in "
-               "“Dictation drafts”.", "low", 4000)
+        self.stopped = ""
+        self.tell("cancelled")
 
     def conclude(self):
         """After drain: deliver (batch), then mark the draft done or pending.
@@ -1710,28 +1853,35 @@ class Session:
         n = self.next_index
         duration = round(d.duration(), 2)
         if n == 0:
-            self.close_overlay()
             d.discard()  # no speech: nothing worth keeping
-            if d.meta["source"] == "mic" and not self.error and not self.quiet:
-                notify(f"Nothing heard from {self.input or 'the mic'}", "normal", 4000)
+            self.tell("nothing")
             return "empty"
         reason = None
+        here = focused_window()
+        app = app_name(here["app"])
+        away = self.target is not None and here["id"] != self.target
+        said = ("typed", {"app": app, "text": self.typed})
         if self.failures:
             reason = f"{self.failures} of {n} segments failed"
+            waiting = [c for c in d.commits() if c.get("text") and not c.get("delivered")]
+            said = ("missing", {"failed": self.failures, "total": n, "app": app if self.typed else "",
+                                "text": join_texts(c["text"] for c in waiting)})
         elif self.mode == "batch":
             text = join_texts(self.texts)
             if not text:
-                reason = "the transcript is empty"
+                reason, said = "the transcript is empty", ("empty", {})
             else:
                 with self.lock:
                     self.state = "typing"
                 self.push()
                 # Batch pastes the whole text at once (typing it trickles in).
-                if self.away():
-                    how = copy_for_later(text)
+                if away:  # the text is for another window: never paste it here
+                    how = "clipboard" if copy_text(text) else None
                 else:
                     how = deliver(text + (" " if CFG["append_space"] else ""),
                                   "paste" if CFG["output"] in ("type", "paste") else None)
+                said = {None: ("undelivered", {}), "clipboard": ("copied", {"moved": away})}.get(
+                    how, ("pasted", {"app": app, "text": text}))
                 if how:
                     d.set_commits([dict(c, delivered=True) for c in d.commits()])
                     d.save(delivered=how)
@@ -1741,28 +1891,28 @@ class Session:
                     reason = "couldn't type or copy the text"
         elif self.held:
             text = self.held.strip()
-            how = copy_for_later(text)
+            how = "clipboard" if copy_text(text) else None
+            said = ("copied", {}) if how else ("undelivered", {})
             if how:
                 self._mark_delivered(self.held_ids)
-                d.save(delivered=how)
+                d.save(delivered=how, held=self.held_ids)
                 if self.journal:
                     journal_append(self.sid, text)
             else:
                 reason = "couldn't copy the text"
-        elif self.typed and CFG["append_space"] and not self.away():
+        elif not self.typed:
+            said = ("empty", {})
+        elif CFG["append_space"] and not away:
             deliver(" ")
-        self.close_overlay()
         if reason:
             d.save(status="pending", complete=True, error=reason, duration=duration)
-            if d.meta["source"] == "mic":
-                notify(f"Draft not delivered ({reason}); the recording is saved. Open "
-                       "“Dictation drafts” in the launcher, or run "
-                       "`dictate recover --latest --type`.", "critical", 0)
+            self.tell(said[0], **said[1])
             return "pending"
         if d.meta["source"] == "file":
             d.discard()
         else:
             d.save(status="done", complete=True, error=None, duration=duration)
+        self.tell(said[0], **said[1])
         return "done"
 
 
@@ -1800,8 +1950,9 @@ def cmd_record(args):
     if rec is None:
         write_state("idle")
         Bar().refresh()
-        notify("No microphone connected: connect the headset, then dictate again.",
-               "critical", 0)
+        if CFG["overlay"]["enable"]:
+            Panel()
+        tell(ending("no-mic"))
         return
 
     def on_signal(sig, _frame):
@@ -1833,7 +1984,8 @@ def cmd_record(args):
                          tier=tier_for(app, CFG.get("work_apps", []), args.tier))
     mic = INPUT["label"]
     draft.save(input=mic)
-    write_input(mic)
+    write_fact("input", mic)
+    write_fact("backend", "")
     try:  # a switch left from an earlier session isn't ours
         os.unlink(SWITCH_FILE)
     except OSError:
@@ -1855,7 +2007,7 @@ def cmd_record(args):
         notify(f"Listening ({lang.upper()}) on {mic}…", "low", 3000)
     if tell_missing(INPUT):
         notify(f"{INPUT['note'].capitalize()}; using {mic}. Change it in "
-               "“Dictation drafts” → Microphone.", "normal", 5000)
+               "“Dictation” in the launcher.", "normal", 5000)
     # A mic that gives pure zeros (a headset playing for another device, a
     # Bluetooth controller that delivers no HFP audio, a filter fed by one):
     # warn after 3 s, naming the key to the next mic.
@@ -1881,13 +2033,19 @@ def cmd_record(args):
     def give_up(why):
         if stop["why"] is None:
             stop["why"] = "error"
-            sess.error = (f"Stopped: {why}. Check the mic (connected, not muted, "
-                          "not busy with another device) or pick another in "
-                          "“Dictation drafts” → Microphone.")
-            try:
-                rec.terminate()
-            except OSError:
-                pass
+            sess.dead_mic = True
+            by_itself(why)
+
+    def by_itself(why):
+        """The session stops without being asked to: heard now, explained at
+        its end."""
+        sess.stopped = why
+        log(f"stopped by itself: {why}")
+        stop_sound()
+        try:
+            rec.terminate()
+        except OSError:
+            pass
 
     while True:
         ready, _, _ = select.select([fd], [], [], 1.0)
@@ -1899,15 +2057,15 @@ def cmd_record(args):
             sess.input = mic
             draft.save(input=mic)  # the draft names the last mic
             publish_live(INPUT)
-            write_input(mic)
+            write_fact("input", mic)
             heard = False
             started = last_sound = last_data = now
             quiet_from = seg.pos
-            sess.warning = ""
+            sess.warning = ("", "")
             sess.push()
         if not ready:
             if quiet_sec and now - last_data >= quiet_sec:
-                give_up(f"no audio from {mic} for {quiet_sec} s")
+                give_up(f"no sound from {mic}")
             continue
         data = os.read(fd, 4096)
         if not data:
@@ -1920,13 +2078,14 @@ def cmd_record(args):
         if not heard:
             if data.count(0) != len(data):
                 heard = True
-                if sess.warning:
-                    sess.warning = ""
-            elif now - started >= 3 and not sess.warning:
-                sess.warning, note = silence_warning(mic, CFG.get("mic_key"))
-                notify(note, "normal", 8000)
+                sess.warning = ("", "")
+            elif now - started >= 3 and not sess.warning[0]:
+                text, more, note = silence_warning(mic, CFG.get("mic_key"))
+                sess.warning = (text, more)
+                if not sess.seen():
+                    notify(note, "normal", 8000)
         if quiet_sec and now - last_sound >= quiet_sec:
-            give_up(f"{mic} sent only silence for {quiet_sec} s")
+            give_up(f"no sound from {mic}")
         n = len(pending) // BYTES_PER_FRAME * BYTES_PER_FRAME
         frames, pending = pending[:n], pending[n:]
         for k in range(0, n, BYTES_PER_FRAME):
@@ -1940,17 +2099,16 @@ def cmd_record(args):
         # Audio time, not wall time: the pipe may still hold unread audio.
         quiet = (seg.pos - quiet_from) / RATE
         what, left = quiet_check(speech_seen, quiet) or (None, None)
-        sess.quiet_note = {"countdown": f"No speech: stops in {left} s",
-                           "notice": "Still recording, but no speech"}.get(what, "")
-        if what == "notice" and not told_quiet:
+        sess.quiet_note = {"countdown": (f"No speech: stops in {left} s.",
+                                         "What you said so far is pasted." if speech_seen else ""),
+                           "notice": ("Still recording, but no speech.", "")}.get(what, ("", ""))
+        if what == "notice" and not told_quiet and not sess.seen():
             told_quiet = True
             notify(f"Still recording, but no speech for {int(quiet)} s. "
                    f"{CFG.get('stop_key') or 'Press again'} to stop.", "normal", 8000)
         elif what == "stop" and stop["why"] is None:
-            stop["why"], sess.quiet = "stop", True
-            rest = "" if speech_seen else " Nothing was recorded."
-            notify(f"Stopped after {int(quiet)} s without speech.{rest}", "normal", 8000)
-            rec.terminate()
+            stop["why"] = "stop"
+            by_itself(f"no speech for {int(quiet)} s")
         now = time.monotonic()
         if now - last_sync >= 2:
             draft.sync()
@@ -1971,8 +2129,7 @@ def cmd_record(args):
             last_keep = now
         if time.time() - t0 >= max_sec and stop["why"] is None:
             stop["why"] = "stop"
-            notify(f"Stopped at the {max_sec // 60} min safety limit", "normal", 5000)
-            rec.terminate()
+            by_itself(f"{max_sec // 60} min is the limit")
     rec.wait()
     clear_live(rec.pid)
     draft.sync()
@@ -1981,8 +2138,9 @@ def cmd_record(args):
         bar.refresh()
         sess.cancel()
         return
-    if draft.duration() < 0.05 and stop["why"] is None:
-        notify("Recording failed: no audio from the microphone", "critical", 6000)
+    if stop["why"] is None:  # the recorder ended on its own
+        sess.dead_mic = draft.duration() < 0.05
+        by_itself("the recording broke off")
     write_state("transcribing")
     draft.save(status="transcribing")
     sess.end_recording()
@@ -1997,9 +2155,6 @@ def cmd_record(args):
     write_state("idle")
     bar.refresh()
     log(f"{status}: {stats(sess.latencies)}")
-    if sess.error:
-        log(sess.error)
-        notify(sess.error, "critical", 0)
     if status == "done":
         draft.compress()
         if CFG.get("lab_url"):
@@ -2060,8 +2215,9 @@ def cmd_file(args):
 EXIT_RUNNING = 3  # recover: the draft's session is still running
 
 
-def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0):
-    """Transcribe what a draft has not delivered (or all of it) and deliver it."""
+def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0, target=None, echo=True):
+    """Transcribe what a draft has not delivered (or all of it), print it
+    (`echo`) and deliver it: into the window `target` only, if given."""
     commits = d.commits()
     complete = d.meta.get("complete", False) and d.status not in ("interrupted",)
     undelivered = any(not c.get("delivered") for c in commits) or not complete
@@ -2115,11 +2271,13 @@ def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0):
     text = join_texts(p[2] for p in ok if p[2])
     if failed:
         record(False)
-        d.save(status="pending", error=f"{failed} segments failed in recovery")
-        print(text)
-        log(f"{failed} of {len(pieces)} segments failed; the draft stays pending")
+        d.save(status="pending", complete=True, error=f"{failed} segments failed in recovery")
+        if echo:
+            print(text)
+        log(f"{failed} of {len(pieces)} parts failed; it stays in “Not pasted yet”")
         return False
-    print(text)
+    if echo:
+        print(text)
     if how and not text:
         record(False)
         log("there is no text in this draft")
@@ -2127,8 +2285,11 @@ def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0):
     if how:
         if delay:
             time.sleep(delay)
-        got = deliver(text + (" " if how == "type" and CFG["append_space"] else ""),
-                      how if how in ("copy", "paste") else None)
+        if target is not None and focused_window()["id"] != target:
+            got = "clipboard" if copy_text(text) else None
+        else:
+            got = deliver(text + (" " if how != "copy" and CFG["append_space"] else ""),
+                          how if how in ("copy", "paste") else None)
         if not got:
             record(False)
             d.save(status="pending", complete=True, error="couldn't type or copy the text")
@@ -2184,30 +2345,124 @@ def cmd_recover(args):
         sys.exit(EXIT_RUNNING)
 
 
-def cmd_last(args):
-    """Paste the newest dictation again, whole: its first paste missed."""
-    for d in list_drafts():
-        if d.needs_attention or (d.status == "done" and d.transcript()):
-            if not recover_draft(d, "paste", scope_all=True, delay=args.delay):
-                sys.exit(1)
+def newest_text():
+    """The newest dictation worth pasting again: its first paste missed."""
+    return next((d for d in list_drafts()
+                 if d.needs_attention or (d.status == "done" and d.transcript())), None)
+
+
+def paste_saved(d, whole):
+    """Paste a draft's text as it is: what was held back, else what was not
+    pasted yet, else (or `whole`) all of it. (how it got out, the text)."""
+    parts = sorted((c for c in d.commits() if c.get("ok") and c.get("text")), key=lambda c: c["start"])
+    held = d.meta.get("held") or []
+    owed = [] if whole else ([c for c in parts if c["i"] in held] or [c for c in parts if not c.get("delivered")])
+    text = join_texts(c["text"] for c in owed or parts)
+    if not text:
+        return "", ""
+    how = deliver(text + (" " if CFG["append_space"] else ""), "paste")
+    if how:
+        if d.status not in TERMINAL and d.meta.get("journal", True):
+            journal_append(d.meta.get("sid", d.id), text, note=" (recovered)")
+        d.set_commits([dict(c, delivered=True) if c.get("ok") else c for c in d.commits()])
+        d.save(status="done", complete=True, delivered=how, held=None, duration=round(d.duration(), 2))
+        d.compress()
+    return how, text
+
+
+def act(what, d, lang, say):
+    """One of the panel's buttons or the launcher's actions on draft `d`; the
+    ending that tells how it went."""
+    here = focused_window()
+    app = app_name(here["app"])
+    parts = d.commits()
+    unfinished = d.status == "interrupted" or not d.meta.get("complete")
+    lost = [c for c in parts if not c.get("ok")]
+    if what in ("paste", "last") and not unfinished and not (lost and (what == "last" or len(lost) == len(parts))):
+        how, text = paste_saved(d, whole=what == "last")
+        if text:
+            return ending({None: "undelivered", "clipboard": "copied"}.get(how, "pasted"),
+                          draft=d.id, app=app, text=text, moved=False)
+        return ending("empty", draft=d.id)
+    say(ending("working") | {"title": "Transcribing…", "busy": True}, last=False)
+    if what == "again":
+        if lang:
+            d.save(lang=lang)
+        ok = recover_draft(d, None, fresh=True, echo=False)
+    else:
+        ok = recover_draft(d, "paste", scope_all=what == "last", target=here["id"], echo=False)
+    before = {(c["start"], c["end"]) for c in parts if c.get("delivered") and what != "last"}
+    now = sorted(d.commits(), key=lambda c: c["start"])
+    text = join_texts(c["text"] for c in now
+                      if c.get("text") and (what == "again" or (c["start"], c["end"]) not in before))
+    lost = [c for c in now if not c.get("ok")]
+    if not ok and (lost or not now):
+        return ending("missing", draft=d.id, failed=len(lost), total=len(now), text=text)
+    if not text:
+        return ending("empty", draft=d.id)
+    if not ok:
+        return ending("undelivered", draft=d.id)
+    if what == "again":
+        d.save(error=None, held=None)
+        return ending("again", draft=d.id, text=text)
+    if d.meta.get("delivered") == "clipboard":
+        return ending("copied", draft=d.id, moved=focused_window()["id"] != here["id"])
+    return ending("pasted", app=app, text=text)
+
+
+def session_running():
+    """Whether a dictation (and its panel) is up."""
+    try:
+        with open(os.path.join(STATE_DIR, "state")) as f, open(os.path.join(STATE_DIR, "pid")) as p:
+            return f.read().strip() in ("recording", "transcribing") and alive(p.read())
+    except OSError:
+        return False
+
+
+def cmd_act(args):
+    if args.show and CFG["overlay"]["enable"] and not session_running():
+        Panel()
+
+    def say(e, last=True):
+        if args.show:
+            tell(e, last)
             return
-    log("no dictation to paste")
-    sys.exit(1)
+        try:
+            print(json.dumps({"ending": dict(e, act=ACT)}, ensure_ascii=False), flush=True)
+        except OSError:
+            pass  # the panel has gone
+
+    try:
+        if args.what == "mic":
+            mic = input_next()[0]
+            say(ending("mic", mic=mic) if mic else ending("no-mic"))
+            return
+        d = newest_text() if args.what == "last" else find_draft(args.id or "")
+        if d is None:
+            say(ending("none"))
+        elif d.status in ("recording", "transcribing"):
+            say(ending("running"))
+        else:
+            time.sleep(args.delay)  # the launcher gives the focus back
+            say(act(args.what, d, args.lang, say))
+    except SystemExit:
+        say(ending("gone"))
+    except Exception as err:
+        log(f"act {args.what}: {type(err).__name__}: {err}")
+        say(ending("broken"))
 
 
 def cmd_drafts(args):
     rows = []
     for d in list_drafts():
-        text = ""
-        try:
-            with open(d.file("transcript.txt")) as f:
-                text = f.read().strip()
-        except OSError:
-            pass
+        parts, text = d.commits(), d.transcript()
         rows.append({"id": d.id, "status": d.status, "duration": round(d.duration(), 1),
                      "mode": d.meta.get("mode"), "lang": d.meta.get("lang"),
                      "started": d.meta.get("started"), "error": d.meta.get("error"),
-                     "words": first_words(text), "path": d.path})
+                     "words": first_words(text), "path": d.path, "text": text,
+                     "app": app_name(d.meta.get("app") or ""), "tier": d.meta.get("tier", "personal"),
+                     "delivered": d.meta.get("delivered"), "kept_until": kept_until(d),
+                     "parts": len(parts), "missing": sum(not c.get("ok") for c in parts)})
     if args.json:
         print(json.dumps(rows, ensure_ascii=False))
         return
@@ -2217,6 +2472,35 @@ def cmd_drafts(args):
         words = r["words"] or ("(not transcribed)" if r["status"] != "done" else "")
         print(f"{r['id']}  {r['status']:<11} {fmt_t(r['duration'])}  {r['mode'] or '?':<6} "
               f"{(r['lang'] or '?').upper():<3} {words}")
+
+
+def cmd_play(args):
+    """Play a draft's recording; again: stop it."""
+    pid_file = os.path.join(STATE_DIR, "play")
+    try:
+        with open(pid_file) as f:
+            pid = int(f.read())
+        os.unlink(pid_file)
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            if pid_file.encode() in f.read():
+                os.kill(pid, signal.SIGTERM)
+                print("Stopped")
+                return
+    except (OSError, ValueError):
+        pass
+    import wave
+    os.makedirs(STATE_DIR, exist_ok=True)
+    samples = find_draft(args.id).samples()
+    with wave.open(pid_file + ".wav", "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes((samples * 32767).astype(np.int16).tobytes())
+    p = subprocess.Popen([CFG["bin"]["pw-play"], pid_file + ".wav"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    with open(pid_file, "w") as f:
+        f.write(str(p.pid))
+    print("Playing")
 
 
 def cmd_discard(args):
@@ -2229,22 +2513,21 @@ def cmd_discard(args):
 
 def input_next():
     """The next mic after the current one: saved for the next sessions and,
-    while a session records, its stream moved there live."""
+    while a session records, its stream moved there live. (its label or None:
+    no mic, whether it was moved live)."""
     import fcntl
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, "switch.lock"), "a") as lk:
         # One press at a time: the next press starts from this one's mic.
         fcntl.flock(lk, fcntl.LOCK_EX)
-        _input_next()
+        return _input_next()
 
 
 def _input_next():
     objs = pw_dump()
     inputs, default = list_inputs(objs)
     if not inputs:
-        notify("No microphone connected", "normal", 3000)
-        print("no microphone")
-        return
+        return None, False
     pid = live_recorder()
     live = _read_input_json(LIVE_INPUT_FILE) if pid else None
     current = (live or {}).get("name") or resolve_input(objs, preferred_input())["name"] or default
@@ -2262,9 +2545,7 @@ def _input_next():
     if moved:
         write_switch(nxt, pid)
         publish_live(nxt)  # a quick second press continues from here
-    else:
-        notify(f"Next dictation: {nxt['label']}", "low", 3000)
-    print(nxt["label"])
+    return nxt["label"], moved
 
 
 def cmd_input(args):
@@ -2274,7 +2555,10 @@ def cmd_input(args):
         print(resolve_input(pref=preferred_input())["label"])
         return
     if args.next:
-        input_next()
+        label, moved = input_next()
+        if not moved:
+            notify(f"Next dictation: {label}" if label else "No microphone connected", "low", 3000)
+        print(label or "no microphone")
         return
     objs = pw_dump()
     inputs, default = list_inputs(objs)
@@ -2335,10 +2619,16 @@ def main():
     v.add_argument("--fresh", action="store_true", help="re-transcribe everything (ignore saved text)")
     v.add_argument("--delay", type=float, default=0.0, help="wait before typing (launcher focus)")
     v.add_argument("--list", action="store_true", help=argparse.SUPPRESS)
-    la = sub.add_parser("last")
-    la.add_argument("--delay", type=float, default=0.0, help="wait before pasting (launcher focus)")
+    ac = sub.add_parser("act")
+    ac.add_argument("what", choices=["paste", "retry", "again", "last", "mic"])
+    ac.add_argument("id", nargs="?")
+    ac.add_argument("--show", action="store_true", help="say how it went in a panel (else: on stdout)")
+    ac.add_argument("--delay", type=float, default=0.0, help="wait before pasting (launcher focus)")
+    ac.add_argument("--lang", help="again: in this language")
     ls = sub.add_parser("drafts")
     ls.add_argument("--json", action="store_true")
+    pl = sub.add_parser("play", help="play a draft's recording; again: stop it")
+    pl.add_argument("id")
     x = sub.add_parser("discard")
     x.add_argument("id")
     i = sub.add_parser("input")
@@ -2355,7 +2645,7 @@ def main():
     args = ap.parse_args()
     if args.cmd == "recover" and args.list:
         args.cmd, args.json = "drafts", False
-    {"record": cmd_record, "file": cmd_file, "recover": cmd_recover, "last": cmd_last, "drafts": cmd_drafts,
+    {"record": cmd_record, "file": cmd_file, "recover": cmd_recover, "act": cmd_act, "play": cmd_play, "drafts": cmd_drafts,
      "discard": cmd_discard, "prune": cmd_prune, "input": cmd_input, "push": cmd_push}[args.cmd](args)
 
 

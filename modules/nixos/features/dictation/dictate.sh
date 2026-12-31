@@ -27,9 +27,14 @@
 #   dictate lang [keyboard|en|ar|...|mixed]
 #                      the spoken language of the next sessions: from the
 #                      keyboard layout, always that one, or several at once
-#   dictate menu       launcher picker: paste the last text again, the mic,
-#                      the language, the mode, the next tier, then the drafts
-#                      (copy / type / retranscribe / discard)
+#   dictate act paste|retry|again|last|mic [ID] [--show] [--lang L]
+#                      a button of the panel or an action of the launcher;
+#                      --show: a panel says how it went
+#   dictate play ID    play a draft's recording; again: stop it
+#   dictate menu       open the launcher's Dictation page (vicinae/extensions/
+#                      dictation): drafts with their full text, the language,
+#                      the mic, the mode and the tier of the next ones
+#   dictate settings   those settings as JSON (for the page)
 #   dictate file WAV [--stream] [--mode M] [--realtime] [--overlay]
 #                      run the pipeline on a 16-bit WAV and print the text
 #                      (--stream: each segment as it commits, with times)
@@ -37,7 +42,7 @@
 #
 # The session itself (recording, VAD segmenting, transcription, typing,
 # drafts, journal, overlay) is `dictate-stream record`; this script owns the
-# key semantics, the mode switch, the picker and the bar. Every config value can be overridden from the
+# key semantics, the settings and the bar. Every config value can be overridden from the
 # environment for testing, e.g. DICTATE_SERVERS= (empty) forces the local
 # engine, DICTATE_LANG=ar forces Arabic.
 
@@ -60,7 +65,8 @@ refresh_bar() {
   systemctl --user kill --kill-whom=main -s "SIGRTMIN+$cfg_waybar_signal" waybar.service >/dev/null 2>&1 || true
 }
 
-notify() { # urgency timeout-ms body
+notify() { # urgency timeout-ms body; the launcher's page says it itself
+  [[ -z ${DICTATE_QUIET:-} ]] || return 0
   notify-send -a Dictation -i audio-input-microphone -u "$1" -t "$2" "Dictation" "$3" 2>/dev/null || true
 }
 
@@ -132,7 +138,14 @@ current_lang() {
   layout_lang "$layout"
 }
 
-lang_label() { tr '[:lower:]' '[:upper:]' <<<"$1"; }
+lang_label() {
+  case "$1" in
+  auto) echo Mixed ;;
+  en) echo English ;;
+  ar) echo Arabic ;;
+  *) tr '[:lower:]' '[:upper:]' <<<"$1" ;;
+  esac
+}
 
 current_mode() {
   local m
@@ -177,14 +190,19 @@ set_tier() {
   esac
 }
 
+# The tier the next session takes: work, personal or auto (from the app).
+next_tier() {
+  local t=""
+  [[ -z $(find "$state_dir/tier" -mmin -5 2>/dev/null) ]] || t=$(get tier)
+  echo "${t:-auto}"
+}
+
 start() { # [latched]: no key is held, so no release will come
   local lang t0 tier_args=()
   lang=$(current_lang)
   t0=$(now_ms)
   mode=$(current_mode)
-  if [[ -n $(find "$state_dir/tier" -mmin -5 2>/dev/null) && -n $(get tier) ]]; then
-    tier_args=(--tier "$(get tier)")
-  fi
+  [[ $(next_tier) == auto ]] || tier_args=(--tier "$(next_tier)")
   rm -f "$state_dir"/{pid,latched,tier}
   put t0 "$t0"
   put lang "$lang"
@@ -226,18 +244,19 @@ cancel() {
 }
 
 status() {
-  local t0 sec class
+  local t0 sec class engine
   case "$(current_state)" in
   recording)
     t0=$(get t0)
     sec=$((($(now_ms) - ${t0:-0}) / 1000))
+    engine=$(get backend)
     class='"recording"'
     ((sec >= cfg_long_sec)) && class='"recording","long"'
     printf '{"text":"󰍬\\n<span size='"'"'%spx'"'"'>%02d:%02d</span>","class":[%s],"tooltip":%s}\n' \
       "$cfg_caption_px" $((sec / 60)) $((sec % 60)) "$class" \
-      "$(printf 'Dictating (%s, %s) from %s for %02d:%02d. Click to stop (or %s), right-click to cancel.' \
+      "$(printf 'Dictating in %s, %s\nMic: %s%s\nClick to stop (or %s), right-click to cancel (or %s)' \
         "$(lang_label "$(get lang)")" "$(mode_label "$(get mode)")" "$(get input)" \
-        $((sec / 60)) $((sec % 60)) "$cfg_key" | jq -Rs .)"
+        "${engine:+$'\n'Transcribed on: $engine}" "$cfg_key" "$cfg_cancel_key" | jq -Rs .)"
     ;;
   transcribing)
     printf '{"text":"󰔟","class":"transcribing","tooltip":%s}\n' \
@@ -247,115 +266,10 @@ status() {
   esac
 }
 
-# Mic picker: automatic, then every source ("<label> · <kind>\t<node>").
-input_menu() {
-  local launcher entries choice node label
-  read -ra launcher <<<"${DICTATE_LAUNCHER:-vicinae dmenu -p Microphone --no-quick-look}"
-  local auto="the newest headset, else the default input"
-  [[ ${cfg_auto_headset:-1} == 1 ]] || auto="the default input, never a headset"
-  entries=$("$cfg_stream" input --json | jq -r --arg auto "$auto" '
-    .preferred as $p
-    | "Automatic: \($auto)\(if $p == null then "  (chosen)" else "" end)\tauto",
-      (.inputs[] | "\(.label)  ·  \(if .kind == "headset" then "Bluetooth headset" else "microphone" end)\(if .name == $p then "  (chosen)" else "" end)\t\(.name)")
-  ')
-  choice=$(cut -f1 <<<"$entries" | "${launcher[@]}") || exit 0
-  [[ -n $choice ]] || exit 0
-  node=$(awk -F'\t' -v c="$choice" '$1 == c { print $2; exit }' <<<"$entries")
-  [[ -n $node ]] || exit 1
-  label=$("$cfg_stream" input --set "$node")
-  notify low 3000 "Next dictation records from $label"
-}
-
-lang_menu() {
-  local launcher entries choice l now
-  read -ra launcher <<<"${DICTATE_LAUNCHER:-vicinae dmenu -p Language --no-quick-look}"
-  now=$(lang_choice)
-  entries=$(for l in keyboard en ar mixed; do
-    printf 'Language %s%s\t%s\n' "$(lang_name "$l")" "$([[ $l != "$now" ]] || echo "  (chosen)")" "$l"
-  done)
-  choice=$(cut -f1 <<<"$entries" | "${launcher[@]}") || exit 0
-  [[ -n $choice ]] || exit 0
-  l=$(awk -F'\t' -v c="$choice" '$1 == c { print $2; exit }' <<<"$entries")
-  [[ -n $l ]] || exit 1
-  set_lang "$l"
-}
-
-paste_last() { # from the launcher: the delay gives the focus back to the window
-  local err
-  err=$("$cfg_stream" last --delay 0.5 2>&1 >/dev/null) ||
-    notify critical 8000 "Couldn't paste: $(tail -n 1 <<<"$err")"
-}
-
-# recover_and_tell DONE FAILED ARGS...: run `recover ARGS` and say how it went.
-recover_and_tell() {
-  local ok=$1 failed=$2 err rc=0
-  shift 2
-  err=$("$cfg_stream" recover "$@" 2>&1 >/dev/null) || rc=$?
-  case $rc in
-  0) [[ -z $ok ]] || notify low 3000 "$ok" ;;
-  3) # still running: its last line says what was (not) done
-    err=$(tail -n 1 <<<"$err")
-    notify normal 6000 "${err#dictate: }"
-    ;;
-  *) notify critical 8000 "$failed: $(tail -n 2 <<<"$err")" ;;
-  esac
-}
-
-# Launcher picker (vicinae dmenu, same pattern as Drives / Network): what is
-# always there first, then the drafts, newest first; a draft opens its actions.
-menu() {
-  local launcher drafts entries choice line id action
-  read -ra launcher <<<"${DICTATE_LAUNCHER:-vicinae dmenu -p Dictation --no-quick-look}"
-  drafts=$("$cfg_stream" drafts --json) || drafts='[]'
-  # "<menu line>\t<draft id or action>"
-  entries="Paste last dictation"$'\t'"@last"
-  entries+=$'\n'"Microphone: $("$cfg_stream" input --json | jq -r '.current.label + (if .preferred then "" else " (automatic)" end)'): change"$'\t'"@input"
-  entries+=$'\n'"Language: $(lang_name "$(lang_choice)"): change"$'\t'"@lang"
-  entries+=$'\n'"Mode: $(mode_label "$(current_mode)") ($(current_mode)): switch"$'\t'"@mode"
-  entries+=$'\n'"Next dictation: work"$'\t'"@tier-work"
-  entries+=$'\n'"Next dictation: personal"$'\t'"@tier-personal"
-  entries+=$'\n'$(jq -r '
-    def st: {pending: "Not delivered", interrupted: "Interrupted", done: "Delivered",
-             cancelled: "Cancelled", recording: "Recording", transcribing: "Transcribing"}[.] // .;
-    def mmss: (. | floor) as $s | "\($s / 60 | floor | tostring | if length < 2 then "0" + . else . end):\($s % 60 | tostring | if length < 2 then "0" + . else . end)";
-    .[] | "\(.status | st)  ·  \(.duration | mmss)  ·  \(.id[5:10]) \(.id[11:13]):\(.id[13:15])  ·  \(if .words == "" then "(not transcribed yet)" else .words end)  #\(.id[-4:])\t\(.id)"
-  ' <<<"$drafts")
-  choice=$(cut -f1 <<<"$entries" | "${launcher[@]}") || exit 0
-  [[ -n $choice ]] || exit 0
-  line=$(awk -F'\t' -v c="$choice" '$1 == c { print; exit }' <<<"$entries")
-  id=$(cut -f2 <<<"$line")
-  [[ -n $id ]] || exit 1
-  if [[ $id == @mode ]]; then
-    set_mode toggle
-    return
-  fi
-  if [[ $id == @tier-* ]]; then
-    set_tier "${id#@tier-}"
-    return
-  fi
-  case "$id" in
-  @last) paste_last && return ;;
-  @input) input_menu && return ;;
-  @lang) lang_menu && return ;;
-  esac
-  action=$(printf '%s\n' "Copy text" "Type text into the focused window" \
-    "Retranscribe and copy" "Discard" | "${launcher[@]}") || exit 0
-  case "$action" in
-  "Copy text")
-    recover_and_tell "Copied the draft's text" "Couldn't copy" "$id" --copy
-    ;;
-  "Type text"*)
-    recover_and_tell "" "Couldn't type" "$id" --type --delay 0.5
-    ;;
-  "Retranscribe and copy")
-    notify low 3000 "Transcribing the draft again…"
-    recover_and_tell "Transcribed again and copied" "Retranscription failed" "$id" --fresh --copy
-    ;;
-  Discard)
-    [[ $(printf '%s\n' "Keep it" "Discard this draft for good" | "${launcher[@]}") == Discard* ]] || return 0
-    "$cfg_stream" discard "$id" >/dev/null 2>&1 && notify low 2000 "Draft discarded"
-    ;;
-  esac
+# What the launcher's Dictation page shows as settings, in one read.
+settings() {
+  jq -n --arg lang "$(lang_choice)" --arg now "$(current_lang)" --arg mode "$(current_mode)" \
+    --arg tier "$(next_tier)" --argjson mic "$("$cfg_stream" input --json)" '$ARGS.named'
 }
 
 cmd=${1:-toggle}
@@ -406,8 +320,8 @@ file)
   }
   DICTATE_LANG=$(current_lang) exec "$cfg_stream" "$@"
   ;;
-last) paste_last ;;
-recover | drafts | discard) exec "$cfg_stream" "$@" ;;
+last) exec "$cfg_stream" act last --show --delay 0.5 ;; # the launcher gives the focus back
+act | play | recover | drafts | discard) exec "$cfg_stream" "$@" ;;
 input)
   if [[ ${2:-} == next ]]; then
     # Sway forgets the release of a held key once another is pressed: go on
@@ -450,8 +364,9 @@ mode)
 tier)
   case "${2:-}" in
   "")
-    t=$(get tier)
-    echo "${t:-auto (from the app)}"
+    t=$(next_tier)
+    [[ $t != auto ]] || t="auto (from the app)"
+    echo "$t"
     ;;
   work | personal | auto) set_tier "$2" ;;
   *)
@@ -460,7 +375,8 @@ tier)
     ;;
   esac
   ;;
-menu) menu ;;
+menu) exec vicinae deeplink "$cfg_page" ;;
+settings) settings ;;
 backends)
   lang=$(current_lang)
   for url in "${servers[@]}"; do
@@ -480,7 +396,7 @@ backends)
   "$cfg_stream" drafts
   ;;
 *)
-  echo "usage: dictate press|release|toggle|stop|cancel|mode|tier|input|lang|status|drafts|recover|last|discard|menu|file WAV|backends" >&2
+  echo "usage: dictate press|release|toggle|stop|cancel|mode|tier|input|lang|status|drafts|recover|last|act|play|discard|menu|settings|file WAV|backends" >&2
   exit 2
   ;;
 esac

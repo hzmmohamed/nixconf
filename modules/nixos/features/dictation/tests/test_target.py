@@ -33,7 +33,7 @@ class Target(unittest.TestCase):
         self.assertEqual(d.meta["delivered"], "clipboard")
         self.assertNotIn("wtype", self.tools(calls))
         self.assertIn("wl-copy -- hello", calls)
-        self.assertTrue(any("another window" in c for c in calls if c.startswith("notify-send")))
+        self.assertTrue(any("moved to another window" in c for c in calls if c.startswith("notify-send")))
 
     def test_stream_holds_text_while_away_and_types_it_on_return(self):
         self.start("stream")
