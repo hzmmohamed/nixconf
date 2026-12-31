@@ -18,7 +18,8 @@
       text = ''
         virt=deep_filter_mono_output
         hw=${lib.escapeShellArg denoise.source}
-        muted() { pactl get-source-mute "$1" 2>/dev/null | cut -d' ' -f2; }
+        # Empty while the source doesn't exist (yet): wait for it, don't fail.
+        muted() { pactl get-source-mute "$1" 2>/dev/null | cut -d' ' -f2 || true; }
         last=$(muted "$virt")
         [ -n "$last" ] && pactl set-source-mute "$hw" "$last" 2>/dev/null || true
         pactl subscribe | while read -r event; do
@@ -125,8 +126,11 @@
                       # loads with PipeWire, before WirePlumber creates the
                       # ALSA node, and dont-reconnect then errors the stream
                       # and unloads the whole chain (DeepFilter missing after
-                      # every boot).
+                      # every boot). dont-fallback alone does the same when the
+                      # mic shows up after the filter: linger keeps the
+                      # stream waiting for it.
                       "node.dont-fallback" = true;
+                      "node.linger" = true;
                     };
                   "playback.props" = {
                     "node.name" = "deep_filter_mono_output";

@@ -8,15 +8,19 @@
 #                (Mod4+d while transcribing only says so)
 #
 #   Mod4+Alt+d   switch the mode of the next sessions (also in the picker)
-#   Mod4+Alt+m   next mic (live in a session, kept for the next ones)
+#   Mod4+Alt+m   next mic (live in a session, kept for the next ones; a held
+#                session goes on latched, as Sway forgets the held key)
 #   `dictate input`  list the mics / choose one (also in the picker)
+#   `dictate lang`   the spoken language: the keyboard's, always one, or
+#                    mixed (also in the picker)
 #
 # Modes (`mode`, dictation/dictate-stream.py): one recording runs
 # continuously; Silero VAD cuts it at natural pauses (`pauseMs`) or, in
 # continuous speech, at the quietest point before `maxSegmentSec`, and each
 # segment is transcribed as soon as it closes, while recording goes on.
 #   batch   the whole text is pasted at once when you stop (clipboard +
-#           Ctrl+V, Ctrl+Shift+V in terminals; the clipboard is restored);
+#           Ctrl+V, Ctrl+Shift+V in terminals, Shift+Insert in VS Code and
+#           its like, which have a terminal; the clipboard is restored);
 #           default: record, watch the timer, stop around
 #           `overlay.longSessionMinutes`, continue
 #   stream  each segment is typed with wtype at its pause, in order
@@ -32,18 +36,21 @@
 #   2. otherwise this machine: Parakeet TDT 0.6B v2 (int8 ONNX, sherpa-onnx)
 #      on the CPU for English, a session-only whisper-server with Whisper
 #      small (Vulkan iGPU or CPU) for other languages.
-# The language follows the active keyboard layout (`layoutLanguages`).
+# The language follows the active keyboard layout (`layoutLanguages`) unless
+# `dictate lang` chose one.
 #
 # Mic: the one chosen with `dictate input` (or "Dictation drafts" →
 # Microphone; kept in ~/<journalDir>/input) when it is connected, else the
-# most recently connected Bluetooth headset, else the default source. A
+# most recently connected Bluetooth headset (`autoHeadset`), else the default
+# source; a chosen mic that is missing is announced once. A
 # headset is recorded through WirePlumber's `bluez_input.<MAC>` source, which
 # switches it to its headset profile for the session. The panel, the bar
 # tooltip and the draft name the mic; a headset sending only silence for 3 s
 # (busy with another device, e.g. the phone) raises a notice. No mic at all:
-# the press says so (persistent) and records nothing. No speech in the first
-# `noSpeechSec` (10 s), or only silence / no audio for that long later: the
-# session stops itself with a persistent error.
+# the press says so (persistent) and records nothing. Only digital
+# silence / no audio for `noSpeechSec` (10 s): the session stops itself with a
+# persistent error. A working mic without speech (`quiet.*`): a countdown in
+# the panel, then a stop; what was said is delivered.
 #
 # Drafts: every recording is written to ~/<journalDir>/drafts/<date_time-id>/
 # on persistent disk as it happens (raw PCM, fsynced every 2 s and after
@@ -56,16 +63,19 @@
 # "Dictation drafts" does both, and "Paste last dictation" (`dictate last`)
 # pastes the newest one again when its paste missed; pending drafts are announced at login and
 # at each session start. Delivered text is also appended to
-# ~/<journalDir>/YYYY-MM-DD.md (time + session id).
+# ~/<journalDir>/YYYY-MM-DD.md (time + session id), kept `journalKeepDays`.
 #
 # Feedback (dictation/dictate-overlay.py): a GTK4 layer-shell panel at the
-# top right, next to the bar, while a session runs: timer, input level,
-# language and backend, the last committed text (stream) or the draft's
-# progress (batch), and "Transcribing 3/12 segments" after stop; the timer
+# top left (`overlay.position`: notifications are top right, the battery
+# warning top centre) while a session runs: timer, input level, language and
+# backend, the last committed text (stream) or the draft's progress (batch),
+# the keys that work now, warnings in their own `warning` line, and
+# "Transcribing 3 of 12 · about 20 s left" after stop; the timer
 # shows the 2 px ink rule at each full minute and turns `warning` past
 # `overlay.longSessionMinutes` (a cue, no stop). It never takes keyboard
 # focus. The waybar module shows the running mm:ss, refreshed
-# by signal once a second during a session only (`warning` past the cue).
+# by signal once a second during a session only (`warning` past the cue);
+# left click stops, right click cancels.
 # Colours: `surface` paper, `outlineVariant` hairline, `fg`/`fgMuted` text,
 # `error` recording dot (as in the bar), `warning` long timer, `accent` for
 # the level and the minute rule on `surface` and `surfaceContainer`: all
@@ -213,6 +223,12 @@
       window.dictation .timer.minute { border-bottom-color: ${p.accent}; }
       window.dictation .timer.long { color: ${p.warning}; }
       window.dictation .dot.finishing, window.dictation .timer.finishing { color: ${p.fgMuted}; }
+      window.dictation .dot.dim { opacity: 0.35; }
+      window.dictation .warn {
+        color: ${p.warning};
+        font-size: ${px d.type.size.caption};
+        font-weight: ${toString d.type.weight.medium};
+      }
       window.dictation .meta, window.dictation .status, window.dictation .note {
         color: ${p.fgMuted};
         font-size: ${px d.type.size.caption};
@@ -250,6 +266,13 @@
       max_sec = cfg.maxSeconds;
       no_speech_sec = cfg.noSpeechSec;
       mic_key = cfg.micKey;
+      stop_key = keyLabel cfg.key;
+      cancel_key = cancelLabel;
+      auto_headset = cfg.autoHeadset;
+      first_word_sec = cfg.quiet.firstWordSec;
+      quiet_notice_sec = cfg.quiet.noticeSec;
+      quiet_stop_sec = cfg.quiet.stopSec;
+      journal_keep_days = cfg.journalKeepDays;
       pause_ms = cfg.pauseMs;
       max_segment_sec = cfg.maxSegmentSec;
       workers = 2;
@@ -275,7 +298,7 @@
         whisper-server = lib.getExe' cfg.localWhisperPackage "whisper-server";
         opusenc = lib.getExe' pkgs.opus-tools "opusenc";
         opusdec = lib.getExe' pkgs.opus-tools "opusdec";
-        overlay = "${lib.getExe overlay} --width ${toString d.osd.width} --margin ${toString d.panel.margin}";
+        overlay = "${lib.getExe overlay} --width ${toString d.osd.width} --margin ${toString d.panel.margin} --position ${cfg.overlay.position}";
       };
     });
 
@@ -298,7 +321,14 @@
         else "0"
       }
       cfg_tap_ms=${toString cfg.tapMs}
-      cfg_cancel_key=${lib.escapeShellArg "Super+Ctrl+${lib.toUpper keyName}"}
+      cfg_key=${lib.escapeShellArg (keyLabel cfg.key)}
+      cfg_cancel_key=${lib.escapeShellArg cancelLabel}
+      cfg_auto_headset=${
+        if cfg.autoHeadset
+        then "1"
+        else "0"
+      }
+      cfg_lang_file="$HOME/${cfg.journalDir}/lang"
       cfg_mode="${cfg.mode}"
       cfg_mode_file="$HOME/${cfg.journalDir}/mode"
       cfg_long_sec=${toString (cfg.overlay.longSessionMinutes * 60)}
@@ -330,6 +360,12 @@
 
     exe = lib.getExe dictate;
     keyName = lib.last (lib.splitString "+" cfg.key);
+    # "Mod4+d" -> "Super+D", as printed on the keyboard.
+    keyLabel = key: let
+      parts = lib.splitString "+" (lib.replaceStrings ["Mod4" "Mod1"] ["Super" "Alt"] key);
+    in
+      lib.concatStringsSep "+" (lib.init parts ++ [(lib.toUpper (lib.last parts))]);
+    cancelLabel = keyLabel "Mod4+Ctrl+${keyName}";
 
     # `transcribe <file>`: audio/video -> <name>.txt next to it, on the
     # first reachable `servers` entry, else on this machine with Whisper
@@ -392,6 +428,16 @@
           Sway key that switches dictation to the next mic: live in a running
           session (its stream moves, no restart), and kept for the next
           sessions. `null` disables it.
+        '';
+      };
+
+      autoHeadset = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Without a chosen mic, prefer the most recently connected Bluetooth
+          headset. Off where headset mics record silence; one can still be
+          chosen.
         '';
       };
 
@@ -523,11 +569,29 @@
         type = lib.types.ints.unsigned;
         default = 10;
         description = ''
-          A session that hears no speech in its first this-many seconds, or
-          later gets only digital silence (or no audio at all) for that long,
-          stops itself with a persistent error notification: a missing,
-          muted or wrong mic shows at once, not after minutes. 0 disables.
+          A session that gets only digital silence (or no audio at all) for
+          this many seconds stops itself with a persistent error
+          notification: a missing, muted or dead mic shows at once, not after
+          minutes. 0 disables.
         '';
+      };
+
+      quiet = {
+        firstWordSec = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 20;
+          description = "A session stops (nothing to deliver) when a working mic hears no speech for this long from the start; the panel counts the last 5 s down. 0 disables.";
+        };
+        noticeSec = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 60;
+          description = "After this long without speech, a notice says that the recording still runs. 0 disables.";
+        };
+        stopSec = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 180;
+          description = "After this long without speech the session stops and delivers what was said; the panel counts the last 10 s down. 0 disables.";
+        };
       };
 
       pauseMs = lib.mkOption {
@@ -551,7 +615,18 @@
         description = "Home-relative directory of the dictation journal (one Markdown file per day).";
       };
 
+      journalKeepDays = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        default = 90;
+        description = "Day files of the journal (plain text of everything dictated) older than this are deleted. null: kept forever.";
+      };
+
       overlay = {
+        position = lib.mkOption {
+          type = lib.types.enum ["top-left" "top" "top-right" "bottom-left" "bottom" "bottom-right"];
+          default = "top-left";
+          description = "Where the panel sits. Notifications appear top right and the battery warning top centre.";
+        };
         enable = lib.mkOption {
           type = lib.types.bool;
           default = true;
@@ -657,11 +732,11 @@
               name = "dictation-drafts";
               desktopName = "Dictation drafts";
               genericName = "Recover dictated text";
-              comment = "Copy, type, retranscribe or discard a dictation draft; switch batch/stream";
+              comment = "Drafts, microphone, language and mode of the dictation";
               icon = "audio-input-microphone";
               exec = "${exe} menu";
               categories = ["Utility"];
-              keywords = ["dictation" "dictate" "voice" "speech" "transcript" "draft" "recover"];
+              keywords = ["dictation" "dictate" "voice" "speech" "transcript" "draft" "recover" "language" "microphone"];
             })
             # The way back when a paste missed: one step, no draft to find.
             (pkgs.makeDesktopItem {
@@ -814,7 +889,8 @@
               hide-empty-text = true;
               justify = "center";
               tooltip = true;
-              on-click = "${exe} cancel";
+              on-click = "${exe} stop";
+              on-click-right = "${exe} cancel";
             };
           };
           style = lib.mkAfter ''

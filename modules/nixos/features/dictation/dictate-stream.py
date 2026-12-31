@@ -200,7 +200,7 @@ def resolve_input(objs=None, pref=None):
     """The session's input: {name (None: the default source), label, kind, note}.
 
     A preferred source if connected, else the most recently connected
-    headset, else the default source."""
+    headset (unless `auto_headset` is off), else the default source."""
     objs = pw_dump() if objs is None else objs
     inputs, default = list_inputs(objs)
     note = None
@@ -209,9 +209,14 @@ def resolve_input(objs=None, pref=None):
             if i["name"] == pref:
                 return dict(i, note=None)
         note = "the chosen mic isn't connected"
-    for i in inputs:
-        if i["kind"] == "headset":
-            return dict(i, note=note)
+    if CFG.get("auto_headset", True):
+        for i in inputs:
+            if i["kind"] == "headset":
+                return dict(i, note=note)
+    elif any(i["name"] == default and i["kind"] == "headset" for i in inputs):
+        for i in inputs:  # the system default is a headset: the next best mic
+            if i["kind"] != "headset":
+                return dict(i, note=note)
     if not inputs:
         return {"name": None, "label": "no microphone", "kind": "none", "note": note}
     label = next((i["label"] for i in inputs if i["name"] == default), None)
@@ -219,9 +224,27 @@ def resolve_input(objs=None, pref=None):
             "source": default}
 
 
+def tell_missing(inp):
+    """Whether to say that the chosen mic isn't connected: once, until it has
+    been back (the panel names the mic in use every time)."""
+    told = INPUT_FILE + ".missing"
+    if not inp["note"]:
+        try:
+            os.unlink(told)
+        except OSError:
+            pass
+        return False
+    try:
+        os.close(os.open(told, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        return True
+    except OSError:
+        return False
+
+
 def save_preferred(node):
     """The mic for the next sessions (`auto`: the newest headset, else the default)."""
     os.makedirs(os.path.dirname(INPUT_FILE), mode=0o700, exist_ok=True)
+    tell_missing({"note": None})  # a new choice: tell again if it is missing
     if node == "auto":
         try:
             os.unlink(INPUT_FILE)
@@ -298,7 +321,8 @@ def read_switch():
 
 
 def key_label(key):
-    """`Mod4+m` -> `Mod4+M`, as the panel shows a key."""
+    """`Mod4+Mod1+m` -> `Super+Alt+M`, as printed on the keyboard."""
+    key = key.replace("Mod4", "Super").replace("Mod1", "Alt")
     mods, _, last = key.rpartition("+")
     return f"{mods}+{last.upper()}" if mods else last.upper()
 
@@ -899,6 +923,12 @@ TERMINALS = ("kitty", "foot", "alacritty", "wezterm", "ghostty", "konsole",
              "terminal", "xterm")
 
 
+# Editors with a built-in terminal (nothing outside tells which one has the
+# focus): Shift+Insert pastes the clipboard in the editor and the primary
+# selection in the terminal, so both get the text.
+EDITORS = ("codium", "vscodium", "code", "code-oss", "cursor")
+
+
 def focused_window():
     """The focused window: {id: Sway con_id, or None (an empty workspace, no
     Sway), app: app_id or X11 class, lower case}."""
@@ -951,17 +981,22 @@ def restore_clipboard(saved):
 
 def paste_text(text):
     """The whole text at once: clipboard + the focused app's paste key, then
-    the previous clipboard back. Terminals paste with Ctrl+Shift+V; elsewhere
-    Ctrl+V (Ctrl+Shift+V is something else in editors)."""
+    the previous clipboard back. Terminals paste with Ctrl+Shift+V, EDITORS
+    with Shift+Insert, the rest with Ctrl+V."""
     saved = save_clipboard()
     subprocess.run([CFG["bin"]["wl-copy"], "--type", "text/plain;charset=utf-8", "--", text],
                    check=True, timeout=5)
-    app = focused_app()
-    mods = ["ctrl", "shift"] if any(t in app for t in TERMINALS) else ["ctrl"]
+    app, key = focused_app(), "v"
+    if app in EDITORS:
+        subprocess.run([CFG["bin"]["wl-copy"], "--primary", "--type",
+                        "text/plain;charset=utf-8", "--", text], check=True, timeout=5)
+        mods, key = ["shift"], "Insert"
+    else:
+        mods = ["ctrl", "shift"] if any(t in app for t in TERMINALS) else ["ctrl"]
     keys = [CFG["bin"]["wtype"]]
     for m in mods:
         keys += ["-M", m]
-    keys += ["-k", "v"]
+    keys += ["-k", key]
     for m in reversed(mods):
         keys += ["-m", m]
     subprocess.run(keys, check=True, timeout=10)
@@ -1067,6 +1102,36 @@ def write_state(state):
             return
         with open(os.path.join(STATE_DIR, "state"), "w") as f:
             f.write(state)
+
+
+def missed_request():
+    """What was asked before this process could listen for signals (they are
+    ignored until then, see dictate.sh start()): "stop", "cancel" or None."""
+    def read(name):
+        with open(os.path.join(STATE_DIR, name)) as f:
+            return f.read().strip()
+    try:
+        if read("pid") != str(os.getpid()):
+            return "cancel"  # cancelled, and another session runs already
+        return {"transcribing": "stop", "idle": "cancel"}.get(read("state"))
+    except OSError:
+        return None  # not started by `dictate`
+
+
+def quiet_check(seen, sec):
+    """What `sec` without speech means: None, or (countdown, seconds left),
+    (notice, None), (stop, None). `seen`: something was said before."""
+    limit = CFG.get("quiet_stop_sec", 180) if seen else CFG.get("first_word_sec", 20)
+    if limit:
+        left = limit - sec
+        if left <= 0:
+            return "stop", None
+        if left <= (10 if seen else 5):
+            return "countdown", int(-(-left // 1))
+    notice = CFG.get("quiet_notice_sec", 60)
+    if seen and notice and sec >= notice:
+        return "notice", None
+    return None
 
 
 # --- drafts -------------------------------------------------------------------
@@ -1321,7 +1386,23 @@ def prune(keep_days=None):
         if (st in TERMINAL and age > limit * 86400) or (empty and age > 60):
             d.discard()
             removed += 1
+    prune_journal(now)
     return removed
+
+
+def prune_journal(now):
+    """Drop the day files (delivered text) older than journal_keep_days."""
+    keep = CFG.get("journal_keep_days")
+    if not keep:
+        return
+    folder = os.path.dirname(DRAFTS)
+    oldest = time.strftime("%Y-%m-%d.md", time.localtime(now - keep * 86400))
+    try:
+        for name in os.listdir(folder):
+            if re.fullmatch(r"\d{4}-\d\d-\d\d\.md", name) and name < oldest:
+                os.unlink(os.path.join(folder, name))
+    except OSError as err:
+        log(f"journal: {err}")
 
 
 # --- training lab -----------------------------------------------------------
@@ -1398,6 +1479,11 @@ class Session:
         self.error = None  # why the session stopped itself (no sound, no audio)
         self.cancelled = False
         self.latencies = []
+        self.waiting_audio = 0  # samples not transcribed yet
+        self.spent = [0.0, 0]  # seconds of work, samples: the engine's speed
+        self.recorded = None  # length of the recording once it has ended
+        self.quiet = False  # stopped because nothing was said
+        self.quiet_note = ""
         self.work = queue.Queue()
         self.workers = [threading.Thread(target=self._worker, daemon=True)
                         for _ in range(CFG["workers"])]
@@ -1427,7 +1513,20 @@ class Session:
         except OSError as err:
             log(f"overlay: {err}")
 
+    def eta(self):
+        """Seconds until everything is transcribed at the speed seen, or None."""
+        sec, samples = self.spent
+        if not samples:
+            return None
+        return self.waiting_audio * sec / samples / len(self.workers)
+
+    def end_recording(self):
+        with self.lock:
+            self.recorded = round(self.draft.duration(), 2)
+            self.state = "finishing"
+
     def changed(self):
+        self.spent = [0.0, 0]  # another engine, another speed
         if self.backends.ready.is_set():
             try:
                 self.draft.save(backend=self.backends.label)
@@ -1440,11 +1539,13 @@ class Session:
         if not ov or ov.poll() is not None:
             return
         with self.lock:
-            msg = {"t": round(time.time() - self.t0, 2), "level": round(self.level, 3),
-                   "speech": self.speaking, "lang": self.lang.upper(), "mode": self.mode,
+            msg = {"t": round(time.time() - self.t0, 2) if self.recorded is None else self.recorded, "level": round(self.level, 3),
+                   "speech": self.speaking, "lang": "Mixed" if self.lang == "auto" else self.lang.upper(), "mode": self.mode,
                    "backend": self.backends.label, "input": self.input,
-                   "mic_key": CFG.get("mic_key"),
-                   "warning": self.warning, "tier": self.draft.meta.get("tier", "personal"),
+                   "mic_key": key_label(CFG.get("mic_key") or ""), "eta": self.eta(),
+                   "stop_key": CFG.get("stop_key"), "cancel_key": CFG.get("cancel_key"),
+                   "latched": os.path.exists(os.path.join(STATE_DIR, "latched")),
+                   "warning": self.warning or self.quiet_note, "tier": self.draft.meta.get("tier", "personal"),
                    "lines": self.lines[-3:] if self.mode == "stream" else [],
                    "done": self.next_commit, "total": self.next_index,
                    "failed": self.failures, "state": self.state}
@@ -1471,6 +1572,7 @@ class Session:
             i = self.next_index
             self.next_index += 1
             self.meta[i] = (start, end, now_wall)
+            self.waiting_audio += len(samples)
         self.work.put((i, samples))
         self.push()
 
@@ -1481,7 +1583,7 @@ class Session:
             if item is None:
                 return
             i, samples = item
-            text, ok, conf = "", False, None
+            text, ok, conf, began = "", False, None, time.monotonic()
             # Every segment gets a result, whatever happens: a gap would stall
             # the in-order commit.
             try:
@@ -1499,6 +1601,8 @@ class Session:
                 log(f"segment {i}: {err}")
             with self.lock:
                 self.results[i] = (text, ok, conf)
+                self.waiting_audio -= len(samples)
+                self.spent = [self.spent[0] + time.monotonic() - began, self.spent[1] + len(samples)]
             self._commit_ready()
 
     def _commit_ready(self):
@@ -1608,7 +1712,7 @@ class Session:
         if n == 0:
             self.close_overlay()
             d.discard()  # no speech: nothing worth keeping
-            if d.meta["source"] == "mic" and not self.error:
+            if d.meta["source"] == "mic" and not self.error and not self.quiet:
                 notify(f"Nothing heard from {self.input or 'the mic'}", "normal", 4000)
             return "empty"
         reason = None
@@ -1715,6 +1819,9 @@ def cmd_record(args):
 
     for s in (signal.SIGUSR1, signal.SIGTERM, signal.SIGINT, signal.SIGUSR2):
         signal.signal(s, on_signal)
+    early = missed_request()
+    if early:
+        on_signal(signal.SIGUSR2 if early == "cancel" else signal.SIGUSR1, None)
 
     lang = args.lang or os.environ.get("DICTATE_LANG") or CFG["default_lang"]
     mode = args.mode or CFG["mode"]
@@ -1746,7 +1853,7 @@ def cmd_record(args):
     threading.Thread(target=housekeeping, daemon=True).start()
     if not CFG["overlay"]["enable"]:
         notify(f"Listening ({lang.upper()}) on {mic}…", "low", 3000)
-    if INPUT["note"]:
+    if tell_missing(INPUT):
         notify(f"{INPUT['note'].capitalize()}; using {mic}. Change it in "
                "“Dictation drafts” → Microphone.", "normal", 5000)
     # A mic that gives pure zeros (a headset playing for another device, a
@@ -1754,13 +1861,15 @@ def cmd_record(args):
     # warn after 3 s, naming the key to the next mic.
     started = time.monotonic()
     heard = False
-    # Watchdog: a mic that gives no speech in the first `no_speech_sec`, or
-    # only digital silence / no audio at all for that long later on (muted,
-    # gone, busy elsewhere), stops the session with a persistent error
-    # instead of recording nothing for minutes.
+    # Watchdog: a mic that gives only digital silence / no audio at all for
+    # `no_speech_sec` (muted, gone, busy elsewhere) stops the session with a
+    # persistent error instead of recording nothing for minutes. A working
+    # mic without speech is another matter (thinking, a forgotten session):
+    # quiet_check(), counted down in the panel.
     quiet_sec = CFG["no_speech_sec"]
     speech_seen = False
-    speech_from = 0  # audio position the no-speech watchdog counts from
+    quiet_from = 0  # audio position of the last speech
+    told_quiet = False
     last_sound = last_data = started
     max_sec = CFG["max_sec"]
     last_tick = last_push = last_sync = time.monotonic()
@@ -1793,7 +1902,7 @@ def cmd_record(args):
             write_input(mic)
             heard = False
             started = last_sound = last_data = now
-            speech_from = seg.pos
+            quiet_from = seg.pos
             sess.warning = ""
             sess.push()
         if not ready:
@@ -1816,10 +1925,7 @@ def cmd_record(args):
             elif now - started >= 3 and not sess.warning:
                 sess.warning, note = silence_warning(mic, CFG.get("mic_key"))
                 notify(note, "normal", 8000)
-        # Audio time, not wall time: the pipe may still hold unread audio.
-        if quiet_sec and not speech_seen and seg.pos - speech_from >= quiet_sec * RATE:
-            give_up(f"no speech heard from {mic} in {quiet_sec} s")
-        elif quiet_sec and now - last_sound >= quiet_sec:
+        if quiet_sec and now - last_sound >= quiet_sec:
             give_up(f"{mic} sent only silence for {quiet_sec} s")
         n = len(pending) // BYTES_PER_FRAME * BYTES_PER_FRAME
         frames, pending = pending[:n], pending[n:]
@@ -1829,7 +1935,22 @@ def cmd_record(args):
             level_n += len(f)
             for s in seg.feed(f):
                 sess.submit(s, time.time())
-            speech_seen = speech_seen or seg.speaking
+            if seg.speaking:
+                speech_seen, quiet_from, told_quiet = True, seg.pos, False
+        # Audio time, not wall time: the pipe may still hold unread audio.
+        quiet = (seg.pos - quiet_from) / RATE
+        what, left = quiet_check(speech_seen, quiet) or (None, None)
+        sess.quiet_note = {"countdown": f"No speech: stops in {left} s",
+                           "notice": "Still recording, but no speech"}.get(what, "")
+        if what == "notice" and not told_quiet:
+            told_quiet = True
+            notify(f"Still recording, but no speech for {int(quiet)} s. "
+                   f"{CFG.get('stop_key') or 'Press again'} to stop.", "normal", 8000)
+        elif what == "stop" and stop["why"] is None:
+            stop["why"], sess.quiet = "stop", True
+            rest = "" if speech_seen else " Nothing was recorded."
+            notify(f"Stopped after {int(quiet)} s without speech.{rest}", "normal", 8000)
+            rec.terminate()
         now = time.monotonic()
         if now - last_sync >= 2:
             draft.sync()
@@ -1864,8 +1985,7 @@ def cmd_record(args):
         notify("Recording failed: no audio from the microphone", "critical", 6000)
     write_state("transcribing")
     draft.save(status="transcribing")
-    with sess.lock:
-        sess.state = "finishing"
+    sess.end_recording()
     sess.speaking = False
     sess.level = 0.0
     bar.refresh()
@@ -1911,8 +2031,7 @@ def run_file(samples, args, sess, draft):
     draft.save(status="transcribing")
     for s in seg.flush():
         sess.submit(s, time.time())
-    with sess.lock:
-        sess.state = "finishing"
+    sess.end_recording()
     sess.push()
     sess.drain()
 
