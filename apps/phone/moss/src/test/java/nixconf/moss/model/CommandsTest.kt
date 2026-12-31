@@ -12,7 +12,13 @@ class CommandsTest {
     private fun fleet(grafana: Boolean = true) = Fleet(
         domain = d, sshPort = 7654,
         hosts = listOf(
-            FleetHost("butternut", "butternut", alwaysOn = true),
+            FleetHost(
+                "butternut", "butternut", alwaysOn = true,
+                services = listOf(
+                    FleetService("sonarr", "http://butternut.$d:8989/"),
+                    FleetService("transmission", "http://butternut.$d:9091/transmission/web/"),
+                ),
+            ),
             FleetHost("maple", "maple", alwaysOn = true),
             FleetHost("fern", "fern", roles = listOf("cloud")),
             FleetHost(
@@ -43,6 +49,9 @@ class CommandsTest {
         assertEquals(CommandSpec.Url("https://peacelily.$d/"), c["t3"]!!.spec)
         assertEquals(CommandSpec.Url("https://peacelily.$d:8444/"), c["photos"]!!.spec)
         assertEquals(CommandSpec.Url("http://peacelily.$d:3080/"), c["chat"]!!.spec)
+        assertEquals(CommandSpec.Url("http://butternut.$d:8989/"), c["sonarr"]!!.spec)
+        assertEquals(CommandSpec.Url("http://butternut.$d:9091/transmission/web/"), c["tr"]!!.spec)
+        assertNull(c["radarr"])
     }
 
     @Test
