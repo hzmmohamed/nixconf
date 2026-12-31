@@ -188,6 +188,11 @@
     # tailnet; features/media-server-youtube.nix).
     preferences.media-server.youtube.enable = true;
 
+    # Bandwidth is scarcer than disk here: smaller 1080p episodes (≈1.3 GB an
+    # hour), and Transmission keeps running down to 40 GiB free.
+    preferences.media-server.sizeCap.episodeGB = 1.0;
+    preferences.media-server.minFreeGiB = 40;
+
     # OpenRGB: no polling server; apply this profile at boot/resume.
     preferences.openrgb.profile = "night-time-coding";
 
