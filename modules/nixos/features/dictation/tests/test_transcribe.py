@@ -85,6 +85,21 @@ class Run(unittest.TestCase):
         self.assertIn(b'name="response_format"', Fake.seen[-1])
         self.assertIn("Ready", log)
 
+    def test_never_overwrites_a_text_file_of_the_same_name(self):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        (self.tmp / "talk.txt").write_text("my notes")
+        try:
+            for _ in range(2):
+                r, out, log = self.run_on(f"http://127.0.0.1:{srv.server_port}")
+                self.assertEqual(r.returncode, 0, r.stderr)
+        finally:
+            srv.shutdown()
+        self.assertEqual(out.read_text(), "my notes")
+        for name in ("talk (transcript).txt", "talk (transcript 2).txt"):
+            self.assertIn("After a pause.", (self.tmp / name).read_text())
+            self.assertIn(name, log)
+
     def test_no_server_says_so(self):
         r, out, log = self.run_on("http://127.0.0.1:1")
         self.assertEqual(r.returncode, 1)

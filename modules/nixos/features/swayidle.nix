@@ -5,12 +5,8 @@
 #                  screenOffAfter idle  outputs off        } caffeine is on
 #                  activity             outputs on
 #                  before-sleep, `loginctl lock-session`   lock-screen (always)
-#   lock-screen  swaylock-effects on the current wallpaper (set-wallpaper's
-#                state file; palette `surface` when there is none), with an
-#                opaque indicator disc: clock + date inside, a ring that
-#                lights a segment per key press, verify / wrong / clear /
-#                caps-lock states and the keyboard layout while typing. No
-#                blur, vignette, screenshot, fade or alpha. Mod4+Escape.
+#   lock-screen  hyprlock, with its plates and options (preferences.lockScreen):
+#                lock-screen/lock-screen.nix. Mod4+Escape.
 #   caffeine     pauses the idle lock and screen-off (before-sleep and manual
 #                locks still work): toggle, for a while, or until a process
 #                exits. State = the `caffeine.service` user unit; swayidle is
@@ -21,7 +17,7 @@
 #
 # Audio-based inhibition is deliberately left out: music runs as a daemon, so
 # "keep awake while audio plays" would mean "never lock while music plays".
-{self, ...}: {
+{...}: {
   flake.nixosModules.swayidle = {
     config,
     lib,
@@ -32,91 +28,6 @@
     user = config.preferences.user.name;
     swaymsg = "${pkgs.sway}/bin/swaymsg";
     minutes = s: "${toString (s / 60)} min";
-    d = self.design;
-
-    # swaylock has no include directive, so its whole (small, appearance-only)
-    # config is rendered per mode and ~/.config/swaylock/config links to the
-    # current one. Palette only; the wallpaper comes from lock-screen.
-    mkSwaylockConfig = p: let
-      c = p.noHash;
-      settings = {
-        # Background: the wallpaper (--image from lock-screen), else surface.
-        color = c.surface;
-        scaling = "fill";
-
-        font = d.type.family.ui;
-        font-size = d.type.size.display; # clock + layout box; the date is drawn at radius/6
-
-        clock = true;
-        timestr = "%H:%M";
-        datestr = "%A, %d %B";
-
-        # An always-visible opaque disc: legible on any wallpaper.
-        indicator = true;
-        indicator-idle-visible = true;
-        indicator-radius = d.lock.ringRadius;
-        indicator-thickness = d.lock.ringThickness;
-        indicator-caps-lock = true;
-        show-keyboard-layout = true; # us / ara, shown while typing
-        show-failed-attempts = true;
-        ignore-empty-password = true;
-
-        inside-color = c.surface;
-        inside-clear-color = c.surface;
-        inside-caps-lock-color = c.surface;
-        inside-ver-color = c.surface;
-        inside-wrong-color = c.surface;
-        # The line is drawn on both edges of the ring: a surface-coloured rim
-        # that separates the ring from the wallpaper.
-        line-color = c.surface;
-        line-clear-color = c.surface;
-        line-caps-lock-color = c.surface;
-        line-ver-color = c.surface;
-        line-wrong-color = c.surface;
-        separator-color = c.surface;
-
-        # Ring states: outline (≥3:1) idle, accent while a key lights a
-        # segment / verifying, warning for caps lock, error when wrong.
-        ring-color = c.outline; # idle / typing
-        ring-clear-color = c.fgFaint; # input cleared
-        ring-caps-lock-color = c.warning;
-        ring-ver-color = c.accent; # verifying
-        ring-wrong-color = c.error;
-        key-hl-color = c.accent; # one segment per key press
-        bs-hl-color = c.fgMuted;
-        caps-lock-key-hl-color = c.warning;
-        caps-lock-bs-hl-color = c.fgMuted;
-
-        text-color = c.fg;
-        text-clear-color = c.fgMuted;
-        text-caps-lock-color = c.warning;
-        text-ver-color = c.accentText;
-        text-wrong-color = c.error;
-
-        layout-bg-color = c.surface;
-        layout-border-color = c.outline;
-        layout-text-color = c.fg;
-      };
-    in
-      lib.concatStrings (lib.mapAttrsToList (k: v:
-        if v == true
-        then "${k}\n"
-        else "${k}=${toString v}\n")
-      settings);
-
-    lockScreen = pkgs.writeShellApplication {
-      name = "lock-screen";
-      runtimeInputs = [pkgs.swaylock-effects pkgs.procps pkgs.jq pkgs.coreutils];
-      text = ''
-        # lock + before-sleep (or a keybind) may fire together: lock once.
-        if pgrep -u "$(id -u)" -x swaylock >/dev/null; then exit 0; fi
-        args=(-f)
-        wallpaper_state="''${XDG_STATE_HOME:-$HOME/.local/state}/wallpaper/current.json"
-        img="$(jq -r '.file // empty' "$wallpaper_state" 2>/dev/null || true)"
-        if [ -n "$img" ] && [ -r "$img" ]; then args+=(--image "$img"); fi
-        exec swaylock "''${args[@]}" "$@"
-      '';
-    };
 
     caffeine = pkgs.writeShellApplication {
       name = "caffeine";
@@ -330,7 +241,7 @@
     };
 
     caffeineExe = lib.getExe caffeine;
-    lockExe = lib.getExe lockScreen;
+    lockExe = cfg.lockCommand;
 
     # swayidle runs these through sh; small scripts keep systemd's ExecStart
     # free of nested quoting.
@@ -369,16 +280,10 @@
         default = caffeineExe;
         description = "The `caffeine` command (for the bar).";
       };
-      lockCommand = lib.mkOption {
-        type = lib.types.str;
-        readOnly = true;
-        default = lockExe;
-        description = "The `lock-screen` command.";
-      };
     };
 
     config = {
-      environment.systemPackages = [pkgs.swaylock-effects pkgs.swayidle lockScreen caffeine];
+      environment.systemPackages = [pkgs.swayidle caffeine];
 
       # Focus mode keeps the screen on; leaving it ends only a caffeine it
       # started.
@@ -389,11 +294,6 @@
         leave = ''
           [ -e "$FOCUS_STATE/caffeine" ] && ${caffeineExe} off
         '';
-      };
-
-      preferences.theme = {
-        files."swaylock.conf" = mkSwaylockConfig;
-        links.".config/swaylock/config" = "swaylock.conf";
       };
 
       home-manager.users.${user} = {
@@ -426,7 +326,7 @@
             };
             Service = {
               RestartSec = 1;
-              # swaylock (forked by swayidle) must survive a swayidle restart:
+              # hyprlock (started by swayidle) must survive a swayidle restart:
               # killing it would leave the session stuck behind sway's
               # "lock client died" screen.
               KillMode = "process";
