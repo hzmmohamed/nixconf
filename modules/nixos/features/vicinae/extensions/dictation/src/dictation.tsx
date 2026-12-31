@@ -5,6 +5,7 @@ import { Action, ActionPanel, Alert, closeMainWindow, confirmAlert, Icon, List, 
 import { type ReactNode, useEffect, useState } from "react";
 import {
 	type Choice,
+	clip,
 	type Draft,
 	drafts,
 	facts,
@@ -73,7 +74,6 @@ function DraftItem(props: { d: Draft; reload: () => void }): ReactNode {
 							<Action
 								title="Copy"
 								icon={Icon.CopyClipboard}
-								shortcut={ctrl("c")}
 								onAction={async () => {
 									if (
 										await told("Copying…", async () => {
@@ -175,6 +175,7 @@ function SettingItems(props: { s: Settings; query: string; reload: () => void })
 			title: "Language",
 			icon: Icon.Globe01,
 			value: s.lang === "keyboard" ? `Follows the keyboard: ${languageName(s.now)}` : languageName(s.lang),
+			short: s.lang === "keyboard" ? "By keyboard" : undefined,
 			note: "Language of the next dictations",
 			choices: [
 				lang("keyboard", "Follows the keyboard", `now ${languageName(s.now)}`),
@@ -188,6 +189,7 @@ function SettingItems(props: { s: Settings; query: string; reload: () => void })
 			title: "Microphone",
 			icon: Icon.Microphone,
 			value: mic,
+			short: s.mic.preferred ? undefined : "Automatic",
 			note: "Microphone of the next dictations",
 			choices: micRows(s.mic),
 		},
@@ -217,7 +219,7 @@ function SettingItems(props: { s: Settings; query: string; reload: () => void })
 					id={r.id}
 					title={r.title}
 					icon={r.icon}
-					accessories={[{ text: r.value }]}
+					accessories={[{ text: clip(r.short ?? r.value, 14) }]}
 					detail={<List.Item.Detail markdown={`${markdown(r.note)}: **${markdown(r.value)}**`} />}
 					actions={
 						<ActionPanel>

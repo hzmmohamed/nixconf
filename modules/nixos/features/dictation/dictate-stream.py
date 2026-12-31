@@ -1094,6 +1094,7 @@ def ending(kind, draft="", app="", text="", stopped="", mic="", failed=0, total=
         return e("Cancelled", f"The recording is kept for {CFG['keep_days']} days.", "wait", ms=3000)
     return e(*{"working": ("One moment…", "", "wait"),
                "running": ("Still being transcribed", "It is pasted when it is ready.", "wait", (), 5000),
+               "same": ("Nothing new recognised", "The text is as it was.", "warnd", ["again"]),
                "none": ("Nothing to paste", "There is no dictation yet.", "wait", (), 5000),
                "gone": ("This recording is gone", "", "wait", (), 5000),
                "no-mic": ("No microphone", "Connect the headset, then dictate again.", "warnd", (), 8000),
@@ -2215,9 +2216,10 @@ def cmd_file(args):
 EXIT_RUNNING = 3  # recover: the draft's session is still running
 
 
-def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0, target=None, echo=True):
+def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0, target=None, echo=True, lang=None):
     """Transcribe what a draft has not delivered (or all of it), print it
-    (`echo`) and deliver it: into the window `target` only, if given."""
+    (`echo`) and deliver it: into the window `target` only, if given. `fresh`
+    (in `lang`) replaces the text there was only when it recognised all."""
     commits = d.commits()
     complete = d.meta.get("complete", False) and d.status not in ("interrupted",)
     undelivered = any(not c.get("delivered") for c in commits) or not complete
@@ -2240,7 +2242,8 @@ def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0, target=None, 
     pieces += [[a, b, None, None] for a, b, _ in segs]
     pieces.sort(key=lambda p: p[0])
     todo = [p for p in pieces if p[2] is None]
-    backends = Backends(d.meta.get("lang") or CFG["default_lang"])
+    lang = lang or d.meta.get("lang") or CFG["default_lang"]
+    backends = Backends(lang)
     if todo:
         backends.probe()
     where = f" on {backends.label}" if todo else ""
@@ -2269,6 +2272,10 @@ def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0, target=None, 
         d.set_commits(list(kept.values()))
 
     text = join_texts(p[2] for p in ok if p[2])
+    if fresh and (failed or not text) and d.transcript():
+        log("nothing new was recognised; the text is as it was")
+        return False
+    d.save(lang=lang)
     if failed:
         record(False)
         d.save(status="pending", complete=True, error=f"{failed} segments failed in recovery")
@@ -2296,6 +2303,8 @@ def recover_draft(d, how, scope_all=False, fresh=False, delay=0.0, target=None, 
             return False
         record(True)
         first = d.status not in TERMINAL
+        if how == "copy" and d.meta.get("delivered") == "pasted":
+            got = "pasted"  # copied as well: it stays where it went
         d.save(status="done", complete=True, error=None, delivered=got,
                duration=round(d.duration(), 2))
         if first and d.meta.get("journal", True) and undelivered:
@@ -2380,15 +2389,17 @@ def act(what, d, lang, say):
     lost = [c for c in parts if not c.get("ok")]
     if what in ("paste", "last") and not unfinished and not (lost and (what == "last" or len(lost) == len(parts))):
         how, text = paste_saved(d, whole=what == "last")
+        if how == "pasted":
+            d.save(into=here["app"])
         if text:
             return ending({None: "undelivered", "clipboard": "copied"}.get(how, "pasted"),
                           draft=d.id, app=app, text=text, moved=False)
         return ending("empty", draft=d.id)
     say(ending("working") | {"title": "Transcribing…", "busy": True}, last=False)
     if what == "again":
-        if lang:
-            d.save(lang=lang)
-        ok = recover_draft(d, None, fresh=True, echo=False)
+        ok = recover_draft(d, None, fresh=True, echo=False, lang=lang)
+        if not ok and d.transcript():
+            return ending("same", draft=d.id)
     else:
         ok = recover_draft(d, "paste", scope_all=what == "last", target=here["id"], echo=False)
     before = {(c["start"], c["end"]) for c in parts if c.get("delivered") and what != "last"}
@@ -2407,6 +2418,7 @@ def act(what, d, lang, say):
         return ending("again", draft=d.id, text=text)
     if d.meta.get("delivered") == "clipboard":
         return ending("copied", draft=d.id, moved=focused_window()["id"] != here["id"])
+    d.save(into=here["app"])
     return ending("pasted", app=app, text=text)
 
 
@@ -2460,7 +2472,7 @@ def cmd_drafts(args):
                      "mode": d.meta.get("mode"), "lang": d.meta.get("lang"),
                      "started": d.meta.get("started"), "error": d.meta.get("error"),
                      "words": first_words(text), "path": d.path, "text": text,
-                     "app": app_name(d.meta.get("app") or ""), "tier": d.meta.get("tier", "personal"),
+                     "app": app_name(d.meta.get("into") or d.meta.get("app") or ""), "tier": d.meta.get("tier", "personal"),
                      "delivered": d.meta.get("delivered"), "kept_until": kept_until(d),
                      "parts": len(parts), "missing": sum(not c.get("ok") for c in parts)})
     if args.json:

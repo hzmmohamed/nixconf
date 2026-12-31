@@ -39,6 +39,24 @@ class Rows(unittest.TestCase):
         self.assertEqual((row["missing"], row["parts"], row["kept_until"]), (1, 2, None))
 
 
+class WhereItWent(unittest.TestCase):
+    def row(self, ds):
+        return Rows.rows(self, ds)[0]
+
+    def test_a_later_copy_does_not_hide_where_it_was_pasted(self):
+        ds = load()
+        d = draft(ds, "text", app="foot", delivered="pasted")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ds.recover_draft(d, "copy", scope_all=True)
+        self.assertEqual(self.row(ds)["delivered"], "pasted")
+
+    def test_pasted_again_elsewhere_names_that_window(self):
+        ds = load()  # the focused window is kitty
+        d = draft(ds, "text", app="foot", delivered="clipboard")
+        ds.act("paste", d, None, None)
+        self.assertEqual((self.row(ds)["delivered"], self.row(ds)["app"]), ("pasted", "Kitty"))
+
+
 class Play(unittest.TestCase):
     def test_a_second_time_stops_it(self):
         ds = load()

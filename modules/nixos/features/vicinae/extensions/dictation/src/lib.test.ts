@@ -2,7 +2,7 @@
 // extension: tsconfig excludes it (the .ts import needs Node, not tsc).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Draft, facts, languageName, length, markdown, matches, micRows, other, pasteArgs, sections, title, when } from "./lib.ts";
+import { clip, type Draft, facts, languageName, length, markdown, matches, micRows, other, pasteArgs, sections, title, when } from "./lib.ts";
 
 const now = new Date(2027, 0, 1, 15, 0);
 const at = (...x: [number, number, number, number, number]) => {
@@ -70,7 +70,7 @@ test("facts in plain words", () => {
 		["Kept until", "8 January"],
 	]);
 	const f = (x: Partial<Draft>) => facts(draft(x), now);
-	assert.deepEqual(f({ delivered: "clipboard" })[0], ["Copied", "You had moved to another window"]);
+	assert.deepEqual(f({ delivered: "clipboard" })[0], ["Copied", "To the clipboard"]);
 	assert.deepEqual(f({ app: "" })[0], ["Pasted", "Yes"]);
 	assert.deepEqual(f({ status: "cancelled", delivered: null })[0], ["Not pasted", "You cancelled it"]);
 	assert.deepEqual(f({ status: "pending", missing: 2, parts: 7, kept_until: null })[0], ["Not pasted", "2 of 7 parts are missing"]);
@@ -78,6 +78,11 @@ test("facts in plain words", () => {
 	assert.deepEqual(f({ status: "pending", text: "", kept_until: null })[0], ["Not pasted", "No words recognised"]);
 	assert.deepEqual(f({ status: "pending", kept_until: null }).at(-1), ["Kept until", "You paste or discard it"]);
 	assert.equal(f({ lang: "auto" })[2][1], "Mixed");
+});
+
+test("a value beside a setting is cut with a mark", () => {
+	assert.equal(clip("From the app", 14), "From the app");
+	assert.equal(clip("Built-in digital microphone", 14), "Built-in digi…");
 });
 
 test("languages", () => {

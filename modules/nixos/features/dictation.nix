@@ -7,12 +7,12 @@
 #                typed stays, nothing more is typed, the draft is kept
 #                (Mod4+d while transcribing only says so)
 #
-#   Mod4+Alt+d   switch the mode of the next sessions (also in the picker)
+#   Mod4+Alt+d   switch the mode of the next sessions (also in the launcher)
 #   Mod4+Alt+m   next mic (live in a session, kept for the next ones; a held
 #                session goes on latched, as Sway forgets the held key)
-#   `dictate input`  list the mics / choose one (also in the picker)
+#   `dictate input`  list the mics / choose one (also in the launcher)
 #   `dictate lang`   the spoken language: the keyboard's, always one, or
-#                    mixed (also in the picker)
+#                    mixed (also in the launcher)
 #
 # Modes (`mode`, dictation/dictate-stream.py): one recording runs
 # continuously; Silero VAD cuts it at natural pauses (`pauseMs`) or, in
@@ -25,8 +25,8 @@
 #           `overlay.longSessionMinutes`, continue
 #   stream  each segment is typed with wtype at its pause, in order
 # (a space between segments, none before punctuation). Only into the window
-# the session started in: from another one, the text is copied and a notice
-# says so. The engine, chosen
+# the session started in: from another one, the text is copied and the
+# panel says so. The engine, chosen
 # once per session:
 #   1. the first reachable `servers` entry: whisper.cpp `whisper-server`
 #      (dictation-server feature; butternut's RTX 3050 runs Whisper
@@ -39,7 +39,7 @@
 # The language follows the active keyboard layout (`layoutLanguages`) unless
 # `dictate lang` chose one.
 #
-# Mic: the one chosen with `dictate input` (or "Dictation drafts" →
+# Mic: the one chosen with `dictate input` (or "Dictation" →
 # Microphone; kept in ~/<journalDir>/input) when it is connected, else the
 # most recently connected Bluetooth headset (`autoHeadset`), else the default
 # source; a chosen mic that is missing is announced once. A
@@ -59,26 +59,29 @@
 # until its text is typed or copied (failed transcription, empty result,
 # crash, dead battery: the audio is there); delivered and cancelled drafts
 # are compressed to Opus and pruned after `drafts.keepDays`. `dictate
-# drafts` lists them, `dictate recover` delivers them, the launcher entry
-# "Dictation drafts" does both, and "Paste last dictation" (`dictate last`)
+# drafts` lists them, `dictate recover` delivers them, the launcher page
+# "Dictation" (vicinae/extensions/dictation: full text, play, paste, transcribe
+# again, the settings) does both, and "Paste last dictation" (`dictate last`)
 # pastes the newest one again when its paste missed; pending drafts are announced at login and
 # at each session start. Delivered text is also appended to
 # ~/<journalDir>/YYYY-MM-DD.md (time + session id), kept `journalKeepDays`.
 #
-# Feedback (dictation/dictate-overlay.py): a GTK4 layer-shell panel at the
-# top left (`overlay.position`: notifications are top right, the battery
-# warning top centre) while a session runs: timer, input level, language and
-# backend, the last committed text (stream) or the draft's progress (batch),
-# the keys that work now, warnings in their own `warning` line, and
-# "Transcribing 3 of 12 · about 20 s left" after stop; the timer
-# shows the 2 px ink rule at each full minute and turns `warning` past
-# `overlay.longSessionMinutes` (a cue, no stop). It never takes keyboard
-# focus. The waybar module shows the running mm:ss, refreshed
+# Feedback (dictation/dictate-overlay.py, design/dictation-panel): a GTK4
+# layer-shell panel beside the bar's icon (`overlay.position`). While a session
+# runs: timer (2 px ink rule at each full minute, `warning` past
+# `overlay.longSessionMinutes`: a cue, no stop), the sound, the last words
+# recognised or a warning in their place, language and tier, the key that works
+# now; after stop how long it takes. At the end it says where the text went:
+# good news leaves after 3 s, trouble stays with its fix as a button (`dictate
+# act`). It never takes keyboard focus, also when clicked. Notices replace it
+# only when it is off. `stopSound`: one soft sound when a session stops without
+# being asked to. The waybar module shows the running mm:ss (tooltip: mic and
+# computer), refreshed
 # by signal once a second during a session only (`warning` past the cue);
 # left click stops, right click cancels.
 # Colours: `surface` paper, `outlineVariant` hairline, `fg`/`fgMuted` text,
 # `error` recording dot (as in the bar), `warning` long timer, `accent` for
-# the level and the minute rule on `surface` and `surfaceContainer`: all
+# speech and the minute rule, `inverseSurface` for a panel's first button: all
 # pairs in the contrast contract
 # (extra/theme-palette.py CONTRACT); sizes from `self.design`.
 #

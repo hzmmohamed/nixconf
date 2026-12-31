@@ -119,7 +119,7 @@ export function facts(d: Draft, now = new Date()): [string, string][] {
 	else if (d.status === "pending" && d.missing)
 		how = ["Not pasted", d.parts > 1 ? `${d.missing} of ${d.parts} parts are missing` : "The text is missing"];
 	else if (d.status === "pending") how = ["Not pasted", d.text ? "The window didn't take it" : "No words recognised"];
-	else if (d.delivered === "clipboard") how = ["Copied", "You had moved to another window"];
+	else if (d.delivered === "clipboard") how = ["Copied", "To the clipboard"];
 	else how = d.app ? ["Pasted into", d.app] : ["Pasted", "Yes"];
 	return [
 		how,
@@ -139,6 +139,9 @@ export function pasteArgs(d: Draft): string[] {
 	const what = d.status !== "pending" ? "paste" : d.missing ? "retry" : d.text ? "paste" : "again";
 	return ["act", what, d.id, "--show", "--delay", "0.4"];
 }
+
+// The launcher cuts a long value without a mark.
+export const clip = (text: string, n: number) => (text.length <= n ? text : `${text.slice(0, n - 1).trimEnd()}…`);
 
 export type Choice = { id: string; title: string; note: string; chosen: boolean };
 

@@ -240,6 +240,18 @@ class Act(unittest.TestCase):
         self.assertEqual(self.pasted(), [])
         self.assertEqual(labels(e), ["Paste here", "Close"])
 
+    def test_transcribing_again_never_loses_the_text_there_was(self):
+        d = draft(self.ds, "the old text")
+        for segments, broken in (([], False), ([(0, 100)], True)):
+            self.ds.segment_all = lambda s, offset=0, segs=segments: [(a, b, s[a:b]) for a, b in segs]
+            if broken:
+                self.engine.close()
+                os.unlink(self.ds.CFG["local_socket"])
+            e = self.act("again", d.id, lang="ar")
+            self.assertEqual((e["title"], e["body"]), ("Nothing new recognised", "The text is as it was."))
+            after = self.load(d)
+            self.assertEqual((after.transcript(), after.status, after.meta["lang"]), ("the old text", "done", "en"))
+
     def test_last_pastes_the_whole_newest_text(self):
         draft(self.ds, "older", age=60)
         draft(self.ds, "newest", age=30)
