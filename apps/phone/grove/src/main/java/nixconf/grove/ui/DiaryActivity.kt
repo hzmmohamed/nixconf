@@ -108,14 +108,14 @@ class DiaryActivity : ComponentActivity() {
         app = GroveServices.of(this)
         notificationsOn = notificationsEnabled(this)
         // A recreation keeps its own stack: the intent that opened it was already handled.
-        if (savedInstanceState == null) openRequest.value = intent.getStringExtra(EXTRA_OPEN)
+        if (savedInstanceState == null) openRequest.value = openRequestOf(intent.getStringExtra(EXTRA_OPEN), intent.flags)
         setContent { GroveTheme { Root(app, this, openRequest) } }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.getStringExtra(EXTRA_OPEN)?.let { openRequest.value = it }
+        openRequestOf(intent.getStringExtra(EXTRA_OPEN), intent.flags)?.let { openRequest.value = it }
     }
 
     override fun onResume() {
@@ -297,6 +297,13 @@ private val PageStackSaver = listSaver<List<Page>, String>(save = { PageStack.en
 /** Material's fade-through at [ms] (Motion.base; 0 with animations off): out first, then in. */
 private fun fadeThrough(ms: Int): ContentTransform =
     fadeIn(tween(ms * 65 / 100, delayMillis = ms * 35 / 100)) togetherWith fadeOut(tween(ms * 35 / 100))
+
+/**
+ * The page an intent's [DiaryActivity.EXTRA_OPEN] asks for. Reopened from Recents, the intent
+ * is the one that first started the task (the nudge's tap): it asks for nothing again.
+ */
+internal fun openRequestOf(extra: String?, flags: Int): String? =
+    extra.takeIf { (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0 }
 
 @Composable
 private fun Root(app: GroveServices, activity: DiaryActivity, openRequest: MutableStateFlow<String?>) {

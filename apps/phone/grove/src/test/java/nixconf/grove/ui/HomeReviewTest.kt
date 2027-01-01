@@ -1,5 +1,6 @@
 package nixconf.grove.ui
 
+import android.content.Intent
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
@@ -65,5 +66,12 @@ class HomeReviewTest {
         }
         // Loaded but nothing to list (first run): no journal, so no banner either.
         assertEquals(listOf(HomeMenu.WeeklyReview), homeMenu(shownReviewBanner(inside, HomeLoadState.Loaded(emptyList()), hasDays = false)))
+    }
+
+    @Test
+    fun reopening_from_recents_does_not_replay_the_review() {
+        assertEquals(DiaryActivity.OPEN_REVIEW, openRequestOf(DiaryActivity.OPEN_REVIEW, Intent.FLAG_ACTIVITY_NEW_TASK))
+        assertNull(openRequestOf(DiaryActivity.OPEN_REVIEW, Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
+        assertNull(openRequestOf(null, 0))
     }
 }
