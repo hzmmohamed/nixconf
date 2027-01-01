@@ -44,7 +44,7 @@
       };
       # The MoEs put experts in RAM and run 12 CPU threads; the 9B variants
       # sit on the GPU (1 thread) and stay until memory runs short.
-      governor.busyModels = ["qwen3.6:35b-a3b" "inkling-2-mini"];
+      governor.busyModels = ["qwen3.6:35b-a3b" "qwen3.6:35b-a3b-dflash2" "inkling-2-mini"];
     };
   };
 }
