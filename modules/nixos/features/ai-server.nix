@@ -222,6 +222,20 @@
           # Idle chat models unload after an hour (the old top-level `ttl` key
           # was silently ignored); the resident group sets ttl 0 (never).
           globalTTL = 3600;
+          # No request or response bodies are kept: diary text goes through
+          # this proxy (docs/plans/2027-01-01-diary-analysis-design.md §5.4a).
+          # llama-swap 268, docs/config.example.yaml: captureBuffer is the MBs
+          # of in-memory request/response captures, 0 disables (code default 5,
+          # internal/config/load.go). This also turns off the UI's request
+          # inspector for every model.
+          captureBuffer = 0;
+          # internal/config/config.go: off by default and read nowhere in 268;
+          # pinned so a version that honours it stays off.
+          logRequests = false;
+          # Left at their defaults: logToStdout "proxy" (no upstream output in
+          # the journal), no `store` (the activity log is in memory and holds
+          # timings, token counts and an upstream error's message, not bodies;
+          # internal/server/metrics.go; no setting turns it off).
           # Load the resident group first, so --fit sizes the chat models
           # around it instead of the small models failing to fit later.
           hooks.on_startup.preload = residentModels;
@@ -266,6 +280,33 @@
                 "--reasoning off"
               ]
               ++ chatFlags);
+            # diary-brain's analysis model (features/diary-brain.nix): the
+            # GGUF of qwen3.5:9b-nothinker, unlisted so no other client picks
+            # it, and nothing of one request kept for the next or on disk
+            # (design 2027-01-01 §5.4a; checks.diary-llm-privacy):
+            # --cache-ram 0 (no prompt cache in host RAM), --no-cache-prompt
+            # (no reuse of the slot's previous prompt), no context checkpoints
+            # (llama.cpp 1.2.0 takes 0: server-context.cpp makes none), no
+            # n-gram drafting, and the default log level, which never prints
+            # prompts. One slot.
+            "diary:9b" =
+              mkModel 8019 ([
+                  "-hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL"
+                  "--no-mmproj"
+                  "--ctx-size 16384"
+                  "--parallel 1"
+                  "--batch-size 2048"
+                  "--ubatch-size 2048"
+                  "--threads 14"
+                  "--reasoning off"
+                  "--no-cache-prompt"
+                ]
+                ++ chatFlagsWith {
+                  spec = [];
+                  cacheRam = 0;
+                  checkpoints = 0;
+                })
+              // {unlisted = true;};
             # OpenCode `qwen-moe`, LibreChat's large model. Qwen3.6-35B-A3B
             # (2026-04) replaces Qwen3.5-35B-A3B at the same size: SWE-bench
             # Verified 73.4 vs 70.0, Terminal-Bench 2.0 51.5 vs 40.5 (model card).

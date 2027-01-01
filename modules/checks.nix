@@ -31,6 +31,10 @@
 # synced by Syncthing), agent-net for the metered
 # policy, swayidle's extra idle/resume entry, awatcher, the fish cwd hook,
 # SWAYSOCK in the user manager, distinct device ids, no ActivityWatch units.
+#
+# diary-llm-privacy: peacelily's llama-swap keeps no request or response
+# bodies, and diary:9b (diary text goes through it) has no prompt cache and no
+# verbose or on-disk option on any entry (design 2027-01-01 §5.4a).
 {
   lib,
   self,
@@ -195,6 +199,26 @@
         (lib.assertMsg (lib.elem "/raw/${b.deviceId}" ignores) "attn-wiring: butternut: Syncthing ignores the brain's own raw dir")
       ]
       else [(lib.assertMsg (!c.services.attn.brain.enable) "attn-wiring: ${h}: no brain")];
+    # Diary text goes through peacelily's llama-swap.
+    llmPrivacyAsserts = let
+      s = self.nixosConfigurations.peacelily.config.services.llama-swap.settings;
+      diary = s.models."diary:9b" or {};
+      words = cmd: lib.filter (w: w != "") (lib.splitString " " (lib.replaceStrings ["\n" "\t"] [" " " "] cmd));
+      # Prompts in the log, or slots/caches on disk.
+      banned = ["-v" "--verbose" "--log-verbose" "-lv" "--verbosity" "--log-verbosity" "--log-prompts-dir" "--slot-save-path" "--cache-disk"];
+      leaky = lib.filterAttrs (_: m: lib.intersectLists banned (words m.cmd) != []) s.models;
+      has = flag: lib.hasInfix " ${flag} " " ${lib.concatStringsSep " " (words (diary.cmd or ""))} ";
+      checks = {
+        "captureBuffer must be 0 (request/response capture off)" = (s.captureBuffer or null) == 0;
+        "logRequests must be false" = (s.logRequests or null) == false;
+        "diary:9b must exist" = diary ? cmd;
+        "diary:9b must run with --cache-ram 0" = has "--cache-ram 0";
+        "diary:9b must run with --no-cache-prompt" = has "--no-cache-prompt";
+        "diary:9b must be unlisted" = (diary.unlisted or false) == true;
+        "no model may log prompts or write slots/cache to disk (${toString (lib.attrNames leaky)})" = leaky == {};
+      };
+    in
+      lib.mapAttrsToList (name: ok: lib.assertMsg ok "diary-llm-privacy: ${name}") checks;
     attnDeviceIds =
       map (h: self.nixosConfigurations.${h}.config.services.attn.device.deviceId) attnHosts
       ++ [self.nixosConfigurations.butternut.config.services.attn.brain.deviceId];
@@ -336,6 +360,9 @@
         assert lib.all lib.id (lib.concatMap brainOn attnHosts);
         assert lib.assertMsg (lib.unique attnDeviceIds == attnDeviceIds) "attn-wiring: device ids must differ between hosts";
           pkgs.runCommand "attn-wiring" {} "touch $out";
+
+        diary-llm-privacy = assert lib.all lib.id llmPrivacyAsserts;
+          pkgs.runCommand "diary-llm-privacy" {} "touch $out";
       };
   };
 }
