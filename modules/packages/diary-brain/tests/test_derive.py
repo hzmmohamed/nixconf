@@ -407,6 +407,29 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual([c], [r["entry_id"] for r in self.h.db.search_fts("zanzibar", 10)])
         self.assertEqual(2, len(self.h.db.search_fts("synthetic", 10)))  # old entries still found
 
+    def test_switching_back_to_an_earlier_run_rederives(self):
+        eid = self.h.transcribed()
+        self.h.derive_all()
+        run_a = self.h.db.active_run()
+        etag_a = db.transcript_etag(self.h.db.served_transcript(eid))
+        self.h.model.script = [(0.0, 0.5, " Zanzibar"), (0.5, 1.0, " lighthouse"), (1.0, 1.4, " here."), (2.0, 2.6, " منارة"), (2.6, 3.4, " بعيدة")]
+        run_b = self.h.brain.admin_rerun(model="fake-model-2")["run_id"]
+        while self.h.worker.run_once():
+            pass
+        self.h.brain.admin_activate(run_b)
+        self.h.derive_all()
+        self.h.brain.admin_activate(run_a)
+        # Until it is re-indexed, the entry's index holds run B's sentences: none may show as A's.
+        for mode in ("fts", "semantic", "both"):
+            self.assertEqual([], self.h.brain.search("Zanzibar lighthouse", mode=mode)["hits"], mode)
+        self.assertEqual("waiting", self.h.brain._analysis_status(self.h.db.entry(eid))["status"])
+        self.assertEqual(2, self.h.derive_all())  # the done jobs on A's transcript run again
+        self.assertEqual(etag_a, self.h.db.served_analysis(eid)[0]["source_etag"])
+        self.assertEqual("done", self.h.brain._analysis_status(self.h.db.entry(eid))["status"])
+        hits = self.h.brain.search("تجريبية", mode="fts")["hits"]
+        self.assertEqual([(eid, 1)], [(hit["entry_id"], hit["sentence_idx"]) for hit in hits])
+        self.assertEqual([etag_a], [r[0] for r in self.h.db.conn.execute("SELECT source_etag FROM index_entries WHERE entry_id = ?", (eid,))])
+
     def test_backing_off_transcription_does_not_hold_analysis(self):
         self.h.model.fail = RuntimeError("synthetic failure")
         self.h.upload()
