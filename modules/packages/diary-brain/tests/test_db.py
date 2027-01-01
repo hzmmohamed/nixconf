@@ -140,6 +140,7 @@ class DatabaseTest(unittest.TestCase):
         self.assertEqual("run-live", self.db.active_run("transcribe"))
         for table in db.DERIVED_TABLES:
             self.assertEqual(0, self.db.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0], table)
+        self.assertEqual(1, self.db.conn.execute("SELECT v FROM sentences_fts_config WHERE k = 'secure-delete'").fetchone()[0])
         # a second open of the migrated database changes nothing
         self.db.close()
         self.db = db.Database(self.path, self.key)

@@ -511,7 +511,7 @@ class Brain:
 
 
 def _etag(t) -> str:
-    return f'"{t["run_id"]}.{t["rev"]}"'
+    return db.transcript_etag(t)
 
 
 def _enrol_json(r) -> dict:
