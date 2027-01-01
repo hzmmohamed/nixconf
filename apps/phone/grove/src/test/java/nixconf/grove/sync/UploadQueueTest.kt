@@ -334,4 +334,16 @@ class UploadQueueTest {
         val purged = UploadQueue.withFeed(s, Changes(listOf(FeedEntry(a, 5, purged = true)), 5, false))
         assertNull(purged.entry(a).analysis)
     }
+
+    @Test
+    fun a_refresh_kicks_a_pass_only_when_it_found_something_to_fetch() {
+        val s = SyncState()
+            .with(a) { it.copy(transcript = TranscriptRef("done", etag = "\"RUN1.1\"")) }
+            .with(b) { it.copy(analysis = AnalysisRef("done", etag = "\"R.1\""), cachedAnalysisEtag = "\"R.1\"") }
+        assertTrue(UploadQueue.fetchWaits(s, listOf(a)))
+        assertFalse(UploadQueue.fetchWaits(s, listOf(b)))
+        assertFalse(UploadQueue.fetchWaits(s.with(a) { it.copy(cachedEtag = "\"RUN1.1\"") }, listOf(a, b)))
+        assertTrue(UploadQueue.fetchWaits(s.with(b) { it.copy(analysis = AnalysisRef("done", etag = "\"R.2\"")) }, listOf(b)))
+        assertFalse(UploadQueue.fetchWaits(s, emptyList()))
+    }
 }

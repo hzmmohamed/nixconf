@@ -107,6 +107,16 @@ class ReviewScreenTest {
     }
 
     @Test
+    fun only_spoken_tellings_without_a_transcript_are_asked_about_again() {
+        val range = About.Range("2026-12-21", "2026-12-27")
+        val spoken = entryOn(LocalDate.of(2026, 12, 27), hour = 19, kind = Kind.spoken, about = range)
+        val transcribed = entryOn(LocalDate.of(2026, 12, 27), hour = 20, kind = Kind.spoken, about = range)
+        val typed = entryOn(LocalDate.of(2026, 12, 27), hour = 21, kind = Kind.typed, about = range, text = "the week")
+        assertEquals(listOf(spoken.id), untranscribedTellings(listOf(spoken, transcribed, typed), setOf(transcribed.id)))
+        assertEquals(emptyList<String>(), untranscribedTellings(listOf(transcribed, typed), setOf(transcribed.id)))
+    }
+
+    @Test
     fun one_unreadable_cache_does_not_stop_the_rest() {
         val logged = mutableListOf<String>()
         DiaryLog.sink = { _, msg -> logged += msg }

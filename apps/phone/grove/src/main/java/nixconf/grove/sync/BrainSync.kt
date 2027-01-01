@@ -225,11 +225,17 @@ class BrainSync(
     /** What sync knows of [id], or null before it has heard of it. */
     fun entrySync(id: String): EntrySync? = state.entries[id]
 
-    /** Asks the brain how [ids] stand now ([SyncEngine.refreshEntries]). Off the main thread; waits for a running pass. */
-    fun refreshEntries(ids: List<String>) = synchronized(lock) {
-        val p = pairing?.takeIf { paired() } ?: return
-        engine(p).refreshEntries(ids)
-        refresh()
+    /**
+     * Asks the brain how [ids] stand now ([SyncEngine.refreshEntries]), and starts a pass when
+     * that found a transcript or analysis to fetch. Off the main thread; waits for a running pass.
+     */
+    fun refreshEntries(ids: List<String>) {
+        synchronized(lock) {
+            val p = pairing?.takeIf { paired() } ?: return
+            engine(p).refreshEntries(ids)
+            refresh()
+        }
+        if (UploadQueue.fetchWaits(state, ids)) kickNow()
     }
 
     /** What the brain says about [id]'s transcript (status), for the Entry screen's caption. */

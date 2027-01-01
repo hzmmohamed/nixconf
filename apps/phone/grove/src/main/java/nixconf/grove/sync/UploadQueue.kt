@@ -310,6 +310,12 @@ object UploadQueue {
             id in localIds && !e.purged && !e.hidden && etag != null && etag != e.cachedAnalysisEtag
         }.keys.sorted()
 
+    /** True when a pass has a transcript or analysis of [ids] to fetch: after a refresh, start one now. */
+    fun fetchWaits(state: SyncState, ids: Collection<String>): Boolean {
+        val local = ids.toSet()
+        return transcriptsToFetch(state, local).isNotEmpty() || analysesToFetch(state, local).isNotEmpty()
+    }
+
     fun summary(state: SyncState, locals: List<LocalEntry>, activeId: String?): SyncSummary {
         var waiting = 0
         var bytes = 0L

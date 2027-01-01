@@ -135,6 +135,10 @@ internal fun reviewIds(entries: List<Entry>, range: About.Range): List<String> {
     return (week + ReviewWeek.tellings(entries, range)).map { it.id }.distinct()
 }
 
+/** The spoken ones of [tellings] with no transcript among [transcribed]: the ones to ask the brain about again. */
+internal fun untranscribedTellings(tellings: List<Entry>, transcribed: Set<String>): List<String> =
+    tellings.filter { it.kind == Kind.spoken && it.id !in transcribed }.map { it.id }
+
 /** What the Review read from the phone's caches and sync state, by entry id. */
 internal data class ReviewCaches(
     val analyses: Map<String, Analysis> = emptyMap(),
@@ -240,6 +244,9 @@ internal fun ReviewScreen(
     val readOnly = openBook?.readOnly == true
     var cacheToken by remember { mutableIntStateOf(0) }
     var refreshed by remember { mutableStateOf(false) }
+    // Returns to the foreground, and the last one whose untranscribed tellings were asked about.
+    var foregrounds by remember { mutableIntStateOf(0) }
+    var tellingsAsked by remember { mutableIntStateOf(0) }
     // Which name's sheet is open ("kind:folded"): in memory only, never in saved state.
     var sheet by remember { mutableStateOf<String?>(null) }
     val playback = remember { SentencePlayback(app) }
@@ -314,6 +321,26 @@ internal fun ReviewScreen(
         cacheToken++
     }
 
+    // Back in the foreground (often from recording it) with a telling not transcribed yet: how it
+    // stands now, so its transcript and analysis are fetched without waiting for another pass.
+    // On open, the refresh above already asks about every id.
+    LaunchedEffect(foregrounds, caches, syncView.paired) {
+        val read = caches ?: return@LaunchedEffect
+        val current = entries ?: return@LaunchedEffect
+        if (tellingsAsked == foregrounds || !syncView.paired) return@LaunchedEffect
+        val waiting = untranscribedTellings(ReviewWeek.tellings(current, range), read.transcripts.keys)
+        tellingsAsked = foregrounds
+        if (waiting.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            try {
+                app.sync.refreshEntries(waiting)
+            } catch (e: Exception) {
+                DiaryLog.w("review telling refresh failed: ${e.javaClass.simpleName}")
+            }
+        }
+        cacheToken++
+    }
+
     DisposableEffect(Unit) { onDispose { playback.release() } }
     OnStopAndRestart(lifecycle, onStop = {
         playback.release()
@@ -321,7 +348,7 @@ internal fun ReviewScreen(
         caches = null
         names.clear()
         sheet = null
-    })
+    }, onRestart = { foregrounds++ })
     val playing by playback.playing.collectAsState()
     val playError by playback.error.collectAsState()
     val playFailed = stringResource(R.string.diary_play_failed)
