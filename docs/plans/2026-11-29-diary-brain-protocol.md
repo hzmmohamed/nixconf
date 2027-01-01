@@ -64,7 +64,8 @@ DIARY-SIG-1
 
 The request target is the raw string on the HTTP request line (no decoding,
 no re-ordering of query parameters). Grove MUST send ids unencoded (they are
-`[0-9A-Z]`), so there is nothing to encode.
+`[0-9A-Z]`), so there is nothing to encode there. The one free-text
+parameter, `q` of §6.4, is percent-encoded UTF-8 and signed as sent.
 
 Server checks, in order: headers present and well-formed → device known
 (enrolled, or for the enrol endpoints the pending key) and not revoked →
@@ -294,7 +295,9 @@ finishing, hide, purge) gives it a new, larger `seq`. Start with `since=0`;
    "audio": {"sha256": "…", "size": 32865},
    "hidden": false, "purge_requested": false, "purged": false,
    "transcript": {"status": "done", "run_id": "…", "model_id": "faster-whisper/large-v3-turbo/int8_float16",
-                  "etag": "\"…\"", "updated_at": 1795000123000}}
+                  "etag": "\"…\"", "updated_at": 1795000123000},
+   "analysis": {"status": "done", "run_id": "…", "model_id": "diary:9b@….gguf:…",
+                "etag": "\"…\"", "updated_at": 1795000456000}}
  ],
  "next": 42, "more": false}
 ```
@@ -303,7 +306,7 @@ finishing, hide, purge) gives it a new, larger `seq`. Start with `since=0`;
 `purged: true` and nulls. `transcript.status`:
 `waiting` (no meta yet, or still `Recording` or `Paused`), `queued`, `running`, `done`,
 `failed` (gave up after retries; the owner can retry), `none` (no audio:
-typed), `hidden`. Grove compares the sha256s with its local files to know
+typed), `hidden`. `analysis` is described in §6.3. Grove compares the sha256s with its local files to know
 what's left to upload, and `etag` with its cached transcript.
 
 `GET /v1/entries/{id}` returns one such object (`404 not_found` if the brain
@@ -335,6 +338,82 @@ JSON as `transcript.pdy` in the entry directory, a new role
 `ROLE_TRANSCRIPT = 3` (one frame), sealed with a fresh key to its own
 recipients (device + recovery; public keys only, so it can be done in the
 background). The plaintext JSON never touches disk.
+
+### 6.3 Analysis: the feed field and `GET /v1/entries/{id}/analysis[?run={run_id}]`
+
+The brain derives a mood guess and mentions from the served transcript
+(design 2027-01-01). Every feed item carries
+`analysis: {status, run_id, model_id, etag, updated_at}` (`null` once
+purged). `status`, for the transcript §6.2 serves now:
+
+| `status` | Meaning |
+|---|---|
+| `none` | no transcript yet |
+| `waiting` | transcribed, no analysis job yet (also: analysis is off on the brain) |
+| `queued` | a job is waiting to run |
+| `deferred` | queued, and has had to wait its turn for the GPU |
+| `running` | being analysed |
+| `failed` | gave up after retries; the owner can retry |
+| `done` | the analysis is of this transcript |
+| `hidden` | the entry is hidden (the other fields are null) |
+
+`run_id`, `model_id`, `etag` and `updated_at` describe the analysis the
+route below serves, and are null while there is none. After a
+re-transcription they stay those of the older analysis until the new one
+is done, so Grove can go on showing it. The `etag` is
+`"<run_id>.<rev>"`, quotes included, like a transcript's. A job starting
+or being put off gives the entry no new `seq`: the feed may still say
+`queued` while `GET /v1/entries/{id}` says `running` or `deferred`.
+
+The route returns the analysis of the served transcript (the active
+analysis run's first), or, while there is none of it, the older one;
+`?run=` asks for a specific run's. `If-None-Match` with the `ETag` →
+`304`. `404 not_found` (none yet), `404 hidden`, `410 purged`.
+
+```json
+{"run_id": "01KC…", "model_id": "diary:9b@….gguf:…",
+ "source_etag": "\"01KB….42\"",
+ "mood_guess": {"scale": 4, "words": ["calm"]},
+ "mentions": [{"kind": "place", "name": "النهر", "sentence_idx": 1, "want_to_return": null}]}
+```
+
+- `source_etag` is the §6.2 `ETag` of the transcript that was analysed;
+  `sentence_idx` counts in that transcript.
+- `mood_guess` is null when the model guessed nothing; otherwise `scale` is
+  1–5 or null and `words` has at most 3. It is a guess: it never replaces
+  a mood the user set.
+- `kind` is `person`, `place`, `event` or `theme`. `want_to_return` is
+  reserved and null for now.
+
+**Grove will cache this JSON sealed**, as `analysis.pdy` in the entry
+directory, with a role reserved for it: `ROLE_ANALYSIS = 5` (one frame,
+sealed like the transcript cache, §6.2). The brain never writes it.
+
+### 6.4 `GET /v1/search?q={text}&limit={n}&mode={mode}`
+
+Searches the transcripts on the brain. `q`: at most 512 characters,
+percent-encoded UTF-8. `limit`: 1–50 (default 20). `mode`:
+
+- `fts`: sentences holding every word of `q` (Arabic folded: diacritics,
+  alef forms, teh marbuta, the article). Query syntax has no meaning.
+- `semantic`: the passages nearest to `q` in meaning. A hit names the
+  first sentence of its passage (short sentences are embedded together).
+- `both` (default): the two lists merged by reciprocal-rank fusion.
+
+```json
+{"hits": [
+  {"entry_id": "01M7…", "sentence_idx": 0, "start_ms": 0, "end_ms": 2310,
+   "text": "…", "score": 0.0328, "via": "both"}
+]}
+```
+
+Best first. `text`, `start_ms` and `end_ms` are the sentence as §6.2 serves
+it. `score` only orders one answer's hits. `via` is `fts`, `semantic` or
+`both`. Hidden and purged entries never appear. An empty or
+punctuation-only `q` gives no hits. Semantic search returns the nearest
+passages however far they are. If the embedder isn't answering, `both`
+answers with the `fts` hits alone and `semantic` with `503 unavailable`.
+Results are not in the feed.
 
 ## 7. Hide and purge
 
@@ -383,6 +462,7 @@ re-run.
 | 422 | `wrong_recipient` | no `brain:<fp>` recipient that unwraps |
 | 422 | `entry_mismatch` | meta `id` ≠ path id |
 | 429 | `rate_limited` | too many pending enrolments |
+| 503 | `unavailable` | §6.4: semantic search has no embedder; retry later |
 | 5xx | `internal` | retry later |
 
 ## 10. Format version

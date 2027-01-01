@@ -11,15 +11,26 @@ import os
 import stat
 import threading
 import unittest
+from urllib.parse import urlencode
 
 import helpers
 
 from diary_brain import admin, api, auth, now_ms, sealed
 from diary_brain.config import Config
+from diary_brain.derive import DeriveWorker
+from diary_brain.llm import LlmError
 from diary_brain.api import MetricsServer, Server
 from diary_brain.service import Brain
 from diary_brain.transcribe import Transcriber
 from diary_brain.worker import Worker
+
+
+EMBED = "qwen3-embedding:0.6b"
+IDENTITIES = {"diary:9b": "diary:9b@analysis-9b.gguf:100", EMBED: f"{EMBED}@embed.gguf:10"}
+ANSWER = {"mood": {"scale": 4, "words": ["calm"]}, "mentions": [{"kind": "place", "name": "النهر", "sentence": 1}]}
+# Made-up sentences, in FakeModel's (start, end, word) form: two per entry, after a pause.
+ARABIC_SCRIPT = [(0.0, 0.4, " ذهبت"), (0.4, 0.8, " إلى"), (0.8, 1.2, " المكتبة."), (2.0, 2.6, " قرأت"), (2.6, 3.4, " كتابا")]
+ENGLISH_SCRIPT = [(0.0, 0.4, " We"), (0.4, 0.8, " walked"), (0.8, 1.2, " home."), (2.0, 2.6, " Quiet"), (2.6, 3.4, " harbour")]
 
 
 class Client:
@@ -55,8 +66,10 @@ class Harness:
         self.loader = helpers.ScriptedLoader(self.model)
         c = self.env.config
         self.transcriber = Transcriber(c.models, c.device, c.compute_type, c.idle_unload_s, loader=self.loader)
-        self.brain = Brain(c, transcriber=self.transcriber)
+        self.llm = helpers.FakeLlm(answers=[ANSWER] * 20, identities=IDENTITIES)
+        self.brain = Brain(c, transcriber=self.transcriber, llm=self.llm)
         self.worker = Worker(self.brain)
+        self.derive = DeriveWorker(self.brain)
         self.http = Server(("127.0.0.1", 0), self.brain)
         self.admin = admin.AdminServer(c.admin_socket, self.brain)
         self.metrics = MetricsServer(("127.0.0.1", 0), self.brain)
@@ -590,6 +603,189 @@ class WorkerTest(unittest.TestCase):
         status = self.h.call("status")
         self.assertEqual(helpers.brain_id(), status["recipient_id"])
         self.assertEqual(1, status["devices"])
+
+
+class AnalysisApiTest(unittest.TestCase):
+    """The feed's analysis field, GET .../analysis and GET /v1/search (protocol §6)."""
+
+    def setUp(self):
+        self.h = Harness(analysis_enabled=True)
+        self.log = io.StringIO()
+        self.log_handler = logging.StreamHandler(self.log)
+        logging.getLogger("diary_brain").addHandler(self.log_handler)
+        logging.getLogger("diary_brain").setLevel(logging.INFO)
+        self.phone = self.h.pair()
+
+    def tearDown(self):
+        logging.getLogger("diary_brain").removeHandler(self.log_handler)
+        self.h.close()
+
+    def upload(self, eid=None, script=None, rev=1, **meta):
+        eid = eid or helpers.new_entry_id()
+        if script:
+            self.h.model.script = script
+        self.phone.request("PUT", f"/v1/entries/{eid}/audio", helpers.seal_audio([b"\x00" * 3200]))
+        self.phone.request("PUT", f"/v1/entries/{eid}/meta?rev={rev}", helpers.seal_meta(helpers.meta(eid, **meta)))
+        return eid
+
+    def derive_all(self):
+        while self.h.derive.run_once():
+            pass
+
+    def analysed(self, script=None):
+        eid = self.upload(script=script)
+        self.assertTrue(self.h.worker.run_once())
+        self.derive_all()
+        return eid
+
+    def state(self, eid):
+        return self.phone.request("GET", f"/v1/entries/{eid}")[1]["analysis"]
+
+    def analysis(self, eid, query="", **kw):
+        return self.phone.request("GET", f"/v1/entries/{eid}/analysis{query}", **kw)
+
+    def search(self, q, **params):
+        return self.phone.request("GET", "/v1/search?" + urlencode({"q": q, **params}))
+
+    def hits(self, q, **params):
+        status, body, _ = self.search(q, **params)
+        self.assertEqual(200, status, body)
+        return body["hits"]
+
+    def set_job(self, state, deferred_since=None):
+        self.h.brain.db.conn.execute("UPDATE derive_jobs SET state = ?, deferred_since = ? WHERE kind = 'analyse'", (state, deferred_since))
+
+    def test_feed_reports_analysis_states(self):
+        eid = self.upload()
+        empty = {"status": "none", "run_id": None, "model_id": None, "etag": None, "updated_at": None}
+        self.assertEqual(empty, self.state(eid))
+        self.h.worker.run_once()
+        self.assertEqual({**empty, "status": "waiting"}, self.state(eid))  # no analysis run known yet
+        self.h.brain.derive_run("analyse")
+        self.h.brain.on_transcript_saved(eid)
+        self.assertEqual({**empty, "status": "queued"}, self.state(eid))
+        for state, since, want in (("queued", 1, "deferred"), ("running", 1, "running"), ("failed", None, "failed")):
+            self.set_job(state, since)
+            self.assertEqual(want, self.state(eid)["status"])
+        self.set_job("queued")
+        self.derive_all()
+        done = self.phone.request("GET", "/v1/entries")[1]["entries"][0]["analysis"]
+        self.assertEqual(("done", "diary:9b@analysis-9b.gguf:100"), (done["status"], done["model_id"]))
+        self.assertTrue(done["etag"].startswith(f'"{done["run_id"]}.'))
+        self.assertIsInstance(done["updated_at"], int)
+
+    def test_stale_analysis_keeps_its_etag_while_queued(self):
+        eid = self.analysed()
+        before = self.state(eid)
+        run = self.h.call("rerun", model="fake-model-2")["run_id"]
+        self.assertTrue(self.h.worker.run_once())
+        self.h.call("activate", run_id=run)
+        self.assertEqual("waiting", self.state(eid)["status"])
+        self.assertEqual(before["etag"], self.state(eid)["etag"])
+        self.h.derive.queue_backlogs()  # the analysis is of another transcript now: queued again
+        self.assertEqual({**before, "status": "queued"}, self.state(eid))
+        self.assertEqual(200, self.analysis(eid)[0])  # the old one is still readable
+
+    def test_analysis_route_and_304(self):
+        eid = self.upload()
+        self.h.worker.run_once()
+        status, body, _ = self.analysis(eid)
+        self.assertEqual((404, "not_found"), (status, body["error"]))
+        self.derive_all()
+        status, body, resp = self.analysis(eid)
+        self.assertEqual(200, status)
+        state = self.state(eid)
+        self.assertEqual(state["etag"], resp.getheader("ETag"))
+        transcript = self.phone.request("GET", f"/v1/entries/{eid}/transcript")[2].getheader("ETag")
+        self.assertEqual(
+            {
+                "run_id": state["run_id"],
+                "model_id": state["model_id"],
+                "source_etag": transcript,
+                "mood_guess": {"scale": 4, "words": ["calm"]},
+                "mentions": [{"kind": "place", "name": "النهر", "sentence_idx": 1, "want_to_return": None}],
+            },
+            body,
+        )
+        status, empty, resp = self.analysis(eid, headers={"If-None-Match": state["etag"]})
+        self.assertEqual((304, None, state["etag"]), (status, empty, resp.getheader("ETag")))
+        self.assertEqual(body, self.analysis(eid, "?run=" + state["run_id"])[1])
+        self.assertEqual(404, self.analysis(eid, "?run=nope")[0])
+        self.assertEqual(404, self.analysis(helpers.new_entry_id())[0])
+        self.assertEqual("bad_request", self.analysis("not-an-id")[1]["error"])
+
+    def test_empty_mood_guess_is_null(self):
+        self.h.llm.answers = [{"mood": {"scale": None, "words": []}, "mentions": []}]
+        body = self.analysis(self.analysed())[1]
+        self.assertEqual((None, []), (body["mood_guess"], body["mentions"]))
+
+    def test_search_both_modes(self):
+        arabic = self.analysed(ARABIC_SCRIPT)
+        english = self.analysed(ENGLISH_SCRIPT)
+        # Folded on both sides (teh marbuta, the article), answered with the text as stored.
+        top = self.hits("مكتبه")[0]
+        self.assertEqual(
+            {"entry_id": arabic, "sentence_idx": 0, "start_ms": 0, "end_ms": 1200, "text": "ذهبت إلى المكتبة.", "via": "both"},
+            {k: v for k, v in top.items() if k != "score"},
+        )
+        fts = self.hits("harbour", mode="fts")
+        self.assertEqual([(english, 1, "Quiet harbour", "fts")], [(h["entry_id"], h["sentence_idx"], h["text"], h["via"]) for h in fts])
+        self.assertEqual(2000, fts[0]["start_ms"])
+        # The fake embedder gives equal texts equal vectors: the chunk's own text is nearest.
+        semantic = self.hits("We walked home. Quiet harbour", mode="semantic")
+        self.assertEqual([(english, 0, "semantic"), (arabic, 0, "semantic")], [(h["entry_id"], h["sentence_idx"], h["via"]) for h in semantic])
+        self.assertEqual("We walked home.", semantic[0]["text"])
+        self.assertGreater(semantic[0]["score"], semantic[1]["score"])
+        self.assertEqual(1, len(self.hits("harbour", limit=1)))
+        self.assertNotIn("harbour", self.log.getvalue())
+
+    def test_search_hostile_queries(self):
+        self.analysed()
+        for q in ("", "   ", '"*', "NEAR", "-", "a AND (", "\0", "x" * 512):
+            for mode in ("fts", "semantic", "both"):
+                self.assertIsInstance(self.hits(q, mode=mode), list, (q, mode))
+        self.assertEqual([], self.hits('"*'))
+        self.assertEqual(200, self.phone.request("GET", "/v1/search")[0])
+        for params in ({"limit": 0}, {"limit": 51}, {"limit": "x"}, {"mode": "bad"}):
+            status, body, _ = self.search("tone", **params)
+            self.assertEqual((400, "bad_request"), (status, body["error"]), params)
+        status, body, _ = self.search("x" * 513)
+        self.assertEqual((400, "bad_request"), (status, body["error"]))
+
+    def test_search_without_the_embedder(self):
+        self.analysed()
+
+        def down(model, texts):
+            raise LlmError("URLError")
+
+        self.h.llm.embed = down
+        self.assertEqual(["fts"], [h["via"] for h in self.hits("tone")])
+        status, body, _ = self.search("tone", mode="semantic")
+        self.assertEqual((503, "unavailable"), (status, body["error"]))
+        self.assertEqual(["fts"], [h["via"] for h in self.hits("tone", mode="fts")])
+        # an embedder answering with another size of vector is as good as down
+        self.h.llm.embed = lambda model, texts: [[1.0, 0.0] for _ in texts]
+        self.assertEqual(["fts"], [h["via"] for h in self.hits("tone")])
+        self.assertEqual(503, self.search("tone", mode="semantic")[0])
+
+    def test_hidden_entry_vanishes_from_search_and_analysis(self):
+        eid = self.analysed()
+        self.assertTrue(self.hits("tone"))
+        self.upload(eid, rev=2, hidden=True)
+        for mode in ("fts", "semantic", "both"):
+            self.assertEqual([], self.hits("tone", mode=mode))
+        status, body, _ = self.analysis(eid)
+        self.assertEqual((404, "hidden"), (status, body["error"]))
+        self.assertEqual({"status": "hidden", "run_id": None, "model_id": None, "etag": None, "updated_at": None}, self.state(eid))
+        self.h.call("purge", entry_id=eid)
+        self.assertIsNone(self.state(eid))
+        self.assertEqual(410, self.analysis(eid)[0])
+
+    def test_unsigned_search_is_rejected(self):
+        anon = Client(self.h.port)
+        for target in ("/v1/search?q=tone", f"/v1/entries/{helpers.new_entry_id()}/analysis"):
+            status, body, _ = anon.request("GET", target, sign=False)
+            self.assertEqual((401, "bad_signature"), (status, body["error"]), target)
 
 
 if __name__ == "__main__":

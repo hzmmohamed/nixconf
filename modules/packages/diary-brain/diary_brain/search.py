@@ -6,6 +6,7 @@ import numpy as np
 from .textfold import fts_query
 
 DIM = 1024  # qwen3-embedding:0.6b
+RRF_K = 60
 
 
 def chunks(sentences: list[tuple[int, str]], min_chars: int = 40, max_chars: int = 1500) -> list[tuple[int, int, str]]:
@@ -57,10 +58,16 @@ def semantic(db, llm, model: str, run_id: str, query: str, limit: int, dim: int 
     return [(rows[i]["entry_id"], rows[i]["first_idx"], float(scores[i])) for i in best]
 
 
-def rrf(lists: list[list], k: int = 60) -> list:
-    """Reciprocal-rank fusion: every key of [lists] once, by the sum of 1/(k + rank)."""
+def rrf_scores(lists: list[list], k: int = RRF_K) -> dict:
+    """Reciprocal-rank fusion: every key of [lists] once, with the sum of 1/(k + rank)."""
     scores = {}
     for ranked in lists:
         for rank, key in enumerate(ranked, 1):
             scores[key] = scores.get(key, 0) + 1 / (k + rank)
+    return scores
+
+
+def rrf(lists: list[list], k: int = RRF_K) -> list:
+    """The keys of rrf_scores, best first."""
+    scores = rrf_scores(lists, k)
     return sorted(scores, key=scores.get, reverse=True)
