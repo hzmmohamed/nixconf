@@ -45,7 +45,9 @@
           #   through pipes to read PATH, and `exec zellij` hijacked that
           # - inside T3 Code's terminal (T3CODE_PROJECT_ROOT): "Run in terminal"
           #   types the command into a fresh pty shell, which zellij swallowed
-          if status is-interactive; and isatty stdin; and isatty stdout; and not set -q ZELLIJ; and not set -q INSIDE_EMACS; and not set -q VSCODE_PID; and not set -q T3CODE_PROJECT_ROOT
+          # - zellij isn't installed (headless hosts such as peacelily: `exec`
+          #   of a missing command printed an error on every SSH login)
+          if type -q zellij; and status is-interactive; and isatty stdin; and isatty stdout; and not set -q ZELLIJ; and not set -q INSIDE_EMACS; and not set -q VSCODE_PID; and not set -q T3CODE_PROJECT_ROOT
               exec zellij
           end
         '';

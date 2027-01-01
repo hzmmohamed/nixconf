@@ -1,5 +1,12 @@
 # Local AI on NixOS: what peacelily takes now, and what waits for 26.11
 
+> **Update 2027-01-01:** the fleet is on 26.11 (driver 620.73.04), so the
+> llama.cpp blocker below is gone. `ai-server.nix` now takes llama.cpp 1.2.0
+> from a pinned nixos-unstable rev (input `nixpkgs-llama`, CUDA 13.5) and adds
+> `inkling-2-mini` (Inkling-2-Mini, 2026-11-20). Qwen4-35B-A3B (2026-12-03)
+> also loads on 1.2.0 but needs its 11.5 GB engram table in RAM or mmap,
+> which is tight with 16 GB of RAM: not added yet.
+
 2026-11-29. This companion to
 [2026-11-29-local-ai-landscape.md](2026-11-29-local-ai-landscape.md)
 covers the Nix side: which nixpkgs branch carries which part of the

@@ -15,12 +15,14 @@
     # any deviation changes the store paths and misses cache.nixos-cuda.org,
     # which builds exactly this.
     #
-    # From input nixpkgs-2605, not the system's 26.11: llama.cpp stays on
-    # 26.05's b9190 (2026-05-16). It already has MTP (#22673), and 26.11's
-    # 1.0.0 is built against CUDA 13.5 and is past the MTP + --fit crash
-    # range (#24117, b9503+). CUDA 12.9 runs on the 620 driver. See
+    # From input nixpkgs-llama (a pinned nixos-unstable rev), not the
+    # system's 26.11: llama.cpp 1.2.0 instead of 1.0.0, for Inkling-2-Mini
+    # (#32694, 1.1.0), Qwen4-35B-A3B (#33626, 1.1.1) and the Qwen3.5
+    # tool-calls-in-thinking fix (#32271, 1.1.0). CUDA 13.5, as on 26.11,
+    # which the 620 driver runs. MTP + --fit (#24117) was only partly fixed
+    # (#28172 closed not_planned): no chat entry uses MTP. See
     # docs/plans/2026-11-29-local-ai-on-nixos.md.
-    pkgsCuda = import inputs.nixpkgs-2605 {
+    pkgsCuda = import inputs.nixpkgs-llama {
       inherit (pkgs.stdenv.hostPlatform) system;
       config = {
         allowUnfree = true;
@@ -65,26 +67,51 @@
     };
 
     # Shared by the chat/coding models: tool calling needs the Jinja chat
-    # template (default on llama.cpp 9190; explicit so a version bump can't
+    # template (default since llama.cpp b9190; explicit so a version bump can't
     # silently drop it). q8_0 KV halves the cache vs f16 at negligible quality cost.
-    chatFlagsWith = cacheRam: checkpoints: [
-      "--jinja"
-      "--flash-attn on"
-      "--cache-type-k q8_0"
-      "--cache-type-v q8_0"
-      "--no-webui"
-      "--spec-type ngram-simple"
-      # Prompt cache in host RAM: the default (8 GiB per server, 32
-      # checkpoints per slot) really fills, ~0.7 GB per long conversation
-      # (9B: 7.2 GB after 8). Capped, it stayed ~2.1 GB with the same reuse
-      # and speed (measured on peacelily 2026-11-29).
-      "--cache-ram ${toString cacheRam}"
-      "--ctx-checkpoints ${toString checkpoints}"
+    # `spec` replaces (not appends to) the n-gram drafting: repeated
+    # --spec-type flags append.
+    chatFlagsWith = {
+      spec ? ["--spec-type ngram-simple"],
+      cacheRam ? 1024,
+      checkpoints ? 8,
+    }:
+      [
+        "--jinja"
+        "--flash-attn on"
+        "--cache-type-k q8_0"
+        "--cache-type-v q8_0"
+        "--no-webui"
+      ]
+      ++ spec
+      ++ [
+        # Prompt cache in host RAM: the default (8 GiB per server, 32
+        # checkpoints per slot) really fills, ~0.7 GB per long conversation
+        # (9B: 7.2 GB after 8). Capped, it stayed ~2.1 GB with the same reuse
+        # and speed (measured on peacelily 2026-11-29).
+        "--cache-ram ${toString cacheRam}"
+        "--ctx-checkpoints ${toString checkpoints}"
+      ];
+    chatFlags = chatFlagsWith {};
+
+    # Qwen3.6-35B-A3B, shared by its plain and DFlash2 entries.
+    qwen36Args = [
+      "-hf unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ3_XXS"
+      "--no-mmproj"
+      "--ctx-size 65536"
+      "--parallel 1"
+      "--batch-size 2048"
+      "--ubatch-size 512"
+      "--threads 12"
+      "--temp 0.6"
+      "--top-p 0.95"
+      "--top-k 20"
+      "--min-p 0"
     ];
-    chatFlags = chatFlagsWith 1024 8;
 
     # Resident models kept off the GPU, so the swapped chat model gets all of
     # it (35B-A3B: ~21 t/s beside the GPU residents, 99-131 t/s alone).
+    # All three residents now (2027-01-01): the 4B was the last on the GPU.
     # Hiding the GPU (not just --gpu-layers 0) also skips the CUDA context
     # (128 MiB) and the large-batch offload. Measured on peacelily
     # 2026-11-29, SSE-only build: 20-50 ms per short query, ~120 tok/s bulk
@@ -179,9 +206,9 @@
       # the firewall only admits 9292 on tailscale0 (see "Firewall" below).
       #
       # VRAM budget: RTX 5060 Ti 16 GB (docs/plans/2026-03-28-peacelily-ai-server-design.md).
-      # The resident group stays loaded: the title model on the GPU (~3.6 GB),
-      # embeddings and reranker on the CPU (onCpu); one chat model is swapped
-      # in.
+      # The resident group stays loaded, all on the CPU (onCpu): title model,
+      # embeddings and reranker. One chat model is swapped in and gets the
+      # whole GPU.
       # Models OpenCode uses get --parallel 1 so one session owns the whole window
       # (concurrent requests queue instead of splitting the KV cache).
       services.llama-swap = {
@@ -245,30 +272,61 @@
             # UD-IQ3_XXS (13.2 GB), not Q4_K_XL (22.9 GB): peacelily has 16 GB
             # of RAM, and --fit puts whatever misses VRAM in RAM (mmap'd), so Q4
             # would page experts from NVMe. With the resident group beside it,
-            # ~2-4 GB of experts land in RAM. No MTP: with experts on the CPU it
-            # measured -2% on code, and MTP + --fit crashes (#24117/#28172).
-            # docs/plans/2026-11-29-peacelily-16gb-ram.md. Sampling: the card's
-            # thinking / precise-coding preset.
-            "qwen3.6:35b-a3b" = mkModel 8013 ([
-                "-hf unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ3_XXS"
+            # ~2-4 GB of experts landed in RAM while the 4B sat on the GPU; with
+            # the residents all on the CPU it should fit whole (a 5060 Ti owner:
+            # 89-93 t/s at 64k, 12.9-13.9 GB [single];
+            # docs/plans/2027-01-01-local-ai-update.md). No MTP: with experts on
+            # the CPU it measured -2% on code, and MTP + --fit crashes
+            # (#24117/#28172). docs/plans/2026-11-29-peacelily-16gb-ram.md.
+            # Sampling: the card's thinking / precise-coding preset.
+            "qwen3.6:35b-a3b" = mkModel 8013 (qwen36Args ++ chatFlags);
+            # A/B against the entry above (scripts/peacelily-draft-ab.sh); not
+            # in LibreChat or OpenCode until it wins. DFlash2 drafter (Apache
+            # 2.0, 2026-12-20): the card measured 1.51x with this full-vocabulary
+            # file on a larger GPU; it is the variant with less VRAM (+~1.2 GB).
+            # Flags as on the card: n-max 7, p-min 0, greedy drafting (its
+            # probabilistic mode cut the gain to 1.18x). If VRAM runs short,
+            # --fit spills experts again and the draft stops paying.
+            "qwen3.6:35b-a3b-dflash2" = mkModel 8018 (qwen36Args
+              ++ [
+                "-hfd oneiron-dev/Qwen3.6-35B-A3B-DFlash2-GGUF"
+                "-md qwen3.6-35b-a3b-dflash2-opqspec-Q4_0_D2.gguf"
+              ]
+              ++ chatFlagsWith {
+                spec = [
+                  "--spec-type draft-dflash2"
+                  "--spec-draft-n-max 7"
+                  "--spec-draft-p-min 0"
+                ];
+              });
+            # OpenCode `inkling-2-mini`. Inkling-2-Mini (Thinking Machines,
+            # 2026-11-20, Apache 2.0): 26.2B MoE, 3.4B active, middle layers
+            # looped 3x (~5.4B effective per token). Card: SWE-bench Verified
+            # 79.2 (bash only) vs Qwen3.6-35B-A3B's 73.4 [vendor]; weaker
+            # outside English, so the Arabic work stays on Qwen.
+            # UD-IQ3_XXS (11.7 GB): fits the GPU whole now that the residents are
+            # all on the CPU.
+            # Not measured on peacelily yet. The card warns of long reasoning
+            # loops and recommends an output cap: --n-predict.
+            "inkling-2-mini" = mkModel 8017 ([
+                "-hf unsloth/Inkling-2-Mini-GGUF:UD-IQ3_XXS"
                 "--no-mmproj"
                 "--ctx-size 65536"
                 "--parallel 1"
                 "--batch-size 2048"
                 "--ubatch-size 512"
                 "--threads 12"
-                "--temp 0.6"
-                "--top-p 0.95"
-                "--top-k 20"
-                "--min-p 0"
+                "--n-predict 32768"
               ]
               ++ chatFlags);
             # Resident (see residentModels): ttl 0 overrides globalTTL.
             # OpenCode `qwen-small` (titles, summaries) and LibreChat titles.
             # Q4_K_M (2.7 GB) instead of Q8_0 to keep the resident set small.
-            # 8k, one slot, ubatch 512: 32k with ubatch 2048 and 4 slots took
-            # 5.5 GB of VRAM and pushed the 9B coder onto the CPU (18-23 t/s
-            # instead of 64-90); titles and tool calls were identical.
+            # 8k, one slot, ubatch 512. On the CPU since 2027-01-01: on the GPU
+            # its ~3.6 GB pushed 2-4 GB of the 35B's experts into RAM (~21 t/s
+            # instead of ~90). Titles are short, so CPU decode speed is enough.
+            # Watch for the CPU-backend crash #36423 (reported for this model
+            # at -ngl 0).
             "qwen3.5:4b" =
               mkModel 8014 ([
                   "-hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
@@ -277,12 +335,14 @@
                   "--parallel 1"
                   "--batch-size 512"
                   "--ubatch-size 512"
-                  "--threads 1"
-                  "--gpu-layers 99"
+                  "--threads 6"
                   "--reasoning off"
                 ]
-                ++ chatFlagsWith 512 4)
-              // {ttl = 0;};
+                ++ chatFlagsWith {
+                  cacheRam = 512;
+                  checkpoints = 4;
+                })
+              // onCpu;
             # Replaces embeddinggemma-300M (2k context): 32k context, Arabic
             # incl. Egyptian on the card. Last-token pooling (also the GGUF's
             # default). Changing the embedder means re-embedding: switch before
@@ -485,6 +545,7 @@
                     "qwen3.5:9b"
                     "qwen3.5:9b-nothinker"
                     "qwen3.6:35b-a3b"
+                    "inkling-2-mini"
                     "qwen3.5:4b"
                   ];
                 };
