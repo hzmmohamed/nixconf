@@ -83,9 +83,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nixconf.core.R as CoreR
 import nixconf.core.ui.Banner
@@ -172,12 +171,23 @@ internal fun SearchScreen(
     var sheet by remember { mutableStateOf<String?>(null) }
     var book by remember { mutableStateOf<NameBook?>(null) }
     val playback = remember { SentencePlayback(app) }
-    val running = remember { arrayOfNulls<Job>(1) }
+
+    fun locked() {
+        load = HomeLoadState.Locked(null)
+        sheet = null
+    }
+    val runner = remember(scope, session) {
+        SearchRunner(scope, session) { e ->
+            // Only a lock gets here: the caches stopped opening.
+            DiaryLog.w("search: ${e.javaClass.simpleName}")
+            if (needsUnlock(e)) locked()
+        }
+    }
 
     DisposableEffect(Unit) { onDispose { playback.release() } }
     OnStopAndRestart(lifecycle, onStop = {
         playback.release()
-        running[0]?.cancel()
+        runner.cancel()
         load = HomeLoadState.Loading
         sheet = null
         book = null
@@ -191,30 +201,11 @@ internal fun SearchScreen(
         if (needsUnlock(err)) onRequestUnlock() else snackbar.showPaper(playFailed)
     }
 
-    fun locked() {
-        load = HomeLoadState.Locked(null)
-        sheet = null
-    }
-
     fun search() {
         val all = entries ?: return
         val q = session.query.trim()
         val f = session.filters
-        running[0]?.cancel()
-        running[0] = scope.launch {
-            try {
-                session.state = runSearch(app, session, q, f, all, LocalDate.now())
-                session.asked = q
-            } catch (e: CancellationException) {
-                if (session.state == SearchState.Searching) session.state = SearchState.Idle
-                throw e
-            } catch (e: Exception) {
-                // Only a lock gets here: the caches stopped opening.
-                DiaryLog.w("search: ${e.javaClass.simpleName}")
-                session.state = SearchState.Idle
-                if (needsUnlock(e)) locked()
-            }
-        }
+        runner.search(q, f) { runSearch(app, session, scope, q, f, all, LocalDate.now()) }
     }
 
     fun filter(f: SearchFilters) {
@@ -227,7 +218,7 @@ internal fun SearchScreen(
         val all = entries ?: return@LaunchedEffect
         if (sheet == null) return@LaunchedEffect
         try {
-            ensureAnalyses(app, session, all)
+            ensureAnalyses(app, session, scope, all)
             if (book == null) book = withContext(Dispatchers.IO) { readBook(app) }
         } catch (e: CancellationException) {
             throw e
@@ -324,45 +315,49 @@ private fun SearchState.visible(entries: Map<String, Entry>): SearchState {
 }
 
 /**
- * One search, start to end: [session] shows Searching while it waits. Words go to the brain
- * (off the main thread) and the typed entries are searched here; a person or place alone is
- * answered from the caches. Throws only when a cache needs the unlock.
+ * One search ([SearchRunner] shows Searching meanwhile). Words go to the brain (off the main
+ * thread) and the typed entries are searched here; a person or place alone is answered from
+ * the caches. Throws only when a cache needs the unlock.
  */
-private suspend fun runSearch(app: GroveServices, session: SearchSession, q: String, f: SearchFilters, entries: List<Entry>, today: LocalDate): SearchState {
+private suspend fun runSearch(
+    app: GroveServices,
+    session: SearchSession,
+    scope: CoroutineScope,
+    q: String,
+    f: SearchFilters,
+    entries: List<Entry>,
+    today: LocalDate,
+): SearchResult {
     if (q.isBlank()) {
-        if (f.person == null && f.place == null) return searchState(q, f, null, emptyList())
-        session.state = SearchState.Searching
-        val analyses = ensureAnalyses(app, session, entries)
+        val analyses = ensureAnalyses(app, session, scope, entries)
         val named = namedEntries(f, entries, analyses, today).map { it.id }
         val (transcripts, etags) = withContext(Dispatchers.IO) { readTranscripts(app, named) }
         val guesses = analyses.mapNotNull { (id, a) -> a.moodGuess?.let { id to it } }.toMap()
-        session.guesses = guesses.filterKeys { it in named }
-        return searchState(q, f, null, SearchModel.filterOnly(f, entries, analyses, transcripts, etags, today, guesses))
+        val local = SearchModel.filterOnly(f, entries, analyses, transcripts, etags, today, guesses)
+        return SearchResult(searchState(q, f, null, local), guesses.filterKeys { it in named })
     }
-    session.state = SearchState.Searching
     val outcome = withContext(Dispatchers.IO) { app.sync.search(q, SearchModel.serverFilters(f, today)) }
-    if (outcome !is SearchOutcome.Answered) return searchState(q, f, outcome, emptyList())
+    if (outcome !is SearchOutcome.Answered) return SearchResult(searchState(q, f, outcome, emptyList()), emptyMap())
     val hits = outcome.response.hits + SearchModel.typedHits(q, entries)
     val byId = entries.associateBy { it.id }
     // Only an entry without the user's own mood shows (or is filtered by) a guess.
     val untapped = hits.map { it.entryId }.distinct().filter { id -> byId[id]?.let { it.userMood == null } == true }
     val guesses = loadGuesses(app, untapped)
-    session.guesses = guesses
     DiaryLog.i("search: ${hits.size} hits, semantic ${outcome.response.semantic}")
-    return searchState(q, f, outcome, SearchModel.group(hits, byId, f, today, guesses))
+    return SearchResult(searchState(q, f, outcome, SearchModel.group(hits, byId, f, today, guesses)), guesses)
 }
 
-/** Every cached analysis of [entries], read once per [session] (off the main thread). Throws on a lock. */
-private suspend fun ensureAnalyses(app: GroveServices, session: SearchSession, entries: List<Entry>): Map<String, Analysis> {
+/**
+ * Every cached analysis of [entries] ([SearchSession.analysisLoader]: one pass at a time, in
+ * [scope], off the main thread, going on from where a lock stopped the last). Throws on a lock.
+ */
+private suspend fun ensureAnalyses(app: GroveServices, session: SearchSession, scope: CoroutineScope, entries: List<Entry>): Map<String, Analysis> {
     session.analyses?.let { return it }
-    val read = withContext(Dispatchers.IO) {
-        val privateKey by lazy { app.keys.privateKey() }
-        val found = HashMap<String, Analysis>()
-        for (entry in entries) {
-            if (entry.hidden || entry.kind == Kind.typed || app.sync.analyses.stamp(entry.id) == 0L) continue
-            app.sync.analysis(entry.id, privateKey)?.let { found[entry.id] = it }
-        }
-        found
+    val ids = entries.filter { !it.hidden && it.kind != Kind.typed }.map { it.id }
+    // Asked for only once one needs opening; a lock on it ends the pass like any lock.
+    val privateKey by lazy { app.keys.privateKey() }
+    val read = session.analysisLoader.load(scope, ids) { id ->
+        if (app.sync.analyses.stamp(id) == 0L) null else app.sync.analysis(id, privateKey)
     }
     session.analyses = read
     return read
@@ -583,14 +578,14 @@ private fun FilterChips(filters: SearchFilters, onFilter: (SearchFilters) -> Uni
             FilterChip(
                 label = mood?.let { stringResource(R.string.diary_mood_of, it, MoodSteps.MAX) } ?: stringResource(R.string.diary_search_mood),
                 icon = null,
-                leading = mood?.let { { MoodMark(it, height = 18.dp) } },
+                leading = mood?.let { { MoodMark(it, height = FILTER_CHIP_ICON) } },
                 set = mood != null,
                 onOpen = { menu = "mood" },
                 onRemove = { onFilter(filters.copy(mood = null)) },
             )
             FilterMenu(menu == "mood", dismiss) {
                 for (n in 1..MoodSteps.MAX) {
-                    FilterMenuItem(stringResource(R.string.diary_mood_of, n, MoodSteps.MAX), selected = mood == n, icon = { MoodMark(n, height = 20.dp) }) {
+                    FilterMenuItem(stringResource(R.string.diary_mood_of, n, MoodSteps.MAX), selected = mood == n, icon = { MoodMark(n, height = Sizes.iconSmall) }) {
                         dismiss()
                         if (n != mood) onFilter(filters.copy(mood = n))
                     }
@@ -613,6 +608,11 @@ private fun dateLabel(d: DateFilter): String = stringResource(
 @Composable
 private fun KindIcon(kind: Kind) =
     Icon(painterResource(kindIcon(kind)), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(Sizes.iconSmall))
+
+/** The kit's chip (core Chips.kt): 36 high, 18 dp icons, padded 10 after an icon, 14 without. */
+private val FILTER_CHIP_HEIGHT = 36.dp
+private val FILTER_CHIP_ICON = 18.dp
+private val FILTER_CHIP_GAP = 6.dp
 
 /**
  * A filter chip: hairline with ⌄ while unset; set, the inversion plate with its value in its
@@ -637,15 +637,15 @@ private fun FilterChip(
     Row(
         Modifier
             .minimumInteractiveComponentSize()
-            .height(36.dp)
+            .height(FILTER_CHIP_HEIGHT)
             .clip(shape)
             .then(plate)
             .clickable(role = Role.Button, onClick = onOpen)
-            .padding(start = if (icon != null || leading != null) 10.dp else 14.dp, end = if (set) 2.dp else 8.dp),
+            .padding(start = if (icon != null || leading != null) 10.dp else 14.dp, end = if (set) Space.xxs else Space.s),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(FILTER_CHIP_GAP),
     ) {
-        if (icon != null) Icon(painterResource(icon), contentDescription = null, tint = content, modifier = Modifier.size(18.dp))
+        if (icon != null) Icon(painterResource(icon), contentDescription = null, tint = content, modifier = Modifier.size(FILTER_CHIP_ICON))
         leading?.invoke()
         Text(
             if (set) nameChipLabel(label) else label,
@@ -657,16 +657,16 @@ private fun FilterChip(
             val remove = stringResource(R.string.diary_search_remove_filter, ReviewText.isolate(label))
             Box(
                 Modifier
-                    .size(32.dp)
+                    .size(Space.xxl)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onRemove)
                     .semantics { contentDescription = remove },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(painterResource(CoreR.drawable.ic_close), contentDescription = null, tint = content, modifier = Modifier.size(18.dp))
+                Icon(painterResource(CoreR.drawable.ic_close), contentDescription = null, tint = content, modifier = Modifier.size(FILTER_CHIP_ICON))
             }
         } else {
-            Icon(painterResource(CoreR.drawable.ic_expand_more), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            Icon(painterResource(CoreR.drawable.ic_expand_more), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(FILTER_CHIP_ICON))
         }
     }
 }
@@ -801,6 +801,11 @@ private fun GroupHeader(entry: Entry, guess: MoodGuess?, onOpen: () -> Unit) {
     }
 }
 
+/** A hit line is core's TranscriptLine with a ▶: its padding, gap and time column (no tokens for these). */
+private val TRANSCRIPT_LINE_PAD = 6.dp
+private val TRANSCRIPT_LINE_GAP = 10.dp
+private val TRANSCRIPT_TIME_MIN = 30.dp
+
 /**
  * One hit: where it starts, the sentence in its own direction with the query's words marked,
  * "≈ close in meaning" when only its meaning matched, and ▶ to hear it here (none for typed
@@ -816,12 +821,12 @@ private fun HitLine(hit: GroupHit, text: AnnotatedString, playing: Boolean, onOp
             .clip(shape)
             .background(if (playing) GroveTheme.colors.tint10 else MaterialTheme.colorScheme.surface)
             .clickable(role = Role.Button, onClick = onOpen)
-            .padding(start = Space.s, top = 6.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(start = Space.s, top = TRANSCRIPT_LINE_PAD, bottom = TRANSCRIPT_LINE_PAD),
+        horizontalArrangement = Arrangement.spacedBy(TRANSCRIPT_LINE_GAP),
     ) {
         Text(
             hit.startMs?.let(GroveFormat::duration).orEmpty(),
-            Modifier.widthIn(min = 30.dp).padding(top = Space.xs),
+            Modifier.widthIn(min = TRANSCRIPT_TIME_MIN).padding(top = Space.xs),
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (playing) FontWeight.Medium else null),
             color = if (playing) GroveTheme.colors.accent else GroveTheme.colors.fgFaint,
             maxLines = 1,

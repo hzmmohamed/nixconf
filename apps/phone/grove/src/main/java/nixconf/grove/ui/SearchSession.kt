@@ -81,6 +81,9 @@ class SearchSession {
     var guesses by mutableStateOf<Map<String, MoodGuess>>(emptyMap())
     var analyses by mutableStateOf<Map<String, Analysis>?>(null)
 
+    /** The pass that reads [analyses], and what it has read so far (kept through a lock). */
+    internal val analysisLoader = AnalysisLoader()
+
     fun clear() {
         query = ""
         filters = SearchFilters()
@@ -88,6 +91,7 @@ class SearchSession {
         asked = ""
         guesses = emptyMap()
         analyses = null
+        analysisLoader.clear()
     }
 }
 
