@@ -21,7 +21,6 @@ from diary_brain.derive import DeriveWorker
 from diary_brain.llm import LlamaSwap, LlmError
 from diary_brain.api import MetricsServer, Server
 from diary_brain.service import Brain
-from diary_brain.transcribe import Transcriber
 from diary_brain.worker import Worker
 
 
@@ -65,7 +64,7 @@ class Harness:
         self.model = helpers.FakeModel()
         self.loader = helpers.ScriptedLoader(self.model)
         c = self.env.config
-        self.transcriber = Transcriber(c.models, c.device, c.compute_type, c.idle_unload_s, loader=self.loader)
+        self.transcriber = helpers.IdleTranscriber(c.models, c.device, c.compute_type, c.idle_unload_s, loader=self.loader)
         self.llm = helpers.FakeLlm(answers=[ANSWER] * 20, identities=IDENTITIES)
         self.brain = Brain(c, transcriber=self.transcriber, llm=self.llm)
         self.worker = Worker(self.brain)

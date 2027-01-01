@@ -340,12 +340,15 @@ class Brain:
         )
 
     def may_analyse(self, deferred_since: int | None) -> bool:
-        """Turn-taking (design §5.2): no transcription pending and no other on-demand model
-        loaded, or waited max_defer_hours already. Raises LlmError if llama-swap is down."""
-        if deferred_since is not None and self.clock() - deferred_since > self.config.max_defer_hours * 3_600_000:
-            return True
-        if self.db.transcription_busy(self.clock()):
+        """Turn-taking (design §5.2). Transcription first, always: none pending, and Whisper
+        unloaded (it and the analysis model are never loaded together). Then no other on-demand
+        chat model loaded, unless the job has waited max_defer_hours already. Raises LlmError
+        if llama-swap is down."""
+        now = self.clock()
+        if self.db.transcription_busy(now) or self.transcriber.loaded:
             return False
+        if deferred_since is not None and now - deferred_since > self.config.max_defer_hours * 3_600_000:
+            return True
         keep = {self.config.analysis_model, *self.config.resident_models}
         return not [m for m in self.llm.running() if m not in keep]
 
