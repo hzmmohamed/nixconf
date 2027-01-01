@@ -13,6 +13,13 @@
 - `docs/plans/2026-11-28-voice-diary-design.md` §2 (anti-goals), §5.6–§5.8, §5.11
 - `docs/plans/2026-11-29-diary-brain-protocol.md` §6.1, §6.3, §6.4 (from PR #150, on main)
 
+## Decisions from the user (2027-01-01)
+
+- A dropped name stays dropped in every week, and can be undone.
+- The Review opens at any time, for any week. The nudge window only decides when Home shows the banner.
+- Keep the "Want to go back" switch. It stores the flag; the "Places to go back to" list comes later.
+- The build runs subagent-driven.
+
 ## Global Constraints
 
 - **Base:** this branch (`grove/review-search`) sits on `design/grove-review` (PR #151), whose base is older than PR #150. Task 1 starts by rebasing onto `main`, which has #150 (protocol §6.3/§6.4 and the server).
@@ -426,12 +433,16 @@ git commit -m "grove: review model: week, tellings, came up, places, not in your
   - `RecordActivity.SOURCE_REVIEW = "review"`, `EXTRA_ABOUT_FROM`, `EXTRA_ABOUT_TO`, `fun reviewIntent(context: Context, range: About.Range): Intent`
   - `WriteScreen(app, lifecycle, about: About.Range? = null, onLeave)`
   - Pages:
-    - `Page.Review` encodes as `"review"`
+    - `data class Review(val week: LocalDate? = null)`. It encodes as `"review"` (the current week) or `"review:<yyyy-mm-dd>"`, where the date is that week's first day per `ReviewWeek.range`. The user decided on 2027-01-01 that the Review opens at any time, for any week.
     - `Page.Search` encodes as `"search"`
     - `Page.Write` becomes `data class Write(val about: About.Range? = null)`, encoded `"write"` or `"write:<from>:<to>"`
     - `Page.Entry(id, atMs: Long? = null)` is encoded `"entry:<id>"` or `"entry:<id>@<ms>"`
   - `DiaryActivity.EXTRA_OPEN = "open"`, `OPEN_REVIEW = "review"`. The weekly notification's content intent is `Intent(context, DiaryActivity::class.java)` with data `grove://review` and `EXTRA_OPEN = OPEN_REVIEW`. It opens `Page.Review` over Home and cancels the weekly notification.
-  - `fun reviewWindow(today: LocalDate, weeklyDay: DayOfWeek): Boolean` is `(today.dayOfWeek.value - weeklyDay.value).mod(7) in 0..2`. Home shows the banner whenever this is true, whether or not weekly nudges are on. The action reads `Start` when the week has no telling and `Open` when it does.
+  - `fun reviewWindow(today: LocalDate, weeklyDay: DayOfWeek): Boolean` is `(today.dayOfWeek.value - weeklyDay.value).mod(7) in 0..2`.
+    - It decides only whether Home shows the prominent banner, whether or not weekly nudges are on. The banner's action reads `Start` when the week has no telling, and `Open` when it has one.
+    - It never gates the Review: the user decided on 2027-01-01 that it opens at any time, for any week.
+    - Outside the window, Home's top-bar overflow has a `Weekly review` item that opens `Page.Review()`.
+    - Inside the Review, previous and next-week arrows move `week`. Next stops at the current week.
   - `HomeScreen(..., reviewBanner: ReviewBanner? = null, onReview: () -> Unit = {}, onSearch: () -> Unit = {})` with `data class ReviewBanner(val told: Boolean)`. The top-bar actions are cloud (when it waits), then search (`ic_search`, always), then tune.
 
 - [ ] **Step 1: Write the failing tests**
@@ -439,7 +450,7 @@ git commit -m "grove: review model: week, tellings, came up, places, not in your
 ```kotlin
 // PageStackTest
 @Test fun new_pages_round_trip() {
-    val pages = listOf(Page.Review, Page.Search, Page.Write(About.Range("2026-12-21", "2026-12-27")), Page.Write(), Page.Entry("01M7", 14_000), Page.Entry("01M7"))
+    val pages = listOf(Page.Review(), Page.Review(LocalDate.of(2026, 12, 21)), Page.Search, Page.Write(About.Range("2026-12-21", "2026-12-27")), Page.Write(), Page.Entry("01M7", 14_000), Page.Entry("01M7"))
     pages.forEach { assertEquals(it, Page.decode(it.encode())) }
     assertEquals("entry:01M7", Page.Entry("01M7").encode())   // an older saved stack still decodes
 }
@@ -460,9 +471,10 @@ git commit -m "grove: review model: week, tellings, came up, places, not in your
 
 Run: `nix run .#phone-app -- test -- --tests 'nixconf.grove.PageStackTest' --tests 'nixconf.grove.DiaryRecordingTest' --tests 'nixconf.grove.NudgesTest' --tests 'nixconf.grove.EntryStoreTest'`
 Expected: FAIL to compile, because `Page.Review` and `RecTarget.Review` are unresolved.
+Also add `@Test fun review_opens_outside_the_window()`: the overflow's `Weekly review` item is present when `reviewWindow` is false.
 
 - [ ] **Step 3: Implement** the changes listed under Interfaces.
-  - `DiaryActivity` routes `Page.Review` to `ReviewScreen` and `Page.Search` to `SearchScreen`. Until Tasks 7 and 9 land, each is a `Screen` holding its top bar only.
+  - `DiaryActivity` routes `Page.Review(week)` to `ReviewScreen(week)` and `Page.Search` to `SearchScreen`. Until Tasks 7 and 9 land, each is a `Screen` holding its top bar only.
   - It handles `EXTRA_OPEN` in `onCreate` and `onNewIntent` through a `MutableStateFlow<String?>` that `Root` consumes once.
   - Home passes `ReviewBanner(told = ReviewWeek.tellings(visible, ReviewWeek.range(visible, today)).isNotEmpty())` when `reviewWindow(today, Nudges.settings(context).weeklyDay)`.
   - The banner is the page's `homeBanner`, a `Banner` with `Tone.Info` and the event icon (Task 7 adds `ic_event`, so use `ic_calendar_today` until then).
