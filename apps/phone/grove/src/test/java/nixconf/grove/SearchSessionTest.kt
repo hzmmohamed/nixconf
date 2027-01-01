@@ -10,6 +10,7 @@ import nixconf.grove.ui.FilterName
 import nixconf.grove.ui.SearchSession
 import nixconf.grove.ui.SearchState
 import nixconf.grove.ui.filterNames
+import nixconf.grove.ui.filterSheetCounts
 import nixconf.grove.ui.matchRanges
 import nixconf.grove.ui.namedEntries
 import nixconf.grove.ui.searchState
@@ -94,6 +95,19 @@ class SearchSessionTest {
         assertEquals(listOf(e1.id), namedEntries(SearchFilters(person = "تيتا", place = "الكوربة"), all, analyses, sun).map { it.id })
         assertEquals(listOf(e1.id), namedEntries(SearchFilters(person = "تيتا", mood = 2), all, analyses, sun).map { it.id })
         assertEquals(listOf(e2.id), namedEntries(SearchFilters(person = "تيتا", date = DateFilter.Week, mood = 4), all, analyses, sun).map { it.id })
+    }
+
+    @Test
+    fun the_sheet_counts_each_pick_once() {
+        val analyses = mapOf(
+            e1.id to analysisOf(mentions = arrayOf(Mention("person", "تيتا", 0), Mention("person", "Omar", 1))),
+            e2.id to analysisOf(mentions = arrayOf(Mention("person", "تيتآ", 0))),
+        )
+        val names = listOf(FilterName("تيتا", kept = true), FilterName("Omar", kept = false))
+        val counts = filterSheetCounts("person", names, selected = "نور", SearchFilters(place = "الكوربة"), listOf(e1, e2), analyses, sun)
+        assertEquals(mapOf<String?, Int>(null to 0, "تيتا" to 0, "Omar" to 0, "نور" to 0), counts)
+        val unfiltered = filterSheetCounts("person", names, selected = null, SearchFilters(person = "Omar"), listOf(e1, e2), analyses, sun)
+        assertEquals(mapOf<String?, Int>(null to 2, "تيتا" to 2, "Omar" to 1), unfiltered)
     }
 
     @Test

@@ -128,6 +128,23 @@ internal fun filterNames(kind: String, analyses: Collection<Analysis>, book: Nam
 }
 
 /**
+ * What the [kind] sheet's "Show N entries" says for each pick: no name (null), each of [names]
+ * and the [selected] one, with [f]'s other filters. Worked out once per sheet, not per frame.
+ */
+internal fun filterSheetCounts(
+    kind: String,
+    names: List<FilterName>,
+    selected: String?,
+    f: SearchFilters,
+    entries: List<Entry>,
+    analyses: Map<String, Analysis>,
+    today: LocalDate,
+): Map<String?, Int> = (listOf(null, selected) + names.map { it.name }).distinct().associateWith { name ->
+    val picked = if (kind == "person") f.copy(person = name) else f.copy(place = name)
+    namedEntries(picked, entries, analyses, today).size
+}
+
+/**
  * The [entries] this phone can open that mention every name of [f] in their cached analyses
  * and pass its date, kind and mood, newest first: what the sheet's "Show N entries" counts.
  */

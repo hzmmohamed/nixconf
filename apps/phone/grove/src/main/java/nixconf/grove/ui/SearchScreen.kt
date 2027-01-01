@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -279,19 +280,27 @@ internal fun SearchScreen(
             val kind = sheet
             if (kind != null) {
                 val analyses = session.analyses
-                val names = remember(kind, analyses, book) {
-                    val b = book
-                    if (analyses == null || b == null) null else filterNames(kind, analyses.values, b)
-                }
+                val selected = if (kind == "person") session.filters.person else session.filters.place
+                val filters = session.filters
                 val today = LocalDate.now()
+                // The names and every pick's count, once per sheet and off the main thread.
+                val sheetData by produceState<Pair<List<FilterName>, Map<String?, Int>>?>(null, kind, analyses, book, all, filters, selected, today) {
+                    val b = book
+                    value = if (analyses == null || b == null) {
+                        null
+                    } else {
+                        withContext(Dispatchers.Default) {
+                            val names = filterNames(kind, analyses.values, b)
+                            names to filterSheetCounts(kind, names, selected, filters, all, analyses, today)
+                        }
+                    }
+                }
+                val counts = sheetData?.second.orEmpty()
                 FilterSheet(
                     kind = kind,
-                    names = names,
-                    selected = if (kind == "person") session.filters.person else session.filters.place,
-                    count = { name ->
-                        val f = if (kind == "person") session.filters.copy(person = name) else session.filters.copy(place = name)
-                        namedEntries(f, all, analyses.orEmpty(), today).size
-                    },
+                    names = sheetData?.first,
+                    selected = selected,
+                    count = { name -> counts[name] ?: 0 },
                     onApply = { name ->
                         sheet = null
                         filter(if (kind == "person") session.filters.copy(person = name) else session.filters.copy(place = name))
