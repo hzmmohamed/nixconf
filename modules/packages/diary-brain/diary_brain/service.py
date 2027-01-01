@@ -9,8 +9,8 @@ import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import analyse, auth, db, now_ms, sealed
-from .llm import LlamaSwap
+from . import analyse, auth, db, now_ms, sealed, search
+from .llm import LlamaSwap, LlmError
 from .metrics import Metrics
 from .store import Store, valid_entry_id, valid_photo_id
 from .transcribe import Transcriber
@@ -19,6 +19,8 @@ log = logging.getLogger("diary_brain")
 
 API_VERSION = 1
 MAX_NAME = 64
+MAX_QUERY_CHARS = 512
+SEARCH_MODES = ("fts", "semantic", "both")
 DERIVE_KINDS = ("index", "analyse")
 INDEX_PARAMS = {"chunking": 1}  # bump when search.chunks or what is embedded changes
 
@@ -370,6 +372,30 @@ class Brain:
             out.update(run_id=served["run_id"], model_id=served["model_id"], etag=_etag(served), updated_at=served["created_at"])
         return out
 
+    def _analysis_status(self, e) -> dict:
+        """The feed's `analysis`: the state of the served transcript's analysis. The run and etag
+        are those of the analysis served now, which may still be of an older transcript."""
+        out = {"status": "hidden", "run_id": None, "model_id": None, "etag": None, "updated_at": None}
+        if e["hidden"]:
+            return out
+        row, _, _ = self.db.served_analysis(e["entry_id"])
+        if row is not None:
+            out.update(run_id=row["run_id"], model_id=row["model_id"], etag=_etag(row), updated_at=row["created_at"])
+        served = self.db.served_transcript(e["entry_id"])
+        if served is None:
+            out["status"] = "none"
+        elif row is not None and row["source_etag"] == _etag(served):
+            out["status"] = "done"
+        else:
+            job = self.db.analyse_job(e["entry_id"], _etag(served))
+            if job is None:
+                out["status"] = "waiting"
+            elif job["state"] == "queued" and job["deferred_since"] is not None:
+                out["status"] = "deferred"
+            else:
+                out["status"] = job["state"]
+        return out
+
     def _entry_json(self, e) -> dict:
         return {
             "entry_id": e["entry_id"],
@@ -380,6 +406,7 @@ class Brain:
             "purge_requested": e["purge_requested_at"] is not None,
             "purged": False,
             "transcript": self._status(e),
+            "analysis": self._analysis_status(e),
         }
 
     @staticmethod
@@ -393,6 +420,7 @@ class Brain:
             "purge_requested": False,
             "purged": True,
             "transcript": None,
+            "analysis": None,
         }
 
     def entry_state(self, entry_id: str) -> dict:
@@ -418,7 +446,8 @@ class Brain:
         entries = [self._entry_json(r) if kind == "entry" else self._purged_json(r) for kind, r in rows]
         return {"entries": entries, "next": entries[-1]["seq"] if entries else since, "more": more}
 
-    def transcript(self, entry_id: str, run_id: str | None) -> tuple[dict, str]:
+    def _readable(self, entry_id: str):
+        """Raises unless what is derived from the entry may be read."""
         if not valid_entry_id(entry_id):
             raise ApiError(400, "bad_request", "entry id")
         if self.db.is_purged(entry_id):
@@ -428,6 +457,9 @@ class Brain:
             raise ApiError(404, "not_found")
         if e["hidden"]:
             raise ApiError(404, "hidden")
+
+    def transcript(self, entry_id: str, run_id: str | None) -> tuple[dict, str]:
+        self._readable(entry_id)
         t = self.db.served_transcript(entry_id, run_id)
         if t is None:
             raise ApiError(404, "not_found", "no transcript yet")
@@ -455,6 +487,85 @@ class Brain:
             "sentences": sentences,
         }
         return body, _etag(t)
+
+    def analysis(self, entry_id: str, run_id: str | None = None) -> tuple[dict, str]:
+        self._readable(entry_id)
+        row, mood, mentions = self.db.served_analysis(entry_id, run_id)
+        if row is None:
+            raise ApiError(404, "not_found", "no analysis yet")
+        guess = None
+        if mood is not None:
+            scale, words = mood["scale"], json.loads(mood["words"])
+            if scale is not None or words:
+                guess = {"scale": scale, "words": words}
+        body = {
+            "run_id": row["run_id"],
+            "model_id": row["model_id"],
+            "source_etag": row["source_etag"],
+            "mood_guess": guess,
+            "mentions": [
+                {
+                    "kind": m["kind"],
+                    "name": m["name"],
+                    "sentence_idx": m["sentence_idx"],
+                    "want_to_return": None if m["want_to_return"] is None else bool(m["want_to_return"]),
+                }
+                for m in mentions
+            ],
+        }
+        return body, _etag(row)
+
+    def search(self, q: str | None, limit: int | str | None = None, mode: str | None = None) -> dict:
+        """Sentences matching [q]: by words (fts), by meaning (semantic: the first sentence of
+        each nearest chunk), or both lists merged by reciprocal rank."""
+        q, mode = q or "", mode or "both"
+        try:
+            limit = 20 if limit is None else int(limit)
+        except ValueError as ex:
+            raise ApiError(400, "bad_request", "limit") from ex
+        if not 1 <= limit <= 50 or mode not in SEARCH_MODES or len(q) > MAX_QUERY_CHARS:
+            raise ApiError(400, "bad_request", "q/limit/mode out of range")
+        found = {}  # via -> (entry_id, sentence idx), best first
+        if mode != "semantic":
+            found["fts"] = [(r["entry_id"], r["idx"]) for r in self.db.search_fts(q, limit)]
+        if mode != "fts":
+            try:
+                found["semantic"] = self._semantic(q, limit)
+            except (LlmError, ValueError) as e:  # ValueError: vectors of another size
+                log.warning("semantic search unavailable: %s", type(e).__name__)
+                if mode == "semantic":
+                    raise ApiError(503, "unavailable", "the embedder is not answering") from e
+        scores = search.rrf_scores(list(found.values()))
+        hits, sentences = [], {}
+        for (entry_id, idx), score in sorted(scores.items(), key=lambda item: item[1], reverse=True):
+            if entry_id not in sentences:
+                served = self.db.served_transcript(entry_id)
+                rows = self.db.sentences(entry_id, served["run_id"]) if served else []
+                sentences[entry_id] = {s["idx"]: s for s in rows}
+            s = sentences[entry_id].get(idx)
+            if s is None:  # the index is behind a newer, shorter transcript (or the entry just went)
+                continue
+            via = [name for name, ranked in found.items() if (entry_id, idx) in ranked]
+            hits.append(
+                {
+                    "entry_id": entry_id,
+                    "sentence_idx": idx,
+                    "start_ms": s["start_ms"],
+                    "end_ms": s["end_ms"],
+                    "text": s["text"],
+                    "score": score,
+                    "via": "both" if len(via) > 1 else via[0],
+                }
+            )
+        return {"hits": hits[:limit]}
+
+    def _semantic(self, q: str, limit: int) -> list[tuple[str, int]]:
+        run_id = self.db.active_run("index")
+        if run_id is None:  # nothing indexed yet
+            return []
+        # The embedder that made the run's vectors, which after a model change is not yet the configured one.
+        model = self.db.run(run_id)["model"]
+        return [(entry_id, idx) for entry_id, idx, _ in search.semantic(self.db, self.llm, model, run_id, q, limit)]
 
     def purge_request(self, entry_id: str, requested: bool) -> dict:
         self._entry_id(entry_id)

@@ -696,6 +696,15 @@ class Database:
         with self.lock:
             return self.conn.execute("SELECT * FROM derive_jobs WHERE job_id = ?", (job_id,)).fetchone()
 
+    def analyse_job(self, entry_id: str, source_etag: str):
+        """The newest unfinished analysis job on the transcript [source_etag], in any run."""
+        with self.lock:
+            return self.conn.execute(
+                """SELECT * FROM derive_jobs WHERE entry_id = ? AND source_etag = ? AND kind = 'analyse' AND state != 'done'
+                   ORDER BY job_id DESC LIMIT 1""",
+                (entry_id, source_etag),
+            ).fetchone()
+
     def derive_backlog(self, kind: str, run_id: str) -> list[tuple[str, str]]:
         """(entry_id, etag) of the transcribed, non-hidden entries whose served transcript has no
         [kind] result: index in [run_id]; analysis in any analyse run (a new analysis model
