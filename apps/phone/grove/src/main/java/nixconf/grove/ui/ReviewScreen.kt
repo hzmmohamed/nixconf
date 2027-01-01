@@ -131,7 +131,7 @@ internal fun reviewWeekOf(start: LocalDate, currentFrom: LocalDate): LocalDate? 
 internal fun reviewIds(entries: List<Entry>, range: About.Range): List<String> {
     val from = LocalDate.parse(range.from)
     val to = LocalDate.parse(range.to)
-    val week = entries.filter { !it.hidden && it.journalDay()?.let { day -> day in from..to } == true }
+    val week = entries.filter { !it.hidden && !ReviewWeek.isTelling(it) && it.journalDay()?.let { day -> day in from..to } == true }
     return (week + ReviewWeek.tellings(entries, range)).map { it.id }.distinct()
 }
 

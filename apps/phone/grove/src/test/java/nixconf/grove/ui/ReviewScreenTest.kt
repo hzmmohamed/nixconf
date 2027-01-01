@@ -102,7 +102,8 @@ class ReviewScreenTest {
         val hidden = entryOn(LocalDate.of(2026, 12, 23), hidden = true)
         val before = entryOn(LocalDate.of(2026, 12, 20))
         val lateTelling = entryOn(LocalDate.of(2026, 12, 29), kind = Kind.typed, about = range, text = "the week")
-        assertEquals(listOf(inWeek.id, lateTelling.id), reviewIds(listOf(inWeek, hidden, before, lateTelling), range))
+        val otherWeek = entryOn(LocalDate.of(2026, 12, 25), kind = Kind.spoken, about = About.Range("2026-12-14", "2026-12-20"))
+        assertEquals(listOf(inWeek.id, lateTelling.id), reviewIds(listOf(inWeek, hidden, before, lateTelling, otherWeek), range))
     }
 
     @Test

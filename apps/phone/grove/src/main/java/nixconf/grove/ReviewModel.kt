@@ -49,6 +49,9 @@ object ReviewWeek {
         return if (start <= end) About.Range(start.toString(), end.toString()) else null
     }
 
+    /** A telling about any week: never one of a week's entries, even of the week it was recorded in. */
+    fun isTelling(entry: Entry): Boolean = entry.canTell() && entry.about is About.Range
+
     private fun Entry.canTell() = !hidden && (kind == Kind.spoken || kind == Kind.typed)
 }
 
@@ -94,7 +97,7 @@ enum class Note { Reading, WaitingForGpu, CouldNotRead }
 
 data class EntryNote(val entry: Entry, val note: Note)
 
-/** [entryCount] and [moodDays] are of the week's entries, which the [tellings] about it are not. */
+/** [entryCount] and [moodDays] are of the week's entries, which no telling is, whatever week it is about. */
 data class ReviewView(
     val range: About.Range,
     val tellings: List<Entry>,
@@ -117,9 +120,8 @@ fun reviewView(input: ReviewInput): ReviewView {
     val from = LocalDate.parse(range.from)
     val to = LocalDate.parse(range.to)
     val tellings = ReviewWeek.tellings(input.entries, range)
-    val told = tellings.map { it.id }.toSet()
     val week = input.entries
-        .filter { entry -> !entry.hidden && entry.id !in told && entry.journalDay()?.let { it in from..to } == true }
+        .filter { entry -> !entry.hidden && !ReviewWeek.isTelling(entry) && entry.journalDay()?.let { it in from..to } == true }
         .sortedBy { it.recordedAt }
 
     // In order of first mention, which the sort below keeps for names in as many entries.

@@ -125,6 +125,29 @@ class ReviewModelTest {
     }
 
     @Test
+    fun a_telling_about_another_week_is_not_an_entry_of_this_one() {
+        val a = entryOn(tue, scale = 3)
+        val b = entryOn(thu)
+        val lastWeek = telling(fri, kind = Kind.spoken, about = About.Range("2026-12-14", "2026-12-20"))
+        val v = reviewView(
+            input(
+                listOf(a, b, lastWeek),
+                mapOf(
+                    a to analysed(person("Omar")),
+                    b to analysed(person("Omar"), Mention("place", "الشقة", 1)),
+                    lastWeek to analysed(person("Omar"), Mention("place", "the Corniche", 0), Mention("event", "خطوبة كريم", 1)),
+                ),
+            ),
+        )
+        assertEquals(week, v.range)
+        assertEquals(2, v.entryCount)
+        assertEquals(listOf(listOf(a.id, b.id)), v.cameUp.map { it.entryIds })
+        assertEquals(listOf("الشقة"), v.placesEvents.map { it.shown })
+        assertEquals(emptyList<Entry>(), v.tellings)
+        assertEquals(listOf(0, 1, 0, 1, 0, 0, 0), v.moodDays.map { it.entries })
+    }
+
+    @Test
     fun themes_repeat_like_people_and_kinds_do_not_mix() {
         val a = entryOn(tue)
         val b = entryOn(thu)
