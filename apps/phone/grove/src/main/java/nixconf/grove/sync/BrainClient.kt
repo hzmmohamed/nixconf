@@ -82,6 +82,16 @@ data class TranscriptRef(
     @SerialName("updated_at") val updatedAt: Long? = null,
 )
 
+/** The feed's `analysis` (protocol §6.3): the state of the served transcript's analysis. */
+@Serializable
+data class AnalysisRef(
+    val status: String,
+    @SerialName("run_id") val runId: String? = null,
+    @SerialName("model_id") val modelId: String? = null,
+    val etag: String? = null,
+    @SerialName("updated_at") val updatedAt: Long? = null,
+)
+
 @Serializable
 data class FeedEntry(
     @SerialName("entry_id") val entryId: String,
@@ -92,16 +102,17 @@ data class FeedEntry(
     @SerialName("purge_requested") val purgeRequested: Boolean = false,
     val purged: Boolean = false,
     val transcript: TranscriptRef? = null,
+    val analysis: AnalysisRef? = null,
 )
 
 @Serializable
 data class Changes(val entries: List<FeedEntry>, val next: Long, val more: Boolean)
 
-/** GET transcript: the JSON as sent (cached sealed as is) and its ETag, or "still the one you have". */
-sealed interface TranscriptFetch {
-    data class Fetched(val json: ByteArray, val etag: String) : TranscriptFetch
+/** GET transcript or analysis: the JSON as sent (cached sealed as is) and its ETag, or "still the one you have". */
+sealed interface EtagFetch {
+    data class Fetched(val json: ByteArray, val etag: String) : EtagFetch
 
-    data object NotModified : TranscriptFetch
+    data object NotModified : EtagFetch
 }
 
 /**
@@ -138,10 +149,16 @@ class BrainClient(
 
     fun changes(since: Long, limit: Int = 200): Changes = decode(call("GET", "/v1/entries?since=$since&limit=$limit", null))
 
-    fun transcript(entryId: String, etag: String?): TranscriptFetch {
-        val r = call("GET", "/v1/entries/$entryId/transcript", null, extraHeaders = etag?.let { mapOf("If-None-Match" to it) }.orEmpty())
-        if (r.status == 304) return TranscriptFetch.NotModified
-        return TranscriptFetch.Fetched(r.body, r.headers["etag"] ?: throw BrainError(r.status, "bad_response"))
+    fun entry(entryId: String): FeedEntry = decode(call("GET", "/v1/entries/$entryId", null))
+
+    fun transcript(entryId: String, etag: String?): EtagFetch = etagFetch("/v1/entries/$entryId/transcript", etag)
+
+    fun analysis(entryId: String, etag: String?): EtagFetch = etagFetch("/v1/entries/$entryId/analysis", etag)
+
+    private fun etagFetch(target: String, etag: String?): EtagFetch {
+        val r = call("GET", target, null, extraHeaders = etag?.let { mapOf("If-None-Match" to it) }.orEmpty())
+        if (r.status == 304) return EtagFetch.NotModified
+        return EtagFetch.Fetched(r.body, r.headers["etag"] ?: throw BrainError(r.status, "bad_response"))
     }
 
     fun purgeRequest(entryId: String, requested: Boolean) {

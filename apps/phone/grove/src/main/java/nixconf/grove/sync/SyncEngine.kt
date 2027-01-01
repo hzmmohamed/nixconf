@@ -315,14 +315,14 @@ class SyncEngine(
             val etag = e.transcript?.etag ?: continue
             try {
                 when (val r = client.transcript(id, e.cachedEtag?.takeIf { transcripts.has(id) })) {
-                    is TranscriptFetch.Fetched -> try {
+                    is EtagFetch.Fetched -> try {
                         transcripts.write(id, r.json)
                         save(state.with(id) { it.copy(cachedEtag = r.etag) })
                     } catch (bad: Exception) {
                         // Not one we can keep (malformed, or the entry went meanwhile): the next pass asks again.
                         DiaryLog.w("transcript not cached: ${bad.javaClass.simpleName}")
                     }
-                    TranscriptFetch.NotModified -> save(state.with(id) { it.copy(cachedEtag = etag) })
+                    EtagFetch.NotModified -> save(state.with(id) { it.copy(cachedEtag = etag) })
                 }
             } catch (err: BrainError) {
                 when (err.status) {

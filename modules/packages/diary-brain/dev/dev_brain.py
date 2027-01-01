@@ -154,7 +154,8 @@ def serve(d: Path, port: int) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     _keys(d)
     cfg = _config(d, port)
-    transcriber = Transcriber(cfg.models, "cpu", "int8", 300, loader=lambda path, device, compute_type: FakeModel())
+    # Unloads after 2 s idle: analysis waits while Whisper is loaded.
+    transcriber = Transcriber(cfg.models, "cpu", "int8", 2, loader=lambda path, device, compute_type: FakeModel())
     brain = Brain(cfg, transcriber, llm=FakeLlm())
     workers = [Worker(brain), DeriveWorker(brain)]
     http = Server(("127.0.0.1", port), brain)

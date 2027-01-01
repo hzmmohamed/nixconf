@@ -139,6 +139,21 @@ class BrainE2ETest {
         }
         assertEquals("none", SyncStateStore(stateFile).load().entry(typed).transcript?.status)
 
+        // Analysis (§6.3, fake model): the entry route says when it's done, and it comes back sealed.
+        val client = BrainClient(transport, signer)
+        while (client.entry(after).analysis?.status != "done" && System.currentTimeMillis() < deadline) Thread.sleep(500)
+        val ref = client.entry(after).analysis!!
+        assertEquals("done", ref.status)
+        val fetched = client.analysis(after, null) as EtagFetch.Fetched
+        assertEquals(ref.etag, fetched.etag)
+        assertEquals(EtagFetch.NotModified, client.analysis(after, fetched.etag))
+        val analyses = AnalysisCache(root, { listOf(device) }, OAEP_SHA256)
+        analyses.write(after, fetched.json)
+        val analysis = analyses.read(after, deviceKeys.private)!!
+        assertEquals((client.transcript(after, null) as EtagFetch.Fetched).etag, analysis.sourceEtag)
+        assertEquals(3, analysis.moodGuess?.scale)
+        assertEquals(listOf("Synthetic Person"), analysis.mentions.map { it.name })
+
         // Idempotent: nothing is sent again.
         calls.clear()
         assertEquals(PassResult.Done, engine().pass())
