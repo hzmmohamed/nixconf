@@ -408,7 +408,7 @@ private fun Root(app: GroveServices, activity: DiaryActivity, openRequest: Mutab
     // again with each reload, so a changed day shows on the way back from Settings).
     val today = LocalDate.now()
     var weeklyDay by remember { mutableStateOf<DayOfWeek?>(null) }
-    LaunchedEffect(homeState) { weeklyDay = withContext(Dispatchers.IO) { Nudges.settings(activity).weeklyDay } }
+    LaunchedEffect(homeState, reloadToken) { weeklyDay = withContext(Dispatchers.IO) { Nudges.settings(activity).weeklyDay } }
     val pausedId = (recState as? RecState.Paused)?.entryId
     val reviewBanner = remember(listed, pausedId, today, weeklyDay) {
         weeklyDay?.let { day -> reviewBanner(listed.mapNotNull { it.entry }.filter { it.id != pausedId }, today, day) }
