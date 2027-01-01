@@ -29,6 +29,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +51,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -73,6 +77,7 @@ import nixconf.core.ui.TopBar
 import nixconf.core.ui.TopBarAction
 import nixconf.grove.Banner as KeyBanner
 import nixconf.grove.Entry
+import nixconf.grove.GroveServices
 import nixconf.grove.Kind
 import nixconf.grove.R
 import nixconf.grove.RecordTile
@@ -80,12 +85,16 @@ import nixconf.grove.RecordWidget
 import nixconf.grove.State
 import nixconf.grove.Ulid
 import nixconf.grove.recordedOn
+import nixconf.grove.shownMood
+import nixconf.grove.sync.MoodGuess
 import nixconf.grove.totalDurationMs
 import nixconf.grove.unreadableCount
+import nixconf.grove.userMood
 
 /**
  * Home A Journal (design system §7): "Grove" with Settings in the top bar; the key banner;
- * then the week strip and "This week · N entries" over the entries grouped by the day they
+ * then the week strip and "This week · N entries" (which says dashed marks are guesses when
+ * one shows) over the entries grouped by the day they
  * were recorded ([journalGroups]), or a status block when there's nothing to list (first run,
  * locked, failed). The Record + Write + Paper bar stays at the bottom whatever the list's
  * state: capture never needs the key. Paper entries (mockup A): under their written-on day,
@@ -95,6 +104,8 @@ import nixconf.grove.unreadableCount
  */
 @Composable
 internal fun HomeScreen(
+    app: GroveServices,
+    lifecycle: Lifecycle,
     homeState: HomeLoadState,
     banner: KeyBanner?,
     snackbar: SnackbarHostState,
@@ -116,7 +127,21 @@ internal fun HomeScreen(
     // The paused entry has its own row (above), not a second one in the list.
     val visible = remember(listed, paused?.entryId) { listed.mapNotNull { it.entry }.filter { !it.hidden && it.id != paused?.entryId } }
     val days = remember(visible) { journalGroups(visible, today) }
-    val week = remember(visible, today) { weekStrip(visible, today, zone) }
+    // The model's mood guesses for entries the user set no mood on: read when the list loads
+    // and again when a sync pass ends (an analysis may have come in), dropped when it stops.
+    var guesses by remember { mutableStateOf<Map<String, MoodGuess>>(emptyMap()) }
+    var stops by remember { mutableIntStateOf(0) }
+    val syncView by app.sync.view.collectAsState()
+    LaunchedEffect(visible, syncView.lastSyncedAt, stops) {
+        val loaded = loadGuesses(app, visible.filter { it.userMood == null }.map { it.id })
+        // Merged: a pass that ends after the unlock window closed must not blank what's shown.
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) guesses = guesses + loaded
+    }
+    OnStopAndRestart(lifecycle, onStop = {
+        guesses = emptyMap()
+        stops++
+    })
+    val week = remember(visible, today, guesses) { weekStrip(visible, today, zone, guesses) }
     // Up here, not in the list: it keeps its place while the list is briefly gone (reloading
     // after the screen was off) as well as under an entry and back (saved with the page).
     val listState = rememberLazyListState()
@@ -176,7 +201,7 @@ internal fun HomeScreen(
                     if (unreadable > 0) UnreadableBanner(unreadable)
                     Centered { FirstRun() }
                 } else {
-                    Journal(week, today, days, unreadable, onOpenEntry, listState, Modifier.weight(1f))
+                    Journal(week, today, days, guesses, unreadable, onOpenEntry, listState, Modifier.weight(1f))
                 }
             }
         }
@@ -198,6 +223,7 @@ private fun Journal(
     week: List<StripDay>,
     today: LocalDate,
     days: List<JournalGroup>,
+    guesses: Map<String, MoodGuess>,
     unreadable: Int,
     onOpenEntry: (String) -> Unit,
     state: LazyListState,
@@ -217,7 +243,11 @@ private fun Journal(
             Column(Modifier.padding(top = Space.xs)) {
                 HomeWeekStrip(week, today)
                 Text(
-                    pluralStringResource(R.plurals.diary_this_week, count, count),
+                    pluralStringResource(
+                        if (week.any { it.guess }) R.plurals.diary_this_week_guesses else R.plurals.diary_this_week,
+                        count,
+                        count,
+                    ),
                     Modifier.fillMaxWidth().padding(top = 6.dp, start = Space.gutter, end = Space.gutter),
                     style = MaterialTheme.typography.labelMedium.copy(textAlign = TextAlign.Center),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -238,11 +268,11 @@ private fun Journal(
                         }
                         if (readInOpen) {
                             items(group.readInToday, key = { "readin:${it.id}" }) { entry ->
-                                JournalRow(entry, today, inReadIn = true, onClick = { onOpenEntry(entry.id) })
+                                JournalRow(entry, today, guesses[entry.id], inReadIn = true, onClick = { onOpenEntry(entry.id) })
                             }
                         }
                     }
-                    items(group.entries, key = { it.id }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
+                    items(group.entries, key = { it.id }) { entry -> JournalRow(entry, today, guesses[entry.id], onClick = { onOpenEntry(entry.id) }) }
                 }
                 is JournalGroup.Period -> {
                     item(key = group.key()) {
@@ -251,11 +281,11 @@ private fun Journal(
                         val header = pluralStringResource(R.plurals.diary_period_header, n, label, n)
                         DayHeader(header, guess = GroveFormat.guessRange(header, label, group.writtenOn.guess))
                     }
-                    items(group.entries, key = { "period:${it.id}" }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
+                    items(group.entries, key = { "period:${it.id}" }) { entry -> JournalRow(entry, today, guesses[entry.id], onClick = { onOpenEntry(entry.id) }) }
                 }
                 is JournalGroup.NeedsDate -> {
                     item(key = group.key()) { DayHeader(stringResource(R.string.diary_needs_date_count, group.entries.size)) }
-                    items(group.entries, key = { "needsdate:${it.id}" }) { entry -> JournalRow(entry, today, onClick = { onOpenEntry(entry.id) }) }
+                    items(group.entries, key = { "needsdate:${it.id}" }) { entry -> JournalRow(entry, today, guesses[entry.id], onClick = { onOpenEntry(entry.id) }) }
                 }
             }
         }
@@ -275,7 +305,7 @@ private fun Journal(
  * recording" (photos only) and its transcript's first line.
  */
 @Composable
-private fun JournalRow(entry: Entry, today: LocalDate, onClick: () -> Unit, inReadIn: Boolean = false) {
+private fun JournalRow(entry: Entry, today: LocalDate, guess: MoodGuess?, onClick: () -> Unit, inReadIn: Boolean = false) {
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val paper = entry.kind == Kind.paper
@@ -300,10 +330,12 @@ private fun JournalRow(entry: Entry, today: LocalDate, onClick: () -> Unit, inRe
         if (pagesText != null) add(MetaSegment(pagesText))
         if (entry.state == State.Interrupted) add(MetaSegment(interrupted, warning = true))
         if (paper && total == null && entry.state == State.Done) add(MetaSegment(noRecording, warning = true))
-        entry.mood?.words?.takeIf { it.isNotEmpty() }?.let { add(MetaSegment(it.joinToString(", "))) }
+        entry.userMood?.words?.takeIf { it.isNotEmpty() }?.let { add(MetaSegment(it.joinToString(", "))) }
         if (about != null) add(MetaSegment(about))
     }
-    val scale = entry.mood?.scale
+    val shown = shownMood(entry, guess)
+    val scale = shown?.scale
+    val guessed = shown?.guess == true
     EntryRow(
         icon = kindIcon(entry.kind),
         time = time,
@@ -312,8 +344,9 @@ private fun JournalRow(entry: Entry, today: LocalDate, onClick: () -> Unit, inRe
         mood = scale,
         onClick = onClick,
         showMood = scale != null,
+        moodGuess = guessed,
         iconDescription = kindLabel(entry.kind),
-        moodDescription = scale?.let { stringResource(R.string.diary_mood_of, it, MoodSteps.MAX) },
+        moodDescription = scale?.let { stringResource(if (guessed) R.string.diary_week_mood_guess else R.string.diary_mood_of, it, MoodSteps.MAX) },
         timeGuess = lead?.guess == true,
     )
 }

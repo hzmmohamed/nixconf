@@ -91,6 +91,9 @@
     <string name="diary_week_no_entries">no entries</string>
     <string name="diary_week_mood">mood %1$d of %2$d</string>
     <string name="diary_week_no_mood">no mood</string>
+    <string name="diary_week_mood_guess">mood guessed %1$d of %2$d</string>
+    <!-- The entry's dashed mood chip: %1$s is the model's guess ("2 · tired"). -->
+    <string name="diary_guess_chip">Guess: %1$s</string>
     <!-- The mood scale's ends and each step as TalkBack reads it. -->
     <string name="diary_mood_low">low</string>
     <string name="diary_mood_high">good</string>
@@ -150,6 +153,10 @@
     <plurals name="diary_this_week">
         <item quantity="one">This week · %d entry</item>
         <item quantity="other">This week · %d entries</item>
+    </plurals>
+    <plurals name="diary_this_week_guesses">
+        <item quantity="one">This week · %d entry · dashed marks are guesses</item>
+        <item quantity="other">This week · %d entries · dashed marks are guesses</item>
     </plurals>
     <string name="diary_needs_date">Needs a date</string>
     <plurals name="diary_paper_read_in">

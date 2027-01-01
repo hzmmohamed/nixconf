@@ -377,6 +377,8 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
         pages.SaveableStateProvider(page.encode()) {
             when (page) {
                 Page.Home -> HomeScreen(
+                    app = app,
+                    lifecycle = activity.lifecycle,
                     homeState = homeState,
                     banner = banner,
                     snackbar = snackbar,

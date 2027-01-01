@@ -2,6 +2,8 @@ package nixconf.grove
 
 import java.time.LocalDate
 import java.time.ZoneId
+import nixconf.grove.sync.MoodGuess
+import nixconf.grove.ui.moodDays
 import nixconf.grove.ui.weekStrip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -96,5 +98,44 @@ class WeekStripTest {
     fun digitizing_does_not_fill_today() {
         val entries = (1..3).map { paperEntry(LocalDate.of(2019, 3, it), "p$it") }
         assertEquals(0, weekStrip(entries, today, zone).single { it.date == today }.entries)
+    }
+
+    private fun oneDay(entries: List<Entry>, vararg guesses: Pair<Entry, Int>) =
+        moodDays(entries, today, today, guesses.associate { (e, scale) -> e.id to MoodGuess(scale) }).single()
+
+    @Test
+    fun a_tap_beats_guesses_on_the_same_day() {
+        val tapped = entryOn(today, scale = 3)
+        val a = entryOn(today, hour = 11)
+        val b = entryOn(today, hour = 12)
+        val day = oneDay(listOf(tapped, a, b), a to 5, b to 5)
+        assertEquals(3, day.scale)
+        assertEquals(false, day.guess)
+    }
+
+    @Test
+    fun a_day_of_guesses_is_dashed() {
+        val a = entryOn(today)
+        val b = entryOn(today, hour = 11)
+        val day = oneDay(listOf(a, b), a to 2, b to 3)
+        assertEquals(3, day.scale) // 2.5 rounds up
+        assertEquals(true, day.guess)
+    }
+
+    @Test
+    fun an_entry_with_user_words_adds_no_guess() {
+        val worded = entryOn(today, words = listOf("calm"))
+        val day = oneDay(listOf(worded), worded to 1)
+        assertNull(day.scale)
+        assertEquals(false, day.guess)
+        assertEquals(1, day.entries)
+    }
+
+    @Test
+    fun the_week_strip_takes_guesses() {
+        val a = entryOn(today.minusDays(6))
+        val days = weekStrip(listOf(a), today, zone, mapOf(a.id to MoodGuess(4)))
+        assertEquals(4, days.first().scale)
+        assertEquals(true, days.first().guess)
     }
 }

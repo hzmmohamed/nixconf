@@ -70,6 +70,7 @@ import nixconf.core.ui.Banner
 import nixconf.core.ui.Border
 import nixconf.core.ui.DangerButton
 import nixconf.core.ui.GroveTheme
+import nixconf.core.ui.GuessChip
 import nixconf.core.ui.InkButton
 import nixconf.core.ui.InlineConfirm
 import nixconf.core.ui.MenuItem
@@ -110,6 +111,8 @@ import nixconf.grove.applyEdit
 import nixconf.grove.fullImage
 import nixconf.grove.needsUnlock
 import nixconf.grove.recordedOn
+import nixconf.grove.shownMood
+import nixconf.grove.sync.MoodGuess
 import nixconf.grove.sync.Sentence
 import nixconf.grove.sync.Transcript
 import nixconf.grove.sync.playingSentence
@@ -154,6 +157,8 @@ internal fun EntryScreen(
     // The transcript diary-brain sent back, opened from its sealed cache (protocol §6.2);
     // decrypted, so dropped with the entry when the screen stops.
     var transcript by remember { mutableStateOf<Transcript?>(null) }
+    // The model's mood guess for this entry, shown only without a user mood; dropped likewise.
+    var guess by remember { mutableStateOf<MoodGuess?>(null) }
     var actionFailed by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val syncView by app.sync.view.collectAsState()
@@ -187,6 +192,12 @@ internal fun EntryScreen(
                 null // locked again: the entry itself asks for the unlock
             }
         }
+    }
+
+    // Beside the transcript: an analysis comes in on a later sync pass.
+    LaunchedEffect(id, loadState, syncView.lastSyncedAt) {
+        if (loadState !is EntryLoadState.Loaded) return@LaunchedEffect
+        loadGuesses(app, listOf(id))[id]?.let { guess = it }
     }
 
     DisposableEffect(Unit) {
@@ -297,6 +308,7 @@ internal fun EntryScreen(
         readEntry = null
         entrySnapshot = null
         transcript = null
+        guess = null
         thumbs.clear()
         loadState = EntryLoadState.Loading
     })
@@ -592,6 +604,7 @@ internal fun EntryScreen(
             } else {
                 MetaChips(
                     entry,
+                    guess,
                     today,
                     onEdit = { editing = true },
                     onChangeWrittenOn = if (paper) ({ changingWrittenOn = true }) else null,
@@ -636,13 +649,15 @@ internal fun EntryScreen(
 }
 
 /**
- * The row under the top bar: the mood (mark and words), what the entry is about when that's
+ * The row under the top bar: the mood (mark and words; without a user mood, the model's
+ * [guess] on a dashed chip that says so), what the entry is about when that's
  * another day, Edit, "Change written-on" for a paper entry ([onChangeWrittenOn]), and "Add photo" ([onAddPhoto], with [addMenu] anchored to it) while the
  * entry has none. Mic route joins when entries record it.
  */
 @Composable
 private fun MetaChips(
     entry: Entry,
+    guess: MoodGuess?,
     today: LocalDate,
     onEdit: () -> Unit,
     onChangeWrittenOn: (() -> Unit)? = null,
@@ -655,13 +670,21 @@ private fun MetaChips(
         horizontalArrangement = Arrangement.spacedBy(Space.s),
         verticalArrangement = Arrangement.spacedBy(Space.s),
     ) {
-        val mood = entry.mood
-        val words = mood?.words.orEmpty().joinToString(", ")
-        if (mood != null && (mood.scale != null || words.isNotEmpty())) {
-            val described = listOfNotNull(mood.scale?.let { stringResource(R.string.diary_mood_of, it, MoodSteps.MAX) }, words.ifEmpty { null })
+        val shown = shownMood(entry, guess)
+        if (shown?.guess == true) {
+            // Each word in its own direction inside the English "Guess: …" (FSI…PDI).
+            val said = listOfNotNull(
+                shown.scale?.toString(),
+                shown.words.joinToString(", ") { "\u2068$it\u2069" }.ifEmpty { null },
+            ).joinToString(" · ")
+            val mark: (@Composable () -> Unit)? = shown.scale?.let { scale -> { MoodMark(scale, guess = true, height = 16.dp) } }
+            GuessChip(stringResource(R.string.diary_guess_chip, said), leading = mark)
+        } else if (shown != null) {
+            val words = shown.words.joinToString(", ")
+            val described = listOfNotNull(shown.scale?.let { stringResource(R.string.diary_mood_of, it, MoodSteps.MAX) }, words.ifEmpty { null })
                 .joinToString(", ")
             MetaChip(Modifier.semantics(mergeDescendants = true) { contentDescription = described }) {
-                mood.scale?.let { MoodMark(it, height = 16.dp) }
+                shown.scale?.let { MoodMark(it, height = 16.dp) }
                 if (words.isNotEmpty()) ChipText(words)
             }
         }

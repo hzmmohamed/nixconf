@@ -105,6 +105,10 @@ private fun ChipsPreview(@PreviewParameter(Directions::class) dir: LayoutDirecti
         AddChip("Add", {})
     }
     FlowRow(Modifier.padding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        GuessChip("Guess: 2 · tired", leading = { MoodMark(2, guess = true, height = 16.dp) })
+        GuessChip("Guess: \u2068قلقان\u2069", onClick = {})
+    }
+    FlowRow(Modifier.padding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         ChoiceChip("Today", selected = true, onClick = {}, role = Role.RadioButton)
         ChoiceChip("Yesterday", selected = false, onClick = {}, role = Role.RadioButton)
         ChoiceChip(

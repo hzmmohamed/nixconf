@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import nixconf.core.R
@@ -113,7 +114,38 @@ fun AddChip(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-/** A 1 dp dashed rounded outline (4 on, 3 off): the Add chip. */
+/**
+ * A model's guess (§5): a dashed `fgFaint` outline round a muted label. [text] says it is a
+ * guess ("Guess: 2 · tired"); the dashes only repeat it. [leading] is a dashed mood mark;
+ * with [onClick] it is a button.
+ */
+@Composable
+fun GuessChip(
+    text: String,
+    modifier: Modifier = Modifier,
+    leading: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val target = if (onClick != null) Modifier.minimumInteractiveComponentSize() else Modifier
+    val click = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
+    Row(
+        modifier
+            .then(target)
+            .height(ChipHeight)
+            .clip(RoundedCornerShape(Radius.control))
+            .dashedOutline(GroveTheme.colors.fgFaint)
+            .then(click)
+            .padding(start = if (leading != null) 10.dp else 14.dp, end = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        leading?.invoke()
+        Text(text, style = MaterialTheme.typography.labelLarge, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A 1 dp dashed rounded outline (4 on, 3 off): the Add and guess chips. */
 internal fun Modifier.dashedOutline(color: Color, radius: Dp = Radius.control) = drawBehind {
     val w = Border.hairline.toPx()
     drawRoundRect(
