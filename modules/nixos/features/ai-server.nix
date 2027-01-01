@@ -15,12 +15,14 @@
     # any deviation changes the store paths and misses cache.nixos-cuda.org,
     # which builds exactly this.
     #
-    # From input nixpkgs-2605, not the system's 26.11: llama.cpp stays on
-    # 26.05's b9190 (2026-05-16). It already has MTP (#22673), and 26.11's
-    # 1.0.0 is built against CUDA 13.5 and is past the MTP + --fit crash
-    # range (#24117, b9503+). CUDA 12.9 runs on the 620 driver. See
+    # From input nixpkgs-llama (a pinned nixos-unstable rev), not the
+    # system's 26.11: llama.cpp 1.2.0 instead of 1.0.0, for Inkling-2-Mini
+    # (#32694, 1.1.0), Qwen4-35B-A3B (#33626, 1.1.1) and the Qwen3.5
+    # tool-calls-in-thinking fix (#32271, 1.1.0). CUDA 13.5, as on 26.11,
+    # which the 620 driver runs. MTP + --fit (#24117) was only partly fixed
+    # (#28172 closed not_planned): no chat entry uses MTP. See
     # docs/plans/2026-11-29-local-ai-on-nixos.md.
-    pkgsCuda = import inputs.nixpkgs-2605 {
+    pkgsCuda = import inputs.nixpkgs-llama {
       inherit (pkgs.stdenv.hostPlatform) system;
       config = {
         allowUnfree = true;
@@ -65,7 +67,7 @@
     };
 
     # Shared by the chat/coding models: tool calling needs the Jinja chat
-    # template (default on llama.cpp 9190; explicit so a version bump can't
+    # template (default since llama.cpp b9190; explicit so a version bump can't
     # silently drop it). q8_0 KV halves the cache vs f16 at negligible quality cost.
     chatFlagsWith = cacheRam: checkpoints: [
       "--jinja"
@@ -261,6 +263,26 @@
                 "--top-p 0.95"
                 "--top-k 20"
                 "--min-p 0"
+              ]
+              ++ chatFlags);
+            # OpenCode `inkling-2-mini`. Inkling-2-Mini (Thinking Machines,
+            # 2026-11-20, Apache 2.0): 26.2B MoE, 3.4B active, middle layers
+            # looped 3x (~5.4B effective per token). Card: SWE-bench Verified
+            # 79.2 (bash only) vs Qwen3.6-35B-A3B's 73.4 [vendor]; weaker
+            # outside English, so the Arabic work stays on Qwen.
+            # UD-IQ3_XXS (11.7 GB): with the resident 4B beside it, --fit moves
+            # a few layers to the CPU; still far less in RAM than the 35B.
+            # Not measured on peacelily yet. The card warns of long reasoning
+            # loops and recommends an output cap: --n-predict.
+            "inkling-2-mini" = mkModel 8017 ([
+                "-hf unsloth/Inkling-2-Mini-GGUF:UD-IQ3_XXS"
+                "--no-mmproj"
+                "--ctx-size 65536"
+                "--parallel 1"
+                "--batch-size 2048"
+                "--ubatch-size 512"
+                "--threads 12"
+                "--n-predict 32768"
               ]
               ++ chatFlags);
             # Resident (see residentModels): ttl 0 overrides globalTTL.
@@ -485,6 +507,7 @@
                     "qwen3.5:9b"
                     "qwen3.5:9b-nothinker"
                     "qwen3.6:35b-a3b"
+                    "inkling-2-mini"
                     "qwen3.5:4b"
                   ];
                 };

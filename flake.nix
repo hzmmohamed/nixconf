@@ -1,10 +1,10 @@
 {
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
-    # llama.cpp b9190 for peacelily only (features/ai-server.nix): 26.11's
-    # 1.0.0 is in the MTP + --fit crash range. Pinned to the 26.05 rev peacelily
-    # last ran, so its llama-cpp store path stays the one already built.
-    nixpkgs-2605.url = "github:nixos/nixpkgs/b349185bb79c7cf7ad8ea8c097931730bf473c71";
+    # llama.cpp 1.2.0 for peacelily only (features/ai-server.nix): a pinned
+    # nixos-unstable rev (2026-12), ahead of 26.11's 1.0.0, for Inkling-2-Mini
+    # (#32694, 1.1.0) and the Qwen3.5 tool-calls-in-thinking fix (#32271).
+    nixpkgs-llama.url = "github:nixos/nixpkgs/0a961f2ba865a8881a7689536f72d7a37a9b0c9b";
 
     flake-parts.url = "github:hercules-ci/flake-parts";
     import-tree.url = "github:vic/import-tree";
