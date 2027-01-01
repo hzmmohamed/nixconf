@@ -118,6 +118,14 @@ class SearchModelTest {
     }
 
     @Test
+    fun punctuation_on_a_query_word_is_not_searched_for() {
+        val typed = entryOn(sat, kind = Kind.typed, text = "Omar called.\nلسه بفكر في الشقة")
+        assertEquals(listOf(0), SearchModel.typedHits("Omar?", listOf(typed)).map { it.sentenceIdx })
+        assertEquals(listOf(1), SearchModel.typedHits("الشقة؟", listOf(typed)).map { it.sentenceIdx })
+        assertEquals(emptyList<SearchHit>(), SearchModel.typedHits(" ? ؟ ", listOf(typed)))
+    }
+
+    @Test
     fun a_person_filter_without_text_runs_offline() {
         val e4 = entryOn(sun)
         val stale = entryOn(sun, hour = 11)

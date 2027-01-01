@@ -73,10 +73,11 @@ object SearchModel {
 
     /**
      * The brain doesn't search typed entries, so the phone does: every line holding all of [q]'s
-     * words, folded ([NameFold]). Newest entry first; no times.
+     * words, folded ([NameFold]) and without the punctuation around them ("Omar?"). Newest entry
+     * first; no times.
      */
     fun typedHits(q: String, entries: List<Entry>): List<SearchHit> {
-        val words = NameFold.fold(q).split(' ').filter { it.isNotEmpty() }
+        val words = NameFold.fold(q).split(' ').map { word -> word.trim { !it.isLetterOrDigit() } }.filter { it.isNotEmpty() }
         if (words.isEmpty()) return emptyList()
         return entries
             .filter { it.kind == Kind.typed && !it.hidden }
