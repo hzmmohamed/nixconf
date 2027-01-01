@@ -49,9 +49,12 @@
 
         <!-- Home: unlock, the week strip, playback, settings. The launcher entry. Also quiet
              mode's "Diary" rule's configuration activity (the system's DND/Modes settings open it). -->
+        <!-- singleTop: the weekly nudge's tap (DiaryActivity.EXTRA_OPEN) reaches the open
+             diary's onNewIntent and its own back stack, not a second copy of it. -->
         <activity
             android:name=".ui.DiaryActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

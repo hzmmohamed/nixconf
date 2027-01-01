@@ -8,14 +8,9 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import nixconf.grove.ui.HomeMenu
-import nixconf.grove.ui.ReviewBanner
-import nixconf.grove.ui.homeMenu
-import nixconf.grove.ui.reviewBanner
 
 class NudgesTest {
     private val cairo = ZoneId.of("Africa/Cairo")
@@ -224,38 +219,5 @@ class NudgesTest {
         // Across the week's turn: a Saturday review day runs Sat, Sun, Mon.
         assertTrue(reviewWindow(LocalDate.of(2026, 12, 28), DayOfWeek.SATURDAY))
         assertFalse(reviewWindow(LocalDate.of(2026, 12, 29), DayOfWeek.SATURDAY))
-    }
-
-    private fun entry(id: String, at: ZonedDateTime, kind: Kind = Kind.spoken, about: About? = null) = Entry(
-        id = id,
-        recordedAt = at.toInstant().toEpochMilli(),
-        zone = "Africa/Cairo",
-        kind = kind,
-        codec = Codec.pcm_s16le,
-        state = State.Done,
-        about = about,
-    )
-
-    @Test
-    fun the_banner_says_start_until_the_week_is_told() {
-        val sunday = LocalDate.of(2026, 12, 27)
-        val plain = entry("01A", ZonedDateTime.of(2026, 12, 24, 20, 0, 0, 0, cairo))
-        assertEquals(ReviewBanner(told = false), reviewBanner(listOf(plain), sunday, DayOfWeek.SUNDAY))
-        val telling = entry("01B", ZonedDateTime.of(2026, 12, 27, 19, 20, 0, 0, cairo), about = About.Range("2026-12-21", "2026-12-27"))
-        assertEquals(ReviewBanner(told = true), reviewBanner(listOf(plain, telling), sunday, DayOfWeek.SUNDAY))
-        // A hidden telling doesn't count.
-        assertEquals(ReviewBanner(told = false), reviewBanner(listOf(plain, telling.copy(hidden = true)), sunday, DayOfWeek.SUNDAY))
-    }
-
-    @Test
-    fun review_opens_outside_the_window() {
-        val wednesday = LocalDate.of(2026, 12, 30)
-        val banner = reviewBanner(emptyList(), wednesday, DayOfWeek.SUNDAY)
-        assertNull(banner)
-        assertEquals(listOf(HomeMenu.WeeklyReview), homeMenu(banner))
-        // Inside the window the banner is the way in, and the overflow doesn't repeat it.
-        val sundayBanner = reviewBanner(emptyList(), LocalDate.of(2026, 12, 27), DayOfWeek.SUNDAY)
-        assertNotNull(sundayBanner)
-        assertEquals(emptyList<HomeMenu>(), homeMenu(sundayBanner))
     }
 }

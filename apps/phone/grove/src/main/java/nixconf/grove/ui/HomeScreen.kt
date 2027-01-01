@@ -155,6 +155,7 @@ internal fun HomeScreen(
     // Up here, not in the list: it keeps its place while the list is briefly gone (reloading
     // after the screen was off) as well as under an entry and back (saved with the page).
     val listState = rememberLazyListState()
+    val shownBanner = shownReviewBanner(reviewBanner, homeState, days.isNotEmpty())
 
     Screen(
         topBar = {
@@ -169,7 +170,7 @@ internal fun HomeScreen(
                     TopBarAction(CoreR.drawable.ic_search, stringResource(R.string.diary_search), onClick = onSearch),
                     TopBarAction(CoreR.drawable.ic_tune, stringResource(R.string.diary_settings), onClick = onSettings),
                 ),
-                overflow = homeMenu(reviewBanner).map { item ->
+                overflow = homeMenu(shownBanner).map { item ->
                     when (item) {
                         HomeMenu.WeeklyReview -> MenuItem(stringResource(R.string.diary_review_title), onClick = onReview)
                     }
@@ -218,7 +219,7 @@ internal fun HomeScreen(
                     if (unreadable > 0) UnreadableBanner(unreadable)
                     Centered { FirstRun() }
                 } else {
-                    Journal(week, today, days, guesses, unreadable, reviewBanner, onReview, onOpenEntry, listState, Modifier.weight(1f))
+                    Journal(week, today, days, guesses, unreadable, shownBanner, onReview, onOpenEntry, listState, Modifier.weight(1f))
                 }
             }
         }
@@ -481,7 +482,6 @@ private fun FirstRun(modifier: Modifier = Modifier) {
     }
 }
 
-/** The paused entry as Home shows it: [needsKey] when it needs the unlock first (paused by another process). */
 /** Home's weekly review banner: [told] once the week under review has a telling (its action then reads Open, not Start). */
 data class ReviewBanner(val told: Boolean)
 
@@ -492,12 +492,21 @@ data class ReviewBanner(val told: Boolean)
 internal fun reviewBanner(entries: List<Entry>, today: LocalDate, weeklyDay: DayOfWeek): ReviewBanner? =
     if (!reviewWindow(today, weeklyDay)) null else ReviewBanner(told = ReviewWeek.tellings(entries, ReviewWeek.range(entries, today)).isNotEmpty())
 
+/**
+ * [banner] as Home draws it: above the week strip, so only while the journal shows (loaded,
+ * with entries). Locked, loading, failed or empty, it isn't drawn, and the overflow has the
+ * Review instead.
+ */
+internal fun shownReviewBanner(banner: ReviewBanner?, homeState: HomeLoadState, hasDays: Boolean): ReviewBanner? =
+    banner?.takeIf { homeState is HomeLoadState.Loaded && hasDays }
+
 /** Home's overflow items. */
 internal enum class HomeMenu { WeeklyReview }
 
-/** The Review opens at any time: from the overflow whenever the [banner] isn't there to open it. */
-internal fun homeMenu(banner: ReviewBanner?): List<HomeMenu> = if (banner == null) listOf(HomeMenu.WeeklyReview) else emptyList()
+/** The Review opens at any time: from the overflow whenever the [shown] banner isn't there to open it. */
+internal fun homeMenu(shown: ReviewBanner?): List<HomeMenu> = if (shown == null) listOf(HomeMenu.WeeklyReview) else emptyList()
 
+/** The paused entry as Home shows it: [needsKey] when it needs the unlock first (paused by another process). */
 data class PausedHome(val entryId: String, val durationMs: Long, val needsKey: Boolean, val pausedAt: Long?)
 
 /**
