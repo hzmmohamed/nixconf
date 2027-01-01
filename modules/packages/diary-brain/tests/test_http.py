@@ -422,6 +422,13 @@ class ProtocolTest(unittest.TestCase):
         status, body, _ = self.put_photo(phone, helpers.new_entry_id(), helpers.new_entry_id(), b"x" * ((1 << 20) + 1))
         self.assertEqual((413, "too_large"), (status, body["error"]))
 
+    def test_too_large_is_answered_after_the_whole_body(self):
+        # Far bigger than the socket buffers: answering before reading the body reset
+        # the connection mid-upload (BrokenPipeError on a slow host, peacelily 2027-01-01).
+        phone = self.h.pair()
+        status, body, _ = self.put_photo(phone, helpers.new_entry_id(), helpers.new_entry_id(), b"x" * (4 << 20))
+        self.assertEqual((413, "too_large"), (status, body["error"]))
+
     def test_meta_drops_unlisted_photos(self):
         phone = self.h.pair()
         eid = helpers.new_entry_id()

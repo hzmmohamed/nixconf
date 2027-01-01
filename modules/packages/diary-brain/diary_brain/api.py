@@ -16,6 +16,10 @@ from .service import ApiError
 log = logging.getLogger("diary_brain.http")
 
 ENROL_MAX = 16 << 10
+# A body this far over a route's limit is still read (and dropped) before the
+# 413, so the client sees the answer instead of a reset mid-upload; past it
+# the connection is just closed.
+DRAIN_SLACK = 16 << 20
 ID = r"(?P<id>[^/]+)"
 PHOTO_ID = r"(?P<photo_id>[^/]+)"  # a ULID, checked by the brain (400 bad_request), like ID
 
@@ -128,6 +132,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "bad_request", "Content-Length")
             if size > route.max_body:
                 self.close_connection = True
+                if size <= route.max_body + DRAIN_SLACK:
+                    self._drain(size)
                 raise ApiError(413, "too_large", f"at most {route.max_body} bytes")
             signed = None
             if route.signed:
@@ -163,6 +169,14 @@ class Handler(BaseHTTPRequestHandler):
             chunks.append(chunk)
             left -= len(chunk)
         return b"".join(chunks)
+
+    def _drain(self, size):
+        left = size
+        while left:
+            chunk = self.rfile.read(min(left, 1 << 20))
+            if not chunk:
+                return
+            left -= len(chunk)
 
     def _send(self, status, body, headers=None):
         data = b"" if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
