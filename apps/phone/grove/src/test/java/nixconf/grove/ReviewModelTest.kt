@@ -75,6 +75,12 @@ class ReviewModelTest {
     }
 
     @Test
+    fun a_late_telling_about_an_earlier_week_does_not_take_over() {
+        val late = telling(LocalDate.of(2026, 12, 14), about = About.Range("2026-12-07", "2026-12-13"))
+        assertEquals(About.Range("2026-12-14", "2026-12-20"), ReviewWeek.range(listOf(late), LocalDate.of(2026, 12, 20)))
+    }
+
+    @Test
     fun tellings_are_those_about_the_range_oldest_first() {
         val first = telling(sat, kind = Kind.spoken)
         val added = telling(sun)

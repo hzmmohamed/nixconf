@@ -13,15 +13,18 @@ import nixconf.grove.ui.moodDays
 /** The week under review and what was told about it. A telling is a spoken or typed entry about that range. */
 object ReviewWeek {
     /**
-     * The range of the newest telling recorded in the 7 days ending [today]; without one, those 7
-     * days. For an earlier week, [today] is its last day.
+     * The range of the newest telling recorded in the 7 days ending [today] whose range reaches
+     * into them; without one, those 7 days. For an earlier week, [today] is its last day.
      */
     fun range(entries: List<Entry>, today: LocalDate): About.Range {
         val from = today.minusDays(6)
         val told = entries
             .filter { it.canTell() && it.recordedOn() in from..today }
             .sortedByDescending { it.recordedAt }
-            .firstNotNullOfOrNull { it.about as? About.Range }
+            .firstNotNullOfOrNull { entry ->
+                // A late telling about an earlier week must not pull this one back onto it.
+                (entry.about as? About.Range)?.takeIf { LocalDate.parse(it.to) >= from }
+            }
         return told ?: About.Range(from.toString(), today.toString())
     }
 
