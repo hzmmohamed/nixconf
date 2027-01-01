@@ -493,4 +493,10 @@
     <string name="diary_settings_quiet">Quiet while capturing</string>
     <string name="diary_settings_quiet_body">Nothing gets through while you record, write or read in paper: no calls, alarms or notifications.</string>
     <string name="diary_settings_quiet_no_access">No Do Not Disturb access: the phone isn’t silenced.</string>
+    <!-- Grove: weekly review and search (2027-01-01 plan). -->
+    <string name="diary_review_title">Weekly review</string>
+    <string name="diary_review_banner">Weekly review · tell first, then see your week</string>
+    <string name="diary_review_banner_start">Start</string>
+    <string name="diary_review_banner_open">Open</string>
+    <string name="diary_search">Search</string>
 </resources>

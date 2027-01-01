@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import java.time.DayOfWeek
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeParseException
@@ -87,6 +88,13 @@ fun nextWeekly(now: ZonedDateTime, day: DayOfWeek, at: LocalTime): ZonedDateTime
     val onOrAfterToday = ZonedDateTime.of(now.toLocalDate().with(TemporalAdjusters.nextOrSame(day)), at, now.zone)
     return if (onOrAfterToday.isAfter(now)) onOrAfterToday else ZonedDateTime.of(now.toLocalDate().with(TemporalAdjusters.next(day)), at, now.zone)
 }
+
+/**
+ * Whether [today] is the weekly nudge's [weeklyDay] or one of the two days after: when Home
+ * shows the weekly review's banner, whether weekly nudges are on or not. It never gates the
+ * Review itself, which opens at any time, for any week.
+ */
+fun reviewWindow(today: LocalDate, weeklyDay: DayOfWeek): Boolean = (today.dayOfWeek.value - weeklyDay.value).mod(7) in 0..2
 
 /**
  * What [Nudges.rearm] decides to do for one kind, given its persisted state. [armAt]/
@@ -196,7 +204,7 @@ object Nudges {
     private const val REQUEST_WEEKLY_SNOOZE = 23
     private const val REQUEST_LATER_DAILY = 24
     private const val REQUEST_LATER_WEEKLY = 25
-    private const val REQUEST_OPEN_DIARY = 26
+    private const val REQUEST_OPEN_REVIEW = 26
 
     private const val NOTIFY_ID_DAILY = 3
     private const val NOTIFY_ID_WEEKLY = 4
@@ -414,12 +422,16 @@ object Nudges {
         return PendingIntent.getBroadcast(context, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    private fun openDiaryPendingIntent(context: Context): PendingIntent =
+    // The Review over Home (DiaryActivity.EXTRA_OPEN); the data URI keeps it apart from any
+    // other PendingIntent to DiaryActivity.
+    private fun openReviewPendingIntent(context: Context): PendingIntent =
         PendingIntent.getActivity(
             context,
-            REQUEST_OPEN_DIARY,
-            Intent(context, DiaryActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE,
+            REQUEST_OPEN_REVIEW,
+            Intent(context, DiaryActivity::class.java)
+                .setData(Uri.parse("grove://review"))
+                .putExtra(DiaryActivity.EXTRA_OPEN, DiaryActivity.OPEN_REVIEW),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
     private fun ensureChannel(context: Context) {
@@ -430,8 +442,8 @@ object Nudges {
 
     // Fixed copy only (constraints.md): never entry content. Daily - tap and "Record" both
     // open RecordActivity (source "nudge"), which clears this notification on launch
-    // (review round 1, #3); weekly - tap opens DiaryActivity (the review screen itself is a
-    // later plan). Both get "Later" (NudgeReceiver.ACTION_LATER).
+    // (review round 1, #3); weekly - tap opens the weekly Review in DiaryActivity, which
+    // clears this notification. Both get "Later" (NudgeReceiver.ACTION_LATER).
     private fun notify(context: Context, kind: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -450,7 +462,7 @@ object Nudges {
             }
             else -> Notification.Builder(context, CHANNEL)
                 .setContentTitle(context.getString(R.string.diary_nudge_weekly))
-                .setContentIntent(openDiaryPendingIntent(context))
+                .setContentIntent(openReviewPendingIntent(context))
                 .addAction(later)
         }
         val notification = builder

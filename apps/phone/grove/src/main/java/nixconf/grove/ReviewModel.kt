@@ -1,6 +1,7 @@
 package nixconf.grove
 
 import java.time.LocalDate
+import java.time.format.DateTimeParseException
 import nixconf.grove.sync.Analysis
 import nixconf.grove.sync.Mention
 import nixconf.grove.sync.Transcript
@@ -31,6 +32,22 @@ object ReviewWeek {
     /** The tellings about [range], oldest first. */
     fun tellings(entries: List<Entry>, range: About.Range): List<Entry> =
         entries.filter { it.canTell() && it.about == range }.sortedBy { it.recordedAt }
+
+    /** [from]..[to] as a range, or null unless both are YYYY-MM-DD dates with [from] not after [to]. */
+    fun rangeOf(from: String?, to: String?): About.Range? {
+        if (from == null || to == null) return null
+        val start = try {
+            LocalDate.parse(from)
+        } catch (e: DateTimeParseException) {
+            return null
+        }
+        val end = try {
+            LocalDate.parse(to)
+        } catch (e: DateTimeParseException) {
+            return null
+        }
+        return if (start <= end) About.Range(start.toString(), end.toString()) else null
+    }
 
     private fun Entry.canTell() = !hidden && (kind == Kind.spoken || kind == Kind.typed)
 }

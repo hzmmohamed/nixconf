@@ -128,6 +128,20 @@ class EntryStoreTest {
     }
 
     @Test
+    fun create_keeps_about() {
+        val store = newStore()
+        val week = About.Range("2026-12-21", "2026-12-27")
+        val open = store.create(Kind.spoken, Codec.pcm_s16le, "Africa/Cairo", about = week)
+        assertEquals(week, open.entry.about)
+        open.appendAudio(ByteArray(320))
+        open.finish(10)
+
+        val entry = store.list(device.private).single().entry!!
+        assertEquals(week, entry.about)
+        assertEquals(Kind.spoken, entry.kind)
+    }
+
+    @Test
     fun no_plaintext_on_disk() {
         val store = newStore()
         val open = store.create(Kind.typed, Codec.pcm_s16le, "Africa/Cairo")

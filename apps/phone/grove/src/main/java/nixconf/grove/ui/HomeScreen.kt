@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -64,6 +65,7 @@ import nixconf.core.ui.DayHeader
 import nixconf.core.ui.EntryRow
 import nixconf.core.ui.GroveTheme
 import nixconf.core.ui.InkButton
+import nixconf.core.ui.MenuItem
 import nixconf.core.ui.MetaSegment
 import nixconf.core.ui.MoodSteps
 import nixconf.core.ui.PaperButton
@@ -84,9 +86,11 @@ import nixconf.grove.Kind
 import nixconf.grove.R
 import nixconf.grove.RecordTile
 import nixconf.grove.RecordWidget
+import nixconf.grove.ReviewWeek
 import nixconf.grove.State
 import nixconf.grove.Ulid
 import nixconf.grove.recordedOn
+import nixconf.grove.reviewWindow
 import nixconf.grove.shownMood
 import nixconf.grove.sync.MoodGuess
 import nixconf.grove.totalDurationMs
@@ -101,8 +105,9 @@ import nixconf.grove.userMood
  * locked, failed). The Record + Write + Paper bar stays at the bottom whatever the list's
  * state: capture never needs the key. Paper entries (mockup A): under their written-on day,
  * in period groups ("~Spring 2019 · 3 entries"), or "Needs a date" at the top; today's "N
- * paper entries read in" row opens to list them with when each was written. Search joins
- * the top bar with D3 (nothing to search yet).
+ * paper entries read in" row opens to list them with when each was written. The top bar
+ * has Search (its own page) and, outside the weekly review's nudge window, the Review in its
+ * overflow; inside the window a banner above the strip opens it ([reviewBanner]).
  */
 @Composable
 internal fun HomeScreen(
@@ -122,6 +127,9 @@ internal fun HomeScreen(
     onPaper: () -> Unit = {},
     paused: PausedHome? = null,
     onResumePaused: () -> Unit = {},
+    reviewBanner: ReviewBanner? = null,
+    onReview: () -> Unit = {},
+    onSearch: () -> Unit = {},
 ) {
     val zone = remember { ZoneId.systemDefault() }
     val today = LocalDate.now(zone)
@@ -158,8 +166,15 @@ internal fun HomeScreen(
                 // something waits"); it opens Sync.
                 actions = listOfNotNull(
                     if (syncWaiting) TopBarAction(CoreR.drawable.ic_cloud, stringResource(R.string.diary_sync_waiting_glyph), dot = true, onClick = onSync) else null,
+                    TopBarAction(CoreR.drawable.ic_search, stringResource(R.string.diary_search), onClick = onSearch),
                     TopBarAction(CoreR.drawable.ic_tune, stringResource(R.string.diary_settings), onClick = onSettings),
                 ),
+                overflow = homeMenu(reviewBanner).map { item ->
+                    when (item) {
+                        HomeMenu.WeeklyReview -> MenuItem(stringResource(R.string.diary_review_title), onClick = onReview)
+                    }
+                },
+                overflowLabel = stringResource(R.string.diary_more_options),
             )
         },
         bottomBar = { RecordWriteBar(onRecord, onWrite, onPaper) },
@@ -203,7 +218,7 @@ internal fun HomeScreen(
                     if (unreadable > 0) UnreadableBanner(unreadable)
                     Centered { FirstRun() }
                 } else {
-                    Journal(week, today, days, guesses, unreadable, onOpenEntry, listState, Modifier.weight(1f))
+                    Journal(week, today, days, guesses, unreadable, reviewBanner, onReview, onOpenEntry, listState, Modifier.weight(1f))
                 }
             }
         }
@@ -227,6 +242,8 @@ private fun Journal(
     days: List<JournalGroup>,
     guesses: Map<String, MoodGuess>,
     unreadable: Int,
+    reviewBanner: ReviewBanner?,
+    onReview: () -> Unit,
     onOpenEntry: (String) -> Unit,
     state: LazyListState,
     modifier: Modifier = Modifier,
@@ -240,7 +257,20 @@ private fun Journal(
     val count = week.sumOf { it.entries }
     LazyColumn(modifier.fillMaxWidth(), state = state) {
         if (unreadable > 0) item(key = "unreadable") { UnreadableBanner(unreadable) }
-        // Later (D2/D3): the weekly-review banner above the strip, "A year ago today" below it.
+        if (reviewBanner != null) {
+            item(key = "review") {
+                Banner(
+                    stringResource(R.string.diary_review_banner),
+                    Tone.Info,
+                    Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.s),
+                    action = stringResource(if (reviewBanner.told) R.string.diary_review_banner_open else R.string.diary_review_banner_start),
+                    onAction = onReview,
+                    // ic_event once the Review's own screen adds it.
+                    icon = CoreR.drawable.ic_calendar_today,
+                )
+            }
+        }
+        // Later: "A year ago today" below the strip.
         item(key = "week") {
             Column(Modifier.padding(top = Space.xs)) {
                 HomeWeekStrip(week, today)
@@ -452,6 +482,22 @@ private fun FirstRun(modifier: Modifier = Modifier) {
 }
 
 /** The paused entry as Home shows it: [needsKey] when it needs the unlock first (paused by another process). */
+/** Home's weekly review banner: [told] once the week under review has a telling (its action then reads Open, not Start). */
+data class ReviewBanner(val told: Boolean)
+
+/**
+ * The banner on [today] inside the weekly nudge's window ([reviewWindow], whether or not weekly
+ * nudges are on), for the week [ReviewWeek.range] picks from [entries]; null outside it.
+ */
+internal fun reviewBanner(entries: List<Entry>, today: LocalDate, weeklyDay: DayOfWeek): ReviewBanner? =
+    if (!reviewWindow(today, weeklyDay)) null else ReviewBanner(told = ReviewWeek.tellings(entries, ReviewWeek.range(entries, today)).isNotEmpty())
+
+/** Home's overflow items. */
+internal enum class HomeMenu { WeeklyReview }
+
+/** The Review opens at any time: from the overflow whenever the [banner] isn't there to open it. */
+internal fun homeMenu(banner: ReviewBanner?): List<HomeMenu> = if (banner == null) listOf(HomeMenu.WeeklyReview) else emptyList()
+
 data class PausedHome(val entryId: String, val durationMs: Long, val needsKey: Boolean, val pausedAt: Long?)
 
 /**

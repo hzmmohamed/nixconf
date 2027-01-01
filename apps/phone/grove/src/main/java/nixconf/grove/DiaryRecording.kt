@@ -80,11 +80,14 @@ private const val CANCEL_FAILED_MESSAGE = "The cancelled reading could not be re
 
 /**
  * What [DiaryRecording.start] records into: a new spoken entry (every capture entry point), a
- * new paper entry (the paper loop read aloud before any photo), or the paper entry its photos
- * already made ([Into], public-key handle; see [EntryStore.OpenEntry.resume]).
+ * new spoken entry [about] a review week (the Review's telling: otherwise the same as [Spoken],
+ * so it pauses, resumes and saves as any recording does), a new paper entry (the paper loop
+ * read aloud before any photo), or the paper entry its photos already made ([Into],
+ * public-key handle; see [EntryStore.OpenEntry.resume]).
  */
 sealed interface RecTarget {
     data object Spoken : RecTarget
+    data class Review(val about: About.Range) : RecTarget
     data object NewPaper : RecTarget
     data class Into(val entry: EntryStore.OpenEntry) : RecTarget
 }
@@ -356,6 +359,7 @@ class DiaryRecording(
         val openEntry = try {
             when (into) {
                 RecTarget.Spoken -> store.create(Kind.spoken, enc.codec, zone())
+                is RecTarget.Review -> store.create(Kind.spoken, enc.codec, zone(), about = into.about)
                 RecTarget.NewPaper -> store.create(Kind.paper, enc.codec, zone())
                 is RecTarget.Into -> into.entry.also { it.resume(enc.codec) }
             }

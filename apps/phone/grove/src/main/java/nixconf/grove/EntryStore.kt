@@ -186,14 +186,16 @@ class EntryStore(
      * genuinely in progress at the same time - that recording would then wrongly show up as
      * Interrupted (it's still `State.Recording` on disk, with no live writer left to exempt it).
      * A paper entry made by its first photo is created [State.Done] and inactive, then
-     * [OpenEntry.resume]d if a recording follows.
+     * [OpenEntry.resume]d if a recording follows. [about] is what the entry is about when it
+     * isn't its own day (a review's telling: the week's range).
      */
-    fun create(kind: Kind, codec: Codec, zone: String, active: Boolean = true, state: State = State.Recording): OpenEntry {
+    fun create(kind: Kind, codec: Codec, zone: String, active: Boolean = true, state: State = State.Recording, about: About? = null): OpenEntry {
         val recordedAt = now()
         val entry = Entry(
             id = Ulid.next(recordedAt),
             recordedAt = recordedAt,
             zone = zone,
+            about = about,
             kind = kind,
             codec = codec,
             state = state,

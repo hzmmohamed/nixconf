@@ -100,7 +100,7 @@ data class MenuItem(val label: String, val icon: Int? = null, val destructive: B
 /**
  * The top bar (§5 `TopBar`): 64 high, an optional [nav] icon (described by [navLabel]), a
  * start-aligned [title] (`title`, or `headline` when [large], as on Home) with an optional
- * caption [subtitle], at most two [actions] (more are ignored: put them in [overflow]), an
+ * caption [subtitle], at most three [actions] (more are ignored: put them in [overflow]), an
  * overflow menu when [overflow] is not empty ([overflowLabel] describes its button), and
  * [trailing] at the end for a text action (Write's Save). [titleGuess] dashes a guessed date
  * in the title (a paper entry's "Written ~Spring 2019", see [GuessText]), [subtitleGuess] one in the
@@ -149,7 +149,7 @@ fun TopBar(
                 )
             }
         }
-        for (action in actions.take(2)) {
+        for (action in actions.take(3)) {
             Tooltip(action.label) {
                 IconButton(onClick = action.onClick) {
                     Box {

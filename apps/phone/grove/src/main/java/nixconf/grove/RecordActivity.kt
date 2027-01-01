@@ -382,10 +382,11 @@ class RecordActivity : ComponentActivity() {
     // via the state read right after this call.
     private fun claimNew(paperLaunch: PaperLaunch?) {
         // The paper loop's reading goes into the entry its photos made, or makes a new paper
-        // entry; anything else records a spoken one.
+        // entry; the Review's Record makes a spoken one about its week; anything else records
+        // a spoken one.
         val target = when {
-            paperLaunch == null -> RecTarget.Spoken
-            else -> app.paperEntry?.takeIf { it.entry.id == paperLaunch.entryId }?.let { RecTarget.Into(it) } ?: RecTarget.NewPaper
+            paperLaunch != null -> app.paperEntry?.takeIf { it.entry.id == paperLaunch.entryId }?.let { RecTarget.Into(it) } ?: RecTarget.NewPaper
+            else -> reviewRangeOf(intent)?.let { RecTarget.Review(it) } ?: RecTarget.Spoken
         }
         if (app.recording.begin(target)) startForegroundService(Intent(this, DiaryService::class.java))
     }
@@ -1089,11 +1090,25 @@ class RecordActivity : ComponentActivity() {
         const val EXTRA_PAPER_ENTRY = "paper_entry"
         const val EXTRA_PAPER_CAPTION = "paper_caption"
 
+        /** The Review's Record: a telling about the week [EXTRA_ABOUT_FROM]..[EXTRA_ABOUT_TO] (YYYY-MM-DD). */
+        const val SOURCE_REVIEW = "review"
+        const val EXTRA_ABOUT_FROM = "about_from"
+        const val EXTRA_ABOUT_TO = "about_to"
+
         /** A [PausedAction] name: the paused entry's Resume / Stop to do at launch (after the unlock). */
         const val EXTRA_PAUSED_ACTION = "paused_action"
         private const val STATE_PAPER = "paper"
         private const val REQUEST_CODE_PAUSED_RESUME = 6
         private const val REQUEST_CODE_PAUSED_STOP = 7
+
+        // A launch from anywhere but the Review, or with a range that doesn't parse, records a
+        // plain spoken entry: nothing is ever refused for a bad about.
+        private fun reviewRangeOf(intent: Intent?): About.Range? =
+            if (intent?.getStringExtra(EXTRA_SOURCE) != SOURCE_REVIEW) {
+                null
+            } else {
+                ReviewWeek.rangeOf(intent.getStringExtra(EXTRA_ABOUT_FROM), intent.getStringExtra(EXTRA_ABOUT_TO))
+            }
 
         private fun pausedActionOf(intent: Intent?): PausedAction? =
             PausedAction.entries.firstOrNull { it.name == intent?.getStringExtra(EXTRA_PAUSED_ACTION) }
@@ -1146,6 +1161,10 @@ class RecordActivity : ComponentActivity() {
          */
         fun paperIntent(context: Context, entryId: String?, caption: String): Intent =
             intentFor(context, SOURCE_PAPER).putExtra(EXTRA_PAPER_ENTRY, entryId.orEmpty()).putExtra(EXTRA_PAPER_CAPTION, caption)
+
+        /** The Review's Record: a spoken entry about [range], the week under review. */
+        fun reviewIntent(context: Context, range: About.Range): Intent =
+            intentFor(context, SOURCE_REVIEW).putExtra(EXTRA_ABOUT_FROM, range.from).putExtra(EXTRA_ABOUT_TO, range.to)
 
         /**
          * A [PendingIntent] that opens [RecordActivity] for [source] - its own request code and

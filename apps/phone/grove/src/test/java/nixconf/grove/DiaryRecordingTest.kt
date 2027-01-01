@@ -490,6 +490,30 @@ class DiaryRecordingTest {
     }
 
     @Test
+    fun a_review_recording_is_spoken_and_about_the_week() {
+        val store = newStore()
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        val week = About.Range("2026-12-21", "2026-12-27")
+
+        assertTrue(rec.begin(RecTarget.Review(week)))
+        rec.start()
+        audio.push(samples, chunk = 1600, flushEvery = 2 * sampleRate)
+        rec.stop()
+
+        val id = (rec.state.value as RecState.Saved).entryId
+        val entry = store.openForRead(id, device.private).entry
+        assertEquals(Kind.spoken, entry.kind)
+        assertEquals(week, entry.about)
+        assertEquals(3000L, entry.durationMs)
+        // The next plain begin() records an entry about its own day again.
+        assertTrue(rec.begin())
+        rec.start()
+        rec.stop()
+        assertEquals(null, store.openForRead((rec.state.value as RecState.Saved).entryId, device.private).entry.about)
+    }
+
+    @Test
     fun paper_recording_goes_into_the_photos_entry() {
         val store = newStore()
         val audio = FakeAudioSource()
@@ -617,7 +641,7 @@ class DiaryRecordingTest {
 
     @Test
     fun a_cancelled_entry_goes_while_it_is_still_the_active_one() {
-        for (target in listOf(RecTarget.Spoken, RecTarget.NewPaper)) {
+        for (target in listOf(RecTarget.Spoken, RecTarget.NewPaper, RecTarget.Review(About.Range("2026-12-21", "2026-12-27")))) {
             val store = newStore()
             val audio = FakeAudioSource()
             val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
@@ -895,6 +919,36 @@ class DiaryRecordingTest {
     private fun store(keys: ResumeKeys) = EntryStore(tmp.root, { listOf(Recipient("device:diary-device-v1", device.public)) }, { now }, resumeKeys = keys)
 
     private fun concat(frames: List<ByteArray>) = ByteArrayOutputStream().apply { frames.forEach { write(it) } }.toByteArray()
+
+    @Test
+    fun a_paused_review_telling_resumes_about_the_week() {
+        val keys = InMemoryResumeKeys()
+        val store = store(keys)
+        val audio = FakeAudioSource()
+        val rec = DiaryRecording(store, audio, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        val week = About.Range("2026-12-21", "2026-12-27")
+
+        assertTrue(rec.begin(RecTarget.Review(week)))
+        rec.start()
+        val id = (rec.state.value as RecState.Recording).entryId
+        audio.push(sine(sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        assertTrue(rec.pause(PauseReason.User))
+        assertEquals(week, store.list(device.private).single().entry!!.about)
+
+        // After a kill: a fresh recording finds it paused and resumes it, still about the week.
+        val audio2 = FakeAudioSource()
+        val rec2 = DiaryRecording(store(keys), audio2, { PcmPassthrough() }, { "Africa/Cairo" }, now = { now })
+        assertEquals(id, rec2.recoverPaused())
+        assertTrue(rec2.resume(id, device.private))
+        audio2.push(sine(2 * sampleRate), chunk = 1600, flushEvery = 2 * sampleRate)
+        rec2.stop()
+
+        val entry = store(keys).openForRead(id, device.private).entry
+        assertEquals(State.Done, entry.state)
+        assertEquals(Kind.spoken, entry.kind)
+        assertEquals(week, entry.about)
+        assertEquals(3000L, entry.durationMs)
+    }
 
     @Test
     fun pause_then_resume_continues_same_entry() {
