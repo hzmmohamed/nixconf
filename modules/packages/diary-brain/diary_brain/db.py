@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from . import new_ulid
+from .textfold import fold, fts_query
 
 SCHEMA_VERSION = 2
 # Each kind of work has its own runs, with one active run per kind.
@@ -106,7 +107,9 @@ CREATE TABLE embeddings (
   PRIMARY KEY (entry_id, run_id, first_idx));
 CREATE VIRTUAL TABLE sentences_fts USING fts5 (
   text, entry_id UNINDEXED, run_id UNINDEXED, idx UNINDEXED,
-  tokenize='unicode61 remove_diacritics 2')
+  tokenize='unicode61 remove_diacritics 2');
+-- Deleted text leaves the index segments at once, not at some later merge (purge means gone).
+INSERT INTO sentences_fts (sentences_fts, rank) VALUES ('secure-delete', 1)
 """
 
 
@@ -131,6 +134,11 @@ def parse_key(text: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{64}", key):
         raise ValueError("database key must be 64 hex characters")
     return key
+
+
+def transcript_etag(t) -> str:
+    """The etag of a transcript row (protocol §6.2); derived rows record it as their source."""
+    return f'"{t["run_id"]}.{t["rev"]}"'
 
 
 class Database:
@@ -613,6 +621,41 @@ class Database:
     def sentences(self, entry_id: str, run_id: str):
         with self.lock:
             return self.conn.execute("SELECT * FROM sentences WHERE entry_id = ? AND run_id = ? ORDER BY idx", (entry_id, run_id)).fetchall()
+
+    # --- search index ---------------------------------------------------------
+
+    def save_index(self, job, model_id: str, sentences: list[tuple[int, str]], chunks: list[tuple[int, int, bytes]], now: int) -> bool:
+        """Replaces the run's index of one entry: [sentences] as (idx, text), [chunks] as
+        (first_idx, last_idx, vector). False (and nothing stored) if the entry changed under the
+        job: hidden, purged or another served transcript."""
+        with self.tx() as c:
+            entry = c.execute("SELECT hidden FROM entries WHERE entry_id = ?", (job["entry_id"],)).fetchone()
+            served = self.served_transcript(job["entry_id"])
+            if not entry or entry["hidden"] or not served or transcript_etag(served) != job["source_etag"]:
+                return False
+            key = (job["entry_id"], job["run_id"])
+            for table in ("sentences_fts", "embeddings", "index_entries"):
+                c.execute(f"DELETE FROM {table} WHERE entry_id = ? AND run_id = ?", key)
+            c.executemany(
+                "INSERT INTO sentences_fts (text, entry_id, run_id, idx) VALUES (?, ?, ?, ?)", [(fold(text), *key, idx) for idx, text in sentences]
+            )
+            c.executemany("INSERT INTO embeddings VALUES (?, ?, ?, ?, ?)", [(*key, *chunk) for chunk in chunks])
+            c.execute("INSERT INTO index_entries VALUES (?, ?, ?, ?, ?)", (*key, job["source_etag"], model_id, now))
+            return True
+
+    def search_fts(self, query: str, run_id: str, limit: int):
+        """(entry_id, idx, rank) of the run's sentences holding every word of [query], best first."""
+        match = fts_query(query)
+        if match is None:
+            return []
+        with self.lock:
+            return self.conn.execute(
+                """SELECT sentences_fts.entry_id, sentences_fts.idx, sentences_fts.rank FROM sentences_fts
+                   JOIN entries ON entries.entry_id = sentences_fts.entry_id
+                   WHERE sentences_fts MATCH ? AND sentences_fts.run_id = ? AND entries.hidden = 0
+                   ORDER BY sentences_fts.rank LIMIT ?""",
+                (match, run_id, limit),
+            ).fetchall()
 
     def counts(self) -> dict:
         with self.lock:
