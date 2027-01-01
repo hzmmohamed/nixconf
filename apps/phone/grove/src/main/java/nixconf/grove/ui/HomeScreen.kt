@@ -55,6 +55,8 @@ import androidx.lifecycle.Lifecycle
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import nixconf.core.R as CoreR
 import nixconf.core.ui.Banner
 import nixconf.core.ui.Border
@@ -127,20 +129,20 @@ internal fun HomeScreen(
     // The paused entry has its own row (above), not a second one in the list.
     val visible = remember(listed, paused?.entryId) { listed.mapNotNull { it.entry }.filter { !it.hidden && it.id != paused?.entryId } }
     val days = remember(visible) { journalGroups(visible, today) }
-    // The model's mood guesses for entries the user set no mood on: read when the list loads
-    // and again when a sync pass ends (an analysis may have come in), dropped when it stops.
-    var guesses by remember { mutableStateOf<Map<String, MoodGuess>>(emptyMap()) }
-    var stops by remember { mutableIntStateOf(0) }
+    // The model's mood guesses for entries the user set no mood on: the week strip's first,
+    // then the rest, each analysis opened once unless a sync pass rewrote it. Dropped when
+    // the screen stops, read again on restart.
+    var loaded by remember { mutableStateOf<Map<String, LoadedGuess>>(emptyMap()) }
+    var restarts by remember { mutableIntStateOf(0) }
     val syncView by app.sync.view.collectAsState()
-    LaunchedEffect(visible, syncView.lastSyncedAt, stops) {
-        val loaded = loadGuesses(app, visible.filter { it.userMood == null }.map { it.id })
-        // Merged: a pass that ends after the unlock window closed must not blank what's shown.
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) guesses = guesses + loaded
+    LaunchedEffect(visible, syncView.lastSyncedAt, restarts) {
+        val started = { lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
+        loadGuessBatches(app, guessBatches(visible, today), loaded, started) { batch ->
+            withContext(Dispatchers.Main) { if (started()) loaded = loaded + batch }
+        }
     }
-    OnStopAndRestart(lifecycle, onStop = {
-        guesses = emptyMap()
-        stops++
-    })
+    OnStopAndRestart(lifecycle, onStop = { loaded = emptyMap() }, onRestart = { restarts++ })
+    val guesses = remember(loaded) { loaded.guessesOnly() }
     val week = remember(visible, today, guesses) { weekStrip(visible, today, zone, guesses) }
     // Up here, not in the list: it keeps its place while the list is briefly gone (reloading
     // after the screen was off) as well as under an entry and back (saved with the page).

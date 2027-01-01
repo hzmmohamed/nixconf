@@ -48,6 +48,9 @@ class AnalysisCache(private val root: File, recipients: () -> List<Recipient>, o
 
     fun has(id: String): Boolean = file.has(File(root, id))
 
+    /** Changes when [id]'s analysis is rewritten (the file's modified time); 0 when there is none. */
+    fun stamp(id: String): Long = File(File(root, id), "analysis.pdy").lastModified()
+
     /** The cached analysis of [id], or null when there is none (or it doesn't open). */
     fun read(id: String, privateKey: PrivateKey): Analysis? = file.read(File(root, id), privateKey)?.let(::parseAnalysis)
 

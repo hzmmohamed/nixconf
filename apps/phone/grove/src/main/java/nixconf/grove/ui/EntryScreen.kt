@@ -118,6 +118,7 @@ import nixconf.grove.sync.Transcript
 import nixconf.grove.sync.playingSentence
 import nixconf.grove.thumbnail
 import nixconf.grove.totalDurationMs
+import nixconf.grove.userMood
 import nixconf.grove.wrapUpOf
 
 /** Bars the Entry screen draws across its 328 dp waveform. */
@@ -195,8 +196,10 @@ internal fun EntryScreen(
     }
 
     // Beside the transcript: an analysis comes in on a later sync pass.
-    LaunchedEffect(id, loadState, syncView.lastSyncedAt) {
-        if (loadState !is EntryLoadState.Loaded) return@LaunchedEffect
+    // Only without a user mood: a guess shows nowhere else.
+    val untapped = entrySnapshot?.let { it.userMood == null } == true
+    LaunchedEffect(id, loadState, syncView.lastSyncedAt, untapped) {
+        if (loadState !is EntryLoadState.Loaded || !untapped) return@LaunchedEffect
         loadGuesses(app, listOf(id))[id]?.let { guess = it }
     }
 
