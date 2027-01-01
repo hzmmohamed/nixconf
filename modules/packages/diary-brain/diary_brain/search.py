@@ -44,13 +44,14 @@ def from_blobs(blobs, dim: int = DIM) -> np.ndarray:
 
 
 def semantic(
-    db, llm, model: str, run_id: str, query: str, limit: int, dim: int = DIM, timeout_s: float | None = None
+    db, llm, model: str, run_id: str, query: str, limit: int, dim: int = DIM, timeout_s: float | None = None,
+    entry_ids: list[str] | None = None,
 ) -> list[tuple[str, int, float]]:
-    """(entry_id, first_idx, cosine) of the run's chunks nearest to [query], best first.
-    [model] must be the embedder that made the run's vectors; [timeout_s] bounds its answer."""
+    """(entry_id, first_idx, cosine) of the run's chunks nearest to [query], best first, of [entry_ids]
+    only if given. [model] must be the embedder that made the run's vectors; [timeout_s] bounds its answer."""
     if fts_query(query) is None:  # blank or only punctuation, as for full-text search
         return []
-    rows = db.embedding_rows(run_id)
+    rows = db.embedding_rows(run_id, entry_ids)
     if not rows:
         return []
     matrix = from_blobs([row["vector"] for row in rows], dim)

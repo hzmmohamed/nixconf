@@ -11,6 +11,7 @@ import os
 import stat
 import threading
 import unittest
+from datetime import datetime
 from urllib.parse import urlencode
 
 import helpers
@@ -901,6 +902,85 @@ class AnalysisApiTest(unittest.TestCase):
         self.h.call("purge", entry_id=eid)
         self.assertIsNone(self.state(eid))
         self.assertEqual(410, self.analysis(eid)[0])
+
+    # --- search filters and the meaning-search flag ---------------------------------
+
+    def entry(self, day, script=ENGLISH_SCRIPT, mentions=(), kind="spoken"):
+        """An analysed entry recorded at noon UTC of [day], mentioning the (kind, name) pairs."""
+        answer = {"mood": ANSWER["mood"], "mentions": [{"kind": k, "name": n, "sentence": 0} for k, n in mentions]}
+        self.h.llm.answers = [answer]
+        at = int(datetime.fromisoformat(day + "T12:00:00+00:00").timestamp() * 1000)
+        eid = self.upload(script=script, recordedAt=at, kind=kind)
+        self.assertTrue(self.h.worker.run_once())
+        self.derive_all()
+        return eid
+
+    def found(self, q, **params):
+        return {h["entry_id"] for h in self.hits(q, **params)}
+
+    def test_search_filters(self):
+        march = self.entry("2026-03-01", mentions=[("person", "أمل"), ("place", "Old Harbour")])
+        april = self.entry("2026-04-10", mentions=[("person", "Nadia"), ("place", "أمل")], kind="written")
+        for mode in ("fts", "semantic", "both"):
+            for params, want in (
+                ({}, {march, april}),
+                ({"from": "2026-03-02"}, {april}),
+                ({"to": "2026-03-31"}, {march}),
+                ({"from": "2026-03-01", "to": "2026-03-01"}, {march}),  # both days inclusive
+                ({"from": "2026-04-11"}, set()),
+                ({"kind": "written"}, {april}),
+                ({"kind": "writ"}, set()),
+                ({"person": "امل"}, {march}),  # folded, and a place of that name doesn't count
+                ({"place": "old harbour"}, {march}),
+                ({"person": "Nadia", "place": "أمل"}, {april}),
+                ({"person": "Nadia", "place": "Old Harbour"}, set()),
+                ({"person": "nobody"}, set()),
+            ):
+                self.assertEqual(want, self.found("harbour", mode=mode, **params), (mode, params))
+        for name in ("Nadia", "Old Harbour", "أمل", "harbour"):
+            self.assertNotIn(name, self.log.getvalue())
+
+    def test_search_filters_follow_the_served_analysis(self):
+        eid = self.entry("2026-03-01", mentions=[("person", "Nadia")])
+        self.h.llm.answers = [{"mood": ANSWER["mood"], "mentions": [{"kind": "person", "name": "Salma", "sentence": 0}]}]
+        run = self.h.call("rerun", kind="analyse")["run_id"]
+        self.derive_all()
+        self.h.call("activate", run_id=run)
+        self.assertEqual({eid}, self.found("harbour", person="Salma"))
+        self.assertEqual(set(), self.found("harbour", person="Nadia"))
+
+    def test_search_filters_apply_before_the_limit(self):
+        long = [(0.0, 0.4, " The"), (0.4, 0.8, " crowded noisy old harbour market was loud all through the long"), (0.8, 1.2, " evening.")]
+        old = self.entry("2026-01-05", script=long, mentions=[("person", "Nadia")])
+        newer = {self.entry(f"2026-03-0{n}") for n in (1, 2)}
+        # Nearest by words and by meaning to the newer entries: they fill the unfiltered top two.
+        for mode, q in (("fts", "harbour"), ("semantic", "We walked home. Quiet harbour"), ("both", "harbour")):
+            if mode != "both":
+                self.assertEqual(newer, self.found(q, mode=mode, limit=2), mode)
+            for params in ({"to": "2026-01-31"}, {"person": "Nadia"}):
+                self.assertEqual({old}, self.found(q, mode=mode, limit=2, **params), (mode, params))
+
+    def test_search_bad_dates(self):
+        for name in ("from", "to"):
+            for value in ("yesterday", "2026-13-01", "2026-02-30", "20260301", "2026-W10-1"):
+                status, body, _ = self.search("tone", **{name: value})
+                self.assertEqual((400, "bad_request"), (status, body.get("error")), (name, value))
+
+    def test_search_says_whether_meaning_search_ran(self):
+        def semantic(**params):
+            status, body, _ = self.search("tone", **params)
+            self.assertEqual(200, status, body)
+            return body["semantic"]
+
+        self.assertEqual((False, False), (semantic(), semantic(mode="semantic")))  # no index run yet
+        self.analysed()
+        self.assertEqual((True, True, False), (semantic(), semantic(mode="semantic"), semantic(mode="fts")))
+
+        def down(model, texts, timeout_s=None):
+            raise LlmError("URLError")
+
+        self.h.llm.embed = down
+        self.assertFalse(semantic())
 
     def test_unsigned_search_is_rejected(self):
         anon = Client(self.h.port)

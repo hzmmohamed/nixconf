@@ -389,7 +389,7 @@ analysis run's first), or, while there is none of it, the older one;
 directory, with a role reserved for it: `ROLE_ANALYSIS = 5` (one frame,
 sealed like the transcript cache, §6.2). The brain never writes it.
 
-### 6.4 `GET /v1/search?q={text}&limit={n}&mode={mode}`
+### 6.4 `GET /v1/search?q={text}&limit={n}&mode={mode}[&filters]`
 
 Searches the transcripts on the brain. `q`: at most 512 characters,
 percent-encoded UTF-8. `limit`: 1–50 (default 20). `mode`:
@@ -400,11 +400,25 @@ percent-encoded UTF-8. `limit`: 1–50 (default 20). `mode`:
   first sentence of its passage (short sentences are embedded together).
 - `both` (default): the two lists merged by reciprocal-rank fusion.
 
+Filters, all optional, one value each, combined with AND. An empty value is
+no filter. They narrow the entries before `limit` applies, so a filtered
+search is not cut short by better hits outside the filter.
+
+- `from`, `to`: UTC days, `YYYY-MM-DD`, both inclusive, on when the entry
+  was recorded. Anything else answers `400 bad_request`.
+- `kind`: the meta's `kind`, exactly.
+- `person`, `place`: entries whose analysis (the one §6.3 serves) mentions a
+  person, or a place, of that name, folded as `q` is (no article rule). The
+  whole name must match.
+
+There is no mood filter: the user's own mood taps are not in the brain, so
+the phone filters by mood itself.
+
 ```json
 {"hits": [
   {"entry_id": "01M7…", "sentence_idx": 0, "start_ms": 0, "end_ms": 2310,
    "text": "…", "score": 0.0328, "via": "both"}
-]}
+], "semantic": true}
 ```
 
 Best first. `text`, `start_ms` and `end_ms` are the sentence as §6.2 serves
@@ -413,6 +427,9 @@ it. `score` only orders one answer's hits. `via` is `fts`, `semantic` or
 punctuation-only `q` gives no hits. Semantic search returns the nearest
 passages however far they are. If the embedder isn't answering, `both`
 answers with the `fts` hits alone and `semantic` with `503 unavailable`.
+The answer's `semantic` says whether meaning search was available: `false`
+in `fts` mode, and in `both` or `semantic` when the embedder failed or timed
+out, or nothing is indexed yet (the phone shows "Words only").
 Results are not in the feed.
 
 ## 7. Hide and purge
