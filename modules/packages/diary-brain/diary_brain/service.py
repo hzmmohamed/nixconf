@@ -689,7 +689,7 @@ class Brain:
         note: str | None = None,
     ):
         """A new [kind] run over every entry (or those recorded in [date_from, date_to], UTC days).
-        [model] is for transcription; analysis and index runs take what llama-swap serves now."""
+        [model] is for transcription; analysis and index runs take the known run's model file."""
         if kind not in db.KINDS:
             raise ValueError(f"unknown run kind {kind!r}")
         from_ms = _day_ms(date_from) if date_from else None
@@ -713,13 +713,15 @@ class Brain:
         the ones outside the dates too."""
         if not self.config.analysis_enabled:
             raise ValueError("analysis is not enabled")
-        model = self.derive_model(kind)
-        try:
-            model_id = self.llm.identity(model)
-        except LlmError as e:
-            raise ValueError(f"llama-swap is not answering ({type(e).__name__})") from None
+        # No llama-swap call: identity() would load the analysis model now, on the admin
+        # thread, and could evict an agent's model (design §2). The new run takes the known
+        # run's model file; if llama-swap serves another by the first job, the job moves to
+        # that model's run at claim time (as any job does).
+        known = self.known_derive_run(kind)
+        if known is None:
+            raise ValueError(f"no {kind} run yet: the first one starts by itself")
         now = self.clock()
-        run_id = self.db.create_run(model, model_id, self.derive_params(kind), note, now, kind=kind)
+        run_id = self.db.create_run(self.derive_model(kind), self.db.run(known)["model_id"], self.derive_params(kind), note, now, kind=kind)
         self.derive_runs[kind] = run_id
         queued = 0
         for r in self.db.entries_for_run(from_ms, to_ms):
