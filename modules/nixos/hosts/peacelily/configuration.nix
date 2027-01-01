@@ -32,6 +32,9 @@
       self.nixosModules.diary-brain
 
       self.nixosModules.sops
+      # butternut's harmonia cache over the tailnet (direct on the home LAN):
+      # a buildOnTarget deploy otherwise fetched every path from the internet.
+      self.nixosModules.lan-cache
       self.nixosModules.memory-guard
       self.nixosModules.openssh
       self.nixosModules.wifi-home
@@ -98,6 +101,16 @@
     # grant pin it), 8444 Immich (as on the butternut pilot), 8445 OpenCode.
     preferences.immich.tailscaleServePort = 8444;
     preferences.agents.opencode.tailscaleServePort = 8445;
+
+    # CUDA paths from nix-community's Cachix as well (the user approved
+    # trusting its key, 2027-01-01): on the home line cache.nixos-cuda.org
+    # served peacelily at ~40 KB/s, Cachix (Cloudflare) at ~640 KB/s, the
+    # line's speed. It carries the same CUDA builds; its priority (41) wins
+    # over the CUDA cache's (50).
+    nix.settings = {
+      extra-substituters = ["https://nix-community.cachix.org"];
+      extra-trusted-public-keys = ["nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="];
+    };
 
     hardware.cpu.intel.updateMicrocode = true;
 
