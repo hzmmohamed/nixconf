@@ -273,7 +273,10 @@ it unless they start with `modules/` or `docs/`).
     Grove's `DEFAULT_MOOD_WORDS`
     (`apps/phone/grove/src/main/java/nixconf/grove/MoodWords.kt:16`). Add a
     comment pointing there, and a test that reads that Kotlin line and
-    asserts the two lists match, so they can't drift apart.
+    asserts the two lists match, so they can't drift apart. The build sees
+    only the package tree, so symlink `tests/MoodWords.kt` to the Kotlin
+    file. `modules/packages/diary-brain.nix` `source` then replaces the
+    symlink with a copy, as it does for the golden fixtures.
   - `SCHEMA`, a JSON schema:
     `{mood: {scale: 1..5|null, words: [enum MOOD_WORDS] maxItems 3}, mentions: [{kind: enum, name: string maxLength 80, sentence: int >= 0}] maxItems 40}`.
   - `params() -> dict`: `{"prompt_version": PROMPT_VERSION, "schema_sha256": ..., "window_tokens": 6000}`.
