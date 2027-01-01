@@ -34,6 +34,26 @@ data class SyncView(
     val somethingWaits: Boolean get() = paired && summary.waiting > 0
 }
 
+/** How a search went. [Unreachable] also covers an answer the phone can't use. */
+sealed interface SearchOutcome {
+    data class Answered(val response: SearchResponse) : SearchOutcome
+
+    data object Unreachable : SearchOutcome
+
+    data object NotPaired : SearchOutcome
+}
+
+/** [call]'s answer or why there is none. It never throws, and logs no more than the failure's kind. */
+fun searchOutcome(call: () -> SearchResponse): SearchOutcome = try {
+    SearchOutcome.Answered(call())
+} catch (e: BrainError) {
+    DiaryLog.w("search refused: ${e.status}")
+    if (e.status == 401 && (e.code == "revoked" || e.code == "unknown_device")) SearchOutcome.NotPaired else SearchOutcome.Unreachable
+} catch (e: Exception) {
+    DiaryLog.w("search failed: ${e.javaClass.simpleName}")
+    SearchOutcome.Unreachable
+}
+
 /**
  * Grove's [Sync] to diary-brain over the tailnet (protocol 2026-11-29, design §11). Local-first:
  * Grove works the same without it, and nothing here ever blocks capture or reading. Sealed
@@ -176,6 +196,12 @@ class BrainSync(
         DiaryLog.i("re-wrapped $done of ${entries.size} entries for the brain")
         refresh()
         if (done > 0) kickNow()
+    }
+
+    /** Searches the brain's transcripts (§6.4). Network: off the main thread; it doesn't wait for a running pass. */
+    fun search(q: String, filters: ServerFilters): SearchOutcome {
+        val p = pairing?.takeIf { paired() } ?: return SearchOutcome.NotPaired
+        return searchOutcome { client(p).search(q, filters) }
     }
 
     /** The cached transcript of [id], if any. Needs the unlocked device key. */

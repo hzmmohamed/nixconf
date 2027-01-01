@@ -1,5 +1,6 @@
 package nixconf.grove.sync
 
+import java.net.URLEncoder
 import java.security.SecureRandom
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -108,6 +109,37 @@ data class FeedEntry(
 @Serializable
 data class Changes(val entries: List<FeedEntry>, val next: Long, val more: Boolean)
 
+/** One matching sentence (protocol §6.4). [score] only orders one answer's hits; [via] is `fts`, `semantic` or `both`. */
+@Serializable
+data class SearchHit(
+    @SerialName("entry_id") val entryId: String,
+    @SerialName("sentence_idx") val sentenceIdx: Int,
+    @SerialName("start_ms") val startMs: Long,
+    @SerialName("end_ms") val endMs: Long,
+    val text: String,
+    val score: Double,
+    val via: String,
+)
+
+/** Best first. [semantic] false: meaning search was asked for and is unavailable, so these matched words only. */
+@Serializable
+data class SearchResponse(val hits: List<SearchHit>, val semantic: Boolean = true)
+
+/** The filters the brain applies (§6.4): [from]/[to] are inclusive UTC days. It knows nothing of the user's mood taps. */
+data class ServerFilters(
+    val from: String? = null,
+    val to: String? = null,
+    val kind: String? = null,
+    val person: String? = null,
+    val place: String? = null,
+)
+
+/** The brain answers 400 to a longer query (§6.4). */
+private const val MAX_QUERY_CHARS = 512
+
+/** Percent-encoded UTF-8; [URLEncoder] alone writes a space as `+`, and a literal `+` as `%2B`. */
+private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
 /** GET transcript or analysis: the JSON as sent (cached sealed as is) and its ETag, or "still the one you have". */
 sealed interface EtagFetch {
     data class Fetched(val json: ByteArray, val etag: String) : EtagFetch
@@ -154,6 +186,23 @@ class BrainClient(
     fun transcript(entryId: String, etag: String?): EtagFetch = etagFetch("/v1/entries/$entryId/transcript", etag)
 
     fun analysis(entryId: String, etag: String?): EtagFetch = etagFetch("/v1/entries/$entryId/analysis", etag)
+
+    fun search(q: String, filters: ServerFilters, mode: String = "both", limit: Int = 50): SearchResponse {
+        // Characters as the brain counts them: code points, so a surrogate pair is never split.
+        val text = if (q.codePointCount(0, q.length) <= MAX_QUERY_CHARS) q else q.substring(0, q.offsetByCodePoints(0, MAX_QUERY_CHARS))
+        val params = listOf(
+            "q" to text,
+            "limit" to limit.toString(),
+            "mode" to mode,
+            "from" to filters.from,
+            "to" to filters.to,
+            "kind" to filters.kind,
+            "person" to filters.person,
+            "place" to filters.place,
+        )
+        val query = params.filterNot { it.second.isNullOrEmpty() }.joinToString("&") { "${it.first}=${encode(it.second!!)}" }
+        return decode(call("GET", "/v1/search?$query", null))
+    }
 
     private fun etagFetch(target: String, etag: String?): EtagFetch {
         val r = call("GET", target, null, extraHeaders = etag?.let { mapOf("If-None-Match" to it) }.orEmpty())

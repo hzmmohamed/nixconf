@@ -65,6 +65,8 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
     private val nonces = HashSet<String>()
 
     val calls = ArrayList<String>()
+    /** What `GET /v1/search` answers; [calls] keeps that call's whole target. */
+    var searchAnswer = """{"hits":[],"semantic":true}"""
 
     fun approve(deviceId: String) {
         devices[deviceId] = pending.remove(deviceId)!!.first
@@ -98,7 +100,11 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
     private fun error(status: Int, code: String, extra: String = "") = json(status, """{"error":"$code","detail":""$extra}""")
 
     override fun exchange(request: HttpRequest): HttpResponse {
-        calls += "${request.method} ${request.target.substringBefore('?').replace(Regex("[0-9A-Z]{26}"), "{id}")}"
+        calls += if (request.target.startsWith("/v1/search?")) {
+            "${request.method} ${request.target}"
+        } else {
+            "${request.method} ${request.target.substringBefore('?').replace(Regex("[0-9A-Z]{26}"), "{id}")}"
+        }
         if (offline > 0) {
             offline--
             throw IOException("unreachable")
@@ -149,6 +155,7 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
         val sub = m?.groupValues?.get(2).orEmpty()
         return when {
             request.method == "GET" && path == "/v1/device" -> json(200, """{"device_id":"$device","name":"Test","enrolled_at":1}""")
+            request.method == "GET" && path == "/v1/search" -> json(200, searchAnswer)
             request.method == "GET" && path == "/v1/entries" -> feed(query["since"]!!.toLong(), query["limit"]!!.toInt())
             id != null && id in purged -> error(410, "purged")
             request.method == "PUT" && sub == "/audio" -> putAudio(id!!, body)
