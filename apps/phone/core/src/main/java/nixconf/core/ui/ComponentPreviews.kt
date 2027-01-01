@@ -123,6 +123,26 @@ private fun ChipsPreview(@PreviewParameter(Directions::class) dir: LayoutDirecti
 
 @KitPreviews
 @Composable
+private fun NameChipsPreview(@PreviewParameter(Directions::class) dir: LayoutDirection) = Kit(dir) {
+    FlowRow(Modifier.padding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        NameChip("خطوبة كريم", R.drawable.ic_event, suggested = false, onClick = {}, onKeep = null, onDrop = null)
+        NameChip("وادي دجلة", R.drawable.ic_place, suggested = true, onClick = {}, onKeep = {}, onDrop = {},
+            keepLabel = "Keep \u2068وادي دجلة\u2069", dropLabel = "Drop \u2068وادي دجلة\u2069")
+        NameChip("the Corniche", R.drawable.ic_place, suggested = true, onClick = {}, onKeep = {}, onDrop = {},
+            keepLabel = "Keep \u2068the Corniche\u2069", dropLabel = "Drop \u2068the Corniche\u2069")
+        NameChip("الكوربة", R.drawable.ic_place, suggested = false, onClick = {}, onKeep = null, onDrop = null)
+    }
+    FlowRow(Modifier.padding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        NameChip("تيتا", null, suggested = false, onClick = {}, onKeep = null, onDrop = null)
+        NameChip("Omar", null, suggested = true, onClick = {}, onKeep = {}, onDrop = {}, keepLabel = "Keep Omar", dropLabel = "Drop Omar")
+        // Read-only (the book wouldn't open): a suggestion without its ✓ ✕.
+        NameChip("نور", null, suggested = true, onClick = {}, onKeep = null, onDrop = null)
+        NameChip("Christmas market in Zamalek with everyone", R.drawable.ic_event, suggested = true, onClick = {}, onKeep = null, onDrop = null)
+    }
+}
+
+@KitPreviews
+@Composable
 private fun MoodPreview(@PreviewParameter(Directions::class) dir: LayoutDirection) = Kit(dir) {
     MoodScale(3, {}, "low", "good", { "Mood $it of 5" }, Modifier.padding(horizontal = Space.gutter))
     Row(Modifier.padding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(Space.s)) {

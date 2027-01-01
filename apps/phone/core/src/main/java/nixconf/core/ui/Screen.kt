@@ -88,10 +88,10 @@ enum class NavIcon(val icon: Int) {
 /**
  * One top-bar action: an icon button with [label] as its content description. [dot] adds the
  * 8 dp `warning` dot (the sync glyph when entries wait); say why in [label] too, since the dot
- * itself is not announced.
+ * itself is not announced. [enabled] false greys it out (the Review's next week, on this week).
  */
 @Immutable
-data class TopBarAction(val icon: Int, val label: String, val dot: Boolean = false, val onClick: () -> Unit)
+data class TopBarAction(val icon: Int, val label: String, val dot: Boolean = false, val enabled: Boolean = true, val onClick: () -> Unit)
 
 /** One overflow menu item. */
 @Immutable
@@ -151,7 +151,7 @@ fun TopBar(
         }
         for (action in actions.take(3)) {
             Tooltip(action.label) {
-                IconButton(onClick = action.onClick) {
+                IconButton(onClick = action.onClick, enabled = action.enabled) {
                     Box {
                         Icon(painterResource(action.icon), contentDescription = action.label)
                         if (action.dot) WarningDot(Modifier.align(Alignment.TopEnd).offset(x = 1.dp))

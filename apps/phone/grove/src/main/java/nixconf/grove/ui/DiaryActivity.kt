@@ -477,7 +477,17 @@ private fun Root(app: GroveServices, activity: DiaryActivity, openRequest: Mutab
                 Page.MoodWords -> MoodWordsScreen(app, onBack = ::back)
                 Page.Sync -> SyncScreen(app, onBack = ::back)
                 Page.Paper -> QuietAccessGate(app.quiet) { PaperFlowScreen(app, onLeave = ::back, onRequestUnlock = ::requestUnlock) }
-                is Page.Review -> ReviewScreen(page.week, onWeek = ::showWeek, onClose = ::back)
+                is Page.Review -> ReviewScreen(
+                    app = app,
+                    lifecycle = activity.lifecycle,
+                    globalReload = reloadToken,
+                    week = page.week,
+                    onWeek = ::showWeek,
+                    onClose = ::back,
+                    onWrite = { open(Page.Write(it)) },
+                    onOpenEntry = { id, atMs -> open(Page.Entry(id, atMs)) },
+                    onRequestUnlock = ::requestUnlock,
+                )
                 Page.Search -> SearchScreen(onBack = ::back)
             }
         }

@@ -266,8 +266,7 @@ private fun Journal(
                     Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.s),
                     action = stringResource(if (reviewBanner.told) R.string.diary_review_banner_open else R.string.diary_review_banner_start),
                     onAction = onReview,
-                    // ic_event once the Review's own screen adds it.
-                    icon = CoreR.drawable.ic_calendar_today,
+                    icon = CoreR.drawable.ic_event,
                 )
             }
         }
@@ -338,7 +337,7 @@ private fun Journal(
  * recording" (photos only) and its transcript's first line.
  */
 @Composable
-private fun JournalRow(entry: Entry, today: LocalDate, guess: MoodGuess?, onClick: () -> Unit, inReadIn: Boolean = false) {
+internal fun JournalRow(entry: Entry, today: LocalDate, guess: MoodGuess?, onClick: () -> Unit, inReadIn: Boolean = false) {
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val paper = entry.kind == Kind.paper

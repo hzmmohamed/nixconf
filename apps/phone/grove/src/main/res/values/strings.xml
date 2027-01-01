@@ -499,4 +499,60 @@
     <string name="diary_review_banner_start">Start</string>
     <string name="diary_review_banner_open">Open</string>
     <string name="diary_search">Search</string>
+    <!-- The Review (1A one page, 2A day marks, 3A inline chips). Fixed words only: an item is a name
+         as spoken, a count, a day or the user's own sentence. Every %s naming the brain is its label. -->
+    <string name="diary_review_previous_week">Previous week</string>
+    <string name="diary_review_next_week">Next week</string>
+    <string name="diary_review_tell_title">How was your week?</string>
+    <string name="diary_review_tell_body">Tell it first. Your entries, moods and places show up after you’ve spoken.</string>
+    <string name="diary_review_write_instead">Write instead</string>
+    <string name="diary_review_telling_duration">Your telling · %1$s</string>
+    <plurals name="diary_review_telling_words">
+        <item quantity="one">Your telling · %d word</item>
+        <item quantity="other">Your telling · %d words</item>
+    </plurals>
+    <string name="diary_review_telling_transcribing">%1$s · transcribing on %2$s…</string>
+    <string name="diary_review_telling_uploads">%1$s · uploads when %2$s is back</string>
+    <string name="diary_review_add">Add</string>
+    <plurals name="diary_review_mood_header">
+        <item quantity="one">Mood · %d entry</item>
+        <item quantity="other">Mood · %d entries</item>
+    </plurals>
+    <string name="diary_review_came_up">Came up more than once</string>
+    <string name="diary_review_places">Places and events</string>
+    <string name="diary_review_not_told">Not in your telling</string>
+    <string name="diary_review_legend_tap">your tap</string>
+    <string name="diary_review_legend_guess">a guess from your words</string>
+    <string name="diary_review_legend_none">no mood</string>
+    <plurals name="diary_review_came_up_meta">
+        <item quantity="one">%1$d entry · %2$s</item>
+        <item quantity="other">%1$d entries · %2$s</item>
+    </plurals>
+    <string name="diary_review_show_all">Show all</string>
+    <string name="diary_review_places_hint">Dashed names are suggestions from your entries. Tap a name to hear where it came up.</string>
+    <string name="diary_review_not_told_intro">Your entries said these; your telling didn’t.</string>
+    <string name="diary_review_not_told_waiting">Shows once your telling is transcribed, usually within a few minutes. You can close this and come back.</string>
+    <string name="diary_review_not_told_offline">Needs your telling transcribed on %s.</string>
+    <string name="diary_review_note_gpu">%1$s is waiting for the GPU on %2$s. Its suggestions and mood guess show here when it’s done.</string>
+    <string name="diary_review_note_failed">%2$s couldn’t read %1$s. It’s listed without suggestions.</string>
+    <string name="diary_review_note_reading">%1$s is being read on %2$s.</string>
+    <string name="diary_review_offline">%s isn’t reachable. This is what the phone already has; nothing is lost.</string>
+    <string name="diary_review_add_to_it">Add to it</string>
+    <string name="diary_review_play_sentence">Play this sentence</string>
+    <string name="diary_review_keep_name">Keep %s</string>
+    <string name="diary_review_drop_name">Drop %s</string>
+    <string name="diary_review_kind_person">Person</string>
+    <string name="diary_review_kind_place">Place</string>
+    <string name="diary_review_kind_event">Event</string>
+    <string name="diary_review_kind_theme">Theme</string>
+    <plurals name="diary_review_sheet_suggested">
+        <item quantity="one">%1$s · suggested from %2$d entry</item>
+        <item quantity="other">%1$s · suggested from %2$d entries</item>
+    </plurals>
+    <string name="diary_review_sheet_kept">%1$s · kept</string>
+    <string name="diary_review_want_to_return">Want to go back</string>
+    <string name="diary_review_want_to_return_body">Adds it to Places to go back to</string>
+    <string name="diary_review_drop">Drop</string>
+    <string name="diary_review_keep">Keep</string>
+    <string name="diary_review_dropped">Dropped %s</string>
 </resources>
