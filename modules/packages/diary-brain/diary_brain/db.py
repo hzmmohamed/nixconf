@@ -647,9 +647,14 @@ class Database:
                 "DELETE FROM derive_jobs WHERE entry_id = ? AND run_id = ? AND source_etag != ? AND state IN ('queued', 'failed')",
                 (entry_id, run_id, source_etag),
             )
+            # A `done` job whose result has gone (checked above: the entry served another
+            # transcript meanwhile, e.g. `runs activate` back to an earlier run) is queued again.
             inserted = c.execute(
-                """INSERT OR IGNORE INTO derive_jobs (entry_id, run_id, kind, source_etag, state, next_at, deferred_since, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
+                """INSERT INTO derive_jobs (entry_id, run_id, kind, source_etag, state, next_at, deferred_since, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)
+                   ON CONFLICT (entry_id, run_id, source_etag) DO UPDATE SET state = 'queued', attempts = 0, error = NULL,
+                     next_at = excluded.next_at, deferred_since = excluded.deferred_since, updated_at = excluded.updated_at
+                   WHERE state = 'done'""",
                 (entry_id, run_id, kind, source_etag, now, deferred_since, now, now),
             ).rowcount
             if inserted:
@@ -898,19 +903,27 @@ class Database:
             return row, mood, mentions
 
     def search_fts(self, query: str, limit: int):
-        """(entry_id, idx, rank) of the sentences holding every word of [query], best first.
-        One set of rows per entry (its latest indexed transcript), whatever the index run."""
+        """(entry_id, idx, rank, source_etag) of the sentences holding every word of [query], best
+        first. One set of rows per entry (its latest indexed transcript), whatever the index run;
+        source_etag is the transcript they were taken from."""
         match = fts_query(query)
         if match is None:
             return []
         with self.lock:
             return self.conn.execute(
-                """SELECT sentences_fts.entry_id, sentences_fts.idx, sentences_fts.rank FROM sentences_fts
+                """SELECT sentences_fts.entry_id, sentences_fts.idx, sentences_fts.rank, index_entries.source_etag FROM sentences_fts
                    JOIN entries ON entries.entry_id = sentences_fts.entry_id
+                   JOIN index_entries ON index_entries.entry_id = sentences_fts.entry_id AND index_entries.run_id = sentences_fts.run_id
                    WHERE sentences_fts MATCH ? AND entries.hidden = 0
                    ORDER BY sentences_fts.rank LIMIT ?""",
                 (match, limit),
             ).fetchall()
+
+    def index_source(self, entry_id: str, run_id: str) -> str | None:
+        """The etag of the transcript [run_id] indexed the entry from, None if it hasn't."""
+        with self.lock:
+            row = self.conn.execute("SELECT source_etag FROM index_entries WHERE entry_id = ? AND run_id = ?", (entry_id, run_id)).fetchone()
+            return row[0] if row else None
 
     def embedding_rows(self, run_id: str):
         """(entry_id, first_idx, vector) of the run's chunks, hidden entries left out."""

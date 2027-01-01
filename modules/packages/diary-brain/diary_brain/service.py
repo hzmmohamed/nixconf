@@ -528,12 +528,22 @@ class Brain:
             raise ApiError(400, "bad_request", "limit") from ex
         if not 1 <= limit <= 50 or mode not in SEARCH_MODES or len(q) > MAX_QUERY_CHARS:
             raise ApiError(400, "bad_request", "q/limit/mode out of range")
+        served = {}  # entry_id -> its served transcript (None if gone)
+
+        def serves(entry_id: str, source_etag: str | None) -> bool:
+            """The hit was indexed from the transcript the entry serves now. After `runs activate`
+            the index lags until the entry is re-indexed: its sentences may have moved, so none shows."""
+            if entry_id not in served:
+                served[entry_id] = self.db.served_transcript(entry_id)
+            t = served[entry_id]
+            return t is not None and db.transcript_etag(t) == source_etag
+
         found = {}  # via -> (entry_id, sentence idx), best first
         if mode != "semantic":
-            found["fts"] = [(r["entry_id"], r["idx"]) for r in self.db.search_fts(q, limit)]
+            found["fts"] = [(r["entry_id"], r["idx"]) for r in self.db.search_fts(q, limit) if serves(r["entry_id"], r["source_etag"])]
         if mode != "fts":
             try:
-                found["semantic"] = self._semantic(q, limit)
+                found["semantic"] = self._semantic(q, limit, serves)
             except (LlmError, ValueError) as e:  # ValueError: vectors of another size
                 log.warning("semantic search unavailable: %s", type(e).__name__)
                 if mode == "semantic":
@@ -542,8 +552,8 @@ class Brain:
         hits, sentences = [], {}
         for (entry_id, idx), score in sorted(scores.items(), key=lambda item: item[1], reverse=True):
             if entry_id not in sentences:
-                served = self.db.served_transcript(entry_id)
-                rows = self.db.sentences(entry_id, served["run_id"]) if served else []
+                t = served.get(entry_id)
+                rows = self.db.sentences(entry_id, t["run_id"]) if t else []
                 sentences[entry_id] = {s["idx"]: s for s in rows}
             s = sentences[entry_id].get(idx)
             if s is None:  # the index is behind a newer, shorter transcript (or the entry just went)
@@ -562,14 +572,14 @@ class Brain:
             )
         return {"hits": hits[:limit]}
 
-    def _semantic(self, q: str, limit: int) -> list[tuple[str, int]]:
+    def _semantic(self, q: str, limit: int, serves) -> list[tuple[str, int]]:
         run_id = self.db.active_run("index")
         if run_id is None:  # nothing indexed yet
             return []
         # The embedder that made the run's vectors, which after a model change is not yet the configured one.
         model = self.db.run(run_id)["model"]
         hits = search.semantic(self.db, self.llm, model, run_id, q, limit, timeout_s=self.config.search_embed_timeout_s)
-        return [(entry_id, idx) for entry_id, idx, _ in hits]
+        return [(entry_id, idx) for entry_id, idx, _ in hits if serves(entry_id, self.db.index_source(entry_id, run_id))]
 
     def purge_request(self, entry_id: str, requested: bool) -> dict:
         self._entry_id(entry_id)
