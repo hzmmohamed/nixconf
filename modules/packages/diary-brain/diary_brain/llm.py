@@ -20,13 +20,13 @@ class LlamaSwap:
         # No proxy from the environment: diary text stays on this host.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def _request(self, path: str, body: dict | None = None):
-        """GET, or POST of [body]; the parsed JSON answer."""
+    def _request(self, path: str, body: dict | None = None, timeout_s: float | None = None):
+        """GET, or POST of [body]; the parsed JSON answer. [timeout_s] overrides the client's."""
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(self.base_url + path, data, {"Content-Type": "application/json"})
         # `from None` everywhere: the causes hold the response body.
         try:
-            with self._opener.open(request, timeout=self.timeout_s) as response:
+            with self._opener.open(request, timeout=timeout_s or self.timeout_s) as response:
                 return json.loads(response.read())
         except urllib.error.HTTPError as e:
             e.close()
@@ -55,8 +55,9 @@ class LlamaSwap:
             raise LlmError("wrong shape")
         return parsed
 
-    def embed(self, model: str, texts: list[str]) -> list[list[float]]:
-        answer = self._request("/v1/embeddings", {"model": model, "input": texts})
+    def embed(self, model: str, texts: list[str], timeout_s: float | None = None) -> list[list[float]]:
+        """[timeout_s]: for a caller someone is waiting on; the default covers a cold start."""
+        answer = self._request("/v1/embeddings", {"model": model, "input": texts}, timeout_s)
         try:
             rows = sorted(answer["data"], key=lambda row: row["index"])
             vectors = [[float(x) for x in row["embedding"]] for row in rows]

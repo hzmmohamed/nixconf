@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -147,6 +148,13 @@ def photos(*ids):
     return [{"id": i, "role": "page", "takenAt": 1795000000000, "width": 3000, "height": 2250, "source": "camera"} for i in ids]
 
 
+def stalled_server(test) -> str:
+    """The URL of a loopback server that takes connections and never answers."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    test.addCleanup(listener.close)
+    return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
 def new_entry_id(at_ms=1795000000000):
     return new_ulid(at_ms)
 
@@ -268,6 +276,7 @@ class FakeLlm:
         self.identities = dict(identities or {})
         self.dim = dim
         self.chats = []  # (model, messages, schema) per chat_json call
+        self.embed_timeouts = []  # timeout_s per embed call
 
     def chat_json(self, model, messages, schema):
         self.chats.append((model, messages, schema))
@@ -276,8 +285,10 @@ class FakeLlm:
             raise answer
         return answer
 
-    def embed(self, model, texts):
+    def embed(self, model, texts, timeout_s=None):
         import numpy as np
+
+        self.embed_timeouts.append(timeout_s)
 
         vectors = []
         for text in texts:

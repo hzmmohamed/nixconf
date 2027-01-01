@@ -43,16 +43,18 @@ def from_blobs(blobs, dim: int = DIM) -> np.ndarray:
     return matrix / np.where(norms, norms, 1)
 
 
-def semantic(db, llm, model: str, run_id: str, query: str, limit: int, dim: int = DIM) -> list[tuple[str, int, float]]:
+def semantic(
+    db, llm, model: str, run_id: str, query: str, limit: int, dim: int = DIM, timeout_s: float | None = None
+) -> list[tuple[str, int, float]]:
     """(entry_id, first_idx, cosine) of the run's chunks nearest to [query], best first.
-    [model] must be the embedder that made the run's vectors."""
+    [model] must be the embedder that made the run's vectors; [timeout_s] bounds its answer."""
     if fts_query(query) is None:  # blank or only punctuation, as for full-text search
         return []
     rows = db.embedding_rows(run_id)
     if not rows:
         return []
     matrix = from_blobs([row["vector"] for row in rows], dim)
-    q = from_blobs([to_blob(llm.embed(model, [query])[0], dim)], dim)[0]
+    q = from_blobs([to_blob(llm.embed(model, [query], timeout_s=timeout_s)[0], dim)], dim)[0]
     scores = matrix @ q
     best = np.argsort(-scores, kind="stable")[:limit]
     return [(rows[i]["entry_id"], rows[i]["first_idx"], float(scores[i])) for i in best]

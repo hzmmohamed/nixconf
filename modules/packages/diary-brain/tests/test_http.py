@@ -18,7 +18,7 @@ import helpers
 from diary_brain import admin, api, auth, now_ms, sealed
 from diary_brain.config import Config
 from diary_brain.derive import DeriveWorker
-from diary_brain.llm import LlmError
+from diary_brain.llm import LlamaSwap, LlmError
 from diary_brain.api import MetricsServer, Server
 from diary_brain.service import Brain
 from diary_brain.transcribe import Transcriber
@@ -661,8 +661,7 @@ class AnalysisApiTest(unittest.TestCase):
         self.assertEqual(empty, self.state(eid))
         self.h.worker.run_once()
         self.assertEqual({**empty, "status": "waiting"}, self.state(eid))  # no analysis run known yet
-        self.h.brain.derive_run("analyse")
-        self.h.brain.on_transcript_saved(eid)
+        self.h.derive.queue_backlogs()
         self.assertEqual({**empty, "status": "queued"}, self.state(eid))
         for state, since, want in (("queued", 1, "deferred"), ("running", 1, "running"), ("failed", None, "failed")):
             self.set_job(state, since)
@@ -755,7 +754,7 @@ class AnalysisApiTest(unittest.TestCase):
     def test_search_without_the_embedder(self):
         self.analysed()
 
-        def down(model, texts):
+        def down(model, texts, timeout_s=None):
             raise LlmError("URLError")
 
         self.h.llm.embed = down
@@ -764,9 +763,18 @@ class AnalysisApiTest(unittest.TestCase):
         self.assertEqual((503, "unavailable"), (status, body["error"]))
         self.assertEqual(["fts"], [h["via"] for h in self.hits("tone", mode="fts")])
         # an embedder answering with another size of vector is as good as down
-        self.h.llm.embed = lambda model, texts: [[1.0, 0.0] for _ in texts]
+        self.h.llm.embed = lambda model, texts, timeout_s=None: [[1.0, 0.0] for _ in texts]
         self.assertEqual(["fts"], [h["via"] for h in self.hits("tone")])
         self.assertEqual(503, self.search("tone", mode="semantic")[0])
+
+    def test_search_does_not_wait_for_a_stalled_embedder(self):
+        self.analysed()
+        self.h.brain.llm = LlamaSwap(helpers.stalled_server(self))  # takes the request, never answers
+        self.h.env.config.search_embed_timeout_s = 0.2
+        # The test client gives up after 10 s, far below the client's 900 s default.
+        self.assertEqual(["fts"], [h["via"] for h in self.hits("tone")])
+        status, body, _ = self.search("tone", mode="semantic")
+        self.assertEqual((503, "unavailable"), (status, body["error"]))
 
     def test_hidden_entry_vanishes_from_search_and_analysis(self):
         eid = self.analysed()

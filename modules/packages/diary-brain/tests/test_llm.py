@@ -2,11 +2,12 @@
 
 import json
 import threading
+import time
 import traceback
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import helpers  # noqa: F401  (puts diary_brain on sys.path)
+import helpers  # puts diary_brain on sys.path
 
 from diary_brain.llm import LlamaSwap, LlmError
 
@@ -75,6 +76,13 @@ class LlamaSwapTest(unittest.TestCase):
             self.server.routes["/v1/chat/completions"] = chat(content)
             with self.assertRaises(LlmError):
                 self.llm.chat_json("diary:9b", [], {})
+
+    def test_embed_timeout_covers_a_stalled_server(self):
+        llm = LlamaSwap(helpers.stalled_server(self))  # the client's own timeout is 900 s
+        started = time.monotonic()
+        with self.assertRaises(LlmError):
+            llm.embed("embed", ["made up"], timeout_s=0.2)
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_embed_returns_vectors_in_input_order(self):
         self.server.routes["/v1/embeddings"] = 200, {

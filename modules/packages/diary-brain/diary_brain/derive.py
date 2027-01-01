@@ -30,7 +30,7 @@ class DeriveWorker:
         self.thread = None
         # While analysis has to wait its turn, only index jobs are claimed until this time (ms).
         self.analyse_blocked_until = 0
-        # The first deploy's analysis backlog has waited for its turn since then (ms), or None.
+        # Since when (ms) the first deploy's analysis backlog has been put off; None if it hasn't.
         self.backlog_waiting_since = None
         self.backlog_retry_at = 0  # after llama-swap failed the backlog pass (ms)
         self.revive_at = 0  # the next look for failed jobs of a pending index run (ms)
@@ -97,9 +97,9 @@ class DeriveWorker:
                 if run_id is None:
                     if now < self.analyse_blocked_until:
                         continue
-                    if self.backlog_waiting_since is None:
-                        self.backlog_waiting_since = now
                     if not b.may_analyse(self.backlog_waiting_since):
+                        if self.backlog_waiting_since is None:
+                            self.backlog_waiting_since = now
                         self._block_analysis(now)
                         continue
                     run_id = b.derive_run("analyse")
