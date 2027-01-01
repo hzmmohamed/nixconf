@@ -430,6 +430,9 @@ answers with the `fts` hits alone and `semantic` with `503 unavailable`.
 The answer's `semantic` says whether meaning search was available: `false`
 in `fts` mode, and in `both` or `semantic` when the embedder failed or timed
 out, or nothing is indexed yet (the phone shows "Words only").
+When there is nothing to rank (no entry passes the filters, or `q` has no
+words), the embedder isn't asked, so `semantic` stays `true` outside `fts`
+mode.
 Results are not in the feed.
 
 ## 7. Hide and purge

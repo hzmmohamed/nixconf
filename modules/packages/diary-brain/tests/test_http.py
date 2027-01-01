@@ -932,6 +932,7 @@ class AnalysisApiTest(unittest.TestCase):
                 ({"kind": "writ"}, set()),
                 ({"person": "امل"}, {march}),  # folded, and a place of that name doesn't count
                 ({"place": "old harbour"}, {march}),
+                ({"person": " Nadia "}, {april}),  # spaces around the name don't count
                 ({"person": "Nadia", "place": "أمل"}, {april}),
                 ({"person": "Nadia", "place": "Old Harbour"}, set()),
                 ({"person": "nobody"}, set()),
