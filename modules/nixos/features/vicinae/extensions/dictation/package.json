@@ -1,0 +1,27 @@
+{
+	"name": "dictation",
+	"title": "Dictation",
+	"description": "What you dictated: read it, paste it again, or transcribe it again; and the language and microphone of the next one",
+	"icon": "icon.svg",
+	"author": "hfahmi",
+	"license": "MIT",
+	"platforms": ["Linux"],
+	"commands": [
+		{
+			"name": "dictation",
+			"title": "Dictation",
+			"description": "What you dictated in the last days, in full, and the settings of the next dictation",
+			"mode": "view"
+		}
+	],
+	"scripts": {
+		"build": "vici build",
+		"dev": "vici develop"
+	},
+	"dependencies": {
+		"@vicinae/api": "0.23.2"
+	},
+	"devDependencies": {
+		"@types/node": "^22.10.0"
+	}
+}

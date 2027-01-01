@@ -24,6 +24,10 @@ def load(**config):
     bins = {}
     for name in ("notify-send", "wtype", "wl-copy", "wl-paste"):
         bins[name] = str(script(tmp / "bin" / name, f'echo "{name} $*" >> {log}'))
+    # The panel: keeps every message it gets (panel()).
+    bins["overlay"] = str(script(tmp / "bin" / "dictate-overlay", f"cat >> {tmp}/panel.log"))
+    (tmp / "panel.log").write_text("")
+    (tmp / "dictate").mkdir()  # the runtime dir
     bins["swaymsg"] = str(script(tmp / "bin" / "swaymsg", f"cat {tmp}/tree.json"))
     cfg = {
         "servers": [], "threads": 1, "output": "type", "prompt": "", "mode": "batch",
@@ -51,6 +55,13 @@ def load(**config):
     ds.tmp, ds.calls = tmp, lambda: log.read_text().splitlines()
     focus(ds, 1)
     return ds
+
+
+def panel(ds):
+    """Every message the panel got, once it has closed."""
+    if ds.PANEL and ds.PANEL.proc:
+        ds.PANEL.proc.wait(5)
+    return [json.loads(x) for x in (ds.tmp / "panel.log").read_text().splitlines()]
 
 
 def script(path, body):
@@ -108,10 +119,10 @@ class Engine:
         self.srv.server_close()
 
 
-def session(ds, mode="batch", target=None):
+def session(ds, mode="batch", target=None, overlay=False):
     draft = ds.Draft.create("en", mode, "mic", journal=False, t0=time.time())
     draft.write_audio(b"\1\0" * ds.RATE)
-    return ds.Session(draft, mode, overlay=False, stream_print=False,
+    return ds.Session(draft, mode, overlay=overlay, stream_print=False,
                       **({"target": target} if target is not None else {}))
 
 

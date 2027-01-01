@@ -23,7 +23,7 @@ Audit: `docs/plans/2027-01-01-dictation-ui-audit.md`.
   replace the matching notices, and no notice names a terminal command.
 - **Dictation page**: a vicinae extension like SharePoint's. Not pasted yet,
   last 7 days, then the settings; full text and facts beside the list. Enter
-  pastes, Ctrl+C copies; more actions: play, transcribe again (also as another
+  pastes, Shift+Enter copies; more actions: play, transcribe again (also as another
   language), discard. No draft ids or internal words.
 - **Sound**: one soft sound when a session stops without being asked to.
 
@@ -36,11 +36,16 @@ Audit: `docs/plans/2027-01-01-dictation-ui-audit.md`.
 - 5B Start, stop and pasted: three sounds each time, the first may be recorded.
 - 5C Never: a dead mic goes unnoticed until you look up.
 
-## Open
+## Settled while building
 
-- Whether a click on the panel leaves the keyboard focus in the window (2A
-  depends on it): try in Sway first. If not, Paste here has to give the focus
-  back before pasting.
+- A click on the panel leaves the keyboard in the window (tried in Sway with a
+  layer surface that never takes it), so Paste here pastes where you are.
+- Copy is Shift+Enter, vicinae's own key for the second action: the search
+  field keeps Ctrl+C.
+- The page keeps two settings the frame did not show: when the text appears,
+  and work or personal for the next dictation.
+- A dead mic ends with Next mic as its button. Transcribing again never
+  replaces a text with nothing.
 - The words are visible in a shared screen: accepted with decision 4.
 
 ## NEW components

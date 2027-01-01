@@ -7,12 +7,12 @@
 #                typed stays, nothing more is typed, the draft is kept
 #                (Mod4+d while transcribing only says so)
 #
-#   Mod4+Alt+d   switch the mode of the next sessions (also in the picker)
+#   Mod4+Alt+d   switch the mode of the next sessions (also in the launcher)
 #   Mod4+Alt+m   next mic (live in a session, kept for the next ones; a held
 #                session goes on latched, as Sway forgets the held key)
-#   `dictate input`  list the mics / choose one (also in the picker)
+#   `dictate input`  list the mics / choose one (also in the launcher)
 #   `dictate lang`   the spoken language: the keyboard's, always one, or
-#                    mixed (also in the picker)
+#                    mixed (also in the launcher)
 #
 # Modes (`mode`, dictation/dictate-stream.py): one recording runs
 # continuously; Silero VAD cuts it at natural pauses (`pauseMs`) or, in
@@ -25,8 +25,8 @@
 #           `overlay.longSessionMinutes`, continue
 #   stream  each segment is typed with wtype at its pause, in order
 # (a space between segments, none before punctuation). Only into the window
-# the session started in: from another one, the text is copied and a notice
-# says so. The engine, chosen
+# the session started in: from another one, the text is copied and the
+# panel says so. The engine, chosen
 # once per session:
 #   1. the first reachable `servers` entry: whisper.cpp `whisper-server`
 #      (dictation-server feature; butternut's RTX 3050 runs Whisper
@@ -39,7 +39,7 @@
 # The language follows the active keyboard layout (`layoutLanguages`) unless
 # `dictate lang` chose one.
 #
-# Mic: the one chosen with `dictate input` (or "Dictation drafts" →
+# Mic: the one chosen with `dictate input` (or "Dictation" →
 # Microphone; kept in ~/<journalDir>/input) when it is connected, else the
 # most recently connected Bluetooth headset (`autoHeadset`), else the default
 # source; a chosen mic that is missing is announced once. A
@@ -59,26 +59,29 @@
 # until its text is typed or copied (failed transcription, empty result,
 # crash, dead battery: the audio is there); delivered and cancelled drafts
 # are compressed to Opus and pruned after `drafts.keepDays`. `dictate
-# drafts` lists them, `dictate recover` delivers them, the launcher entry
-# "Dictation drafts" does both, and "Paste last dictation" (`dictate last`)
+# drafts` lists them, `dictate recover` delivers them, the launcher page
+# "Dictation" (vicinae/extensions/dictation: full text, play, paste, transcribe
+# again, the settings) does both, and "Paste last dictation" (`dictate last`)
 # pastes the newest one again when its paste missed; pending drafts are announced at login and
 # at each session start. Delivered text is also appended to
 # ~/<journalDir>/YYYY-MM-DD.md (time + session id), kept `journalKeepDays`.
 #
-# Feedback (dictation/dictate-overlay.py): a GTK4 layer-shell panel at the
-# top left (`overlay.position`: notifications are top right, the battery
-# warning top centre) while a session runs: timer, input level, language and
-# backend, the last committed text (stream) or the draft's progress (batch),
-# the keys that work now, warnings in their own `warning` line, and
-# "Transcribing 3 of 12 · about 20 s left" after stop; the timer
-# shows the 2 px ink rule at each full minute and turns `warning` past
-# `overlay.longSessionMinutes` (a cue, no stop). It never takes keyboard
-# focus. The waybar module shows the running mm:ss, refreshed
+# Feedback (dictation/dictate-overlay.py, design/dictation-panel): a GTK4
+# layer-shell panel beside the bar's icon (`overlay.position`). While a session
+# runs: timer (2 px ink rule at each full minute, `warning` past
+# `overlay.longSessionMinutes`: a cue, no stop), the sound, the last words
+# recognised or a warning in their place, language and tier, the key that works
+# now; after stop how long it takes. At the end it says where the text went:
+# good news leaves after 3 s, trouble stays with its fix as a button (`dictate
+# act`). It never takes keyboard focus, also when clicked. Notices replace it
+# only when it is off. `stopSound`: one soft sound when a session stops without
+# being asked to. The waybar module shows the running mm:ss (tooltip: mic and
+# computer), refreshed
 # by signal once a second during a session only (`warning` past the cue);
 # left click stops, right click cancels.
 # Colours: `surface` paper, `outlineVariant` hairline, `fg`/`fgMuted` text,
 # `error` recording dot (as in the bar), `warning` long timer, `accent` for
-# the level and the minute rule on `surface` and `surfaceContainer`: all
+# speech and the minute rule, `inverseSurface` for a panel's first button: all
 # pairs in the contrast contract
 # (extra/theme-palette.py CONTRACT); sizes from `self.design`.
 #
@@ -170,6 +173,7 @@
 
     d = self.design;
     px = n: "${toString n}px";
+    panelWidth = 300; # two lines hold about 80 characters
     overlayCss = "${config.preferences.theme.stateDir}/current/dictation-overlay.css";
 
     # The live panel: GTK4 + gtk4-layer-shell through PyGObject. The layer
@@ -212,6 +216,10 @@
       }
       window.dictation .head { border-spacing: ${px d.space.md}; }
       window.dictation .dot { color: ${p.error}; font-size: ${px d.type.size.caption}; }
+      window.dictation .dot.wait { color: ${p.fgMuted}; }
+      window.dictation .dot.done { color: ${p.success}; }
+      window.dictation .dot.warnd { color: ${p.warning}; }
+      window.dictation .dot.dim { opacity: 0.35; }
       window.dictation .timer {
         font-size: ${px d.type.size.title};
         font-weight: ${toString d.type.weight.medium};
@@ -222,26 +230,48 @@
       }
       window.dictation .timer.minute { border-bottom-color: ${p.accent}; }
       window.dictation .timer.long { color: ${p.warning}; }
-      window.dictation .dot.finishing, window.dictation .timer.finishing { color: ${p.fgMuted}; }
-      window.dictation .dot.dim { opacity: 0.35; }
-      window.dictation .warn {
-        color: ${p.warning};
+      window.dictation .timer.finishing { color: ${p.fgMuted}; }
+      window.dictation .title { font-weight: ${toString d.type.weight.medium}; }
+      window.dictation .sound { color: ${p.outlineVariant}; }
+      window.dictation .speech { color: ${p.accent}; }
+      window.dictation .words { line-height: ${toString d.type.lineHeight.body}; }
+      window.dictation .words.muted, window.dictation .more { color: ${p.fgMuted}; }
+      window.dictation .meta { color: ${p.fgMuted}; font-size: ${px d.type.size.caption}; }
+      window.dictation .warn { color: ${p.warning}; font-weight: ${toString d.type.weight.medium}; }
+      window.dictation .foot { border-spacing: ${px d.space.sm}; }
+      window.dictation .key {
+        background: ${p.surfaceContainer};
         font-size: ${px d.type.size.caption};
         font-weight: ${toString d.type.weight.medium};
+        border-radius: ${px d.radius.control};
+        padding: ${px d.space.xs} ${px d.space.sm};
       }
-      window.dictation .meta, window.dictation .status, window.dictation .note {
-        color: ${p.fgMuted};
-        font-size: ${px d.type.size.caption};
+      window.dictation .buttons { border-spacing: ${px d.space.sm}; margin-top: ${px d.space.sm}; }
+      window.dictation button {
+        min-height: 0;
+        min-width: 0;
+        padding: ${px d.space.sm} ${px d.space.md};
+        color: ${p.fg};
+        background: ${p.surfaceContainerLow};
+        border: ${px d.panel.border} solid ${p.outlineVariant};
+        border-radius: ${px d.radius.control};
+        box-shadow: none;
+        text-shadow: none;
+        font-weight: normal;
       }
-      window.dictation .older { color: ${p.fgMuted}; }
-      window.dictation .latest { color: ${p.fg}; }
-      window.dictation .older, window.dictation .latest { line-height: ${toString d.type.lineHeight.body}; }
+      window.dictation button:hover { background: ${p.surfaceContainer}; }
+      window.dictation button.main {
+        color: ${p.onInverseSurface};
+        background: ${p.inverseSurface};
+        border-color: ${p.inverseSurface};
+      }
+      window.dictation button.main:hover { opacity: 0.9; }
       window.dictation levelbar trough {
         min-height: ${px d.osd.barHeight};
         padding: 0;
         border: none;
         border-radius: ${px d.radius.pill};
-        background: ${p.surfaceContainer};
+        background: ${p.surfaceContainerHigh};
       }
       window.dictation levelbar block {
         min-height: ${px d.osd.barHeight};
@@ -249,7 +279,7 @@
         border-radius: ${px d.radius.pill};
       }
       window.dictation levelbar block.filled { background: ${p.accent}; }
-      window.dictation levelbar block.empty { background: ${p.surfaceContainer}; }
+      window.dictation levelbar block.empty { background: ${p.surfaceContainerHigh}; }
     '';
 
     streamConfig = pkgs.writeText "dictate.json" (builtins.toJSON {
@@ -273,6 +303,7 @@
       quiet_notice_sec = cfg.quiet.noticeSec;
       quiet_stop_sec = cfg.quiet.stopSec;
       journal_keep_days = cfg.journalKeepDays;
+      stop_sound = lib.optionalString cfg.stopSound "${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/device-removed.oga";
       pause_ms = cfg.pauseMs;
       max_segment_sec = cfg.maxSegmentSec;
       workers = 2;
@@ -286,6 +317,7 @@
       };
       bin = {
         pw-record = lib.getExe' pkgs.pipewire "pw-record";
+        pw-play = lib.getExe' pkgs.pipewire "pw-play";
         pw-dump = lib.getExe' pkgs.pipewire "pw-dump";
         pw-metadata = lib.getExe' pkgs.pipewire "pw-metadata";
         swaymsg = lib.getExe' pkgs.sway "swaymsg";
@@ -298,7 +330,7 @@
         whisper-server = lib.getExe' cfg.localWhisperPackage "whisper-server";
         opusenc = lib.getExe' pkgs.opus-tools "opusenc";
         opusdec = lib.getExe' pkgs.opus-tools "opusdec";
-        overlay = "${lib.getExe overlay} --width ${toString d.osd.width} --margin ${toString d.panel.margin} --position ${cfg.overlay.position}";
+        overlay = "${lib.getExe overlay} --width ${toString panelWidth} --margin ${toString d.panel.margin} --position ${cfg.overlay.position}";
       };
     });
 
@@ -315,6 +347,7 @@
       cfg_servers=${lib.escapeShellArg (lib.concatStringsSep " " cfg.servers)}
       cfg_local_socket="''${XDG_RUNTIME_DIR:?}/dictate/local.sock"
       cfg_stream=${lib.getExe' stream "dictate-stream"}
+      cfg_page=${lib.escapeShellArg "vicinae://launch/@${pageExt.author}/${pageExt.name}/dictation"}
       cfg_overlay=${
         if cfg.overlay.enable
         then "1"
@@ -323,11 +356,6 @@
       cfg_tap_ms=${toString cfg.tapMs}
       cfg_key=${lib.escapeShellArg (keyLabel cfg.key)}
       cfg_cancel_key=${lib.escapeShellArg cancelLabel}
-      cfg_auto_headset=${
-        if cfg.autoHeadset
-        then "1"
-        else "0"
-      }
       cfg_lang_file="$HOME/${cfg.journalDir}/lang"
       cfg_mode="${cfg.mode}"
       cfg_mode_file="$HOME/${cfg.journalDir}/mode"
@@ -357,6 +385,9 @@
       ];
       text = preamble + builtins.readFile ./dictation/dictate.sh;
     };
+
+    # The launcher's Dictation page (its author is part of the deeplink).
+    pageExt = lib.importJSON ./vicinae/extensions/dictation/package.json;
 
     exe = lib.getExe dictate;
     keyName = lib.last (lib.splitString "+" cfg.key);
@@ -623,14 +654,14 @@
 
       overlay = {
         position = lib.mkOption {
-          type = lib.types.enum ["top-left" "top" "top-right" "bottom-left" "bottom" "bottom-right"];
-          default = "top-left";
-          description = "Where the panel sits. Notifications appear top right and the battery warning top centre.";
+          type = lib.types.enum ["right" "left" "top-left" "top" "top-right" "bottom-left" "bottom" "bottom-right"];
+          default = "right";
+          description = "Where the panel sits: beside the bar's dictation icon. Notifications appear top right and the battery warning top centre.";
         };
         enable = lib.mkOption {
           type = lib.types.bool;
           default = true;
-          description = "Show the live panel (timer, level, backend, running text) while dictating.";
+          description = "Show the live panel (timer, sound, last words, and where the text went). Off: notices tell the essentials.";
         };
         longSessionMinutes = lib.mkOption {
           type = lib.types.ints.positive;
@@ -644,6 +675,12 @@
             panel suggests stopping: a cue, not a limit.
           '';
         };
+      };
+
+      stopSound = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "A soft sound when a session stops without being asked to (silence, a dead mic, the time limit). Nothing else makes a sound.";
       };
 
       tapMs = lib.mkOption {
@@ -723,21 +760,26 @@
       })
       {
         home-manager.users.${user} = {
+          # "Dictation" in the launcher: what was dictated, in full, and the
+          # settings of the next one.
+          imports = [
+            (hm: {
+              programs.vicinae.extensions = lib.mkIf hm.config.programs.vicinae.enable [
+                ((hm.config.lib.vicinae.mkExtension {
+                    inherit (pageExt) name;
+                    src = ./vicinae/extensions/dictation;
+                  }).overrideAttrs {
+                    postPatch = ''
+                      substituteInPlace src/lib.ts --replace-fail 'DICTATE = "dictate"' 'DICTATE = "${exe}"'
+                    '';
+                  })
+              ];
+            })
+          ];
+
           home.packages = [
             dictate
             transcribe
-            # "Dictation drafts" in the launcher: copy / type / retranscribe /
-            # discard a draft, switch the mode.
-            (pkgs.makeDesktopItem {
-              name = "dictation-drafts";
-              desktopName = "Dictation drafts";
-              genericName = "Recover dictated text";
-              comment = "Drafts, microphone, language and mode of the dictation";
-              icon = "audio-input-microphone";
-              exec = "${exe} menu";
-              categories = ["Utility"];
-              keywords = ["dictation" "dictate" "voice" "speech" "transcript" "draft" "recover" "language" "microphone"];
-            })
             # The way back when a paste missed: one step, no draft to find.
             (pkgs.makeDesktopItem {
               name = "dictation-paste-last";
@@ -920,5 +962,11 @@
         python3 -m unittest discover -s dictation/tests -v
         touch $out
       '';
+    # The launcher page's words (vicinae/extensions/dictation).
+    checks.dictation-launcher = pkgs.runCommand "dictation-launcher-check" {nativeBuildInputs = [pkgs.nodejs];} ''
+      cd ${./vicinae/extensions/dictation}
+      node --test src/lib.test.ts
+      touch $out
+    '';
   };
 }

@@ -1,26 +1,30 @@
 """dictate-overlay: live feedback for a dictation session (GTK4, layer shell).
 
-A small opaque panel at the top left (--position): a dot and a
-running timer (mm:ss; warning colour past --long-session-sec, with a note
-that it is a good moment to stop), the input level and the mic it records
-from (with a warning when that mic sends only silence), language and backend,
-the last committed text (stream mode) or the draft's progress (batch mode),
-the keys that stop and cancel, and the transcription progress and time left
-after stop. It never takes keyboard focus and
-lets pointer input through, so wtype keeps typing into the focused window.
+A small opaque panel beside the bar (--position). While recording: a dot, the
+timer, the last seconds of sound (coloured only where speech was recognised),
+the last words recognised (two lines, newest kept; a warning takes their
+place), then language and tier, and the key that works now. While waiting:
+how far the transcription is. When the session ends: where the text went, with
+buttons when something needs the user. Its size stays the same while
+recording. It never takes keyboard focus: pointer input passes through until
+there are buttons, and a click on one leaves the keyboard in the window, so
+`Paste here` pastes there.
 
-Input: one JSON object per line on stdin, sent by dictate-stream ~15 times a
-second ({t, level, speech, lang, mode, backend, tier, input, mic_key, stop_key,
-cancel_key, latched, warning, lines, done, total, failed, eta, state}); EOF
-closes it. Look: the palette CSS rendered per mode by the dictation feature
-(--css, from the theme state dir); every colour and size lives there.
-
-  --demo [--demo-mode batch|stream] [--demo-t SEC]
-                            render sample content (tests)
+Input: one JSON object per line on stdin, from dictate-stream: the session's
+state ~15 times a second (view()), or {"ending": {title, body, right, dot,
+ms, busy, buttons: [{label, do}], act}}: `ms` closes it after that long (none:
+it stays), `do` are the arguments for the command `act` (none: the button
+closes the panel), whose output lines are messages again. EOF closes the panel
+unless it shows an ending. Look: the palette CSS rendered per mode by the
+dictation feature (--css); every colour and size lives there.
 """
 
 import argparse
+import collections
 import json
+import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -34,19 +38,11 @@ try:
     from gi.repository import Gtk4LayerShell as LayerShell
 except (ValueError, ImportError):
     LayerShell = None
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, GLibUnix, Gtk, Pango  # noqa: E402
 
-DEMO = {
-    "t": 754.0, "level": 0.62, "speech": True, "lang": "EN",
-    "backend": "butternut", "input": "soundcore P40i", "warning": "",
-    "mic_key": "Super+Alt+M", "stop_key": "Super+D", "cancel_key": "Super+Ctrl+D", "latched": True,
-    "mode": "batch", "done": 3, "total": 4,
-    "failed": 0, "state": "recording",
-    "lines": ["Ask not what your country can do for you.",
-              "Ask what you can do for your country.",
-              "And so, my fellow Americans, the segment that is being "
-              "typed right now wraps onto a second line."],
-}
+BAR, GAP, HEIGHT = 2, 2, 20  # the waveform, px
+LANGUAGES = {"auto": "Mixed", "en": "English", "ar": "Arabic", "fr": "French", "de": "German",
+             "es": "Spanish", "it": "Italian", "pt": "Portuguese", "nl": "Dutch", "tr": "Turkish"}
 
 
 def fmt(t):
@@ -62,46 +58,74 @@ def joined(lines):
 
 
 def left(eta):
-    """` · about 20 s left`, or nothing when it is a matter of moments."""
+    """`about 20 s left`, or nothing when it is a matter of moments."""
     if eta is None or eta < 5:
         return ""
     if eta < 90:
-        return f" · about {-(-int(eta) // 10) * 10} s left"
-    return f" · about {-(-int(eta) // 60)} min left"
+        return f"about {-(-int(eta) // 10) * 10} s left"
+    return f"about {-(-int(eta) // 60)} min left"
 
 
-def describe(msg):
-    """The panel's lines: status, warn (something needs the user) and hint
-    (the keys that work now)."""
-    state, batch = msg.get("state", "recording"), msg.get("mode") == "batch"
+def tail_words(text, fits):
+    """`text`, or its newest words after a "…", so that fits(it) holds."""
+    if not text or fits(text):
+        return text
+    words = text.split()
+    lo, hi = 1, len(words) - 1  # the first word to show
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if fits("…" + " ".join(words[mid:])):
+            hi = mid
+        else:
+            lo = mid + 1
+    return "…" + " ".join(words[lo:]) if len(words) > 1 else text
+
+
+class Wave:
+    """The last `n` bars of sound: (level, speech), oldest first. A bar holds
+    two levels (~8 bars a second), so that it moves without flickering."""
+
+    def __init__(self, n):
+        self.bars = collections.deque([(0.0, False)] * n, maxlen=n)
+        self.half = None
+
+    def add(self, level, speech):
+        if self.half is None:
+            self.half = (level, speech)
+        else:
+            self.bars.append((max(level, self.half[0]), speech or self.half[1]))
+            self.half = None
+
+
+def view(msg, long_sec):
+    """What the panel shows of a running session."""
+    recording = msg.get("state", "recording") == "recording"
     done, total = int(msg.get("done", 0)), int(msg.get("total", 0))
-    failed = int(msg.get("failed", 0))
-    recording = state == "recording"
-    if state == "typing":
-        status = "Pasting…" if batch else "Typing…"
-    elif not recording and done < total:
-        status = f"Transcribing {done + 1} of {total}{left(msg.get('eta'))}"
-    elif not recording:
-        status = "Finishing…"
-    elif batch:
-        status = (f"Draft saved · {done} of {total} parts transcribed" if total else
-                  "Recording to a draft; the text is pasted when you stop.")
-    elif done < total:
-        status = "Transcribing…"
+    failed, lang = int(msg.get("failed", 0)), msg.get("lang", "")
+    v = {"dot": "" if recording else "wait", "progress": done / total if total else 0.0,
+         "status": "", "words": joined(msg.get("lines") or []), "more": "", "tone": "",
+         "left": " · ".join(x for x in (LANGUAGES.get(lang, lang.upper()), msg.get("tier", "")) if x),
+         "left_warn": bool(failed)}
+    if not recording:
+        v["status"] = ("pasting…" if msg.get("state") == "typing" else
+                       left(msg.get("eta")) or (f"{min(done + 1, total)} of {total}" if total else ""))
+        v["key"], v["verb"] = msg.get("cancel_key") or "", "cancels"
+    elif msg.get("latched"):
+        v["key"], v["verb"] = msg.get("stop_key") or "", "stops"
     else:
-        status = "" if msg.get("lines") else "Speak; text is typed at each pause."
-    warn = msg.get("warning") or "" if recording else ""
-    if failed and not warn:
-        warn = f"{failed} part{'s' if failed > 1 else ''} failed; the recording is kept"
-    stop, cancel = msg.get("stop_key"), msg.get("cancel_key")
-    hint = ""
-    if recording:
-        hint = " · ".join(x for x in (
-            (f"{stop} stops" if stop else "") if msg.get("latched") else "Let go to stop",
-            f"{cancel} cancels" if cancel else "") if x)
-    elif state == "finishing" and cancel:
-        hint = f"{cancel} cancels, the recording is kept"
-    return {"status": status, "warn": warn, "hint": hint}
+        v["key"], v["verb"] = "", "Let go to stop"
+    if recording and msg.get("warning"):
+        v["words"], v["more"], v["tone"] = msg["warning"], msg.get("more") or "", "warn"
+        if msg.get("silent") and msg.get("mic_key"):
+            v["dot"], v["key"], v["verb"] = "warnd", msg["mic_key"], "next mic"
+    elif not v["words"]:
+        v["tone"] = "muted"
+        v["words"] = "Listening. The words appear at your first pause." if recording else "Transcribing…"
+    if failed:
+        v["left"] = f"{failed} part{'s are' if failed > 1 else ' is'} missing so far"
+    elif recording and msg.get("t", 0) >= long_sec:
+        v["left"] = f"{int(long_sec // 60)} min: a good moment to stop"
+    return v
 
 
 def clock(msg, since):
@@ -109,20 +133,29 @@ def clock(msg, since):
     return msg.get("t", 0.0) + (since if msg.get("state", "recording") == "recording" else 0)
 
 
-# The panel keeps clear of the notifications (top right) and the battery
-# warning (top centre).
-POSITIONS = {"top-left": ("TOP", "LEFT"), "top": ("TOP",), "top-right": ("TOP", "RIGHT"),
+def leaves(ending, busy):
+    """Whether the panel goes when its session does: unless it shows an ending,
+    or a button's command still runs."""
+    return not busy and (ending is None or bool(ending.get("busy")))
+
+
+# "right": beside the bar's dictation icon. The others keep clear of the
+# notifications (top right) and the battery warning (top centre), or not.
+POSITIONS = {"right": ("RIGHT",), "left": ("LEFT",),
+             "top-left": ("TOP", "LEFT"), "top": ("TOP",), "top-right": ("TOP", "RIGHT"),
              "bottom-left": ("BOTTOM", "LEFT"), "bottom": ("BOTTOM",), "bottom-right": ("BOTTOM", "RIGHT")}
 
 
 class Overlay:
     def __init__(self, app, args):
-        self.args = args
+        self.app, self.args = app, args
         self.msg, self.t_mono = {}, time.monotonic()
-        self.state = "recording"
-        self.minute = 0
-        self.cue_until = 0.0
-        self.level = 0.0
+        self.ending = None
+        self.child = None  # the command of a button
+        self.closing = 0  # the timer that closes an ending
+        self.minute, self.cue_until = 0, 0.0
+        self.shown = None  # the words on screen, before they were cut
+        self.wave = Wave(40)
 
         css = Gtk.CssProvider()
         try:
@@ -147,123 +180,228 @@ class Overlay:
                 LayerShell.set_anchor(win, edge, True)
                 LayerShell.set_margin(win, edge, args.margin)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        root.add_css_class("panel")
+        root = self.box(Gtk.Orientation.VERTICAL, "panel")
         root.set_size_request(args.width, -1)
         win.set_child(root)
 
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        head.add_css_class("head")
-        self.dot = Gtk.Label(label="●")
-        self.dot.add_css_class("dot")
-        self.timer = Gtk.Label(label="00:00")
-        self.timer.add_css_class("timer")
-        self.meta = Gtk.Label(label="", xalign=1, hexpand=True)
-        self.meta.add_css_class("meta")
-        for w in (self.dot, self.timer, self.meta):
-            head.append(w)
-        root.append(head)
-
-        self.meter = Gtk.LevelBar(min_value=0, max_value=1, value=0)
+        head = self.box(Gtk.Orientation.HORIZONTAL, "head")
+        self.dot = self.label("dot", "●")
+        self.timer = self.label("timer", "00:00")
+        self.title = self.label("title", grow=True)
+        self.waves = Gtk.Overlay(hexpand=True, halign=Gtk.Align.END, valign=Gtk.Align.CENTER)
+        for n, speech in enumerate((False, True)):
+            area = Gtk.DrawingArea(content_width=40 * (BAR + GAP) - GAP, content_height=HEIGHT)
+            area.add_css_class("speech" if speech else "sound")
+            area.set_draw_func(self.draw_wave, speech)
+            (self.waves.add_overlay if n else self.waves.set_child)(area)
+        self.meter = Gtk.LevelBar(min_value=0, max_value=1, value=0, hexpand=True, valign=Gtk.Align.CENTER)
         for name in ("low", "high", "full"):
             self.meter.remove_offset_value(name)
-        self.meter.add_css_class("meter")
-        root.append(self.meter)
+        self.status = self.label("meta")
+        for w in (self.dot, self.timer, self.title, self.waves, self.meter, self.status):
+            head.append(w)
 
-        width_chars = max(20, args.width // 7)
-        self.mic = self.label("meta", lines=1, chars=width_chars)
-        self.mic.set_ellipsize(3)  # Pango.EllipsizeMode.END
-        root.append(self.mic)
-        self.older = self.label("older", lines=1, chars=width_chars)
-        self.latest = self.label("latest", lines=3, chars=width_chars)
-        self.status = self.label("status", lines=1, chars=width_chars)
-        self.warn = self.label("warn", lines=2, chars=width_chars)
-        self.hint = self.label("status", lines=1, chars=width_chars)
-        self.note = self.label("note", lines=2, chars=width_chars)
-        self.note.set_ellipsize(0)
-        mins = int(args.long_session_sec // 60)
-        self.note.set_text(f"Past {mins} min: a good moment to stop. "
-                           "Everything so far is saved in the draft.")
-        self.note.set_visible(False)
-        for w in (self.older, self.latest, self.status, self.warn, self.note, self.hint):
+        self.text = self.box(Gtk.Orientation.VERTICAL, "text")
+        self.words = self.label("words", grow=True, lines=3)
+        self.more = self.label("more", grow=True)
+        self.text.append(self.words)
+        self.text.append(self.more)
+
+        self.foot = self.box(Gtk.Orientation.HORIZONTAL, "foot")
+        self.left = self.label("meta", grow=True)
+        self.key = self.label("key")
+        self.verb = self.label("meta")
+        for w in (self.left, self.key, self.verb):
+            self.foot.append(w)
+        self.buttons = self.box(Gtk.Orientation.HORIZONTAL, "buttons")
+        for w in (head, self.text, self.foot, self.buttons):
             root.append(w)
 
-        win.connect("realize", self.on_realize)
+        # Two lines of words in any script, with or without a key below: the
+        # panel keeps its size.
+        self.key.set_text("X")
+        self.more.set_visible(False)
+        for part, probe in ((self.text, "Xg\nأ\u064cي"), (self.foot, "")):
+            self.words.set_text(probe)
+            part.set_size_request(-1, part.measure(Gtk.Orientation.VERTICAL, -1)[0])
+        self.words.set_text("")
+        win.connect("realize", lambda _: self.take_clicks(False))
+        self.update({})
         win.present()
         GLib.timeout_add(250, self.tick)
 
-    def label(self, cls, lines, chars):
-        lab = Gtk.Label(xalign=0, wrap=True, lines=lines, max_width_chars=chars,
-                        width_chars=chars)
-        lab.set_wrap_mode(2)  # Pango.WrapMode.WORD_CHAR
-        lab.set_ellipsize(1)  # Pango.EllipsizeMode.START: keep the newest words
+    def box(self, orientation, cls):
+        b = Gtk.Box(orientation=orientation)
+        b.add_css_class(cls)
+        return b
+
+    def label(self, cls, text="", grow=False, lines=1):
+        lab = Gtk.Label(label=text, xalign=0, hexpand=grow, ellipsize=Pango.EllipsizeMode.END)
+        if grow:
+            lab.set_max_width_chars(1)  # the panel's width decides, not the text
+        else:
+            lab.set_ellipsize(Pango.EllipsizeMode.NONE)
+        if lines > 1:
+            lab.set_wrap(True)
+            lab.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            lab.set_lines(lines)
+            lab.set_size_request(self.args.width // 2, -1)
         lab.add_css_class(cls)
-        lab.set_visible(False)
         return lab
 
-    def on_realize(self, win):
-        # Pointer input passes through (an empty input region).
-        try:
+    def draw_wave(self, area, cr, _w, h, speech):
+        c = area.get_color()
+        cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
+        for n, (level, said) in enumerate(self.wave.bars):
+            if said == speech:
+                tall = 3 + round(level * (h - 4))
+                cr.rectangle(n * (BAR + GAP), (h - tall) / 2, BAR, tall)
+        cr.fill()
+
+    def take_clicks(self, on):
+        """Pointer input passes through (an empty region) unless there are buttons."""
+        surface = self.win.get_surface()
+        if surface:
             import cairo
-            win.get_surface().set_input_region(cairo.Region())
-        except (ImportError, AttributeError, TypeError):
-            pass
+            surface.set_input_region(cairo.Region(cairo.RectangleInt(0, 0, 4096, 4096)) if on else cairo.Region())
+
+    def fits(self, text):
+        layout = self.words.create_pango_layout(text)
+        layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+        layout.set_width((self.text.get_width() or self.args.width - 32) * Pango.SCALE)
+        return layout.get_line_count() <= 2
+
+    def say(self, text):
+        self.words.set_text(text)
+        self.words.set_xalign(1 if Pango.find_base_dir(text, -1) == Pango.Direction.RTL else 0)
+
+    @staticmethod
+    def style(widget, **classes):
+        for cls, on in classes.items():
+            (widget.add_css_class if on else widget.remove_css_class)(cls)
 
     def update(self, msg):
+        if "ending" in msg:
+            self.show_ending(msg["ending"])
+        elif self.ending is None:
+            self.show_session(msg)
+        return False
+
+    def show_session(self, msg):
         self.msg, self.t_mono = msg, time.monotonic()
-        self.state = msg.get("state", "recording")
-        # Fast attack, slow release: a calm meter.
-        lv = float(msg.get("level", 0.0))
-        self.level = lv if lv > self.level else self.level * 0.7 + lv * 0.3
-        self.meter.set_value(self.level)
-        parts = (msg.get("lang", ""), msg.get("tier", ""), msg.get("backend", ""))
-        self.meta.set_text(" · ".join(x for x in parts if x))
-        key = msg.get("mic_key")
-        self.mic.set_text(f"Mic: {msg.get('input', '')}" + (f"   {key} ⇄" if key else ""))
-        self.mic.set_visible(bool(msg.get("input")))
-        lines = msg.get("lines") or []
-        self.older.set_text(joined(lines[:-1]))
-        self.older.set_visible(len(lines) > 1)
-        self.latest.set_text(lines[-1] if lines else "")
-        self.latest.set_visible(bool(lines))
-        finishing = self.state in ("finishing", "typing")
-        for w, text in ((getattr(self, k), v) for k, v in describe(msg).items()):
-            w.set_text(text)
-            w.set_visible(bool(text))
-        for w, cls in ((self.dot, "finishing"), (self.timer, "finishing")):
-            (w.add_css_class if finishing else w.remove_css_class)(cls)
+        recording = msg.get("state", "recording") == "recording"
+        v = view(msg, self.args.long_session_sec)
+        if recording:
+            self.wave.add(float(msg.get("level", 0)), bool(msg.get("speech")))
+            self.waves.get_child().queue_draw()
+            self.waves.get_last_child().queue_draw()
+        self.meter.set_value(v["progress"])
+        self.status.set_text(v["status"])
+        if (v["words"], v["tone"]) != self.shown:
+            self.shown = (v["words"], v["tone"])
+            self.say(tail_words(v["words"], self.fits))
+        self.more.set_text(v["more"])
+        self.left.set_text(v["left"])
+        self.key.set_text(v["key"])
+        self.verb.set_text(v["verb"])
+        for w, on in ((self.title, False), (self.waves, recording), (self.meter, not recording),
+                      (self.status, bool(v["status"])), (self.more, bool(v["more"])),
+                      (self.key, bool(v["key"])), (self.buttons, False)):
+            w.set_visible(on)
+        self.style(self.dot, wait=v["dot"] == "wait", warnd=v["dot"] == "warnd")
+        self.style(self.timer, finishing=not recording)
+        self.style(self.words, warn=v["tone"] == "warn", muted=v["tone"] == "muted")
+        self.style(self.left, warn=v["left_warn"])
         self.tick()
+
+    def show_ending(self, e):
+        self.ending = e
+        if self.closing:
+            GLib.source_remove(self.closing)
+        self.closing = GLib.timeout_add(e["ms"], self.close) if e.get("ms") else 0
+        self.title.set_text(e.get("title", ""))
+        self.status.set_text(e.get("right") or "")
+        self.say(e.get("body") or "")
+        for w, on in ((self.timer, False), (self.waves, False), (self.meter, False), (self.more, False),
+                      (self.foot, False), (self.title, True), (self.status, bool(e.get("right"))),
+                      (self.words, True), (self.buttons, bool(e.get("buttons")))):
+            w.set_visible(on)
+        for cls in ("done", "warnd", "wait"):
+            self.style(self.dot, **{cls: e.get("dot") == cls})
+        self.style(self.dot, dim=False)
+        self.style(self.words, warn=False, muted=True)
+        while self.buttons.get_first_child():
+            self.buttons.remove(self.buttons.get_first_child())
+        for n, b in enumerate(e.get("buttons") or []):
+            button = Gtk.Button(label=b["label"], hexpand=True, focusable=False, can_focus=False)
+            self.style(button, main=n == 0)
+            button.connect("clicked", self.pressed, b.get("do"))
+            self.buttons.append(button)
+        self.take_clicks(bool(e.get("buttons")))
+
+    def pressed(self, _button, do):
+        if not do:
+            self.close()
+            return
+        argv = self.ending["act"] + do
+        self.show_ending({"title": "One moment…", "dot": "wait", "busy": True})
+        threading.Thread(target=self.run, args=(argv,), daemon=True).start()
+
+    def run(self, argv):
+        """A button's command: what it prints is shown like stdin's messages."""
+        env = {k: v for k, v in os.environ.items() if k != "LD_PRELOAD"}  # ours, not its
+        told = False
+        try:
+            self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env)
+            for line in self.child.stdout:
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                told = told or not msg.get("ending", {}).get("busy")
+                GLib.idle_add(self.update, msg)
+            self.child.wait()
+        except OSError as err:
+            print(f"dictate-overlay: {err}", file=sys.stderr)
+        self.child = None
+        if not told:
+            GLib.idle_add(self.update, {"ending": {
+                "title": "That didn't work", "body": "The recording is safe: open “Dictation” in the launcher.",
+                "dot": "warnd", "buttons": [{"label": "Close"}]}})
+
+    def close(self, *_):
+        self.closing = 0
+        if self.child:
+            self.child.terminate()
+        self.app.quit()
+        return False
+
+    def session_over(self):
+        if leaves(self.ending, self.child is not None):
+            self.close()
         return False
 
     def tick(self):
-        t = clock(self.msg, time.monotonic() - self.t_mono)
-        # Waiting: the dot breathes, so a slow step doesn't look frozen.
-        dim = self.state != "recording" and int(time.monotonic()) % 2 == 1
-        (self.dot.add_css_class if dim else self.dot.remove_css_class)("dim")
-        self.timer.set_text(fmt(t))
         now = time.monotonic()
-        m = int(t // 60)
-        if m > self.minute:
-            self.minute = m
-            self.cue_until = now + 2.0
-        cue = now < self.cue_until
-        (self.timer.add_css_class if cue else self.timer.remove_css_class)("minute")
-        long = t >= self.args.long_session_sec
-        (self.timer.add_css_class if long else self.timer.remove_css_class)("long")
-        self.note.set_visible(long and self.state == "recording")
+        waiting = self.msg.get("state", "recording") != "recording" if self.ending is None else bool(self.ending.get("busy"))
+        # Waiting: the dot breathes, so a slow step doesn't look frozen.
+        self.style(self.dot, dim=waiting and int(now) % 2 == 1)
+        if self.ending is None:
+            t = clock(self.msg, now - self.t_mono)
+            self.timer.set_text(fmt(t))
+            if int(t // 60) > self.minute:
+                self.minute, self.cue_until = int(t // 60), now + 2.0
+            self.style(self.timer, minute=now < self.cue_until, long=t >= self.args.long_session_sec)
         return True
 
 
 def main():
     ap = argparse.ArgumentParser(prog="dictate-overlay")
     ap.add_argument("--css", default="")
-    ap.add_argument("--width", type=int, default=320)
+    ap.add_argument("--width", type=int, default=300)
     ap.add_argument("--margin", type=int, default=8)
-    ap.add_argument("--position", choices=sorted(POSITIONS), default="top-left")
+    ap.add_argument("--position", choices=sorted(POSITIONS), default="right")
     ap.add_argument("--long-session-sec", type=float, default=600)
-    ap.add_argument("--demo", action="store_true")
-    ap.add_argument("--demo-mode", default="batch")
-    ap.add_argument("--demo-t", type=float, default=DEMO["t"])
     args = ap.parse_args()
 
     app = Gtk.Application(application_id=None)
@@ -275,23 +413,19 @@ def main():
             except ValueError:
                 continue
             GLib.idle_add(ov.update, msg)
-        GLib.idle_add(app.quit)
+        GLib.idle_add(ov.session_over)
 
     def activate(app):
         if Gdk.Display.get_default() is None:
             sys.exit("dictate-overlay: no display")
         app.hold()
         ov = Overlay(app, args)
-        if args.demo:
-            demo = dict(DEMO, mode=args.demo_mode, t=args.demo_t)
-            if args.demo_mode == "batch":
-                demo["lines"] = []
-            ov.update(demo)
-        else:
-            threading.Thread(target=reader, args=(ov,), daemon=True).start()
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, ov.close)
+        threading.Thread(target=reader, args=(ov,), daemon=True).start()
 
     app.connect("activate", activate)
     app.run([])
+    os._exit(0)  # the reader may still wait for stdin: Python would abort on it
 
 
 if __name__ == "__main__":
