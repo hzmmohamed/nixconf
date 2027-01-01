@@ -38,10 +38,10 @@ class FlakyLlm(helpers.FakeLlm):
 
     embed_down = False
 
-    def embed(self, model, texts):
+    def embed(self, model, texts, timeout_s=None):
         if self.embed_down:
             raise LlmError("URLError")
-        return super().embed(model, texts)
+        return super().embed(model, texts, timeout_s)
 
 
 class Harness:
@@ -112,6 +112,11 @@ class DeriveTest(unittest.TestCase):
     def tearDown(self):
         self.h.close()
 
+    def test_a_backlog_never_put_off_is_not_deferred(self):
+        self.h.transcribed()  # no analysis run known yet: the backlog pass queues it
+        self.h.derive.queue_backlogs()
+        self.assertEqual([("queued", None)], [(j["state"], j["deferred_since"]) for j in self.h.jobs("analyse")])
+
     def test_transcript_then_analysis_and_index(self):
         with self.assertLogs("diary_brain", "INFO") as logs:
             eid = self.h.transcribed()
@@ -130,6 +135,7 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(1, self.h.count("embeddings", eid))  # two short sentences, one chunk
         self.assertEqual([eid], [r["entry_id"] for r in self.h.db.search_fts("تجريبية", 10)])
         self.assertEqual(1, len(self.h.llm.chats))
+        self.assertEqual([None], self.h.llm.embed_timeouts)  # indexing keeps the client's long timeout
         out = "\n".join(logs.output)
         self.assertIn("kind analyse done in", out)
         for secret in (eid, "Synthetic", "نغمة", "النهر"):

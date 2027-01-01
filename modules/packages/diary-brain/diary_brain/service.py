@@ -565,7 +565,8 @@ class Brain:
             return []
         # The embedder that made the run's vectors, which after a model change is not yet the configured one.
         model = self.db.run(run_id)["model"]
-        return [(entry_id, idx) for entry_id, idx, _ in search.semantic(self.db, self.llm, model, run_id, q, limit)]
+        hits = search.semantic(self.db, self.llm, model, run_id, q, limit, timeout_s=self.config.search_embed_timeout_s)
+        return [(entry_id, idx) for entry_id, idx, _ in hits]
 
     def purge_request(self, entry_id: str, requested: bool) -> dict:
         self._entry_id(entry_id)

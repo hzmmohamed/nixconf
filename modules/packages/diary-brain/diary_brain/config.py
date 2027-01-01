@@ -33,6 +33,7 @@ class Config:
     embed_model: str = "qwen3-embedding:0.6b"
     max_defer_hours: int = 24
     defer_recheck_s: int = 300
+    search_embed_timeout_s: float = 15  # a search waits this long for the embedder, then does without
     resident_models: list = field(default_factory=list)  # llama-swap's resident group: never waited for
 
     @property
