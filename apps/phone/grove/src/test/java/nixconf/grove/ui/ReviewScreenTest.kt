@@ -1,14 +1,20 @@
 package nixconf.grove.ui
 
 import java.time.LocalDate
+import kotlinx.coroutines.runBlocking
 import nixconf.grove.About
 import nixconf.grove.DiaryLog
 import nixconf.grove.EntryStatus
 import nixconf.grove.Kind
+import nixconf.grove.NameBook
+import nixconf.grove.NameChoice
+import nixconf.grove.NameDecision
+import nixconf.grove.ReviewWeek
 import nixconf.grove.analysisOf
 import nixconf.grove.entryOn
 import nixconf.grove.transcriptOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -28,11 +34,65 @@ class ReviewScreenTest {
 
     @Test
     fun arrows_stop_at_the_current_week() {
-        // Back from the current week (26 Dec - 1 Jan): the week before it.
-        assertEquals(LocalDate.of(2026, 12, 19), reviewWeekOf(LocalDate.of(2026, 12, 19), today))
-        // Forward into a week that reaches today is the current week again: null.
-        assertNull(reviewWeekOf(LocalDate.of(2026, 12, 26), today))
-        assertNull(reviewWeekOf(LocalDate.of(2027, 1, 2), today))
+        // No telling: the current week is the 7 days ending today, 26 Dec - 1 Jan.
+        val currentFrom = LocalDate.parse(ReviewWeek.range(emptyList(), today).from)
+        assertEquals(LocalDate.of(2026, 12, 19), reviewWeekOf(LocalDate.of(2026, 12, 19), currentFrom))
+        assertNull(reviewWeekOf(LocalDate.of(2026, 12, 26), currentFrom))
+        assertNull(reviewWeekOf(LocalDate.of(2027, 1, 2), currentFrom))
+    }
+
+    @Test
+    fun the_current_week_can_be_a_telling_and_next_comes_back_to_it() {
+        // Fri 1 Jan; a telling about 21-27 Dec recorded on the 27th is the current review.
+        val told = About.Range("2026-12-21", "2026-12-27")
+        val entries = listOf(entryOn(LocalDate.of(2026, 12, 27), hour = 19, kind = Kind.typed, about = told, text = "the week"))
+        val current = ReviewWeek.range(entries, today)
+        assertEquals(told, current)
+        val currentFrom = LocalDate.parse(current.from)
+        // Previous: the week of 14 Dec, which shows 14-20 Dec.
+        val previous = reviewWeekOf(currentFrom.minusDays(7), currentFrom)
+        assertEquals(LocalDate.of(2026, 12, 14), previous)
+        val shown = ReviewWeek.range(entries, reviewLastDay(previous, today))
+        assertEquals(About.Range("2026-12-14", "2026-12-20"), shown)
+        // Next from there is the current page again (null), not a 21 Dec page showing the same range.
+        assertNull(reviewWeekOf(LocalDate.parse(shown.from).plusDays(7), currentFrom))
+    }
+
+    @Test
+    fun an_edit_after_a_failed_load_never_saves() = runBlocking {
+        val saved = mutableListOf<NameBook>()
+        val names = ReviewBook { saved += it; true }
+        names.opened(OpenBook(NameBook().keep("place", "وادي دجلة", 1), readOnly = false))
+        // Dropped, and the Undo still on screen when the screen stops.
+        var previous: NameDecision? = null
+        assertTrue(names.edit { previous = it.get("place", "وادي دجلة"); it.drop("place", "وادي دجلة", 2) })
+        names.clear()
+        // On the way back names.pdy won't open: an empty, read-only book.
+        names.opened(OpenBook(NameBook(), readOnly = true))
+        assertFalse(names.edit { it.set("place", "وادي دجلة", previous) })
+        assertEquals(1, saved.size)
+        assertEquals(NameChoice.drop, saved.single().get("place", "وادي دجلة")?.choice)
+        assertEquals(OpenBook(NameBook(), readOnly = true), names.open.value)
+    }
+
+    @Test
+    fun an_edit_after_the_screen_stopped_never_saves() = runBlocking {
+        val saved = mutableListOf<NameBook>()
+        val names = ReviewBook { saved += it; true }
+        names.opened(OpenBook(NameBook(), readOnly = false))
+        names.clear()
+        assertFalse(names.edit { it.keep("person", "تيتا", 1) })
+        assertTrue(saved.isEmpty())
+        assertNull(names.open.value)
+    }
+
+    @Test
+    fun a_failed_save_is_put_back() = runBlocking {
+        val names = ReviewBook { false }
+        val before = NameBook().keep("person", "Omar", 1)
+        names.opened(OpenBook(before, readOnly = false))
+        assertFalse(names.edit { it.drop("person", "Omar", 2) })
+        assertEquals(before, names.open.value?.book)
     }
 
     @Test

@@ -42,9 +42,12 @@ class SentencePlayback(private val app: GroveServices) {
         mutableError.value = null
         mutablePlaying.value = entryId to startMs
         job = scope.launch {
+            var made: OpusPlayer? = null
             val opened = try {
-                withContext(Dispatchers.IO) { OpusPlayer(app.store.openForRead(entryId, app.keys.privateKey())) }
+                withContext(Dispatchers.IO) { OpusPlayer(app.store.openForRead(entryId, app.keys.privateKey())).also { made = it } }
             } catch (e: CancellationException) {
+                // Released while it opened: the player made meanwhile goes too.
+                made?.release()
                 throw e
             } catch (e: Exception) {
                 DiaryLog.w("sentence playback could not open: ${e.javaClass.simpleName}")

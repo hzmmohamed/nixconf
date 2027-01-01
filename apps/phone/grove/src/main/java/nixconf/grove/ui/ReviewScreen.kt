@@ -59,8 +59,6 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import nixconf.core.R as CoreR
 import nixconf.core.ui.Banner
@@ -95,6 +93,7 @@ import nixconf.grove.EntryStatus
 import nixconf.grove.GroveServices
 import nixconf.grove.Kind
 import nixconf.grove.NameBook
+import nixconf.grove.NameDecision
 import nixconf.grove.NameItem
 import nixconf.grove.NameState
 import nixconf.grove.NotTold
@@ -121,8 +120,12 @@ import nixconf.grove.wordCount
 /** The last day of the week starting [week] (null: the current one, ending [today]): what [ReviewWeek.range] takes. */
 internal fun reviewLastDay(week: LocalDate?, today: LocalDate): LocalDate = week?.plusDays(6) ?: today
 
-/** The week starting [start] as the Review's page holds it: null once it reaches [today] (the current week). */
-internal fun reviewWeekOf(start: LocalDate, today: LocalDate): LocalDate? = start.takeIf { it.plusDays(6) < today }
+/**
+ * The week starting [start] as the Review's page holds it: null (the current week) once it
+ * reaches [currentFrom], the first day of [ReviewWeek.range] today. That range may be a
+ * telling's, so a week is earlier only if it starts before it.
+ */
+internal fun reviewWeekOf(start: LocalDate, currentFrom: LocalDate): LocalDate? = start.takeIf { it < currentFrom }
 
 /** The ids the Review reads caches for: the week's entries (as [reviewView] counts them) and its tellings. */
 internal fun reviewIds(entries: List<Entry>, range: About.Range): List<String> {
@@ -197,8 +200,8 @@ private sealed interface ReviewLoad {
 /**
  * The weekly Review of the week starting [week] (null: the current one). The top bar's arrows
  * call [onWeek] with the week before or after (null again once it is the current one, where
- * next is off). Until the week is told it asks for the telling ([RecordActivity.reviewIntent],
- * or [onWrite]); then it is one page: the tellings, the brain's notes, the mood by day, what
+ * next is off; the current range may be a telling's). Until the week is told it asks for the
+ * telling ([RecordActivity.reviewIntent], or [onWrite]); then it is one page: the tellings, the brain's notes, the mood by day, what
  * came up more than once, places and events, and what the telling left out. A name's ✓ keeps
  * it, ✕ drops it (in every week, with Undo); tapping it opens [NameSheet]. A quote opens its
  * entry at the sentence ([onOpenEntry]); ▶ plays it in place. Locked, it shows Home's status block.
@@ -224,11 +227,17 @@ internal fun ReviewScreen(
 
     var load by remember { mutableStateOf<ReviewLoad>(ReviewLoad.Loading) }
     var caches by remember { mutableStateOf<ReviewCaches?>(null) }
-    // The keep/drop book: null until opened; [readOnly] when names.pdy is there but won't open,
-    // so nothing is ever saved over it. Loaded, edited and saved under [bookLock], one at a time.
-    var book by remember { mutableStateOf<NameBook?>(null) }
-    var readOnly by remember { mutableStateOf(false) }
-    val bookLock = remember { Mutex() }
+    val updateFailed = stringResource(R.string.diary_update_failed)
+    // The keep/drop book: null until opened; read-only when names.pdy is there but won't open,
+    // so nothing is ever saved over it ([ReviewBook]).
+    val names = remember {
+        ReviewBook { book ->
+            diaryIo(onRequestUnlock, { scope.launch { snackbar.showPaper(updateFailed) } }) { app.names.save(book) } != null
+        }
+    }
+    val openBook by names.open.collectAsState()
+    val book = openBook?.book
+    val readOnly = openBook?.readOnly == true
     var cacheToken by remember { mutableIntStateOf(0) }
     var refreshed by remember { mutableStateOf(false) }
     // Which name's sheet is open ("kind:folded"): in memory only, never in saved state.
@@ -276,25 +285,18 @@ internal fun ReviewScreen(
     // The book, once per load of the entries.
     LaunchedEffect(entries != null, globalReload) {
         if (entries == null) return@LaunchedEffect
-        bookLock.withLock {
-            val opened = withContext(Dispatchers.IO) {
-                try {
-                    app.names.load(app.keys.privateKey()) to false
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    DiaryLog.w("names unreadable: ${e.javaClass.simpleName}")
-                    if (needsUnlock(e)) null else NameBook() to true
-                }
-            }
-            if (!started()) return@withLock
-            if (opened == null) {
-                load = ReviewLoad.Locked
-            } else {
-                book = opened.first
-                readOnly = opened.second
+        val opened = withContext(Dispatchers.IO) {
+            try {
+                OpenBook(app.names.load(app.keys.privateKey()), readOnly = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DiaryLog.w("names unreadable: ${e.javaClass.simpleName}")
+                if (needsUnlock(e)) null else OpenBook(NameBook(), readOnly = true)
             }
         }
+        if (!started()) return@LaunchedEffect
+        if (opened == null) load = ReviewLoad.Locked else names.opened(opened)
     }
 
     // Once on open, when paired: how these entries stand on the brain now, then read again.
@@ -317,7 +319,7 @@ internal fun ReviewScreen(
         playback.release()
         load = ReviewLoad.Loading
         caches = null
-        book = null
+        names.clear()
         sheet = null
     })
     val playing by playback.playing.collectAsState()
@@ -331,28 +333,21 @@ internal fun ReviewScreen(
         if (playing == id to startMs) playback.release() else playback.play(id, startMs, endMs)
     }
 
-    val updateFailed = stringResource(R.string.diary_update_failed)
-    // [edit] shows at once (a dropped chip goes straight away), is saved, and is undone if it couldn't be.
     fun editBook(edit: (NameBook) -> NameBook) {
-        if (readOnly) return
-        scope.launch {
-            bookLock.withLock {
-                val before = book ?: return@withLock
-                val after = edit(before)
-                book = after
-                val saved = diaryIo(onRequestUnlock, { scope.launch { snackbar.showPaper(updateFailed) } }) { app.names.save(after) }
-                if (saved == null && book === after) book = before
-            }
-        }
+        scope.launch { names.edit(edit) }
     }
     val droppedMessage = stringResource(R.string.diary_review_dropped)
     val undoLabel = stringResource(R.string.diary_undo)
     fun keep(item: NameItem) = editBook { it.keep(item.kind, item.shown, System.currentTimeMillis()) }
     fun drop(item: NameItem) {
-        if (readOnly) return
-        val previous = book?.get(item.kind, item.shown)
-        editBook { it.drop(item.kind, item.shown, System.currentTimeMillis()) }
         scope.launch {
+            // What it was before, read under the book's lock with the drop itself.
+            var previous: NameDecision? = null
+            val dropped = names.edit {
+                previous = it.get(item.kind, item.shown)
+                it.drop(item.kind, item.shown, System.currentTimeMillis())
+            }
+            if (!dropped) return@launch
             val undo = snackbar.showPaper(droppedMessage.format(ReviewText.isolate(item.shown)), undoLabel)
             if (undo == SnackbarResult.ActionPerformed) editBook { it.set(item.kind, item.shown, previous) }
         }
@@ -363,6 +358,7 @@ internal fun ReviewScreen(
     fun record() = context.startActivity(RecordActivity.reviewIntent(context, range))
 
     val locale = LocalConfiguration.current.locales[0]
+    val currentFrom = remember(entries, today) { LocalDate.parse(ReviewWeek.range(entries.orEmpty(), today).from) }
     val topBar = @Composable {
         TopBar(
             stringResource(R.string.diary_review_title),
@@ -372,10 +368,10 @@ internal fun ReviewScreen(
             subtitle = ReviewText.rangeLabel(range, locale),
             actions = listOf(
                 TopBarAction(CoreR.drawable.ic_chevron_left, stringResource(R.string.diary_review_previous_week)) {
-                    onWeek(reviewWeekOf(LocalDate.parse(range.from).minusDays(7), today))
+                    onWeek(reviewWeekOf(LocalDate.parse(range.from).minusDays(7), currentFrom))
                 },
-                TopBarAction(CoreR.drawable.ic_chevron_right, stringResource(R.string.diary_review_next_week), enabled = week != null) {
-                    onWeek(reviewWeekOf(LocalDate.parse(range.from).plusDays(7), today))
+                TopBarAction(CoreR.drawable.ic_chevron_right, stringResource(R.string.diary_review_next_week), enabled = LocalDate.parse(range.from) < currentFrom) {
+                    onWeek(reviewWeekOf(LocalDate.parse(range.from).plusDays(7), currentFrom))
                 },
             ),
         )
