@@ -64,6 +64,9 @@ class CliTest(unittest.TestCase):
 
     def test_cli_derive_status_runs_and_rerun(self):
         self.h.brain.config.analysis_enabled = True
+        b = self.h.brain
+        for kind in ("analyse", "index"):  # the first runs, as the derive worker makes them
+            b.db.ensure_run(b.derive_model(kind), f"{kind}@model.gguf:1", b.derive_params(kind), 0, kind=kind)
         rc, out = self.run_cli("rerun", "--kind", "analyse")
         self.assertIn("runs activate", out)
         rc, out = self.run_cli("rerun", "--kind", "index")

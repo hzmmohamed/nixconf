@@ -743,6 +743,29 @@ class AnalysisApiTest(unittest.TestCase):
         # a transcript saved after the rerun goes to the new run
         self.assertEqual(r["run_id"], self.state(self.analysed())["run_id"])
 
+    def test_rerun_calls_no_llama_swap(self):
+        """Resolving the model would load the 9B on the admin thread, evicting an agent's model."""
+        eid = self.analysed()
+        identity, running = self.h.llm.identity, self.h.llm.running
+
+        def down(*_):
+            raise AssertionError("llama-swap called")
+
+        self.h.llm.identity = self.h.llm.running = down
+        new = {}
+        for kind in ("analyse", "index"):
+            r = self.h.call("rerun", kind=kind)
+            self.assertEqual(1, r["queued"])
+            new[kind] = r["run_id"]
+            self.assertEqual(IDENTITIES[self.h.brain.derive_model(kind)], self.h.brain.db.run(r["run_id"])["model_id"])
+        self.h.llm.identity, self.h.llm.running = identity, running
+        self.derive_all()
+        runs = {x["run_id"]: x for x in self.h.call("runs")}
+        # The jobs ran in the reruns' own runs, not moved: the model is the same.
+        self.assertEqual((1, 1), (runs[new["analyse"]]["analyses"], runs[new["index"]]["index_entries"]))
+        self.assertEqual(new["index"], self.h.brain.db.active_run("index"))
+        self.assertEqual(200, self.analysis(eid)[0])
+
     def test_rerun_keeps_its_date_range(self):
         self.analysed()
         self.assertEqual(0, self.h.call("rerun", kind="analyse", date_to="2020-01-01")["queued"])
@@ -778,12 +801,9 @@ class AnalysisApiTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, message):
                 self.h.call("rerun", **kw)
 
-        def down(model):
-            raise LlmError("HTTPError 500")
-
-        self.h.llm.identity = down
-        with self.assertRaisesRegex(RuntimeError, r"llama-swap is not answering \(LlmError\)"):
-            self.h.call("rerun", kind="analyse")
+        for kind in ("analyse", "index"):
+            with self.assertRaisesRegex(RuntimeError, f"no {kind} run yet: the first one starts by itself"):
+                self.h.call("rerun", kind=kind)
         self.assertEqual(["transcribe"], [r["kind"] for r in self.h.call("runs")])
         self.h.brain.config.analysis_enabled = False
         with self.assertRaisesRegex(RuntimeError, "analysis is not enabled"):
