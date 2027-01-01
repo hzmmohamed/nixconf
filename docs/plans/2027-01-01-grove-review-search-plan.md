@@ -507,7 +507,10 @@ git commit -m "grove: review and search pages; telling recorded about the week; 
 **Interfaces:**
 - Consumes: `reviewView`, `ReviewWeek`, `NameStore`, `NameBook`, `BrainSync.refreshEntries`, `BrainSync.analysis`, `BrainSync.transcript`, `BrainSync.entrySync`, `RecordActivity.reviewIntent`, `Page.Write(about)`, `loadGuesses` (Tasks 1–6)
 - Produces:
-  - `@Composable internal fun ReviewScreen(app: GroveServices, lifecycle: Lifecycle, globalReload: Int, onClose: () -> Unit, onWrite: (About.Range) -> Unit, onOpenEntry: (id: String, atMs: Long?) -> Unit, onRequestUnlock: () -> Unit)`
+  - `@Composable internal fun ReviewScreen(app: GroveServices, lifecycle: Lifecycle, globalReload: Int, week: LocalDate?, onWeek: (LocalDate?) -> Unit, onClose: () -> Unit, onWrite: (About.Range) -> Unit, onOpenEntry: (id: String, atMs: Long?) -> Unit, onRequestUnlock: () -> Unit)`
+    - The range is `ReviewWeek.range(entries, week?.plusDays(6) ?: today)`.
+    - The top bar has previous and next-week arrows that call `onWeek`. Next is disabled on the current week; `null` means the current week.
+    - Test: `review_of_an_earlier_week_uses_that_week` in ReviewWeekTest. With `week = 2026-12-14`, the range is 14..20.
   - `@Composable fun NameChip(text: String, kind: Int?, suggested: Boolean, onClick: () -> Unit, onKeep: (() -> Unit)?, onDrop: (() -> Unit)?, modifier: Modifier = Modifier)` in core. A suggestion has a dashed `fgFaint` border, `onSurfaceVariant` text, and two 32 dp ✓/✕ targets inside the chip. Each target keeps a 48 dp touch area and has a content description ("Keep %s" / "Drop %s"). A kept name is a plain hairline chip. The label truncates after 24 characters with an ellipsis.
   - `class SentencePlayback(app: GroveServices)` with `play(entryId: String, startMs: Long, endMs: Long?)` (it opens the entry with `store.openForRead`, seeks, plays, and pauses at `endMs`; one entry at a time), `val playing: StateFlow<Pair<String, Long>?>`, and `release()` (on dispose and on `ON_STOP`)
   - `object ReviewText` with:
