@@ -97,7 +97,7 @@ class SearchTest(unittest.TestCase):
         timed = [{"start_ms": i, "end_ms": i + 1, "text": t} for i, t in enumerate(sentences)]
         self.assertTrue(self.db.save_transcript(self.db.claim(NOW), "fake@1", 1000, "ar", timed, NOW))
         etag = db.transcript_etag(self.db.served_transcript(entry_id))
-        return {"entry_id": entry_id, "run_id": self.run, "source_etag": etag}
+        return {"job_id": None, "entry_id": entry_id, "run_id": self.run, "source_etag": etag}
 
     def _save(self, job, sentences, now=NOW):
         chunks = [(0, len(sentences) - 1, VECTOR)] if sentences else []

@@ -24,6 +24,8 @@ SCHEMA_VERSION = 2
 KINDS = ("transcribe", "analyse", "index")
 # Rows derived from a transcript, keyed by entry_id: purge and hide clear them all.
 DERIVED_TABLES = ("derive_jobs", "mood_guesses", "mentions", "analyses", "index_entries", "embeddings", "sentences_fts")
+# Where a derive job's result lives, by kind.
+_RESULT_TABLE = {"analyse": "analyses", "index": "index_entries"}
 ENROL_TTL_MS = 10 * 60_000
 MAX_PENDING_ENROLMENTS = 4
 # Seconds before attempt 2, 3, 4, 5; after the 5th failure a job stays `failed`.
@@ -550,9 +552,12 @@ class Database:
             self._touch(c, job["entry_id"], now)
 
     def requeue_running(self, now: int) -> int:
-        """At start-up: a job left `running` by a crash goes back to the queue."""
+        """At start-up: a job (transcription or derive) left `running` by a crash goes back to the queue."""
         with self.tx() as c:
-            return c.execute("UPDATE jobs SET state = 'queued', next_at = ?, updated_at = ? WHERE state = 'running'", (now, now)).rowcount
+            return sum(
+                c.execute(f"UPDATE {table} SET state = 'queued', next_at = ?, updated_at = ? WHERE state = 'running'", (now, now)).rowcount
+                for table in ("jobs", "derive_jobs")
+            )
 
     def retry_failed(self, now: int) -> int:
         with self.tx() as c:
@@ -576,6 +581,118 @@ class Database:
             return self.conn.execute(
                 "SELECT * FROM jobs WHERE entry_id = ? AND run_id = ? AND audio_sha256 = ?", (entry_id, run_id, audio_sha256)
             ).fetchone()
+
+    def transcription_busy(self) -> bool:
+        """A transcription job is queued (backing off included) or running."""
+        with self.lock:
+            return self.conn.execute("SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1").fetchone() is not None
+
+    # --- derive jobs (analysis and index) ----------------------------------------
+
+    def enqueue_derive(self, entry_id: str, run_id: str, kind: str, source_etag: str, now: int, deferred_since: int | None = None) -> bool:
+        """Queues [kind] work on the transcript [source_etag] unless [run_id] already holds its
+        result (or a job for it). A queued or failed job for an older etag of the entry goes.
+        [deferred_since]: the job has already waited its turn since then."""
+        table = _RESULT_TABLE[kind]
+        with self.tx() as c:
+            done = c.execute(
+                f"SELECT 1 FROM {table} WHERE entry_id = ? AND run_id = ? AND source_etag = ?", (entry_id, run_id, source_etag)
+            ).fetchone()
+            if done:
+                return False
+            c.execute(
+                "DELETE FROM derive_jobs WHERE entry_id = ? AND run_id = ? AND source_etag != ? AND state IN ('queued', 'failed')",
+                (entry_id, run_id, source_etag),
+            )
+            inserted = c.execute(
+                """INSERT OR IGNORE INTO derive_jobs (entry_id, run_id, kind, source_etag, state, next_at, deferred_since, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
+                (entry_id, run_id, kind, source_etag, now, deferred_since, now, now),
+            ).rowcount
+            if inserted:
+                self._touch(c, entry_id, now)
+            return bool(inserted)
+
+    def claim_derive(self, now: int, kinds: tuple[str, ...]):
+        """The next due derive job of one of [kinds], now `running`. The entry is not touched:
+        a job can be claimed and deferred every few minutes, and the feed needn't see that."""
+        marks = ", ".join("?" * len(kinds))
+        with self.tx() as c:
+            job = c.execute(
+                f"SELECT * FROM derive_jobs WHERE state = 'queued' AND next_at <= ? AND kind IN ({marks}) ORDER BY next_at, job_id LIMIT 1",
+                (now, *kinds),
+            ).fetchone()
+            if not job:
+                return None
+            c.execute("UPDATE derive_jobs SET state = 'running', attempts = attempts + 1, updated_at = ? WHERE job_id = ?", (now, job["job_id"]))
+            return c.execute("SELECT * FROM derive_jobs WHERE job_id = ?", (job["job_id"],)).fetchone()
+
+    def next_derive_at(self, kinds: tuple[str, ...]):
+        marks = ", ".join("?" * len(kinds))
+        with self.lock:
+            return self.conn.execute(f"SELECT min(next_at) FROM derive_jobs WHERE state = 'queued' AND kind IN ({marks})", kinds).fetchone()[0]
+
+    def defer_derive(self, job_id: int, until_ms: int, now: int):
+        """Back to `queued` until [until_ms]; not an attempt. deferred_since keeps the first deferral."""
+        with self.tx() as c:
+            c.execute(
+                """UPDATE derive_jobs SET state = 'queued', attempts = attempts - 1, next_at = ?,
+                   deferred_since = coalesce(deferred_since, ?), updated_at = ? WHERE job_id = ?""",
+                (until_ms, now, now, job_id),
+            )
+
+    def fail_derive(self, job_id: int, error: str, now: int):
+        """As `fail`: retried after RETRY_DELAYS_S, `failed` after the last attempt."""
+        with self.tx() as c:
+            job = c.execute("SELECT * FROM derive_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            if not job:
+                return
+            if job["attempts"] > len(RETRY_DELAYS_S):
+                c.execute("UPDATE derive_jobs SET state = 'failed', error = ?, updated_at = ? WHERE job_id = ?", (error, now, job_id))
+            else:
+                delay = RETRY_DELAYS_S[job["attempts"] - 1] * 1000
+                c.execute(
+                    "UPDATE derive_jobs SET state = 'queued', error = ?, next_at = ?, updated_at = ? WHERE job_id = ?",
+                    (error, now + delay, now, job_id),
+                )
+            self._touch(c, job["entry_id"], now)
+
+    def drop_derive_job(self, job_id: int, now: int):
+        with self.tx() as c:
+            job = c.execute("SELECT entry_id FROM derive_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            c.execute("DELETE FROM derive_jobs WHERE job_id = ?", (job_id,))
+            if job and c.execute("SELECT 1 FROM entries WHERE entry_id = ?", (job[0],)).fetchone():
+                self._touch(c, job[0], now)
+
+    def derive_job(self, job_id: int):
+        with self.lock:
+            return self.conn.execute("SELECT * FROM derive_jobs WHERE job_id = ?", (job_id,)).fetchone()
+
+    def derive_backlog(self, kind: str, run_id: str) -> list[tuple[str, str]]:
+        """(entry_id, etag) of the transcribed, non-hidden entries whose served transcript has no
+        [kind] result: index in [run_id]; analysis in any analyse run (a new analysis model
+        re-derives old entries only when the owner asks, design §5.5a)."""
+        with self.lock:
+            ids = [r[0] for r in self.conn.execute("SELECT DISTINCT entry_id FROM transcripts JOIN entries USING (entry_id) WHERE hidden = 0")]
+            out = []
+            for entry_id in ids:
+                etag = transcript_etag(self.served_transcript(entry_id))
+                if kind == "index":
+                    q, args = "SELECT 1 FROM index_entries WHERE entry_id = ? AND source_etag = ? AND run_id = ?", (entry_id, etag, run_id)
+                else:
+                    q, args = "SELECT 1 FROM analyses WHERE entry_id = ? AND source_etag = ?", (entry_id, etag)
+                if not self.conn.execute(q, args).fetchone():
+                    out.append((entry_id, etag))
+            return out
+
+    def unindexed(self, run_id: str) -> int:
+        """Transcribed, non-hidden entries without an index row in [run_id]."""
+        with self.lock:
+            return self.conn.execute(
+                """SELECT count(DISTINCT t.entry_id) FROM transcripts t JOIN entries e USING (entry_id)
+                   WHERE e.hidden = 0 AND NOT EXISTS (SELECT 1 FROM index_entries i WHERE i.entry_id = t.entry_id AND i.run_id = ?)""",
+                (run_id,),
+            ).fetchone()[0]
 
     # --- transcripts ----------------------------------------------------------
 
@@ -626,12 +743,10 @@ class Database:
 
     def save_index(self, job, model_id: str, sentences: list[tuple[int, str]], chunks: list[tuple[int, int, bytes]], now: int) -> bool:
         """Replaces the run's index of one entry: [sentences] as (idx, text), [chunks] as
-        (first_idx, last_idx, vector). False (and nothing stored) if the entry changed under the
-        job: hidden, purged or another served transcript."""
+        (first_idx, last_idx, vector), and marks the job done. False (and nothing stored, the
+        job dropped) if the entry changed under the job: hidden, purged or another served transcript."""
         with self.tx() as c:
-            entry = c.execute("SELECT hidden FROM entries WHERE entry_id = ?", (job["entry_id"],)).fetchone()
-            served = self.served_transcript(job["entry_id"])
-            if not entry or entry["hidden"] or not served or transcript_etag(served) != job["source_etag"]:
+            if not self._source_current(c, job):
                 return False
             key = (job["entry_id"], job["run_id"])
             for table in ("sentences_fts", "embeddings", "index_entries"):
@@ -641,7 +756,61 @@ class Database:
             )
             c.executemany("INSERT INTO embeddings VALUES (?, ?, ?, ?, ?)", [(*key, *chunk) for chunk in chunks])
             c.execute("INSERT INTO index_entries VALUES (?, ?, ?, ?, ?)", (*key, job["source_etag"], model_id, now))
+            c.execute("UPDATE derive_jobs SET state = 'done', error = NULL, updated_at = ? WHERE job_id = ?", (now, job["job_id"]))
             return True
+
+    def _source_current(self, c, job) -> bool:
+        """Inside a save's transaction: the entry is there, not hidden, and still serves the
+        transcript the job read. If not, the job goes and nothing may be stored."""
+        entry = c.execute("SELECT hidden FROM entries WHERE entry_id = ?", (job["entry_id"],)).fetchone()
+        served = self.served_transcript(job["entry_id"])
+        if not entry or entry["hidden"] or not served or transcript_etag(served) != job["source_etag"]:
+            c.execute("DELETE FROM derive_jobs WHERE job_id = ?", (job["job_id"],))
+            return False
+        return True
+
+    # --- analysis ---------------------------------------------------------------
+
+    def save_analysis(self, job, model_id: str, analysis, now: int) -> bool:
+        """Replaces the run's mood guess and mentions of one entry (an analyse.Analysis).
+        False (and nothing stored) if the entry changed under the job, as for save_index."""
+        with self.tx() as c:
+            if not self._source_current(c, job):
+                return False
+            key = (job["entry_id"], job["run_id"])
+            for table in ("analyses", "mood_guesses", "mentions"):
+                c.execute(f"DELETE FROM {table} WHERE entry_id = ? AND run_id = ?", key)
+            seq = self._touch(c, job["entry_id"], now)
+            c.execute("INSERT INTO analyses VALUES (?, ?, ?, ?, ?, ?)", (*key, job["source_etag"], model_id, now, seq))
+            c.execute(
+                "INSERT INTO mood_guesses VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (*key, job["source_etag"], analysis.scale, json.dumps(analysis.words), now, seq),
+            )
+            c.executemany(
+                "INSERT INTO mentions VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                [(*key, i, m.kind, m.name, m.sentence_idx) for i, m in enumerate(analysis.mentions)],
+            )
+            c.execute("UPDATE derive_jobs SET state = 'done', error = NULL, updated_at = ? WHERE job_id = ?", (now, job["job_id"]))
+            return True
+
+    def served_analysis(self, entry_id: str, run_id: str | None = None):
+        """(analyses row, mood guess, mentions) of [run_id], else the active analyse run, else the
+        newest; (None, None, []) if there is none."""
+        with self.lock:
+            if run_id:
+                row = self.conn.execute("SELECT * FROM analyses WHERE entry_id = ? AND run_id = ?", (entry_id, run_id)).fetchone()
+            else:
+                row = self.conn.execute(
+                    "SELECT a.* FROM analyses a JOIN runs r USING (run_id) WHERE a.entry_id = ? AND r.active = 1", (entry_id,)
+                ).fetchone() or self.conn.execute(
+                    "SELECT * FROM analyses WHERE entry_id = ? ORDER BY created_at DESC, run_id DESC LIMIT 1", (entry_id,)
+                ).fetchone()
+            if row is None:
+                return None, None, []
+            key = (entry_id, row["run_id"])
+            mood = self.conn.execute("SELECT * FROM mood_guesses WHERE entry_id = ? AND run_id = ?", key).fetchone()
+            mentions = self.conn.execute("SELECT * FROM mentions WHERE entry_id = ? AND run_id = ? ORDER BY idx", key).fetchall()
+            return row, mood, mentions
 
     def search_fts(self, query: str, run_id: str, limit: int):
         """(entry_id, idx, rank) of the run's sentences holding every word of [query], best first."""

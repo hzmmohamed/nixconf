@@ -41,18 +41,22 @@ def _confirm(prompt: str, yes: bool) -> bool:
 def serve(cfg):
     from .api import MetricsServer, Server
     from .admin import AdminServer
+    from .derive import DeriveWorker
     from .service import Brain
     from .worker import Worker
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     brain = Brain(cfg)
-    worker = Worker(brain)
+    workers = [Worker(brain)]
+    if cfg.analysis_enabled:
+        workers.append(DeriveWorker(brain))
     servers = [Server((cfg.listen_host, cfg.listen_port), brain), AdminServer(cfg.admin_socket, brain)]
     if cfg.metrics_port:
         servers.append(MetricsServer((cfg.metrics_host, cfg.metrics_port), brain))
     for s in servers:
         threading.Thread(target=s.serve_forever, daemon=True).start()
-    worker.start()
+    for w in workers:
+        w.start()
     logging.getLogger("diary_brain").info(
         "listening on %s:%d (%s); ingest run %s", cfg.listen_host, cfg.listen_port, brain.recipient_id, brain.ingest_run
     )
@@ -62,7 +66,8 @@ def serve(cfg):
     done.wait()
     for s in servers:
         s.shutdown()
-    worker.stop()
+    for w in workers:
+        w.stop()
     brain.close()
     return 0
 
