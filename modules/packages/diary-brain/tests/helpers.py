@@ -8,6 +8,7 @@ Run from the repo root:
 """
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -252,3 +253,39 @@ class ScriptedLoader:
     def __call__(self, path, device, compute_type):
         self.loads += 1
         return self.model
+
+
+# --- a fake llama-swap --------------------------------------------------------
+
+
+class FakeLlm:
+    """Stands in for llm.LlamaSwap: chat_json pops [answers] (raising the exceptions among
+    them), and equal texts embed to equal unit vectors."""
+
+    def __init__(self, answers=(), running_models=(), identities=None, dim=1024):
+        self.answers = list(answers)
+        self.running_models = list(running_models)
+        self.identities = dict(identities or {})
+        self.dim = dim
+
+    def chat_json(self, model, messages, schema):
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def embed(self, model, texts):
+        import numpy as np
+
+        vectors = []
+        for text in texts:
+            seed = int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big")
+            v = np.random.default_rng(seed).standard_normal(self.dim)
+            vectors.append((v / np.linalg.norm(v)).tolist())
+        return vectors
+
+    def running(self):
+        return list(self.running_models)
+
+    def identity(self, model):
+        return self.identities[model]
