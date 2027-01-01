@@ -398,6 +398,66 @@ class ArrProfiles(Tmp):
         self.assertEqual(len(profiles), 8)
 
 
+class Sizes(unittest.TestCase):
+    WANT = [{"name": "WEBDL-1080p", "min": 8, "max": 22.7, "preferred": 13.6}, {"name": "WEBDL-720p", "min": 4, "max": 22.7, "preferred": 13.6}]
+
+    @staticmethod
+    def item(name, mn, mx, pref):
+        return {"quality": {"name": name}, "minSize": mn, "maxSize": mx, "preferredSize": pref, "items": []}
+
+    def sonarr(self, sizes_1080, sizes_720=(4, 22.7, 13.6)):
+        # Sonarr 5: sizes on the profile's items, nested in groups.
+        profile = {
+            "name": "WEB-1080p",
+            "items": [
+                {"name": "1080p", "items": [self.item("WEBDL-1080p", *sizes_1080), self.item("WEBRip-1080p", 0, None, None)]},
+                {"name": "720p", "items": [self.item("WEBDL-720p", *sizes_720)]},
+            ],
+        }
+        return Fake({("GET", "/api/v5/qualityprofile"): [{"name": "Other", "items": []}, profile]})
+
+    def cfg(self, **sonarr):
+        return {"sizes": {"sonarr": dict({"url": "http://s", "api_key_env": "K", "profile": "WEB-1080p", "profile_api": "/api/v5", "qualities": self.WANT}, **sonarr)}}
+
+    def test_profile_sizes_in_place(self):
+        fake = self.sonarr((8, 22.7, 13.6))
+        self.assertEqual(ms.run_sizes(self.cfg(), fake, {"K": "k"}), [])
+        self.assertEqual(fake.calls[0][4], {"X-Api-Key": "k"})
+        self.assertEqual([c for c in fake.calls if c[0] != "GET"], [])
+
+    def test_guide_sizes_left_fail(self):
+        # What Sonarr held when the caps were set only instance-wide.
+        fake = self.sonarr((15, 1000, None))
+        self.assertEqual(
+            ms.run_sizes(self.cfg(), fake, {"K": "k"}),
+            ["sonarr: WEBDL-1080p: min 15, want 8", "sonarr: WEBDL-1080p: max 1000, want 22.7", "sonarr: WEBDL-1080p: preferred unlimited, want 13.6"],
+        )
+
+    def test_missing_profile_or_quality_fails(self):
+        self.assertEqual(ms.run_sizes(self.cfg(profile="Gone"), self.sonarr((8, 22.7, 13.6)), {"K": "k"}), ["sonarr: sizes unreadable: HTTP 0: quality profile 'Gone' missing"])
+        cfg = self.cfg(qualities=self.WANT + [{"name": "Bluray-1080p", "min": 8, "max": 22.7, "preferred": 13.6}])
+        self.assertEqual(ms.run_sizes(cfg, self.sonarr((8, 22.7, 13.6)), {"K": "k"}), ["sonarr: Bluray-1080p: no size held"])
+
+    def test_unreachable_or_no_key_fails(self):
+        self.assertEqual(len(ms.run_sizes(self.cfg(), Fake({}), {"K": "k"})), 1)
+        self.assertEqual(len(ms.run_sizes(self.cfg(), self.sonarr((8, 22.7, 13.6)), {})), 1)
+
+    def test_radarr_global_definitions(self):
+        defs = [dict(self.item("WEBDL-1080p", 8, 34.1, 20.4), title="WEBDL-1080p"), dict(self.item("Remux-1080p", 0, None, None))]
+        fake = Fake({("GET", "/api/v3/qualitydefinition"): defs})
+        want = [{"name": "WEBDL-1080p", "min": 8, "max": 34.1, "preferred": 20.4}]
+        cfg = {"sizes": {"radarr": {"url": "http://r", "api_key_env": "K", "qualities": want}}}
+        self.assertEqual(ms.run_sizes(cfg, fake, {"K": "k"}), [])
+        want[0]["max"] = 30
+        self.assertEqual(ms.run_sizes(cfg, fake, {"K": "k"}), ["radarr: WEBDL-1080p: max 34.1, want 30"])
+
+    def test_main_exit_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "c.json"
+            path.write_text(json.dumps({}))
+            self.assertEqual(ms.main(["sizes", "--config", str(path)]), 0)
+
+
 class Lidarr(Tmp):
     API = "/api/v1"
 
