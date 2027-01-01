@@ -536,6 +536,7 @@
     <string name="diary_review_note_gpu">%1$s is waiting for the GPU on %2$s. Its suggestions and mood guess show here when it’s done.</string>
     <string name="diary_review_note_failed">%2$s couldn’t read %1$s. It’s listed without suggestions.</string>
     <string name="diary_review_note_reading">%1$s is being read on %2$s.</string>
+    <string name="diary_review_names_unreadable">Your kept and dropped names can’t be read right now, so suggestions show as new.</string>
     <string name="diary_review_offline">%s isn’t reachable. This is what the phone already has; nothing is lost.</string>
     <string name="diary_review_add_to_it">Add to it</string>
     <string name="diary_review_play_sentence">Play this sentence</string>

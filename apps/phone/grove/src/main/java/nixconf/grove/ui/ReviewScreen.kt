@@ -569,12 +569,14 @@ private fun ReviewPage(
         }
     }
 
-    if (offline || view.notes.isNotEmpty()) {
+    if (offline || readOnly || view.notes.isNotEmpty()) {
         Column(
             Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.m),
             verticalArrangement = Arrangement.spacedBy(Space.s),
         ) {
             if (offline) Banner(stringResource(R.string.diary_review_offline, brain), Tone.Info, icon = CoreR.drawable.ic_cloud_off)
+            // names.pdy is there but won't open: nothing is saved over it, so ✓ and ✕ are gone.
+            if (readOnly) Banner(stringResource(R.string.diary_review_names_unreadable), Tone.Warning)
             for (note in view.notes) {
                 val at = ReviewText.dayTime(Instant.ofEpochMilli(note.entry.recordedAt).atZone(ZoneId.of(note.entry.zone)), is24, locale)
                 when (note.note) {
