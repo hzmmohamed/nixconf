@@ -657,7 +657,7 @@ class Database:
                    WHERE state = 'done'""",
                 (entry_id, run_id, kind, source_etag, now, deferred_since, now, now),
             ).rowcount
-            if inserted:
+            if inserted and kind == "analyse":  # the analysis status is in the feed; the index is not
                 self._touch(c, entry_id, now)
             return bool(inserted)
 

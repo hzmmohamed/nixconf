@@ -430,6 +430,16 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual([(eid, 1)], [(hit["entry_id"], hit["sentence_idx"]) for hit in hits])
         self.assertEqual([etag_a], [r[0] for r in self.h.db.conn.execute("SELECT source_etag FROM index_entries WHERE entry_id = ?", (eid,))])
 
+    def test_only_analysis_jobs_move_the_feed(self):
+        eid = self.h.transcribed()
+        self.h.derive_all()
+        seq = lambda: self.h.db.entry(eid)["seq"]  # noqa: E731
+        before = seq()
+        self.assertTrue(self.h.db.enqueue_derive(eid, self.h.db.active_run("index"), "index", '"other.1"', self.h.clock()))
+        self.assertEqual(before, seq())  # the index is not in the feed
+        self.assertTrue(self.h.db.enqueue_derive(eid, self.h.db.active_run("analyse"), "analyse", '"other.1"', self.h.clock()))
+        self.assertGreater(seq(), before)  # the analysis status is
+
     def test_backing_off_transcription_does_not_hold_analysis(self):
         self.h.model.fail = RuntimeError("synthetic failure")
         self.h.upload()
