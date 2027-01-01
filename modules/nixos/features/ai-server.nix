@@ -287,8 +287,11 @@
             # --cache-ram 0 (no prompt cache in host RAM), --no-cache-prompt
             # (no reuse of the slot's previous prompt), no context checkpoints
             # (llama.cpp 1.2.0 takes 0: server-context.cpp makes none), no
-            # n-gram drafting, and the default log level, which never prints
-            # prompts. One slot.
+            # n-gram drafting, no /slots endpoint (--no-slots: it shows a
+            # slot's prompt; GET /props, which diary-brain reads for the
+            # model's identity, stays), and the default log level, which never
+            # prints prompts. One slot. Unloaded after 5 idle minutes (ttl),
+            # not globalTTL's hour: it holds ~7 GB of VRAM the chat models want.
             "diary:9b" =
               mkModel 8019 ([
                   "-hf unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL"
@@ -300,13 +303,17 @@
                   "--threads 14"
                   "--reasoning off"
                   "--no-cache-prompt"
+                  "--no-slots"
                 ]
                 ++ chatFlagsWith {
                   spec = [];
                   cacheRam = 0;
                   checkpoints = 0;
                 })
-              // {unlisted = true;};
+              // {
+                unlisted = true;
+                ttl = 300;
+              };
             # OpenCode `qwen-moe`, LibreChat's large model. Qwen3.6-35B-A3B
             # (2026-04) replaces Qwen3.5-35B-A3B at the same size: SWE-bench
             # Verified 73.4 vs 70.0, Terminal-Bench 2.0 51.5 vs 40.5 (model card).
@@ -390,6 +397,8 @@
             # any Qdrant collection is filled. Each input must fit one ubatch
             # (1024 tokens: chunk diary text below that). On the CPU (onCpu),
             # ~1.8 GB of RAM; on the GPU this sizing took 1.6 GB of VRAM.
+            # Diary text goes through it (diary-brain's index): no prompt cache
+            # (--cache-ram 0) and no /slots endpoint, as for diary:9b.
             "qwen3-embedding:0.6b" =
               mkModel 8015 [
                 "-hf Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
@@ -400,6 +409,8 @@
                 "--batch-size 1024"
                 "--ubatch-size 1024"
                 "--threads 6"
+                "--cache-ram 0"
+                "--no-slots"
               ]
               // onCpu;
             # /v1/rerank for search results. ggml-org's conversion carries the
@@ -415,6 +426,7 @@
                 "--batch-size 1024"
                 "--ubatch-size 1024"
                 "--threads 6"
+                "--cache-ram 0"
               ]
               // onCpu;
           };

@@ -33,8 +33,10 @@
 # SWAYSOCK in the user manager, distinct device ids, no ActivityWatch units.
 #
 # diary-llm-privacy: peacelily's llama-swap keeps no request or response
-# bodies, and diary:9b (diary text goes through it) has no prompt cache and no
-# verbose or on-disk option on any entry (design 2027-01-01 §5.4a).
+# bodies; diary:9b (diary text goes through it) has no prompt cache, no
+# checkpoints, drafting or /slots, one slot and a short ttl; the embedder has
+# no prompt cache or /slots; no entry has a verbose or on-disk option (design
+# 2027-01-01 §5.4a).
 {
   lib,
   self,
@@ -203,18 +205,38 @@
     llmPrivacyAsserts = let
       s = self.nixosConfigurations.peacelily.config.services.llama-swap.settings;
       diary = s.models."diary:9b" or {};
+      embedder = s.models."qwen3-embedding:0.6b" or {};
       words = cmd: lib.filter (w: w != "") (lib.splitString " " (lib.replaceStrings ["\n" "\t"] [" " " "] cmd));
       # Prompts in the log, or slots/caches on disk.
       banned = ["-v" "--verbose" "--log-verbose" "-lv" "--verbosity" "--log-verbosity" "--log-prompts-dir" "--slot-save-path" "--cache-disk"];
       leaky = lib.filterAttrs (_: m: lib.intersectLists banned (words m.cmd) != []) s.models;
-      has = flag: lib.hasInfix " ${flag} " " ${lib.concatStringsSep " " (words (diary.cmd or ""))} ";
+      # "[flag] [value]" ([value] null: the flag alone) is in [m]'s command,
+      # and no other use of the flag (a later one would win): [names] are all
+      # of its llama-server spellings, the first the one expected.
+      sets = m: names: value: let
+        w = words (m.cmd or "");
+      in
+        lib.hasInfix " ${lib.concatStringsSep " " ([(lib.head names)] ++ lib.optional (value != null) value)} " " ${lib.concatStringsSep " " w} "
+        && lib.count (x: lib.elem x names) w == 1;
+      has = m: flag: lib.elem flag (words (m.cmd or ""));
+      # llama-server reads any flag from LLAMA_ARG_*; the slots debug env
+      # puts prompts in /slots.
+      badEnv = lib.filter (e: lib.hasPrefix "LLAMA_ARG_" e || lib.hasPrefix "LLAMA_SERVER_SLOTS_DEBUG" e) (diary.env or []);
       checks = {
         "captureBuffer must be 0 (request/response capture off)" = (s.captureBuffer or null) == 0;
         "logRequests must be false" = (s.logRequests or null) == false;
         "diary:9b must exist" = diary ? cmd;
-        "diary:9b must run with --cache-ram 0" = has "--cache-ram 0";
-        "diary:9b must run with --no-cache-prompt" = has "--no-cache-prompt";
+        "diary:9b must run with --cache-ram 0" = sets diary ["--cache-ram" "-cram"] "0";
+        "diary:9b must run with --no-cache-prompt" = has diary "--no-cache-prompt";
+        "diary:9b must run with --ctx-checkpoints 0" = sets diary ["--ctx-checkpoints" "-ctxcp" "--swa-checkpoints"] "0";
+        "diary:9b must run with --parallel 1" = sets diary ["--parallel" "-np"] "1";
+        "diary:9b must run without --spec-type (no drafting)" = !(has diary "--spec-type");
+        "diary:9b must run with --no-slots" = sets diary ["--no-slots" "--slots"] null;
+        "diary:9b must have no LLAMA_ARG_* or LLAMA_SERVER_SLOTS_DEBUG env (${toString badEnv})" = badEnv == [];
+        "diary:9b must unload within 300 s idle (0 < ttl <= 300)" = (diary.ttl or 0) > 0 && diary.ttl <= 300;
         "diary:9b must be unlisted" = (diary.unlisted or false) == true;
+        "qwen3-embedding:0.6b must run with --cache-ram 0" = sets embedder ["--cache-ram" "-cram"] "0";
+        "qwen3-embedding:0.6b must run with --no-slots" = sets embedder ["--no-slots" "--slots"] null;
         "no model may log prompts or write slots/cache to disk (${toString (lib.attrNames leaky)})" = leaky == {};
       };
     in
