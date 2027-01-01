@@ -33,12 +33,15 @@ class TextFoldTest(unittest.TestCase):
         self.assertEqual(fts_query("NEAR -x"), '"near" AND "x"')
         self.assertEqual(fts_query('5"6'), '"5""6"')
         self.assertEqual(fts_query("a\x00b"), '"a" AND "b"')
+        self.assertEqual(fts_query("a\ud800b \udfff"), '"a" AND "b"')  # lone surrogates can't be bound
         self.assertIsNone(fts_query("  ?! "))
         self.assertIsNone(fts_query(""))
 
     def test_fts_query_also_tries_the_arabic_article(self):
         self.assertEqual(fts_query("مدرسة"), '("مدرسه" OR "المدرسه")')
-        self.assertEqual(fts_query("المدرسة"), '"المدرسه"')
+        self.assertEqual(fts_query("المدرسة"), '("المدرسه" OR "الالمدرسه")')
+        # "ال" after folding need not be the article: ألوان (colours) folds to الوان.
+        self.assertEqual(fts_query("ألوان"), '("الوان" OR "الالوان")')
 
 
 class SearchTest(unittest.TestCase):
@@ -81,9 +84,16 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self._hits("market"), [(ENTRY, 1)])
         self.assertEqual(self._hits("market مدرسه"), [])  # AND-joined, per sentence
 
+    def test_fts_finds_article_on_words_that_fold_to_al(self):
+        sentences = ["شفت الألوان في السوق"]
+        self._save(self._transcribe(ENTRY, sentences), sentences)
+        for q in ("ألوان", "الوان", "الألوان"):
+            with self.subTest(q=q):
+                self.assertEqual(self._hits(q), [(ENTRY, 0)])
+
     def test_fts_hostile_queries_never_raise(self):
         self._save(self._transcribe(ENTRY, SENTENCES), SENTENCES)
-        for q in ("", "  ?! ", '"', '"*', "*", "-", "(", "^", "NEAR", "AND OR NOT", "text:market", "a\x00b", "w " * 3000):
+        for q in ("", "  ?! ", '"', '"*', "*", "-", "(", "^", "NEAR", "AND OR NOT", "text:market", "a\x00b", "a\ud800b", "w " * 3000):
             with self.subTest(q=q[:20]):
                 self.assertEqual(self._hits(q), [])
         self.assertEqual(self._hits('"Market*'), [(ENTRY, 1)])
