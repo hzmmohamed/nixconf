@@ -384,11 +384,13 @@ class DeriveTest(unittest.TestCase):
         new = self.h.brain.derive_runs["index"]
         self.assertEqual(["failed", "failed"], [j["state"] for j in self.h.jobs("index") if j["run_id"] == new])
         self.assertEqual(old, self.h.db.active_run("index"))
+        self.assertEqual({"run_id": new, "missing": 2}, self.h.brain.admin_status()["index_pending"])
         self.h.llm.embed_down = False  # the embedder is back
         self.h.clock.now += 300_000
         self.h.derive_all()
         self.assertEqual(new, self.h.db.active_run("index"))
         self.assertEqual(set(entries), {r["entry_id"] for r in self.h.db.embedding_rows(new)})
+        self.assertIn('diary_brain_derive_revived_total{kind="index"} 2', self.h.brain.metrics.render({}))
 
     def test_fts_finds_new_entry_during_reembed(self):
         entries, old = self._reembed_pending()

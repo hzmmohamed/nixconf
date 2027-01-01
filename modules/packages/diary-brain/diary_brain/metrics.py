@@ -18,7 +18,8 @@ class Metrics:
             self.counters[key] = self.counters.get(key, 0) + value
 
     def render(self, gauges: dict) -> str:
-        """[gauges]: name -> value, or name -> {label_value: value} for a `state`-labelled gauge."""
+        """[gauges]: name -> value, or name -> {labels: value}, where labels is a `state` label's value
+        or a tuple of (name, value) pairs."""
         lines = []
         with self.lock:
             counters = dict(self.counters)
@@ -34,7 +35,8 @@ class Metrics:
             lines.append(f"# TYPE {name} gauge")
             if isinstance(value, dict):
                 for label, v in sorted(value.items()):
-                    lines.append(f'{name}{{state="{label}"}} {_num(v)}')
+                    labels = label if isinstance(label, tuple) else (("state", label),)
+                    lines.append(f"{name}{_labels(labels)} {_num(v)}")
             else:
                 lines.append(f"{name} {_num(value)}")
         return "\n".join(lines) + "\n"

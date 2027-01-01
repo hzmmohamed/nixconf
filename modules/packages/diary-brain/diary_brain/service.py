@@ -22,6 +22,9 @@ MAX_NAME = 64
 MAX_QUERY_CHARS = 512
 SEARCH_MODES = ("fts", "semantic", "both")
 DERIVE_KINDS = ("index", "analyse")
+DERIVE_STATES = ("queued", "deferred", "running", "failed")
+# What a run holds, by its kind (`runs`).
+RUN_COUNTS = {"transcribe": "transcripts", "analyse": "analyses", "index": "index_entries"}
 INDEX_PARAMS = {"chunking": 1}  # bump when search.chunks or what is embedded changes
 
 
@@ -591,8 +594,21 @@ class Brain:
             "active_run": self.db.active_run(),
             "model_loaded": self.transcriber.loaded,
             "jobs": self.db.job_counts(),
+            "derive": self._derive_counts(),
+            "index_pending": self._pending_index(),
             **self.db.counts(),
         }
+
+    def _derive_counts(self) -> dict:
+        counts = self.db.derive_counts()
+        return {kind: {state: counts.get((kind, state), 0) for state in DERIVE_STATES} for kind in DERIVE_KINDS}
+
+    def _pending_index(self) -> dict | None:
+        """The index run that isn't serving search yet, and how many entries it still lacks."""
+        run_id = self.derive_runs.get("index") or self.db.newest_run("index")
+        if run_id is None or run_id == self.db.active_run("index"):
+            return None
+        return {"run_id": run_id, "missing": self.db.unindexed(run_id)}
 
     def admin_enrol_list(self):
         return [_enrol_json(r) for r in self.db.pending_enrolments(self.clock())]
@@ -630,13 +646,14 @@ class Brain:
         return [
             {
                 "run_id": r["run_id"],
+                "kind": r["kind"],
                 "model": r["model"],
                 "model_id": r["model_id"],
                 "created_at": r["created_at"],
                 "note": r["note"],
                 "active": bool(r["active"]),
                 "ingest": r["run_id"] == self.ingest_run,
-                "transcripts": r["transcripts"],
+                RUN_COUNTS[r["kind"]]: r["done"],
                 "pending": r["pending"],
             }
             for r in self.db.runs()
@@ -650,16 +667,56 @@ class Brain:
             self.wake_derive()
         return {"active": run_id}
 
-    def admin_rerun(self, model: str, date_from: str | None = None, date_to: str | None = None, note: str | None = None):
-        """A new run over every entry (or those recorded in [date_from, date_to], UTC days)."""
-        if model not in self.config.models:
-            raise ValueError(f"model {model!r} is not configured (have: {', '.join(sorted(self.config.models))})")
+    def admin_rerun(
+        self,
+        model: str | None = None,
+        kind: str = "transcribe",
+        date_from: str | None = None,
+        date_to: str | None = None,
+        note: str | None = None,
+    ):
+        """A new [kind] run over every entry (or those recorded in [date_from, date_to], UTC days).
+        [model] is for transcription; analysis and index runs take what llama-swap serves now."""
+        if kind not in db.KINDS:
+            raise ValueError(f"unknown run kind {kind!r}")
         from_ms = _day_ms(date_from) if date_from else None
         to_ms = _day_ms(date_to) + 86_400_000 if date_to else None
+        if kind != "transcribe":
+            if model is not None:
+                raise ValueError("a model is only for transcribe")
+            return self._rerun_derive(kind, from_ms, to_ms, note)
+        if model is None:
+            raise ValueError("transcribe needs a model")
+        if model not in self.config.models:
+            raise ValueError(f"model {model!r} is not configured (have: {', '.join(sorted(self.config.models))})")
         now = self.clock()
         run_id = self.db.create_run(model, self.transcriber.model_id(model), self.transcriber.params(model), note, now)
         queued = sum(self.db.enqueue(r["entry_id"], run_id, r["audio_sha256"], now) for r in self.db.entries_for_run(from_ms, to_ms))
         self.wake()
+        return {"run_id": run_id, "queued": queued}
+
+    def _rerun_derive(self, kind: str, from_ms: int | None, to_ms: int | None, note: str | None) -> dict:
+        """An index run serves search only once it holds every entry, so the backlog pass queues
+        the ones outside the dates too."""
+        if not self.config.analysis_enabled:
+            raise ValueError("analysis is not enabled")
+        model = self.derive_model(kind)
+        try:
+            model_id = self.llm.identity(model)
+        except LlmError as e:
+            raise ValueError(f"llama-swap is not answering ({type(e).__name__})") from None
+        now = self.clock()
+        run_id = self.db.create_run(model, model_id, self.derive_params(kind), note, now, kind=kind)
+        self.derive_runs[kind] = run_id
+        queued = 0
+        for r in self.db.entries_for_run(from_ms, to_ms):
+            served = self.db.served_transcript(r["entry_id"])
+            if served is None:
+                continue
+            self.db.supersede_derive(r["entry_id"], run_id, kind)
+            queued += self.db.enqueue_derive(r["entry_id"], run_id, kind, db.transcript_etag(served), now)
+        self.backlog_due.add(kind)
+        self.wake_derive()
         return {"run_id": run_id, "queued": queued}
 
     def admin_jobs(self):
@@ -692,6 +749,9 @@ class Brain:
         jobs.update({k: v for k, v in self.db.job_counts().items() if k != "done"})
         return {
             "diary_brain_jobs": jobs,
+            "diary_brain_derive_jobs": {
+                (("kind", kind), ("state", state)): n for kind, states in self._derive_counts().items() for state, n in states.items()
+            },
             "diary_brain_entries": counts["entries"],
             "diary_brain_transcripts": counts["transcripts"],
             "diary_brain_devices": counts["devices"],

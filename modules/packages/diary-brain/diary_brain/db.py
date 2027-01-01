@@ -439,11 +439,14 @@ class Database:
     # --- runs ---------------------------------------------------------------
 
     def ensure_run(self, model: str, model_id: str, params: dict, now: int, kind: str = "transcribe") -> str:
-        """The [kind] run for this model and parameters (created if new); activated if no run of the kind is active."""
+        """The [kind] run for this model and parameters (created if new); activated if no run of the kind is active.
+        Of several (after `rerun`), derive work goes to the newest; transcription keeps its first."""
+        order = "ASC" if kind == "transcribe" else "DESC"
         params_json = json.dumps(params, sort_keys=True)
         with self.tx() as c:
             row = c.execute(
-                "SELECT run_id FROM runs WHERE kind = ? AND model_id = ? AND params = ? ORDER BY created_at LIMIT 1", (kind, model_id, params_json)
+                f"SELECT run_id FROM runs WHERE kind = ? AND model_id = ? AND params = ? ORDER BY rowid {order} LIMIT 1",
+                (kind, model_id, params_json),
             ).fetchone()
             run_id = row[0] if row else self._insert_run(c, model, model_id, params_json, "ingest", now, kind)
             if not c.execute("SELECT 1 FROM runs WHERE kind = ? AND active = 1", (kind,)).fetchone():
@@ -469,12 +472,24 @@ class Database:
             return self.conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
 
     def runs(self):
+        """Every run, with `done` (the results it holds: transcripts, analyses or index entries, by
+        its kind) and `pending` (its jobs still to run)."""
         with self.lock:
+            # A run has rows in its own kind's tables only, so the sums pick that kind's count.
             return self.conn.execute(
-                """SELECT r.*, (SELECT count(*) FROM transcripts t WHERE t.run_id = r.run_id) AS transcripts,
-                          (SELECT count(*) FROM jobs j WHERE j.run_id = r.run_id AND j.state IN ('queued', 'running')) AS pending
+                """SELECT r.*,
+                          (SELECT count(*) FROM transcripts t WHERE t.run_id = r.run_id)
+                          + (SELECT count(*) FROM analyses a WHERE a.run_id = r.run_id)
+                          + (SELECT count(*) FROM index_entries i WHERE i.run_id = r.run_id) AS done,
+                          (SELECT count(*) FROM jobs j WHERE j.run_id = r.run_id AND j.state IN ('queued', 'running'))
+                          + (SELECT count(*) FROM derive_jobs d WHERE d.run_id = r.run_id AND d.state IN ('queued', 'running')) AS pending
                    FROM runs r ORDER BY created_at"""
             ).fetchall()
+
+    def newest_run(self, kind: str):
+        with self.lock:
+            row = self.conn.execute("SELECT run_id FROM runs WHERE kind = ? ORDER BY rowid DESC LIMIT 1", (kind,)).fetchone()
+            return row[0] if row else None
 
     def active_run(self, kind: str = "transcribe"):
         with self.lock:
@@ -640,6 +655,23 @@ class Database:
             if inserted:
                 self._touch(c, entry_id, now)
             return bool(inserted)
+
+    def supersede_derive(self, entry_id: str, run_id: str, kind: str):
+        """Drops the entry's [kind] jobs not yet running in runs other than [run_id] (a rerun)."""
+        with self.tx() as c:
+            c.execute(
+                "DELETE FROM derive_jobs WHERE entry_id = ? AND kind = ? AND run_id != ? AND state IN ('queued', 'failed')",
+                (entry_id, kind, run_id),
+            )
+
+    def derive_counts(self) -> dict:
+        """{(kind, state): n} of the unfinished derive jobs; `deferred` is a queued job that has been put off."""
+        with self.lock:
+            rows = self.conn.execute(
+                """SELECT kind, CASE WHEN state = 'queued' AND deferred_since IS NOT NULL THEN 'deferred' ELSE state END AS shown, count(*)
+                   FROM derive_jobs WHERE state != 'done' GROUP BY kind, shown"""
+            ).fetchall()
+        return {(r[0], r[1]): r[2] for r in rows}
 
     def claim_derive(self, now: int, kinds: tuple[str, ...]):
         """The next due derive job of one of [kinds], now `running`. The entry is not touched:

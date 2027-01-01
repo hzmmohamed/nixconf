@@ -53,6 +53,28 @@ class CliTest(unittest.TestCase):
         self.assertEqual(0, rc)
         self.assertIn("enrolled " + body["device_id"], out)
 
+    def test_cli_rerun_requires_model_for_transcribe(self):
+        for argv in (("rerun",), ("rerun", "--kind", "transcribe"), ("rerun", "--kind", "index", "--model", "fake-model")):
+            with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()):
+                self.run_cli(*argv)
+            self.assertEqual(2, e.exception.code, argv)
+        rc, out = self.run_cli("rerun", "--model", "fake-model-2")
+        self.assertEqual(0, rc)
+        self.assertIn("runs activate", out)
+
+    def test_cli_derive_status_runs_and_rerun(self):
+        self.h.brain.config.analysis_enabled = True
+        rc, out = self.run_cli("rerun", "--kind", "analyse")
+        self.assertIn("runs activate", out)
+        rc, out = self.run_cli("rerun", "--kind", "index")
+        self.assertIn("once it holds every entry", out)
+        rc, out = self.run_cli("runs")
+        self.assertIn("analyse", out)
+        self.assertIn("0 analyses, 0 pending", out)
+        self.assertIn("0 index entries, 0 pending", out)
+        rc, out = self.run_cli("status")
+        self.assertIn("analyse jobs: 0 queued, 0 deferred, 0 running, 0 failed", out)
+
     def test_not_running(self):
         self.h.admin.shutdown()
         self.h.admin.server_close()
