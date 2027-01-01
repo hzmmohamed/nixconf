@@ -136,6 +136,8 @@ private const val GALLERY_PICK_MAX = 10
  * Photos (mockup A "Entry"): a strip above the chips, with an Add tile (Camera or Gallery);
  * without photos, an "Add photo" chip. A photo opens full screen ([PhotoViewer]), where it
  * can be removed; the camera ([CameraScreen]) takes the whole screen while it is up.
+ * Opened at [atMs] (a search hit's sentence), a recording plays from there once, with that
+ * sentence on the tint plate and kept in view; a typed entry ignores it.
  */
 @Composable
 internal fun EntryScreen(
@@ -146,6 +148,7 @@ internal fun EntryScreen(
     onBack: () -> Unit,
     onHidden: () -> Unit,
     onRequestUnlock: () -> Unit,
+    atMs: Long? = null,
 ) {
     var loadState by remember { mutableStateOf<EntryLoadState>(EntryLoadState.Loading) }
     var readEntry by remember { mutableStateOf<EntryStore.ReadEntry?>(null) }
@@ -205,6 +208,18 @@ internal fun EntryScreen(
 
     DisposableEffect(Unit) {
         onDispose { player?.release() } // signals the decode thread; never joins (review #6)
+    }
+
+    // Opened at a sentence: play from it, once (not again after a stop or a rotation).
+    var cued by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(player) {
+        val p = player ?: return@LaunchedEffect
+        val at = atMs ?: return@LaunchedEffect
+        val entry = entrySnapshot ?: return@LaunchedEffect
+        if (cued || entry.kind == Kind.typed || entry.codec == null) return@LaunchedEffect
+        cued = true
+        p.seekTo(at)
+        p.play()
     }
 
     // Each listed photo's thumbnail, decrypted and decoded in memory, one at a time. A file

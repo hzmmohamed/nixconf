@@ -314,6 +314,8 @@ private fun Root(app: GroveServices, activity: DiaryActivity, openRequest: Mutab
     var keyLostDismissed by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    // Search's query, filters and hits, above its page so Back from a hit's entry finds them.
+    val search = remember { SearchSession() }
     fun reload() {
         reloadToken++
     }
@@ -326,6 +328,8 @@ private fun Root(app: GroveServices, activity: DiaryActivity, openRequest: Mutab
     fun back() {
         val next = PageStack.pop(stack)
         if (next == stack) return
+        // Leaving Search drops what it found (decrypted), so it opens afresh next time.
+        if (stack.last() == Page.Search) search.clear()
         pages.removeState(stack.last().encode())
         stack = next
         // What was changed up there (a mood, a new typed entry) shows on the way back.
@@ -376,7 +380,10 @@ private fun Root(app: GroveServices, activity: DiaryActivity, openRequest: Mutab
     // Leaving the screen drops every decrypted entry (the list; EntryScreen drops its own);
     // coming back reloads - silently within the key's 300 s auth window, Locked (with its
     // Unlock button) after it.
-    OnStopAndRestart(activity.lifecycle, onStop = { homeState = HomeLoadState.Loading }, onRestart = { reload() })
+    OnStopAndRestart(activity.lifecycle, onStop = {
+        homeState = HomeLoadState.Loading
+        search.clear()
+    }, onRestart = { reload() })
 
     // The single prompt owner for the whole Activity (R#2): every screen below asks for
     // unlock through requestUnlock()/onRequestUnlock, never by showing a prompt itself.
@@ -455,6 +462,7 @@ private fun Root(app: GroveServices, activity: DiaryActivity, openRequest: Mutab
                     onBack = ::back,
                     onHidden = { entryHidden(page.id) },
                     onRequestUnlock = ::requestUnlock,
+                    atMs = page.atMs,
                 )
                 // The once-only Do Not Disturb ask comes before the first capture of any kind.
                 is Page.Write -> QuietAccessGate(app.quiet) { WriteScreen(app, activity.lifecycle, about = page.about, onLeave = ::back) }
@@ -488,7 +496,16 @@ private fun Root(app: GroveServices, activity: DiaryActivity, openRequest: Mutab
                     onOpenEntry = { id, atMs -> open(Page.Entry(id, atMs)) },
                     onRequestUnlock = ::requestUnlock,
                 )
-                Page.Search -> SearchScreen(onBack = ::back)
+                Page.Search -> SearchScreen(
+                    app = app,
+                    session = search,
+                    lifecycle = activity.lifecycle,
+                    globalReload = reloadToken,
+                    onBack = ::back,
+                    onOpenEntry = { id, atMs -> open(Page.Entry(id, atMs)) },
+                    onSync = { open(Page.Sync) },
+                    onRequestUnlock = ::requestUnlock,
+                )
             }
         }
     }

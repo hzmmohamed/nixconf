@@ -555,4 +555,42 @@
     <string name="diary_review_drop">Drop</string>
     <string name="diary_review_keep">Keep</string>
     <string name="diary_review_dropped">Dropped %s</string>
+    <!-- Search (4A its own screen, 5B hits by entry). Every %s naming the brain is its label. -->
+    <string name="diary_search_placeholder">Search your diary</string>
+    <string name="diary_search_clear">Clear the search</string>
+    <string name="diary_search_any_time">Any time</string>
+    <string name="diary_search_last_7_days">Last 7 days</string>
+    <string name="diary_search_last_30_days">Last 30 days</string>
+    <string name="diary_search_last_12_months">Last 12 months</string>
+    <string name="diary_search_place">Place</string>
+    <string name="diary_search_person">Person</string>
+    <string name="diary_search_kind">Kind</string>
+    <string name="diary_search_mood">Mood</string>
+    <string name="diary_search_remove_filter">Remove the filter %s</string>
+    <string name="diary_search_count">%1$s in %2$s</string>
+    <plurals name="diary_search_sentences">
+        <item quantity="one">%d sentence</item>
+        <item quantity="other">%d sentences</item>
+    </plurals>
+    <plurals name="diary_search_words">
+        <item quantity="one">%d word</item>
+        <item quantity="other">%d words</item>
+    </plurals>
+    <string name="diary_search_meaning">≈ close in meaning</string>
+    <string name="diary_search_open_entry">Open the entry</string>
+    <string name="diary_search_words_only">Matching your exact words only: meaning search is off on %s right now.</string>
+    <string name="diary_search_offline_title">Search runs on %s</string>
+    <string name="diary_search_offline_body">%s isn’t reachable from here. Your entries still open from Home, and searches work again once it’s back.</string>
+    <string name="diary_search_try_again">Try again</string>
+    <string name="diary_search_sheet_body">Names you kept in a review. Dashed ones are still suggestions.</string>
+    <string name="diary_search_sheet_clear">Clear</string>
+    <plurals name="diary_search_show_entries">
+        <item quantity="one">Show %d entry</item>
+        <item quantity="other">Show %d entries</item>
+    </plurals>
+    <string name="diary_search_empty_title">Nothing found</string>
+    <string name="diary_search_empty_body">Try other words or fewer filters.</string>
+    <string name="diary_search_not_paired_title">Search runs on your diary-brain</string>
+    <string name="diary_search_not_paired_body">Pair Grove with it in Sync first.</string>
+    <string name="diary_search_open_sync">Open Sync</string>
 </resources>
