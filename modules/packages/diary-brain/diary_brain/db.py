@@ -657,6 +657,17 @@ class Database:
                 (match, run_id, limit),
             ).fetchall()
 
+    def embedding_rows(self, run_id: str):
+        """(entry_id, first_idx, vector) of the run's chunks, hidden entries left out."""
+        with self.lock:
+            return self.conn.execute(
+                """SELECT embeddings.entry_id, embeddings.first_idx, embeddings.vector FROM embeddings
+                   JOIN entries ON entries.entry_id = embeddings.entry_id
+                   WHERE embeddings.run_id = ? AND entries.hidden = 0
+                   ORDER BY embeddings.entry_id, embeddings.first_idx""",
+                (run_id,),
+            ).fetchall()
+
     def counts(self) -> dict:
         with self.lock:
             one = lambda q: self.conn.execute(q).fetchone()[0]  # noqa: E731

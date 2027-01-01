@@ -1,4 +1,4 @@
-"""Arabic folding and the full-text index. All sentences are made up."""
+"""Arabic folding, the full-text index, semantic search and rank fusion. All sentences are made up."""
 
 import os
 import shutil
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import helpers  # noqa: F401 - sys.path
 
-from diary_brain import db, textfold
+from diary_brain import db, search, textfold
 from diary_brain.textfold import fold, fts_query
 
 NOW = 1795000000000
@@ -42,6 +42,41 @@ class TextFoldTest(unittest.TestCase):
         self.assertEqual(fts_query("المدرسة"), '("المدرسه" OR "الالمدرسه")')
         # "ال" after folding need not be the article: ألوان (colours) folds to الوان.
         self.assertEqual(fts_query("ألوان"), '("الوان" OR "الالوان")')
+
+
+class ChunksTest(unittest.TestCase):
+    def test_chunks_join_short(self):
+        self.assertEqual(search.chunks([(0, "hi"), (1, "ok"), (2, "x" * 50)]), [(0, 1, "hi ok"), (2, 2, "x" * 50)])
+
+    def test_chunks_stay_within_max_and_never_split(self):
+        self.assertEqual(
+            search.chunks([(0, "aaaa"), (1, "bbbb"), (2, "cccc"), (3, "d" * 30)], min_chars=5, max_chars=9),
+            [(0, 1, "aaaa bbbb"), (2, 2, "cccc"), (3, 3, "d" * 30)],
+        )
+
+    def test_chunks_of_nothing(self):
+        self.assertEqual(search.chunks([]), [])
+
+
+class VectorTest(unittest.TestCase):
+    def test_from_blobs_normalises_rows(self):
+        matrix = search.from_blobs([search.to_blob([3.0, 4.0], dim=2), search.to_blob([0.0, 0.0], dim=2)], dim=2)
+        self.assertEqual(str(matrix.dtype), "float32")
+        self.assertEqual([[round(float(x), 6) for x in row] for row in matrix], [[0.6, 0.8], [0.0, 0.0]])
+
+    def test_wrong_size_raises(self):
+        for size in (0, 1023, 1025):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                search.to_blob([1.0] * size)
+        # Per blob: two wrong sizes that add up to two good ones must not pass.
+        with self.assertRaises(ValueError):
+            search.from_blobs([b"\x00" * 4 * 1023, b"\x00" * 4 * 1025])
+
+
+class RrfTest(unittest.TestCase):
+    def test_rrf_merges(self):
+        self.assertEqual(search.rrf([["a", "b"], ["b", "c"]]), ["b", "a", "c"])
+        self.assertEqual(search.rrf([[], []]), [])
 
 
 class SearchTest(unittest.TestCase):
@@ -140,6 +175,48 @@ class SearchTest(unittest.TestCase):
         self._transcribe(ENTRY, ["recorded again"], audio="a2")
         self.assertFalse(self._save(job, SENTENCES))
         self.assertEqual(self._index_counts(), [0, 0, 0])
+
+    def _embed_and_save(self, entry_id, sentences, llm):
+        chunks = search.chunks(list(enumerate(sentences)), min_chars=0)
+        vectors = llm.embed("embed", [text for _, _, text in chunks])
+        rows = [(first, last, search.to_blob(v)) for (first, last, _), v in zip(chunks, vectors)]
+        self.assertTrue(self.db.save_index(self._transcribe(entry_id, sentences), "embed@1", list(enumerate(sentences)), rows, NOW))
+
+    def _semantic(self, llm, query, limit=10):
+        return search.semantic(self.db, llm, "embed", self.run, query, limit)
+
+    def test_semantic_ranks_exact_text_first(self):
+        llm = helpers.FakeLlm()
+        self._embed_and_save(ENTRY, SENTENCES, llm)
+        self._embed_and_save(OTHER, ["a walk by the river"], llm)
+        hits = self._semantic(llm, SENTENCES[1])
+        self.assertEqual(hits[0][:2], (ENTRY, 1))
+        self.assertAlmostEqual(hits[0][2], 1.0, places=5)
+        self.assertEqual(len(hits), 3)
+        self.assertEqual([h[2] for h in hits], sorted((h[2] for h in hits), reverse=True))
+        self.assertEqual(self._semantic(llm, SENTENCES[1], limit=1), hits[:1])
+        self.assertEqual(search.semantic(self.db, llm, "embed", "another-run", "river", 10), [])
+
+    def test_semantic_skips_hidden(self):
+        llm = helpers.FakeLlm()
+        self._embed_and_save(ENTRY, SENTENCES, llm)
+        self.db.conn.execute("UPDATE entries SET hidden = 1")
+        self.assertEqual(self._semantic(llm, SENTENCES[0]), [])
+
+    def test_semantic_blank_query(self):
+        llm = helpers.FakeLlm()
+        self._embed_and_save(ENTRY, SENTENCES, llm)
+        for q in ("", "  ?! "):
+            with self.subTest(q=q):
+                self.assertEqual(self._semantic(llm, q), [])
+
+    def test_semantic_rejects_another_dimension(self):
+        self._embed_and_save(ENTRY, SENTENCES, helpers.FakeLlm())
+        with self.assertRaises(ValueError):  # the query's embedder
+            self._semantic(helpers.FakeLlm(dim=768), "river")
+        self.db.conn.execute("UPDATE embeddings SET vector = ?", (b"\x00" * 4 * 768,))
+        with self.assertRaises(ValueError):  # the stored rows
+            self._semantic(helpers.FakeLlm(), "river")
 
     def test_purged_words_leave_the_fts_segments(self):
         keep, gone = ["a walk by the river"], ["qzxplum jam"]
