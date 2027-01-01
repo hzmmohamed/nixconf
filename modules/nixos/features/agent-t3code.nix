@@ -360,6 +360,13 @@
     # on NixOS. T3 only checks that the versioned path is an executable file,
     # so point it at nixpkgs Chromium (same major). The version is read from
     # the bundle so a T3 bump keeps working.
+    waitTailscale = pkgs.writeShellScript "t3code-wait-tailscale" ''
+      for _ in $(seq 60); do
+        tailscale serve status --json >/dev/null 2>&1 && exit 0
+        sleep 1
+      done
+      echo "tailscaled not answering after 60 s: T3 starts, Serve may stay off" >&2
+    '';
     browserLink = pkgs.writeShellApplication {
       name = "t3code-browser-link";
       runtimeInputs = [pkgs.coreutils pkgs.gnugrep pkgs.gnused];
@@ -796,7 +803,16 @@
               X-Restart-Triggers = ["${policyFile}"];
             };
             Service = {
-              ExecStartPre = lib.mkIf cfg.browser.enable ["-${lib.getExe browserLink}"];
+              # Serve is set up by `t3 serve` itself, once, at start: at boot it
+              # ran before tailscaled answered ("current routes could not be
+              # read"), left Serve off, and a stale route kept :443 (peacelily,
+              # 2027-01-01). Wait (at most 60 s) until tailscaled answers.
+              ExecStartPre = let
+                pre =
+                  lib.optional cfg.browser.enable "-${lib.getExe browserLink}"
+                  ++ lib.optional cfg.server.tailscaleServe "${waitTailscale}";
+              in
+                lib.mkIf (pre != []) pre;
               ExecStart = lib.concatStringsSep " " (
                 [
                   t3
