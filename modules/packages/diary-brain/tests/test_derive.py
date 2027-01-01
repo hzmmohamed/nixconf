@@ -13,7 +13,6 @@ from diary_brain import db, sealed
 from diary_brain.derive import DeriveWorker
 from diary_brain.llm import LlmError
 from diary_brain.service import Brain
-from diary_brain.transcribe import Transcriber
 from diary_brain.worker import Worker
 
 # Failures are logged as warnings; keep them out of the test output (assertLogs still sees them).
@@ -54,7 +53,7 @@ class Harness:
 
     def open(self):
         c = self.env.config
-        transcriber = Transcriber(c.models, c.device, c.compute_type, c.idle_unload_s, loader=helpers.ScriptedLoader(self.model))
+        transcriber = helpers.IdleTranscriber(c.models, c.device, c.compute_type, c.idle_unload_s, loader=helpers.ScriptedLoader(self.model))
         self.brain = Brain(c, transcriber=transcriber, clock=self.clock, llm=self.llm)
         self.db = self.brain.db
         self.worker = Worker(self.brain)
@@ -439,6 +438,43 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(before, seq())  # the index is not in the feed
         self.assertTrue(self.h.db.enqueue_derive(eid, self.h.db.active_run("analyse"), "analyse", '"other.1"', self.h.clock()))
         self.assertGreater(seq(), before)  # the analysis status is
+
+    def test_analysis_waits_for_whisper_to_unload(self):
+        whisper = self.h.brain.transcriber
+        whisper.transcribe("fake-model", b"")  # loads, then unloads (IdleTranscriber)
+        whisper._get("fake-model")  # loaded again, as for idle_unload_s after a transcription
+        self.assertFalse(self.h.brain.may_analyse(None))
+        self.assertFalse(self.h.brain.may_analyse(self.h.clock() - 25 * 3_600_000))  # waiting long doesn't override it
+        whisper.unload()
+        self.assertTrue(self.h.brain.may_analyse(None))
+
+    def test_max_defer_overrides_only_the_chat_models(self):
+        self.h.llm.running_models = ["qwen3.6:35b-a3b"]
+        long_ago = self.h.clock() - 25 * 3_600_000
+        self.assertFalse(self.h.brain.may_analyse(None))
+        self.assertTrue(self.h.brain.may_analyse(long_ago))
+        self.h.upload()  # a transcription queued: it goes first, however long analysis waited
+        self.assertFalse(self.h.brain.may_analyse(long_ago))
+
+    def test_llama_swap_down_defers_analysis_without_using_attempts(self):
+        self._analysed_once()
+        self.h.transcribed()
+        self.assertTrue(self.h.derive.run_once())  # index
+
+        def down():
+            raise LlmError("URLError")
+
+        self.h.llm.running = down
+        with self.assertLogs("diary_brain.derive", "INFO") as logs:
+            for _ in range(10):
+                self.assertTrue(self.h.derive.run_once())
+                self.h.clock.now += 300_000
+        job = self.h.jobs("analyse")[-1]
+        self.assertEqual(("queued", 0, T0, None), (job["state"], job["attempts"], job["deferred_since"], job["error"]))
+        self.assertIn("deferred: llama-swap not answering (URLError)", logs.output[0])
+        del self.h.llm.running  # back
+        self.assertTrue(self.h.derive.run_once())
+        self.assertEqual(("done", 1), (self.h.jobs("analyse")[-1]["state"], self.h.jobs("analyse")[-1]["attempts"]))
 
     def test_backing_off_transcription_does_not_hold_analysis(self):
         self.h.model.fail = RuntimeError("synthetic failure")

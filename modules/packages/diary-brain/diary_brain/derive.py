@@ -12,6 +12,7 @@ import threading
 import time
 
 from . import analyse, db, search
+from .llm import LlmError
 from .service import DERIVE_KINDS
 
 log = logging.getLogger("diary_brain.derive")
@@ -151,12 +152,19 @@ class DeriveWorker:
             return True
         started = time.monotonic()
         try:
-            if kind == "analyse" and not b.may_analyse(job["deferred_since"]):
-                b.db.defer_derive(job_id, now + b.config.defer_recheck_s * 1000, now)
-                self._block_analysis(now)
-                b.metrics.inc("diary_brain_derive_total", kind=kind, result="deferred")
-                log.info("job %d run %s kind %s deferred: not analysis's turn", job_id, job["run_id"], kind)
-                return True
+            if kind == "analyse":
+                try:
+                    turn, why = b.may_analyse(job["deferred_since"]), "not analysis's turn"
+                except LlmError as e:
+                    # llama-swap down: not the job's fault, so not an attempt. Retrying at once
+                    # would burn every queued job's attempts in a loop during an outage.
+                    turn, why = False, f"llama-swap not answering ({e})"
+                if not turn:
+                    b.db.defer_derive(job_id, now + b.config.defer_recheck_s * 1000, now)
+                    self._block_analysis(now)
+                    b.metrics.inc("diary_brain_derive_total", kind=kind, result="deferred")
+                    log.info("job %d run %s kind %s deferred: %s", job_id, job["run_id"], kind, why)
+                    return True
             run_id = b.derive_run(kind)
             run = b.db.run(job["run_id"])
             current = b.db.run(run_id)

@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa  # noqa: E402
 
 from diary_brain import config as config_mod  # noqa: E402
 from diary_brain import new_ulid, sealed  # noqa: E402
+from diary_brain.transcribe import Transcriber  # noqa: E402
 
 GOLDEN = HERE / "golden"  # the phone's golden fixture (a symlink in the repo, a copy in the build)
 GOLDEN_ENTRY = next(p for p in GOLDEN.iterdir() if p.is_dir())
@@ -261,6 +262,18 @@ class ScriptedLoader:
     def __call__(self, path, device, compute_type):
         self.loads += 1
         return self.model
+
+
+class IdleTranscriber(Transcriber):
+    """Unloads Whisper as each transcription ends, as if idle_unload_s had passed before the
+    derive worker looks (the tests step the workers by hand, and analysis never runs while
+    Whisper is loaded)."""
+
+    def transcribe(self, name, audio):
+        try:
+            return super().transcribe(name, audio)
+        finally:
+            self.unload()
 
 
 # --- a fake llama-swap --------------------------------------------------------
