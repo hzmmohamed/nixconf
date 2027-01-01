@@ -718,6 +718,100 @@ class AnalysisApiTest(unittest.TestCase):
         body = self.analysis(self.analysed())[1]
         self.assertEqual((None, []), (body["mood_guess"], body["mentions"]))
 
+    # --- admin: status, runs, rerun, metrics ----------------------------------------
+
+    def scrape(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.h.metrics.server_address[1])
+        c.request("GET", "/metrics")
+        return c.getresponse().read().decode()
+
+    def test_rerun_kind_analyse_queues_all(self):
+        first, second = self.analysed(), self.analysed()
+        old = self.h.call("status")["active_run"]
+        old_analyse = self.h.brain.db.active_run("analyse")
+        r = self.h.call("rerun", kind="analyse", note="again")
+        self.assertEqual(2, r["queued"])
+        self.assertNotEqual(old_analyse, r["run_id"])
+        self.assertEqual(old_analyse, self.h.brain.db.active_run("analyse"))  # switched by hand, as a transcription rerun
+        self.derive_all()
+        rows = {x["run_id"]: x for x in self.h.call("runs")}
+        self.assertEqual(("analyse", 2, 0), tuple(rows[r["run_id"]][k] for k in ("kind", "analyses", "pending")))
+        self.assertEqual(("analyse", 2), (rows[old_analyse]["kind"], rows[old_analyse]["analyses"]))
+        self.assertEqual(("transcribe", 2), (rows[old]["kind"], rows[old]["transcripts"]))
+        self.assertEqual(2, rows[self.h.brain.db.active_run("index")]["index_entries"])
+        self.h.call("activate", run_id=r["run_id"])
+        self.assertEqual({r["run_id"]}, {self.state(first)["run_id"], self.state(second)["run_id"]})
+        # a transcript saved after the rerun goes to the new run
+        self.assertEqual(r["run_id"], self.state(self.analysed())["run_id"])
+
+    def test_rerun_keeps_its_date_range(self):
+        self.analysed()
+        self.assertEqual(0, self.h.call("rerun", kind="analyse", date_to="2020-01-01")["queued"])
+
+    def test_rerun_supersedes_jobs_still_queued(self):
+        self.upload()
+        self.h.worker.run_once()
+        self.h.derive.queue_backlogs()
+        r = self.h.call("rerun", kind="analyse")
+        jobs = self.h.brain.db.conn.execute("SELECT run_id FROM derive_jobs WHERE kind = 'analyse'").fetchall()
+        self.assertEqual([r["run_id"]], [j["run_id"] for j in jobs])
+
+    def test_rerun_index_switches_once_complete(self):
+        eid = self.analysed()
+        self.analysed()
+        old = self.h.brain.db.active_run("index")
+        r = self.h.call("rerun", kind="index")
+        self.assertEqual(2, r["queued"])
+        self.assertEqual({"run_id": r["run_id"], "missing": 2}, self.h.call("status")["index_pending"])
+        self.assertEqual(old, self.h.brain.db.active_run("index"))
+        self.derive_all()
+        self.assertEqual(r["run_id"], self.h.brain.db.active_run("index"))
+        self.assertIsNone(self.h.call("status")["index_pending"])
+        self.assertTrue(self.hits("synthetic", mode="semantic"))
+        self.assertEqual(200, self.analysis(eid)[0])
+
+    def test_rerun_refusals(self):
+        for kw, message in (
+            ({"kind": "analyse", "model": "fake-model"}, "only for transcribe"),
+            ({"kind": "transcribe"}, "needs a model"),
+            ({"kind": "mood"}, "unknown run kind"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, message):
+                self.h.call("rerun", **kw)
+
+        def down(model):
+            raise LlmError("HTTPError 500")
+
+        self.h.llm.identity = down
+        with self.assertRaisesRegex(RuntimeError, r"llama-swap is not answering \(LlmError\)"):
+            self.h.call("rerun", kind="analyse")
+        self.assertEqual(["transcribe"], [r["kind"] for r in self.h.call("runs")])
+        self.h.brain.config.analysis_enabled = False
+        with self.assertRaisesRegex(RuntimeError, "analysis is not enabled"):
+            self.h.call("rerun", kind="index")
+
+    def test_status_shows_derive_counts(self):
+        none = {"queued": 0, "deferred": 0, "running": 0, "failed": 0}
+        status = self.h.call("status")
+        self.assertEqual({"index": none, "analyse": none}, status["derive"])
+        self.assertIsNone(status["index_pending"])
+        self.upload()
+        self.h.worker.run_once()
+        self.h.derive.queue_backlogs()
+        for state, since, key in (("queued", None, "queued"), ("queued", 1, "deferred"), ("running", 1, "running"), ("failed", None, "failed")):
+            self.set_job(state, since)
+            self.assertEqual({"index": {**none, "queued": 1}, "analyse": {**none, key: 1}}, self.h.call("status")["derive"])
+            text = self.scrape()
+            self.assertIn(f'diary_brain_derive_jobs{{kind="analyse",state="{key}"}} 1', text)
+            self.assertIn('diary_brain_derive_jobs{kind="index",state="queued"} 1', text)
+        self.assertIn('diary_brain_jobs{state="queued"} 0', text)
+        self.set_job("queued")
+        self.derive_all()
+        text = self.scrape()
+        self.assertIn('diary_brain_derive_total{kind="analyse",result="done"} 1', text)
+        self.assertIn('diary_brain_derive_seconds_total{kind="index"} ', text)
+        self.assertNotIn("diary_brain_derive_jobs_total", text)
+
     def test_search_both_modes(self):
         arabic = self.analysed(ARABIC_SCRIPT)
         english = self.analysed(ENGLISH_SCRIPT)

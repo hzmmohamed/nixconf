@@ -91,6 +91,8 @@ class DeriveWorker:
                     # or the switch-over would never come.
                     revived = b.db.revive_failed_derive(run_id, now)
                     if revived:
+                        # No cap: an outage that never ends shows in this counter and in `status`.
+                        b.metrics.inc("diary_brain_derive_revived_total", revived, kind=kind)
                         log.info("run %s kind index: %d failed job(s) requeued", run_id, revived)
             else:
                 run_id = b.known_derive_run("analyse")
@@ -144,7 +146,7 @@ class DeriveWorker:
         served = b.db.served_transcript(job["entry_id"])
         if entry is None or entry["hidden"] or served is None or db.transcript_etag(served) != job["source_etag"]:
             b.db.drop_derive_job(job_id, now)
-            b.metrics.inc("diary_brain_derive_jobs_total", kind=kind, result="superseded")
+            b.metrics.inc("diary_brain_derive_total", kind=kind, result="superseded")
             log.info("job %d run %s kind %s dropped: superseded", job_id, job["run_id"], kind)
             return True
         started = time.monotonic()
@@ -152,7 +154,7 @@ class DeriveWorker:
             if kind == "analyse" and not b.may_analyse(job["deferred_since"]):
                 b.db.defer_derive(job_id, now + b.config.defer_recheck_s * 1000, now)
                 self._block_analysis(now)
-                b.metrics.inc("diary_brain_derive_jobs_total", kind=kind, result="deferred")
+                b.metrics.inc("diary_brain_derive_total", kind=kind, result="deferred")
                 log.info("job %d run %s kind %s deferred: not analysis's turn", job_id, job["run_id"], kind)
                 return True
             run_id = b.derive_run(kind)
@@ -163,7 +165,7 @@ class DeriveWorker:
                 # its work belongs to the current run, never mixed into the old one.
                 b.db.enqueue_derive(job["entry_id"], run_id, kind, job["source_etag"], now)
                 b.db.drop_derive_job(job_id, now)
-                b.metrics.inc("diary_brain_derive_jobs_total", kind=kind, result="moved")
+                b.metrics.inc("diary_brain_derive_total", kind=kind, result="moved")
                 log.info("job %d run %s kind %s moved to run %s", job_id, job["run_id"], kind, run_id)
                 return True
             model = b.derive_model(kind)
@@ -178,16 +180,17 @@ class DeriveWorker:
                 stored = b.db.save_analysis(job, run["model_id"], result, b.clock())
         except Exception as e:  # noqa: BLE001 - any failure is retried; only its class is logged
             b.db.fail_derive(job_id, type(e).__name__, b.clock())
-            b.metrics.inc("diary_brain_derive_jobs_total", kind=kind, result="failed")
+            b.metrics.inc("diary_brain_derive_total", kind=kind, result="failed")
             log.warning("job %d run %s kind %s attempt %d failed: %s", job_id, job["run_id"], kind, job["attempts"], type(e).__name__)
             return True
         elapsed = time.monotonic() - started
         if stored:
-            b.metrics.inc("diary_brain_derive_jobs_total", kind=kind, result="done")
+            b.metrics.inc("diary_brain_derive_total", kind=kind, result="done")
+            b.metrics.inc("diary_brain_derive_seconds_total", elapsed, kind=kind)
             log.info("job %d run %s kind %s done in %.1f s", job_id, job["run_id"], kind, elapsed)
             if kind == "index":
                 b.maybe_switch_index(job["run_id"])
         else:
-            b.metrics.inc("diary_brain_derive_jobs_total", kind=kind, result="superseded")
+            b.metrics.inc("diary_brain_derive_total", kind=kind, result="superseded")
             log.info("job %d run %s kind %s discarded: entry changed while it ran", job_id, job["run_id"], kind)
         return True
