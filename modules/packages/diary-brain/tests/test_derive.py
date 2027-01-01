@@ -33,6 +33,17 @@ class Clock:
         return self.now
 
 
+class FlakyLlm(helpers.FakeLlm):
+    """embed() raises while [embed_down]."""
+
+    embed_down = False
+
+    def embed(self, model, texts):
+        if self.embed_down:
+            raise LlmError("URLError")
+        return super().embed(model, texts)
+
+
 class Harness:
     def __init__(self, llm=None, **cfg):
         self.env = helpers.make_env(**{"analysis_enabled": True, **cfg})
@@ -117,8 +128,7 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(1, self.h.count("index_entries", eid))
         self.assertEqual(2, self.h.count("sentences_fts", eid))
         self.assertEqual(1, self.h.count("embeddings", eid))  # two short sentences, one chunk
-        index_run = self.h.db.active_run("index")
-        self.assertEqual([eid], [r["entry_id"] for r in self.h.db.search_fts("تجريبية", index_run, 10)])
+        self.assertEqual([eid], [r["entry_id"] for r in self.h.db.search_fts("تجريبية", 10)])
         self.assertEqual(1, len(self.h.llm.chats))
         out = "\n".join(logs.output)
         self.assertIn("kind analyse done in", out)
@@ -303,6 +313,101 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(["done"] * 2, [j["state"] for j in self.h.jobs("analyse")])
         self.assertEqual(2, len(self.h.llm.chats))
 
+
+    def test_analysis_model_change(self):
+        a, b = self.h.transcribed(), self.h.transcribed()
+        self.h.derive_all()
+        old = self.h.db.active_run("analyse")
+        self.h.llm.identities = {**IDENTITIES, "diary:9b": "diary:9b@analysis-9b-v2.gguf:101"}
+        c = self.h.transcribed()  # a new transcript: analysed in a new run
+        self.h.derive_all()
+        new = self.h.db.served_analysis(c)[0]["run_id"]
+        self.assertNotEqual(old, new)
+        self.assertEqual(old, self.h.db.active_run("analyse"))  # not activated for old entries
+        self.assertEqual(old, self.h.db.served_analysis(b)[0]["run_id"])  # old entries keep their rows
+        self.assertEqual([], [j for j in self.h.jobs("analyse") if j["run_id"] == new and j["entry_id"] == b])
+        # a re-recorded old entry: the new run's row matches the served transcript, so it is served
+        self.h.grow(a)
+        self.assertTrue(self.h.worker.run_once())
+        self.h.derive_all()
+        row = self.h.db.served_analysis(a)[0]
+        self.assertEqual((new, db.transcript_etag(self.h.db.served_transcript(a))), (row["run_id"], row["source_etag"]))
+        self.assertEqual(2, self.h.count("analyses", a))  # the old run's row is kept, not served
+
+    def test_enqueue_refused_after_purge_or_hide(self):
+        eid = self.h.transcribed()
+        self.h.derive_all()
+        run = self.h.db.active_run("index")
+        etag = db.transcript_etag(self.h.db.served_transcript(eid))
+        self.h.brain.put_meta("dev", eid, "2", helpers.seal_meta(helpers.meta(eid, hidden=True)))
+        self.assertFalse(self.h.db.enqueue_derive(eid, run, "index", etag, T0))
+        self.h.brain.admin_purge(eid)
+        self.assertFalse(self.h.db.enqueue_derive(eid, run, "index", etag, T0))
+        self.assertIsNone(self.h.db.entry(eid))  # not recreated
+        self.assertEqual([], self.h.jobs())
+
+    def test_retry_failed_requeues_derive_jobs(self):
+        self.h.brain.llm = self.h.llm = helpers.FakeLlm(answers=[LlmError()] * 5 + [ANSWER], identities=IDENTITIES)
+        eid = self.h.transcribed()
+        for delay in (0, *db.RETRY_DELAYS_S):
+            self.h.clock.now += delay * 1000
+            self.h.derive_all()
+        self.assertEqual("failed", self.h.jobs("analyse")[0]["state"])
+        self.assertEqual({"requeued": 1}, self.h.brain.admin_retry_failed())
+        job = self.h.jobs("analyse")[0]
+        self.assertEqual(("queued", 0, None), (job["state"], job["attempts"], job["deferred_since"]))
+        self.h.derive_all()
+        self.assertIsNotNone(self.h.db.served_analysis(eid)[0])
+
+    def _reembed_pending(self):
+        """Two entries in the active index run, then a new embedder: its run is pending."""
+        self.h.brain.llm = self.h.llm = FlakyLlm(answers=[ANSWER] * 20, identities=IDENTITIES)
+        entries = [self.h.transcribed(), self.h.transcribed()]
+        self.h.derive_all()
+        old = self.h.db.active_run("index")
+        self.h.llm.identities = {**IDENTITIES, EMBED: f"{EMBED}@embed-v2.gguf:11"}
+        self.h.reopen()  # the start-up pass sees the new file
+        return entries, old
+
+    def test_reembed_outage_heals(self):
+        entries, old = self._reembed_pending()
+        self.h.llm.embed_down = True
+        for delay in (0, *db.RETRY_DELAYS_S):
+            self.h.clock.now += delay * 1000
+            self.h.derive_all()
+        new = self.h.brain.derive_runs["index"]
+        self.assertEqual(["failed", "failed"], [j["state"] for j in self.h.jobs("index") if j["run_id"] == new])
+        self.assertEqual(old, self.h.db.active_run("index"))
+        self.h.llm.embed_down = False  # the embedder is back
+        self.h.clock.now += 300_000
+        self.h.derive_all()
+        self.assertEqual(new, self.h.db.active_run("index"))
+        self.assertEqual(set(entries), {r["entry_id"] for r in self.h.db.embedding_rows(new)})
+
+    def test_fts_finds_new_entry_during_reembed(self):
+        entries, old = self._reembed_pending()
+        self.h.llm.embed_down = True
+        self.h.derive.run_once()  # the backlog pass; the first re-embed job fails
+        self.h.llm.embed_down = False
+        c = self.h.upload()
+        self.h.model.script = [(0.0, 0.5, " Zanzibar"), (0.5, 1.0, " lighthouse.")]
+        self.assertTrue(self.h.worker.run_once())
+        job = next(j for j in self.h.jobs("index") if j["entry_id"] == c)
+        while self.h.db.derive_job(job["job_id"])["state"] != "done":
+            self.assertTrue(self.h.derive.run_once())
+        self.assertEqual(old, self.h.db.active_run("index"))  # the re-embed is still pending
+        self.assertEqual([c], [r["entry_id"] for r in self.h.db.search_fts("zanzibar", 10)])
+        self.assertEqual(2, len(self.h.db.search_fts("synthetic", 10)))  # old entries still found
+
+    def test_backing_off_transcription_does_not_hold_analysis(self):
+        self.h.model.fail = RuntimeError("synthetic failure")
+        self.h.upload()
+        self.assertTrue(self.h.worker.run_once())  # attempt 1 failed: backing off for 60 s
+        self.assertTrue(self.h.brain.may_analyse(None))
+        self.h.clock.now += 60_000  # due again
+        self.assertFalse(self.h.brain.may_analyse(None))
+        self.h.db.claim(self.h.clock())  # running
+        self.assertFalse(self.h.brain.may_analyse(None))
 
 if __name__ == "__main__":
     unittest.main()

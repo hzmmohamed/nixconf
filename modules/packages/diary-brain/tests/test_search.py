@@ -104,7 +104,7 @@ class SearchTest(unittest.TestCase):
         return self.db.save_index(job, "embed@1", list(enumerate(sentences)), chunks, now)
 
     def _hits(self, query, limit=10):
-        return [(r["entry_id"], r["idx"]) for r in self.db.search_fts(query, self.run, limit)]
+        return [(r["entry_id"], r["idx"]) for r in self.db.search_fts(query, limit)]
 
     def _rows(self, table, entry_id=ENTRY):
         return self.db.conn.execute(f"SELECT count(*) FROM {table} WHERE entry_id = ?", (entry_id,)).fetchone()[0]
@@ -133,12 +133,21 @@ class SearchTest(unittest.TestCase):
                 self.assertEqual(self._hits(q), [])
         self.assertEqual(self._hits('"Market*'), [(ENTRY, 1)])
 
-    def test_fts_is_per_run_and_limited(self):
+    def test_fts_is_limited(self):
         for eid in (ENTRY, OTHER):
             self._save(self._transcribe(eid, SENTENCES), SENTENCES)
         self.assertEqual(len(self._hits("market")), 2)
         self.assertEqual(len(self._hits("market", limit=1)), 1)
-        self.assertEqual(self.db.search_fts("market", "another-run", 10), [])
+
+    def test_fts_rows_are_per_entry_across_index_runs(self):
+        job = self._transcribe(ENTRY, SENTENCES)
+        self._save(job, SENTENCES)
+        other = self.db.create_run("embed", "embed@2", {}, None, NOW, kind="index")
+        self._save({**job, "run_id": other}, ["a walk by the river"])  # a re-embed rewrites them
+        self.assertEqual(1, self._rows("sentences_fts"))
+        self.assertEqual(self._hits("market"), [])
+        self.assertEqual(self._hits("river"), [(ENTRY, 0)])
+        self.assertEqual(2, self._rows("index_entries"))  # vectors and index rows stay per run
 
     def test_save_index_replaces_the_runs_rows(self):
         job = self._transcribe(ENTRY, SENTENCES)
