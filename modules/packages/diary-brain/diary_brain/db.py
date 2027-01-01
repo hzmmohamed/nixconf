@@ -913,11 +913,12 @@ class Database:
             ).fetchall()
             ids = [r["entry_id"] for r in rows]
             for mention_kind, name in mentions:  # names are folded in Python, not in SQL
-                mentioning = {r[0] for r in self.conn.execute("SELECT DISTINCT entry_id FROM mentions WHERE kind = ?", (mention_kind,))}
-                ids = [
-                    i for i in ids
-                    if i in mentioning and any(m["kind"] == mention_kind and fold(m["name"]) == name for m in self.served_analysis(i)[2])
-                ]
+                def named(m):
+                    return m["kind"] == mention_kind and fold(m["name"]) == name
+
+                rows = self.conn.execute("SELECT entry_id, kind, name FROM mentions WHERE kind = ?", (mention_kind,))
+                candidates = {r["entry_id"] for r in rows if named(r)}  # in any run; the served one decides
+                ids = [i for i in ids if i in candidates and any(map(named, self.served_analysis(i)[2]))]
             return ids
 
     def search_fts(self, query: str, limit: int, entry_ids: list[str] | None = None):

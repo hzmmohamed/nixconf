@@ -541,7 +541,7 @@ class Brain:
             to_ms = _day_ms(date_to) + 86_400_000 if date_to else None
         except ValueError as ex:
             raise ApiError(400, "bad_request", "from/to") from ex
-        mentions = [(k, textfold.fold(name)) for k, name in (("person", person), ("place", place)) if name]
+        mentions = [(k, textfold.fold(name.strip())) for k, name in (("person", person), ("place", place)) if name]
         only = None  # every entry
         if date_from or date_to or kind or mentions:
             only = self.db.matching_entries(from_ms, to_ms, kind or None, mentions)
