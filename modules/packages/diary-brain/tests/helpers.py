@@ -260,15 +260,17 @@ class ScriptedLoader:
 
 class FakeLlm:
     """Stands in for llm.LlamaSwap: chat_json pops [answers] (raising the exceptions among
-    them), and equal texts embed to equal unit vectors."""
+    them) and keeps what was asked in [chats]; equal texts embed to equal unit vectors."""
 
     def __init__(self, answers=(), running_models=(), identities=None, dim=1024):
         self.answers = list(answers)
         self.running_models = list(running_models)
         self.identities = dict(identities or {})
         self.dim = dim
+        self.chats = []  # (model, messages, schema) per chat_json call
 
     def chat_json(self, model, messages, schema):
+        self.chats.append((model, messages, schema))
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
