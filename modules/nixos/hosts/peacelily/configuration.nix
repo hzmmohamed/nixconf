@@ -32,6 +32,9 @@
       self.nixosModules.diary-brain
 
       self.nixosModules.sops
+      # butternut's harmonia cache over the tailnet (direct on the home LAN):
+      # a buildOnTarget deploy otherwise fetched every path from the internet.
+      self.nixosModules.lan-cache
       self.nixosModules.memory-guard
       self.nixosModules.openssh
       self.nixosModules.wifi-home
