@@ -1,0 +1,308 @@
+"""The derive queue end to end, without sockets: a fake Whisper and a fake llama-swap, both
+workers stepped by hand on a test clock. All text is synthetic."""
+
+import json
+import logging
+import struct
+import unittest
+
+import helpers
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from diary_brain import db, sealed
+from diary_brain.derive import DeriveWorker
+from diary_brain.llm import LlmError
+from diary_brain.service import Brain
+from diary_brain.transcribe import Transcriber
+from diary_brain.worker import Worker
+
+# Failures are logged as warnings; keep them out of the test output (assertLogs still sees them).
+logging.getLogger("diary_brain").addHandler(logging.NullHandler())
+
+T0 = 1795000000000
+EMBED = "qwen3-embedding:0.6b"
+IDENTITIES = {"diary:9b": "diary:9b@analysis-9b.gguf:100", EMBED: f"{EMBED}@embed.gguf:10"}
+ANSWER = {"mood": {"scale": 4, "words": ["calm"]}, "mentions": [{"kind": "place", "name": "النهر", "sentence": 1}]}
+
+
+class Clock:
+    def __init__(self):
+        self.now = T0
+
+    def __call__(self):
+        return self.now
+
+
+class Harness:
+    def __init__(self, llm=None, **cfg):
+        self.env = helpers.make_env(**{"analysis_enabled": True, **cfg})
+        self.clock = Clock()
+        self.llm = llm or helpers.FakeLlm(answers=[ANSWER] * 20, identities=IDENTITIES)
+        self.model = helpers.FakeModel()
+        self.open()
+
+    def open(self):
+        c = self.env.config
+        transcriber = Transcriber(c.models, c.device, c.compute_type, c.idle_unload_s, loader=helpers.ScriptedLoader(self.model))
+        self.brain = Brain(c, transcriber=transcriber, clock=self.clock, llm=self.llm)
+        self.db = self.brain.db
+        self.worker = Worker(self.brain)
+        self.derive = DeriveWorker(self.brain)
+
+    def reopen(self, **cfg):
+        self.brain.close()
+        for k, v in cfg.items():
+            setattr(self.env.config, k, v)
+        self.open()
+
+    def upload(self, eid=None, rev=1, **meta):
+        eid = eid or helpers.new_entry_id()
+        self.brain.put_audio("dev", eid, helpers.seal_audio([b"\x00" * 3200]))
+        self.brain.put_meta("dev", eid, str(rev), helpers.seal_meta(helpers.meta(eid, **meta)))
+        return eid
+
+    def grow(self, eid):
+        """The recording goes on: one more audio frame, as the phone appends it."""
+        old = self.brain.store.read(eid, "audio")
+        opened = sealed.open_sealed(old, helpers.brain_key(), helpers.brain_id(), sealed.ROLE_AUDIO)
+        index = len(opened.frames)
+        aad = sealed.MAGIC + bytes([sealed.ROLE_AUDIO]) + struct.pack(">Q", index)
+        ct = AESGCM(opened.secret).encrypt(opened.header.nonce_prefix + struct.pack(">Q", index), b"\x00" * 3200, aad)
+        self.brain.put_audio("dev", eid, old + struct.pack(">I", len(ct)) + ct)
+
+    def transcribed(self):
+        eid = self.upload()
+        assert self.worker.run_once()
+        return eid
+
+    def derive_all(self):
+        n = 0
+        while self.derive.run_once():
+            n += 1
+        return n
+
+    def count(self, table, eid=None, where=""):
+        q = f"SELECT count(*) FROM {table} WHERE 1 = 1" + (" AND entry_id = ?" if eid else "") + where
+        return self.db.conn.execute(q, (eid,) if eid else ()).fetchone()[0]
+
+    def jobs(self, kind=None):
+        q = "SELECT * FROM derive_jobs" + (" WHERE kind = ?" if kind else "") + " ORDER BY job_id"
+        return self.db.conn.execute(q, (kind,) if kind else ()).fetchall()
+
+    def close(self):
+        self.brain.close()
+        self.env.cleanup()
+
+
+class DeriveTest(unittest.TestCase):
+    def setUp(self):
+        self.h = Harness()
+
+    def tearDown(self):
+        self.h.close()
+
+    def test_transcript_then_analysis_and_index(self):
+        with self.assertLogs("diary_brain", "INFO") as logs:
+            eid = self.h.transcribed()
+            self.assertTrue(self.h.derive.run_once())
+            self.assertTrue(self.h.derive.run_once())
+            self.assertFalse(self.h.derive.run_once())
+        self.assertEqual(["done", "done"], [j["state"] for j in self.h.jobs()])
+        row, mood, mentions = self.h.db.served_analysis(eid)
+        self.assertEqual(IDENTITIES["diary:9b"], row["model_id"])
+        self.assertEqual(db.transcript_etag(self.h.db.served_transcript(eid)), row["source_etag"])
+        self.assertEqual((4, ["calm"]), (mood["scale"], json.loads(mood["words"])))
+        self.assertEqual([("place", "النهر", 1)], [(m["kind"], m["name"], m["sentence_idx"]) for m in mentions])
+        self.assertEqual(1, self.h.count("analyses", eid))
+        self.assertEqual(1, self.h.count("index_entries", eid))
+        self.assertEqual(2, self.h.count("sentences_fts", eid))
+        self.assertEqual(1, self.h.count("embeddings", eid))  # two short sentences, one chunk
+        index_run = self.h.db.active_run("index")
+        self.assertEqual([eid], [r["entry_id"] for r in self.h.db.search_fts("تجريبية", index_run, 10)])
+        self.assertEqual(1, len(self.h.llm.chats))
+        out = "\n".join(logs.output)
+        self.assertIn("kind analyse done in", out)
+        for secret in (eid, "Synthetic", "نغمة", "النهر"):
+            self.assertNotIn(secret, out)
+        # a second pass, or a restart, queues nothing new
+        self.h.reopen()
+        self.assertFalse(self.h.derive.run_once())
+        self.assertEqual(2, len(self.h.jobs()))
+
+    def test_analysis_waits_for_transcription(self):
+        first = self.h.transcribed()
+        self.assertTrue(self.h.derive.run_once())  # the index job
+        self.h.upload()  # a transcription is queued now
+        self.assertTrue(self.h.derive.run_once())
+        job = self.h.jobs("analyse")[0]
+        self.assertEqual((first, "queued", 0, T0), (job["entry_id"], job["state"], job["attempts"], job["deferred_since"]))
+        self.assertEqual(T0 + 300_000, job["next_at"])
+        self.assertEqual([], self.h.llm.chats)
+        self.assertFalse(self.h.derive.run_once())  # only index work until the recheck
+        self.assertTrue(self.h.worker.run_once())  # transcription done
+        self.h.clock.now += 300_000
+        self.h.derive_all()
+        self.assertEqual(2, len(self.h.llm.chats))
+        self.assertEqual(T0, self.h.jobs("analyse")[0]["deferred_since"])  # kept once set
+
+    def _analysed_once(self):
+        """One entry through analysis, so an analysis run exists."""
+        self.h.transcribed()
+        self.h.derive_all()
+        self.assertEqual(1, len(self.h.llm.chats))
+
+    def test_defers_while_other_model_loaded(self):
+        self.h.reopen(resident_models=[EMBED])
+        self._analysed_once()
+        eid = self.h.transcribed()
+        self.h.llm.running_models = ["qwen3.6:35b-a3b", EMBED]
+        self.assertTrue(self.h.derive.run_once())  # index: never waits
+        self.assertTrue(self.h.derive.run_once())  # analysis: deferred
+        self.assertEqual(("queued", T0), tuple(self.h.jobs("analyse")[-1][k] for k in ("state", "deferred_since")))
+        self.assertEqual(1, len(self.h.llm.chats))
+        self.h.llm.running_models = ["diary:9b", EMBED]  # the resident embedder doesn't count
+        self.h.clock.now += 300_000
+        self.assertTrue(self.h.derive.run_once())
+        self.assertEqual("done", self.h.jobs("analyse")[-1]["state"])
+        self.assertIsNotNone(self.h.db.served_analysis(eid)[0])
+
+    def test_runs_after_max_defer(self):
+        self._analysed_once()
+        self.h.transcribed()
+        self.h.llm.running_models = ["qwen3.6:35b-a3b"]
+        self.h.derive_all()
+        self.assertEqual("queued", self.h.jobs("analyse")[-1]["state"])
+        self.h.clock.now += 24 * 3_600_000 + 1
+        self.assertTrue(self.h.derive.run_once())
+        self.assertEqual("done", self.h.jobs("analyse")[-1]["state"])
+        self.assertEqual(2, len(self.h.llm.chats))
+
+    def test_hidden_during_job_stores_nothing(self):
+        eid = self.h.transcribed()
+        self.assertTrue(self.h.derive.run_once())  # indexed
+        self.assertEqual(1, self.h.count("index_entries", eid))
+        h = self.h
+
+        class HidingLlm(helpers.FakeLlm):
+            def chat_json(self, model, messages, schema):
+                h.brain.put_meta("dev", eid, "2", helpers.seal_meta(helpers.meta(eid, hidden=True)))  # hidden while the model answers
+                return super().chat_json(model, messages, schema)
+
+        self.h.brain.llm = HidingLlm(answers=[ANSWER], identities=IDENTITIES)
+        self.assertTrue(self.h.derive.run_once())
+        for table in db.DERIVED_TABLES:
+            self.assertEqual(0, self.h.count(table, eid), table)
+        self.assertEqual((None, None, []), self.h.db.served_analysis(eid))
+
+    def test_rerecorded_during_job_stores_nothing(self):
+        eid = self.h.transcribed()
+        self.h.derive_all()
+        old = self.h.db.served_analysis(eid)[0]
+        self.h.grow(eid)
+        self.assertTrue(self.h.worker.run_once())  # new transcript, new derive jobs
+        h = self.h
+
+        class RerecordingLlm(helpers.FakeLlm):
+            def chat_json(self, model, messages, schema):
+                if not self.chats:  # the first answer comes after a re-recording
+                    h.grow(eid)
+                    assert h.worker.run_once()  # and transcribed again
+                return super().chat_json(model, messages, schema)
+
+        self.h.brain.llm = RerecordingLlm(answers=[ANSWER, ANSWER], identities=IDENTITIES)
+        self.assertTrue(self.h.derive.run_once())  # index of the second transcript
+        self.assertTrue(self.h.derive.run_once())  # analysis of it: stale when it ends
+        self.assertEqual(old["source_etag"], self.h.db.served_analysis(eid)[0]["source_etag"])  # old rows stay served
+        self.h.derive_all()
+        row = self.h.db.served_analysis(eid)[0]
+        self.assertEqual(db.transcript_etag(self.h.db.served_transcript(eid)), row["source_etag"])
+        self.assertEqual(1, self.h.count("analyses", eid))
+
+    def test_llm_down_retries_and_transcription_continues(self):
+        self.h.brain.llm = self.h.llm = helpers.FakeLlm(answers=[LlmError()] * 10, identities=IDENTITIES)
+        first = self.h.transcribed()
+        self.assertTrue(self.h.derive.run_once())  # index
+        with self.assertLogs("diary_brain.derive", "WARNING") as logs:
+            self.assertTrue(self.h.derive.run_once())  # attempt 1
+        self.assertIn("LlmError", logs.output[0])
+        self.assertNotIn(first, logs.output[0])
+        second = self.h.upload()
+        self.assertTrue(self.h.worker.run_once())  # transcription carries on
+        self.assertIsNotNone(self.h.db.served_transcript(second))
+        for delay in db.RETRY_DELAYS_S:
+            self.h.clock.now += delay * 1000
+            self.h.derive_all()
+        job = next(j for j in self.h.jobs("analyse") if j["entry_id"] == first)
+        self.assertEqual(("failed", 5, "LlmError"), (job["state"], job["attempts"], job["error"]))
+        self.assertEqual(1, self.h.count("index_entries", second))
+        self.h.clock.now += 86_400_000
+        self.h.derive_all()
+        self.assertEqual(5, self.h.db.derive_job(job["job_id"])["attempts"])  # stays failed
+
+    def test_identity_failure_is_a_failed_attempt(self):
+        self.h.transcribed()
+        self.h.derive_all()
+        eid = self.h.upload()
+        self.h.worker.run_once()
+        self.h.llm.identities = {}  # identity() raises KeyError, like llama-swap down
+        self.assertTrue(self.h.derive.run_once())
+        job = self.h.jobs("index")[-1]
+        self.assertEqual((eid, "queued", 1, "KeyError"), (job["entry_id"], job["state"], job["attempts"], job["error"]))
+
+    def test_embedder_change_reindexes_before_switching(self):
+        a, b = self.h.transcribed(), self.h.transcribed()
+        self.h.derive_all()
+        old = self.h.db.active_run("index")
+        self.h.llm.identities = {**IDENTITIES, EMBED: f"{EMBED}@embed-v2.gguf:11"}
+        c = self.h.transcribed()  # queued in the old run, moved on claim
+        self.assertTrue(self.h.derive.run_once())
+        new = self.h.brain.derive_runs["index"]
+        self.assertNotEqual(old, new)
+        steps = 0
+        while self.h.derive.run_once():
+            steps += 1
+            missing = self.h.db.unindexed(new)
+            self.assertEqual(new if missing == 0 else old, self.h.db.active_run("index"), missing)
+        self.assertGreaterEqual(steps, 3)
+        self.assertEqual(new, self.h.db.active_run("index"))
+        self.assertEqual({a, b, c}, {r["entry_id"] for r in self.h.db.embedding_rows(new)})
+        self.assertEqual({a, b}, {r["entry_id"] for r in self.h.db.embedding_rows(old)})  # the old run is kept
+
+    def test_backlog_on_first_start(self):
+        self.h.reopen(analysis_enabled=False)
+        a, b = self.h.transcribed(), self.h.transcribed()
+        self.assertEqual([], self.h.jobs())
+        self.h.llm = helpers.FakeLlm(answers=[ANSWER] * 4)  # no identities: any call at start-up raises
+        self.h.reopen(analysis_enabled=True)
+        self.assertEqual([], self.h.jobs())
+        self.h.llm.identities = dict(IDENTITIES)
+        self.h.derive.queue_backlogs()
+        self.assertEqual(4, len(self.h.jobs()))
+        self.assertEqual({(a, "analyse"), (a, "index"), (b, "analyse"), (b, "index")}, {(j["entry_id"], j["kind"]) for j in self.h.jobs()})
+        self.h.reopen()
+        self.h.derive.queue_backlogs()
+        self.assertEqual(4, len(self.h.jobs()))  # idempotent
+        self.h.derive_all()
+        self.assertEqual(["done"] * 4, [j["state"] for j in self.h.jobs()])
+
+    def test_first_analysis_run_waits_its_turn(self):
+        self.h.reopen(analysis_enabled=False)
+        self.h.transcribed()
+        self.h.reopen(analysis_enabled=True)
+        self.h.upload()  # transcription queued: the analysis model must not load for the backlog
+        self.h.derive.queue_backlogs()
+        self.assertEqual(["index"], [j["kind"] for j in self.h.jobs()])
+        self.assertIsNone(self.h.db.active_run("analyse"))
+        self.assertTrue(self.h.worker.run_once())
+        self.h.llm.running_models = ["qwen3.6:35b-a3b"]  # then an agent's model is loaded
+        self.h.clock.now += 300_000
+        self.h.derive_all()
+        self.assertEqual(["index", "index"], [j["kind"] for j in self.h.jobs()])
+        self.h.clock.now += 24 * 3_600_000  # max_defer_hours since the backlog first waited
+        self.h.derive_all()
+        self.assertEqual(["done"] * 2, [j["state"] for j in self.h.jobs("analyse")])
+        self.assertEqual(2, len(self.h.llm.chats))
+
+
+if __name__ == "__main__":
+    unittest.main()

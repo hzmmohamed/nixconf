@@ -9,7 +9,8 @@ import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import auth, db, now_ms, sealed
+from . import analyse, auth, db, now_ms, sealed
+from .llm import LlamaSwap
 from .metrics import Metrics
 from .store import Store, valid_entry_id, valid_photo_id
 from .transcribe import Transcriber
@@ -18,6 +19,8 @@ log = logging.getLogger("diary_brain")
 
 API_VERSION = 1
 MAX_NAME = 64
+DERIVE_KINDS = ("index", "analyse")
+INDEX_PARAMS = {"chunking": 1}  # bump when search.chunks or what is embedded changes
 
 
 class ApiError(Exception):
@@ -37,7 +40,7 @@ def _auth_error(e: auth.AuthError) -> ApiError:
 
 
 class Brain:
-    def __init__(self, config, transcriber: Transcriber | None = None, clock=now_ms):
+    def __init__(self, config, transcriber: Transcriber | None = None, clock=now_ms, llm=None):
         self.config = config
         self.clock = clock
         self.key = sealed.load_brain_key(Path(config.brain_key_file).read_bytes())
@@ -61,6 +64,13 @@ class Brain:
         if requeued:
             log.info("requeued %d interrupted job(s)", requeued)
         self.wake = lambda: None  # the worker replaces this
+        # Analysis and search. No llama-swap call here: identity() would load the models at boot.
+        self.llm = llm or LlamaSwap(config.llm_url)
+        self.wake_derive = lambda: None  # the derive worker replaces this
+        self.derive_runs = {}  # kind -> the run derive_run() last resolved
+        # Kinds whose backlog the derive worker still has to queue (design §5.5a): all of them at
+        # start-up, and a kind again when its run changes.
+        self.backlog_due = set(DERIVE_KINDS) if config.analysis_enabled else set()
 
     def close(self):
         self.db.close()
@@ -277,6 +287,69 @@ class Brain:
         if ready and self.db.enqueue(entry_id, self.ingest_run, e["audio_sha256"], self.clock()):
             self.wake()
 
+    # --- analysis and search (derive work) ---------------------------------------
+
+    def derive_model(self, kind: str) -> str:
+        return self.config.analysis_model if kind == "analyse" else self.config.embed_model
+
+    @staticmethod
+    def derive_params(kind: str) -> dict:
+        return analyse.params() if kind == "analyse" else INDEX_PARAMS
+
+    def derive_run(self, kind: str) -> str:
+        """The run [kind] work goes to now: the model file llama-swap serves, with this build's
+        params (design §5.5a). Calls llama-swap (and loads the model if needed)."""
+        model = self.derive_model(kind)
+        run_id = self.db.ensure_run(model, self.llm.identity(model), self.derive_params(kind), self.clock(), kind=kind)
+        if self.derive_runs.get(kind) != run_id:
+            self.derive_runs[kind] = run_id
+            self.backlog_due.add(kind)  # a new run (or the first this process sees): queue what it lacks
+        return run_id
+
+    def known_derive_run(self, kind: str) -> str | None:
+        """derive_run's last answer, else the active run, without calling llama-swap. A job queued
+        there moves to the current run at claim time if the model has changed since."""
+        return self.derive_runs.get(kind) or self.db.active_run(kind)
+
+    def on_transcript_saved(self, entry_id: str):
+        """After the worker stores the served transcript: queue its analysis and index."""
+        if not self.config.analysis_enabled:
+            return
+        served = self.db.served_transcript(entry_id)
+        if served is None:
+            return
+        now = self.clock()
+        for kind in DERIVE_KINDS:
+            run_id = self.known_derive_run(kind)
+            if run_id is None:
+                self.backlog_due.add(kind)  # no run yet: the derive worker's backlog pass picks it up
+            else:
+                self.db.enqueue_derive(entry_id, run_id, kind, db.transcript_etag(served), now)
+        self.wake_derive()
+
+    def queue_backlog(self, kind: str, run_id: str, deferred_since: int | None = None) -> int:
+        """Queues [kind] work in [run_id] for every entry that lacks it; idempotent."""
+        now = self.clock()
+        return sum(
+            self.db.enqueue_derive(eid, run_id, kind, etag, now, deferred_since) for eid, etag in self.db.derive_backlog(kind, run_id)
+        )
+
+    def may_analyse(self, deferred_since: int | None) -> bool:
+        """Turn-taking (design §5.2): no transcription pending and no other on-demand model
+        loaded, or waited max_defer_hours already. Raises LlmError if llama-swap is down."""
+        if deferred_since is not None and self.clock() - deferred_since > self.config.max_defer_hours * 3_600_000:
+            return True
+        if self.db.transcription_busy():
+            return False
+        keep = {self.config.analysis_model, *self.config.resident_models}
+        return not [m for m in self.llm.running() if m not in keep]
+
+    def maybe_switch_index(self, run_id: str):
+        """A new index run serves search once every transcribed entry is in it (design §5.5a)."""
+        if run_id != self.db.active_run("index") and self.db.unindexed(run_id) == 0:
+            self.db.activate(run_id, self.clock())
+            log.info("index run %s active", run_id)
+
     # --- reading back ---------------------------------------------------------
 
     def _status(self, e) -> dict:
@@ -460,6 +533,9 @@ class Brain:
     def admin_activate(self, run_id: str):
         if not self.db.activate(run_id, self.clock()):
             raise ValueError("no such run")
+        if self.config.analysis_enabled and self.db.run(run_id)["kind"] == "transcribe":
+            self.backlog_due.update(DERIVE_KINDS)  # every served transcript may have changed
+            self.wake_derive()
         return {"active": run_id}
 
     def admin_rerun(self, model: str, date_from: str | None = None, date_to: str | None = None, note: str | None = None):
