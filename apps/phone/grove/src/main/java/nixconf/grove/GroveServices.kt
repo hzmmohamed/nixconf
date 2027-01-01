@@ -48,6 +48,9 @@ class GroveServices private constructor(context: Context) {
 
     /** Sync with diary-brain: off until paired. Transcripts are sealed to this phone's own keys only. */
     val sync = BrainSync(context, store, diaryRoot, ownRecipients = { keys.publicRecipients() })
+    /** The names the user kept or dropped: sealed to this phone's own keys, never sent. */
+    val names = NameStore(File(diaryRoot, "names.pdy"), { keys.publicRecipients() }, OAEP_DEVICE)
+
     val recorder = Recorder(audioManager = context.getSystemService(AudioManager::class.java))
     val recording = DiaryRecording(
         store = store,

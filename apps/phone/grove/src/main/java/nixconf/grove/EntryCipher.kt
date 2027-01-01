@@ -24,7 +24,7 @@ import javax.crypto.spec.SecretKeySpec
 //         | 4-byte nonce_prefix
 // frames: repeated  u32 ct_len | ct  (AES-256-GCM, nonce = nonce_prefix . u64 frame_index,
 //         AAD = "PDY1" . file_role byte (0x01 meta, 0x02 audio, 0x03 transcript, 0x04 photo,
-//         0x05 analysis)
+//         0x05 analysis, 0x06 names)
 //         . u64 frame_index)
 //         ct_len is capped at MAX_FRAME_CT (4 MiB) and must be at least 16
 //         (the GCM tag alone); outside that range a reader treats it as
@@ -45,6 +45,9 @@ const val ROLE_PHOTO: Byte = 4
 
 /** The mood guess and mentions diary-brain derived (analysis.pdy, protocol §6.3): one frame of JSON. */
 const val ROLE_ANALYSIS: Byte = 5
+
+/** Grove's keep/drop book of suggested names (names.pdy, [NameStore]): one frame of JSON, never uploaded. */
+const val ROLE_NAMES: Byte = 6
 
 /** Largest ciphertext a single frame may carry; a larger ct_len is rejected (write) or treated as end of stream (read). */
 const val MAX_FRAME_CT = 4_194_304
