@@ -2,7 +2,8 @@
 
 Everything that isn't a sealed file lives here, encrypted page by page with a
 raw 256-bit key: the device registry, enrolment requests, seen nonces, the
-entry index (fields decoded from meta), runs, the job queue and transcripts.
+entry index (fields decoded from meta), runs, the job queue, transcripts and
+what is derived from them (analysis and search).
 Every change to an entry takes a new value of the global `seq` counter, which
 is what the change feed (protocol §6.1) pages through.
 """
@@ -17,13 +18,17 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from . import new_ulid
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Each kind of work has its own runs, with one active run per kind.
+KINDS = ("transcribe", "analyse", "index")
+# Rows derived from a transcript, keyed by entry_id: purge and hide clear them all.
+DERIVED_TABLES = ("derive_jobs", "mood_guesses", "mentions", "analyses", "index_entries", "embeddings", "sentences_fts")
 ENROL_TTL_MS = 10 * 60_000
 MAX_PENDING_ENROLMENTS = 4
 # Seconds before attempt 2, 3, 4, 5; after the 5th failure a job stays `failed`.
 RETRY_DELAYS_S = (60, 300, 1800, 7200)
 
-SCHEMA = """
+V1_SCHEMA = """
 CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE devices (
   device_id TEXT PRIMARY KEY, public_key BLOB NOT NULL, name TEXT NOT NULL,
@@ -67,6 +72,41 @@ CREATE TABLE sentences (
   start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, text TEXT NOT NULL,
   language TEXT, language_prob REAL, confidence REAL, words TEXT NOT NULL,
   PRIMARY KEY (entry_id, run_id, idx));
+"""
+
+# What schema 2 adds on top of 1. A fresh database runs both, so it can't drift from a migrated one.
+V2_SCHEMA = """
+ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'transcribe';
+CREATE TABLE derive_jobs (
+  job_id INTEGER PRIMARY KEY, entry_id TEXT NOT NULL, run_id TEXT NOT NULL, kind TEXT NOT NULL,
+  source_etag TEXT NOT NULL, state TEXT NOT NULL,  -- queued | running | done | failed
+  attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, deferred_since INTEGER, error TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  UNIQUE (entry_id, run_id, source_etag));
+CREATE INDEX derive_jobs_queue ON derive_jobs (state, next_at, job_id);
+CREATE TABLE mood_guesses (
+  entry_id TEXT NOT NULL, run_id TEXT NOT NULL, source_etag TEXT NOT NULL,
+  scale INTEGER, words TEXT NOT NULL, created_at INTEGER NOT NULL, rev INTEGER NOT NULL,
+  PRIMARY KEY (entry_id, run_id));
+CREATE TABLE mentions (
+  entry_id TEXT NOT NULL, run_id TEXT NOT NULL, idx INTEGER NOT NULL,
+  kind TEXT NOT NULL, name TEXT NOT NULL, sentence_idx INTEGER, want_to_return INTEGER,
+  PRIMARY KEY (entry_id, run_id, idx));
+CREATE TABLE analyses (
+  entry_id TEXT NOT NULL, run_id TEXT NOT NULL, source_etag TEXT NOT NULL,
+  model_id TEXT NOT NULL, created_at INTEGER NOT NULL, rev INTEGER NOT NULL,
+  PRIMARY KEY (entry_id, run_id));
+CREATE TABLE index_entries (
+  entry_id TEXT NOT NULL, run_id TEXT NOT NULL, source_etag TEXT NOT NULL,
+  model_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY (entry_id, run_id));
+CREATE TABLE embeddings (
+  entry_id TEXT NOT NULL, run_id TEXT NOT NULL, first_idx INTEGER NOT NULL,
+  last_idx INTEGER NOT NULL, vector BLOB NOT NULL,
+  PRIMARY KEY (entry_id, run_id, first_idx));
+CREATE VIRTUAL TABLE sentences_fts USING fts5 (
+  text, entry_id UNINDEXED, run_id UNINDEXED, idx UNINDEXED,
+  tokenize='unicode61 remove_diacritics 2')
 """
 
 
@@ -127,18 +167,22 @@ class Database:
             self.conn.execute("COMMIT")
 
     def _migrate(self):
-        with self.lock:
-            have = self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv'").fetchone()
-            if have:
+        """Creates the schema, or brings a version 1 database up to it, in one transaction."""
+        with self.tx() as c:
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'kv'").fetchone():
                 version = int(self._kv("schema_version"))
-                if version != SCHEMA_VERSION:
+                if version == SCHEMA_VERSION:
+                    return
+                if version != 1:
                     raise RuntimeError(f"database schema {version}, this build knows {SCHEMA_VERSION}")
-                return
-            with self.tx() as c:
-                for statement in SCHEMA.split(";"):
-                    if statement.strip():
-                        c.execute(statement)
-                c.execute("INSERT INTO kv VALUES ('schema_version', ?), ('seq', '0')", (str(SCHEMA_VERSION),))
+                script = V2_SCHEMA
+            else:
+                script = V1_SCHEMA + V2_SCHEMA
+            for statement in script.split(";"):
+                if statement.strip():
+                    c.execute(statement)
+            c.execute("INSERT OR IGNORE INTO kv VALUES ('seq', '0')")
+            c.execute("INSERT OR REPLACE INTO kv VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
 
     def _kv(self, key):
         row = self.conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
@@ -344,18 +388,21 @@ class Database:
             known = c.execute("SELECT 1 FROM entries WHERE entry_id = ?", (entry_id,)).fetchone()
             if not known and c.execute("SELECT 1 FROM purged WHERE entry_id = ?", (entry_id,)).fetchone():
                 return False
-            for table in ("sentences", "transcripts", "jobs", "entries"):
+            for table in (*DERIVED_TABLES, "sentences", "transcripts", "jobs", "entries"):
                 c.execute(f"DELETE FROM {table} WHERE entry_id = ?", (entry_id,))
             c.execute("INSERT OR REPLACE INTO purged VALUES (?, ?, ?)", (entry_id, self._next_seq(c), now))
             delete_files()
             return True
 
     def drop_derived(self, entry_id: str, now: int):
-        """Hide: transcripts and pending jobs go (derived, rebuildable); sealed files stay."""
+        """Hide: transcripts, what derives from them and pending jobs go (rebuildable); sealed files stay."""
         with self.tx() as c:
             c.execute("DELETE FROM sentences WHERE entry_id = ?", (entry_id,))
             c.execute("DELETE FROM transcripts WHERE entry_id = ?", (entry_id,))
             c.execute("DELETE FROM jobs WHERE entry_id = ? AND state != 'running'", (entry_id,))
+            for table in DERIVED_TABLES:
+                running = " AND state != 'running'" if table == "derive_jobs" else ""
+                c.execute(f"DELETE FROM {table} WHERE entry_id = ?{running}", (entry_id,))
             self._touch(c, entry_id, now)
 
     def changes(self, since: int, limit: int):
@@ -381,23 +428,30 @@ class Database:
 
     # --- runs ---------------------------------------------------------------
 
-    def ensure_run(self, model: str, model_id: str, params: dict, now: int) -> str:
-        """The run for this model and parameters (created if new); activated if no run is active."""
+    def ensure_run(self, model: str, model_id: str, params: dict, now: int, kind: str = "transcribe") -> str:
+        """The [kind] run for this model and parameters (created if new); activated if no run of the kind is active."""
         params_json = json.dumps(params, sort_keys=True)
         with self.tx() as c:
-            row = c.execute("SELECT run_id FROM runs WHERE model_id = ? AND params = ? ORDER BY created_at LIMIT 1", (model_id, params_json)).fetchone()
-            run_id = row[0] if row else None
-            if not run_id:
-                run_id = new_ulid(now)
-                c.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?, 'ingest', 0)", (run_id, model, model_id, params_json, now))
-            if not c.execute("SELECT 1 FROM runs WHERE active = 1").fetchone():
+            row = c.execute(
+                "SELECT run_id FROM runs WHERE kind = ? AND model_id = ? AND params = ? ORDER BY created_at LIMIT 1", (kind, model_id, params_json)
+            ).fetchone()
+            run_id = row[0] if row else self._insert_run(c, model, model_id, params_json, "ingest", now, kind)
+            if not c.execute("SELECT 1 FROM runs WHERE kind = ? AND active = 1", (kind,)).fetchone():
                 c.execute("UPDATE runs SET active = 1 WHERE run_id = ?", (run_id,))
             return run_id
 
-    def create_run(self, model: str, model_id: str, params: dict, note: str | None, now: int) -> str:
-        run_id = new_ulid(now)
+    def create_run(self, model: str, model_id: str, params: dict, note: str | None, now: int, kind: str = "transcribe") -> str:
         with self.tx() as c:
-            c.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, 0)", (run_id, model, model_id, json.dumps(params, sort_keys=True), now, note))
+            return self._insert_run(c, model, model_id, json.dumps(params, sort_keys=True), note, now, kind)
+
+    def _insert_run(self, c, model: str, model_id: str, params_json: str, note: str | None, now: int, kind: str) -> str:
+        if kind not in KINDS:
+            raise ValueError(f"unknown run kind {kind!r}")
+        run_id = new_ulid(now)
+        c.execute(
+            "INSERT INTO runs (run_id, model, model_id, params, created_at, note, active, kind) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+            (run_id, model, model_id, params_json, now, note, kind),
+        )
         return run_id
 
     def run(self, run_id: str):
@@ -412,16 +466,18 @@ class Database:
                    FROM runs r ORDER BY created_at"""
             ).fetchall()
 
-    def active_run(self):
+    def active_run(self, kind: str = "transcribe"):
         with self.lock:
-            row = self.conn.execute("SELECT run_id FROM runs WHERE active = 1").fetchone()
+            row = self.conn.execute("SELECT run_id FROM runs WHERE kind = ? AND active = 1", (kind,)).fetchone()
             return row[0] if row else None
 
     def activate(self, run_id: str, now: int) -> bool:
+        """Makes [run_id] the active run of its kind; the other kinds keep theirs."""
         with self.tx() as c:
-            if not c.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone():
+            row = c.execute("SELECT kind FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if not row:
                 return False
-            c.execute("UPDATE runs SET active = (run_id = ?)", (run_id,))
+            c.execute("UPDATE runs SET active = (run_id = ?) WHERE kind = ?", (run_id, row[0]))
             # What every entry serves may have changed: put them all back in the feed.
             for (entry_id,) in c.execute("SELECT DISTINCT entry_id FROM transcripts").fetchall():
                 self._touch(c, entry_id, now)
@@ -547,7 +603,8 @@ class Database:
             if run_id:
                 return self.conn.execute("SELECT * FROM transcripts WHERE entry_id = ? AND run_id = ?", (entry_id, run_id)).fetchone()
             row = self.conn.execute(
-                "SELECT t.* FROM transcripts t JOIN runs r USING (run_id) WHERE t.entry_id = ? AND r.active = 1", (entry_id,)
+                "SELECT t.* FROM transcripts t JOIN runs r USING (run_id) WHERE t.entry_id = ? AND r.kind = 'transcribe' AND r.active = 1",
+                (entry_id,),
             ).fetchone()
             if row:
                 return row
