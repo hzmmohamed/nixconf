@@ -312,4 +312,26 @@ class UploadQueueTest {
         assertFalse(EntrySync(purgeWanted = true, purged = true).deletePending)
         assertFalse(EntrySync(purgeWanted = false).deletePending)
     }
+
+    @Test
+    fun analyses_to_fetch_skip_hidden_purged_and_cached() {
+        val done = AnalysisRef("done", etag = "\"R.1\"")
+        val s = SyncState()
+            .with(a) { it.copy(analysis = done) }
+            .with(b) { it.copy(analysis = done) }
+        assertEquals(listOf(a, b), UploadQueue.analysesToFetch(s, setOf(b, a)))
+        assertEquals(listOf(b), UploadQueue.analysesToFetch(s, setOf(b)))
+        assertEquals(listOf(b), UploadQueue.analysesToFetch(s.with(a) { it.copy(hidden = true) }, setOf(a, b)))
+        assertEquals(listOf(b), UploadQueue.analysesToFetch(s.with(a) { it.copy(purged = true) }, setOf(a, b)))
+        assertEquals(listOf(b), UploadQueue.analysesToFetch(s.with(a) { it.copy(cachedAnalysisEtag = "\"R.1\"") }, setOf(a, b)))
+        assertEquals(listOf(b), UploadQueue.analysesToFetch(s.with(a) { it.copy(analysis = AnalysisRef("queued")) }, setOf(a, b)))
+    }
+
+    @Test
+    fun an_older_analysis_is_fetched_while_a_new_one_runs() {
+        val s = UploadQueue.withFeed(SyncState(), Changes(listOf(FeedEntry(a, 4, analysis = AnalysisRef("running", etag = "\"R.1\""))), 4, false))
+        assertEquals(listOf(a), UploadQueue.analysesToFetch(s, setOf(a)))
+        val purged = UploadQueue.withFeed(s, Changes(listOf(FeedEntry(a, 5, purged = true)), 5, false))
+        assertNull(purged.entry(a).analysis)
+    }
 }

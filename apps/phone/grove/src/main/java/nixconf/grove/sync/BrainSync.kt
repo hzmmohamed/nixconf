@@ -48,13 +48,14 @@ class BrainSync(
     private val context: Context,
     private val store: EntryStore,
     private val diaryRoot: File,
-    /** The phone's own recipients (device + recovery), for sealing transcripts without the brain. */
+    /** The phone's own recipients (device + recovery), for sealing transcripts and analyses without the brain. */
     private val ownRecipients: () -> List<Recipient>,
 ) : Sync {
     private val dir = File(context.filesDir, SYNC_DIR)
     private val pairingStore = PairingStore(File(dir, "pairing.json"))
     private val stateStore = SyncStateStore(File(dir, "state.json"))
     val transcripts = TranscriptCache(diaryRoot, ownRecipients, OAEP_DEVICE)
+    val analyses = AnalysisCache(diaryRoot, ownRecipients, OAEP_DEVICE)
 
     @Volatile private var pairing: Pairing? = pairingStore.load()
     @Volatile private var state: SyncState = stateStore.load()
@@ -123,6 +124,7 @@ class BrainSync(
             val now = System.currentTimeMillis()
             if (now - lastPublish > 1_000) publish()
         },
+        analyses = analyses,
     )
 
     /** One pass (the worker calls this, off the main thread). */
@@ -183,6 +185,25 @@ class BrainSync(
         if (needsUnlock(e)) throw e
         DiaryLog.w("transcript unreadable: ${e.javaClass.simpleName}")
         null
+    }
+
+    /** The cached analysis of [id], if any. Needs the unlocked device key. */
+    fun analysis(id: String, privateKey: PrivateKey): Analysis? = try {
+        analyses.read(id, privateKey)
+    } catch (e: Exception) {
+        if (needsUnlock(e)) throw e
+        DiaryLog.w("analysis unreadable: ${e.javaClass.simpleName}")
+        null
+    }
+
+    /** What sync knows of [id], or null before it has heard of it. */
+    fun entrySync(id: String): EntrySync? = state.entries[id]
+
+    /** Asks the brain how [ids] stand now ([SyncEngine.refreshEntries]). Off the main thread; waits for a running pass. */
+    fun refreshEntries(ids: List<String>) = synchronized(lock) {
+        val p = pairing?.takeIf { paired() } ?: return
+        engine(p).refreshEntries(ids)
+        refresh()
     }
 
     /** What the brain says about [id]'s transcript (status), for the Entry screen's caption. */
