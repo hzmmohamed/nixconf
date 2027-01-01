@@ -495,4 +495,25 @@ class SyncEngineTest {
         engine.refreshEntries(listOf(spoken(chunks = 3), id)) // the first never left the phone
         assertEquals("running", state().entry(id).analysis!!.status)
     }
+
+    @Test
+    fun refresh_goes_on_past_a_bad_answer_for_one_entry() {
+        val first = spoken()
+        val second = spoken(chunks = 3)
+        engine.pass()
+        brain.analysisStatus[second] = "running"
+        brain.garbled += first
+        engine.refreshEntries(listOf(first, second))
+        assertEquals("running", state().entry(second).analysis!!.status)
+    }
+
+    @Test
+    fun refresh_is_quiet_when_the_state_cannot_be_saved() {
+        val id = spoken()
+        engine.pass()
+        brain.analysisStatus[id] = "running"
+        File(dir, "sync/state.json.tmp").mkdirs() // in the way of the atomic write
+        engine.refreshEntries(listOf(id))
+        assertEquals("none", state().entry(id).analysis!!.status)
+    }
 }

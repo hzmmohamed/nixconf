@@ -59,6 +59,8 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
     val analysisStatus = HashMap<String, String>()
     /** Entries whose analysis the feed lists and the route answers 404 for. */
     val analysisGone = HashSet<String>()
+    /** Entries `GET /v1/entries/{id}` answers with something that isn't one. */
+    val garbled = HashSet<String>()
     private var seq = 0L
     private val nonces = HashSet<String>()
 
@@ -164,6 +166,7 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
                 if (request.headers["If-None-Match"] == tag) return HttpResponse(304, mapOf("etag" to tag), ByteArray(0))
                 json(200, a.first, mapOf("etag" to tag))
             }
+            request.method == "GET" && id != null && sub == "" && id in garbled -> json(200, "not json")
             request.method == "GET" && id != null && sub == "" -> seqs[id]?.let { json(200, item(id, it)) } ?: error(404, "not_found")
             sub == "/purge-request" -> {
                 if (id !in meta && id !in audio) return error(404, "not_found")

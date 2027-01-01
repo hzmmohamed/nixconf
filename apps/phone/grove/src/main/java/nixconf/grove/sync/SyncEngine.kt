@@ -373,7 +373,8 @@ class SyncEngine(
 
     /**
      * Reads [ids] one by one, for what the feed can't tell: a job put off or starting gives an
-     * entry no new `seq` (§6.3). The cursor stays; a brain out of reach is left for the next pass.
+     * entry no new `seq` (§6.3). The cursor stays. Never throws for the network, the brain or
+     * the state file: its caller is the UI, and the next pass catches up.
      */
     fun refreshEntries(ids: List<String>) {
         state = store.load()
@@ -383,11 +384,19 @@ class SyncEngine(
             } catch (e: IOException) {
                 return
             } catch (e: BrainError) {
-                if (e.status == 404 || e.status == 410) continue // never sent, or purged: the feed says
-                DiaryLog.w("entry refresh failed (${e.status} ${e.code})")
+                // Auth, throttling and a failing brain would answer the next id the same way.
+                if (e.status == 401 || e.status == 429 || e.status >= 500) {
+                    DiaryLog.w("entry refresh failed (${e.status} ${e.code})")
+                    return
+                }
+                continue // this entry's own: never sent, purged, or an answer that isn't one
+            }
+            try {
+                save(UploadQueue.withFeed(state, Changes(listOf(f), state.cursor, false)))
+            } catch (e: IOException) {
+                DiaryLog.w("entry refresh not saved: ${e.javaClass.simpleName}")
                 return
             }
-            save(UploadQueue.withFeed(state, Changes(listOf(f), state.cursor, false)))
         }
     }
 
