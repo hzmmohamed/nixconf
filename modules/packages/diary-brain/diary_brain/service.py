@@ -339,7 +339,7 @@ class Brain:
         loaded, or waited max_defer_hours already. Raises LlmError if llama-swap is down."""
         if deferred_since is not None and self.clock() - deferred_since > self.config.max_defer_hours * 3_600_000:
             return True
-        if self.db.transcription_busy():
+        if self.db.transcription_busy(self.clock()):
             return False
         keep = {self.config.analysis_model, *self.config.resident_models}
         return not [m for m in self.llm.running() if m not in keep]
@@ -556,6 +556,7 @@ class Brain:
     def admin_retry_failed(self):
         n = self.db.retry_failed(self.clock())
         self.wake()
+        self.wake_derive()
         return {"requeued": n}
 
     def admin_purge_list(self):

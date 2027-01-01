@@ -12,7 +12,6 @@ import threading
 import time
 
 from . import analyse, db, search
-from .llm import LlmError
 from .service import DERIVE_KINDS
 
 log = logging.getLogger("diary_brain.derive")
@@ -34,6 +33,7 @@ class DeriveWorker:
         # The first deploy's analysis backlog has waited for its turn since then (ms), or None.
         self.backlog_waiting_since = None
         self.backlog_retry_at = 0  # after llama-swap failed the backlog pass (ms)
+        self.revive_at = 0  # the next look for failed jobs of a pending index run (ms)
         brain.wake_derive = self.event.set
 
     def start(self):
@@ -86,6 +86,12 @@ class DeriveWorker:
             now = b.clock()
             if kind == "index":
                 run_id = b.derive_run("index")
+                if run_id != b.db.active_run("index"):
+                    # A re-embed still pending: jobs that failed for good (an outage) go again,
+                    # or the switch-over would never come.
+                    revived = b.db.revive_failed_derive(run_id, now)
+                    if revived:
+                        log.info("run %s kind index: %d failed job(s) requeued", run_id, revived)
             else:
                 run_id = b.known_derive_run("analyse")
                 if run_id is None:
@@ -109,18 +115,29 @@ class DeriveWorker:
             if kind == "index":
                 b.maybe_switch_index(run_id)
 
+    def _check_pending_index(self, now: int):
+        """When idle, every defer_recheck_s: a pending index run with failed jobs gets a backlog
+        pass, which checks the embedder is back (identity) and requeues them."""
+        pending = self.brain.derive_runs.get("index")
+        if now < self.revive_at or pending is None or pending == self.brain.db.active_run("index"):
+            return
+        self.revive_at = now + self.brain.config.defer_recheck_s * 1000
+        if self.brain.db.failed_derive_count(pending):
+            self.brain.backlog_due.add("index")
+
     def run_once(self) -> bool:
         """Queues any due backlog, then claims and runs one job; False if none was due."""
         b = self.brain
         if b.backlog_due and b.clock() >= self.backlog_retry_at:
             try:
                 self.queue_backlogs()
-            except LlmError as e:
+            except Exception as e:  # noqa: BLE001 - retried after defer_recheck_s; only the class is logged
                 self.backlog_retry_at = b.clock() + b.config.defer_recheck_s * 1000
-                log.warning("backlog not queued: %s", e)
+                log.warning("backlog not queued: %s", type(e).__name__)
         now = b.clock()
         job = b.db.claim_derive(now, self._kinds(now))
         if job is None:
+            self._check_pending_index(now)
             return False
         job_id, kind = job["job_id"], job["kind"]
         entry = b.db.entry(job["entry_id"])
@@ -146,6 +163,7 @@ class DeriveWorker:
                 # its work belongs to the current run, never mixed into the old one.
                 b.db.enqueue_derive(job["entry_id"], run_id, kind, job["source_etag"], now)
                 b.db.drop_derive_job(job_id, now)
+                b.metrics.inc("diary_brain_derive_jobs_total", kind=kind, result="moved")
                 log.info("job %d run %s kind %s moved to run %s", job_id, job["run_id"], kind, run_id)
                 return True
             model = b.derive_model(kind)

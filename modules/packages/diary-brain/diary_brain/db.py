@@ -560,10 +560,28 @@ class Database:
             )
 
     def retry_failed(self, now: int) -> int:
+        """Every failed job, transcription or derive, back to the queue with its attempts reset."""
+        with self.tx() as c:
+            n = c.execute("UPDATE jobs SET state = 'queued', attempts = 0, next_at = ?, updated_at = ? WHERE state = 'failed'", (now, now)).rowcount
+            return n + c.execute(
+                """UPDATE derive_jobs SET state = 'queued', attempts = 0, deferred_since = NULL, next_at = ?, updated_at = ?
+                   WHERE state = 'failed'""",
+                (now, now),
+            ).rowcount
+
+    def revive_failed_derive(self, run_id: str, now: int) -> int:
+        """[run_id]'s failed derive jobs back to the queue, attempts reset (a pending index run
+        must not stay incomplete after an outage)."""
         with self.tx() as c:
             return c.execute(
-                "UPDATE jobs SET state = 'queued', attempts = 0, next_at = ?, updated_at = ? WHERE state = 'failed'", (now, now)
+                """UPDATE derive_jobs SET state = 'queued', attempts = 0, deferred_since = NULL, next_at = ?, updated_at = ?
+                   WHERE run_id = ? AND state = 'failed'""",
+                (now, now, run_id),
             ).rowcount
+
+    def failed_derive_count(self, run_id: str) -> int:
+        with self.lock:
+            return self.conn.execute("SELECT count(*) FROM derive_jobs WHERE run_id = ? AND state = 'failed'", (run_id,)).fetchone()[0]
 
     def job_counts(self) -> dict:
         with self.lock:
@@ -582,10 +600,16 @@ class Database:
                 "SELECT * FROM jobs WHERE entry_id = ? AND run_id = ? AND audio_sha256 = ?", (entry_id, run_id, audio_sha256)
             ).fetchone()
 
-    def transcription_busy(self) -> bool:
-        """A transcription job is queued (backing off included) or running."""
+    def transcription_busy(self, now: int) -> bool:
+        """A transcription job is running, or queued and due. One backing off after a failure
+        doesn't count: a failing Whisper must not hold analysis back."""
         with self.lock:
-            return self.conn.execute("SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1").fetchone() is not None
+            return (
+                self.conn.execute(
+                    "SELECT 1 FROM jobs WHERE state = 'running' OR (state = 'queued' AND next_at <= ?) LIMIT 1", (now,)
+                ).fetchone()
+                is not None
+            )
 
     # --- derive jobs (analysis and index) ----------------------------------------
 
@@ -595,6 +619,10 @@ class Database:
         [deferred_since]: the job has already waited its turn since then."""
         table = _RESULT_TABLE[kind]
         with self.tx() as c:
+            # Callers read then enqueue: the entry may have been purged (or hidden) meanwhile, and
+            # _touch would recreate a purged one.
+            if not c.execute("SELECT 1 FROM entries WHERE entry_id = ? AND hidden = 0", (entry_id,)).fetchone():
+                return False
             done = c.execute(
                 f"SELECT 1 FROM {table} WHERE entry_id = ? AND run_id = ? AND source_etag = ?", (entry_id, run_id, source_etag)
             ).fetchone()
@@ -674,16 +702,20 @@ class Database:
         re-derives old entries only when the owner asks, design §5.5a)."""
         with self.lock:
             ids = [r[0] for r in self.conn.execute("SELECT DISTINCT entry_id FROM transcripts JOIN entries USING (entry_id) WHERE hidden = 0")]
-            out = []
-            for entry_id in ids:
-                etag = transcript_etag(self.served_transcript(entry_id))
+        out = []
+        for entry_id in ids:  # the lock per entry, so uploads and the workers interleave
+            with self.lock:
+                served = self.served_transcript(entry_id)
+                if served is None:  # hidden or purged since
+                    continue
+                etag = transcript_etag(served)
                 if kind == "index":
                     q, args = "SELECT 1 FROM index_entries WHERE entry_id = ? AND source_etag = ? AND run_id = ?", (entry_id, etag, run_id)
                 else:
                     q, args = "SELECT 1 FROM analyses WHERE entry_id = ? AND source_etag = ?", (entry_id, etag)
                 if not self.conn.execute(q, args).fetchone():
                     out.append((entry_id, etag))
-            return out
+        return out
 
     def unindexed(self, run_id: str) -> int:
         """Transcribed, non-hidden entries without an index row in [run_id]."""
@@ -742,14 +774,17 @@ class Database:
     # --- search index ---------------------------------------------------------
 
     def save_index(self, job, model_id: str, sentences: list[tuple[int, str]], chunks: list[tuple[int, int, bytes]], now: int) -> bool:
-        """Replaces the run's index of one entry: [sentences] as (idx, text), [chunks] as
+        """Replaces the entry's full-text rows and the run's vectors of it: [sentences] as (idx, text), [chunks] as
         (first_idx, last_idx, vector), and marks the job done. False (and nothing stored, the
         job dropped) if the entry changed under the job: hidden, purged or another served transcript."""
         with self.tx() as c:
             if not self._source_current(c, job):
                 return False
             key = (job["entry_id"], job["run_id"])
-            for table in ("sentences_fts", "embeddings", "index_entries"):
+            # Full-text rows are per entry, whichever index run writes them (ruling R12): an
+            # embedder change leaves full-text search alone.
+            c.execute("DELETE FROM sentences_fts WHERE entry_id = ?", (job["entry_id"],))
+            for table in ("embeddings", "index_entries"):
                 c.execute(f"DELETE FROM {table} WHERE entry_id = ? AND run_id = ?", key)
             c.executemany(
                 "INSERT INTO sentences_fts (text, entry_id, run_id, idx) VALUES (?, ?, ?, ?)", [(fold(text), *key, idx) for idx, text in sentences]
@@ -794,13 +829,22 @@ class Database:
             return True
 
     def served_analysis(self, entry_id: str, run_id: str | None = None):
-        """(analyses row, mood guess, mentions) of [run_id], else the active analyse run, else the
-        newest; (None, None, []) if there is none."""
+        """(analyses row, mood guess, mentions) of [run_id]; else of the served transcript (the
+        active analyse run's row first, then the newest); else, while none matches it, the
+        active run's, else the newest. (None, None, []) if there is none."""
         with self.lock:
             if run_id:
                 row = self.conn.execute("SELECT * FROM analyses WHERE entry_id = ? AND run_id = ?", (entry_id, run_id)).fetchone()
             else:
-                row = self.conn.execute(
+                row = None
+                served = self.served_transcript(entry_id)
+                if served is not None:
+                    row = self.conn.execute(
+                        """SELECT a.* FROM analyses a JOIN runs r USING (run_id) WHERE a.entry_id = ? AND a.source_etag = ?
+                           ORDER BY r.active DESC, a.created_at DESC, a.run_id DESC LIMIT 1""",
+                        (entry_id, transcript_etag(served)),
+                    ).fetchone()
+                row = row or self.conn.execute(
                     "SELECT a.* FROM analyses a JOIN runs r USING (run_id) WHERE a.entry_id = ? AND r.active = 1", (entry_id,)
                 ).fetchone() or self.conn.execute(
                     "SELECT * FROM analyses WHERE entry_id = ? ORDER BY created_at DESC, run_id DESC LIMIT 1", (entry_id,)
@@ -812,8 +856,9 @@ class Database:
             mentions = self.conn.execute("SELECT * FROM mentions WHERE entry_id = ? AND run_id = ? ORDER BY idx", key).fetchall()
             return row, mood, mentions
 
-    def search_fts(self, query: str, run_id: str, limit: int):
-        """(entry_id, idx, rank) of the run's sentences holding every word of [query], best first."""
+    def search_fts(self, query: str, limit: int):
+        """(entry_id, idx, rank) of the sentences holding every word of [query], best first.
+        One set of rows per entry (its latest indexed transcript), whatever the index run."""
         match = fts_query(query)
         if match is None:
             return []
@@ -821,9 +866,9 @@ class Database:
             return self.conn.execute(
                 """SELECT sentences_fts.entry_id, sentences_fts.idx, sentences_fts.rank FROM sentences_fts
                    JOIN entries ON entries.entry_id = sentences_fts.entry_id
-                   WHERE sentences_fts MATCH ? AND sentences_fts.run_id = ? AND entries.hidden = 0
+                   WHERE sentences_fts MATCH ? AND entries.hidden = 0
                    ORDER BY sentences_fts.rank LIMIT ?""",
-                (match, run_id, limit),
+                (match, limit),
             ).fetchall()
 
     def embedding_rows(self, run_id: str):
