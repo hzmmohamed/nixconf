@@ -43,8 +43,11 @@
         cores = 4;
       };
       # The MoEs put experts in RAM and run 12 CPU threads; the 9B variants
-      # sit on the GPU (1 thread) and stay until memory runs short.
-      governor.busyModels = ["qwen3.6:35b-a3b" "qwen3.6:35b-a3b-dflash2" "inkling-2-mini"];
+      # sit on the GPU (1 thread) and stay until memory runs short. diary:9b is
+      # background analysis: the governor unloads it once idle while agents are
+      # busy. Not loading it mid-task is diary-brain's own turn-taking (it waits
+      # for /running to show no other chat model), not the governor's.
+      governor.busyModels = ["qwen3.6:35b-a3b" "qwen3.6:35b-a3b-dflash2" "inkling-2-mini" "diary:9b"];
     };
   };
 }

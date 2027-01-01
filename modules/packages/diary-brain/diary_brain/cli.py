@@ -4,7 +4,9 @@
     doas diary-brain enrol list | approve CODE [--yes] | reject CODE
     doas diary-brain devices [revoke DEVICE_ID]
     doas diary-brain runs [activate RUN_ID]
-    doas diary-brain rerun --model NAME [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--note TEXT]
+    doas diary-brain rerun [--kind transcribe|analyse|index] [--model NAME]
+                           [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--note TEXT]
+        (--kind defaults to transcribe, which needs --model; the others take none)
     doas diary-brain jobs [--retry-failed]
     doas diary-brain purge list | confirm ENTRY_ID [--yes]
 """
@@ -38,21 +40,40 @@ def _confirm(prompt: str, yes: bool) -> bool:
         return False
 
 
+def _held(run) -> str:
+    for key, noun in (("transcripts", "transcripts"), ("analyses", "analyses"), ("index_entries", "index entries")):
+        if key in run:
+            return f"{run[key]} {noun}"
+
+
+def _status_text(s: dict) -> str:
+    lines = [f"{k}: {v}" for k, v in s.items() if k not in ("derive", "index_pending")]
+    lines += [f"{kind} jobs: " + ", ".join(f"{n} {state}" for state, n in states.items()) for kind, states in s["derive"].items()]
+    pending = s["index_pending"]
+    if pending:
+        lines.append(f"index run {pending['run_id']} pending: {pending['missing']} entries not in it yet")
+    return "\n".join(lines)
+
+
 def serve(cfg):
     from .api import MetricsServer, Server
     from .admin import AdminServer
+    from .derive import DeriveWorker
     from .service import Brain
     from .worker import Worker
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     brain = Brain(cfg)
-    worker = Worker(brain)
+    workers = [Worker(brain)]
+    if cfg.analysis_enabled:
+        workers.append(DeriveWorker(brain))
     servers = [Server((cfg.listen_host, cfg.listen_port), brain), AdminServer(cfg.admin_socket, brain)]
     if cfg.metrics_port:
         servers.append(MetricsServer((cfg.metrics_host, cfg.metrics_port), brain))
     for s in servers:
         threading.Thread(target=s.serve_forever, daemon=True).start()
-    worker.start()
+    for w in workers:
+        w.start()
     logging.getLogger("diary_brain").info(
         "listening on %s:%d (%s); ingest run %s", cfg.listen_host, cfg.listen_port, brain.recipient_id, brain.ingest_run
     )
@@ -62,7 +83,8 @@ def serve(cfg):
     done.wait()
     for s in servers:
         s.shutdown()
-    worker.stop()
+    for w in workers:
+        w.stop()
     brain.close()
     return 0
 
@@ -87,7 +109,8 @@ def main(argv=None) -> int:
     runs.add_parser("list")
     runs.add_parser("activate").add_argument("run_id")
     rerun = sub.add_parser("rerun")
-    rerun.add_argument("--model", required=True)
+    rerun.add_argument("--kind", choices=("transcribe", "analyse", "index"), default="transcribe")
+    rerun.add_argument("--model")
     rerun.add_argument("--from", dest="date_from")
     rerun.add_argument("--to", dest="date_to")
     rerun.add_argument("--note")
@@ -99,6 +122,8 @@ def main(argv=None) -> int:
     c.add_argument("entry_id")
     c.add_argument("--yes", action="store_true")
     args = p.parse_args(argv)
+    if args.cmd == "rerun" and (args.model is None) == (args.kind == "transcribe"):
+        rerun.error("--model is required with --kind transcribe" if args.model is None else "--model is only for --kind transcribe")
 
     cfg = config.load(args.config)
     if args.cmd == "serve":
@@ -120,7 +145,7 @@ def main(argv=None) -> int:
     action = getattr(args, "action", None)
     if args.cmd == "status":
         s = call("status")
-        out(s, "\n".join(f"{k}: {v}" for k, v in s.items()))
+        out(s, _status_text(s))
     elif args.cmd == "enrol" and action == "list":
         rows = call("enrol-list")
         out(rows, "\n".join(f"{r['code']}  {r['device_id']}  {r['name']}  (expires {_when(r['expires_at'])})" for r in rows) or "no pending enrolments")
@@ -155,15 +180,17 @@ def main(argv=None) -> int:
         out(
             rows,
             "\n".join(
-                f"{'*' if r['active'] else ' '}{'i' if r['ingest'] else ' '} {r['run_id']}  {r['model_id']}  {r['transcripts']} done, {r['pending']} pending"
+                f"{'*' if r['active'] else ' '}{'i' if r['ingest'] else ' '} {r['run_id']}  {r['kind']:<10}  {r['model_id']}  "
+                f"{_held(r)}, {r['pending']} pending"
                 + (f"  ({r['note']})" if r["note"] else "")
                 for r in rows
             )
-            + "\n(* active: served to Grove; i: new uploads go here)",
+            + "\n(* active: served to Grove, one per kind; i: new uploads go here)",
         )
     elif args.cmd == "rerun":
-        r = call("rerun", model=args.model, date_from=args.date_from, date_to=args.date_to, note=args.note)
-        out(r, f"run {r['run_id']}: {r['queued']} entries queued; switch with `diary-brain runs activate {r['run_id']}`")
+        r = call("rerun", kind=args.kind, model=args.model, date_from=args.date_from, date_to=args.date_to, note=args.note)
+        then = "it serves search once it holds every entry" if args.kind == "index" else f"switch with `diary-brain runs activate {r['run_id']}`"
+        out(r, f"run {r['run_id']}: {r['queued']} entries queued; {then}")
     elif args.cmd == "jobs":
         if args.retry_failed:
             r = call("retry-failed")

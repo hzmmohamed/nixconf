@@ -26,6 +26,15 @@ class Config:
     max_audio_bytes: int = 256 << 20
     max_photo_bytes: int = 8 << 20
     public_url: str = ""
+    # Analysis and search (design 2027-01-01): llama-swap on loopback.
+    analysis_enabled: bool = False
+    llm_url: str = "http://127.0.0.1:9292"
+    analysis_model: str = "diary:9b"
+    embed_model: str = "qwen3-embedding:0.6b"
+    max_defer_hours: int = 24
+    defer_recheck_s: int = 300
+    search_embed_timeout_s: float = 15  # a search waits this long for the embedder, then does without
+    resident_models: list = field(default_factory=list)  # llama-swap's resident group: never waited for
 
     @property
     def entries_dir(self) -> str:

@@ -25,6 +25,9 @@
   #             scripts/diary-brain-key.sh. Until the file exists the service is
   #             not installed (a warning says so).
   #
+  # Analysis and semantic search (`analysis.*`, design 2027-01-01) call
+  # llama-swap on loopback.
+  #
   # No network beyond loopback (IPAddressDeny): the Whisper model is a store
   # path (`models`), nothing is downloaded at run time. Decrypted audio and
   # text only ever exist in the service's memory (no swap, no core dumps).
@@ -78,6 +81,12 @@
       max_audio_bytes = cfg.maxAudioBytes;
       max_photo_bytes = cfg.maxPhotoBytes;
       public_url = "https://${tailnetName}.${self.tailnet.domain}:${toString cfg.tailscaleServePort}";
+      analysis_enabled = cfg.analysis.enable;
+      llm_url = cfg.analysis.url;
+      analysis_model = cfg.analysis.model;
+      embed_model = cfg.analysis.embedModel;
+      max_defer_hours = cfg.analysis.maxDeferHours;
+      resident_models = cfg.analysis.residentModels;
     });
   in {
     options.services.diary-brain = {
@@ -147,6 +156,41 @@
         type = lib.types.ints.positive;
         default = 8 * 1024 * 1024;
         description = "Largest photo-<id>.pdy accepted in one upload.";
+      };
+      analysis = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = config.services.llama-swap.enable;
+          defaultText = lib.literalExpression "services.llama-swap.enable";
+          description = "Analyse transcripts (mood guess, mentions) and index them for semantic search.";
+        };
+        url = lib.mkOption {
+          type = lib.types.str;
+          default = "http://127.0.0.1:${toString config.services.llama-swap.port}";
+          defaultText = lib.literalExpression ''"http://127.0.0.1:''${toString services.llama-swap.port}"'';
+          description = "llama-swap's base URL. Loopback: the service can reach nothing else.";
+        };
+        model = lib.mkOption {
+          type = lib.types.str;
+          default = "diary:9b";
+          description = "llama-swap model that analyses entries (features/ai-server.nix: no cache, unlisted).";
+        };
+        embedModel = lib.mkOption {
+          type = lib.types.str;
+          default = "qwen3-embedding:0.6b";
+          description = "llama-swap model that embeds sentences and search queries.";
+        };
+        maxDeferHours = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 24;
+          description = "Analysis waits at most this long for other models to unload before taking its turn.";
+        };
+        residentModels = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = config.services.llama-swap.settings.groups.resident.members or [];
+          defaultText = lib.literalExpression "services.llama-swap.settings.groups.resident.members or []";
+          description = "Always-loaded models, which analysis never waits for.";
+        };
       };
     };
 

@@ -52,14 +52,17 @@ def _routes(brain):
             lambda r: (200, brain.put_photo(r.device_id, r.match["id"], r.match["photo_id"], r.body)),
             cfg.max_photo_bytes,
         ),
-        Route("GET", rf"/v1/entries/{ID}/transcript", "transcript", lambda r: _transcript(brain, r)),
+        Route("GET", rf"/v1/entries/{ID}/transcript", "transcript", lambda r: _tagged(brain.transcript, r)),
+        Route("GET", rf"/v1/entries/{ID}/analysis", "analysis", lambda r: _tagged(brain.analysis, r)),
+        Route("GET", r"/v1/search", "search", lambda r: (200, brain.search(r.q("q"), r.q("limit"), r.q("mode")))),
         Route("POST", rf"/v1/entries/{ID}/purge-request", "purge-request", lambda r: (202, brain.purge_request(r.match["id"], True))),
         Route("DELETE", rf"/v1/entries/{ID}/purge-request", "purge-cancel", lambda r: (200, brain.purge_request(r.match["id"], False))),
     ]
 
 
-def _transcript(brain, r):
-    body, etag = brain.transcript(r.match["id"], r.q("run"))
+def _tagged(read, r):
+    """A run-addressable read with an ETag: `read(entry_id, run)` -> (body, etag)."""
+    body, etag = read(r.match["id"], r.q("run"))
     if etag in [t.strip() for t in (r.headers.get("If-None-Match") or "").split(",")]:
         return 304, None, {"ETag": etag}
     return 200, body, {"ETag": etag}

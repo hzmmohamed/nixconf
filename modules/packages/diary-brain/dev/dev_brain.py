@@ -12,6 +12,8 @@ What makes it a dev server, and why it can't become the real one:
 - its "transcriber" is fake: no model, no audio understanding; it writes made-up sentences
   timed to the recording's length ("Dev transcript, part 1."), so nothing said is ever
   turned into text here;
+- its llama-swap is fake too: every entry gets the same made-up analysis (mood 3, the first
+  mood word, one person "Synthetic Person") and search vectors that carry no meaning;
 - DIR gets a freshly generated brain key and database key (never a real one: it refuses a
   DIR that already has keys it didn't make) and the server listens on loopback only.
 
@@ -24,6 +26,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import threading
@@ -35,7 +38,7 @@ sys.path.insert(0, str(HERE.parent))
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 
-from diary_brain import admin, config  # noqa: E402
+from diary_brain import admin, analyse, config, search  # noqa: E402
 
 MARKER = "DEV-BRAIN-THROWAWAY"
 
@@ -73,6 +76,27 @@ class FakeModel:
         return "en", 0.5, []
 
 
+class FakeLlm:
+    """Stands in for llm.LlamaSwap, with no model and no network."""
+
+    def chat_json(self, model, messages, schema):
+        first = int(re.search(r"^\[(\d+)\]", messages[-1]["content"], re.M).group(1))
+        return {
+            "mood": {"scale": 3, "words": [analyse.MOOD_WORDS[0]]},
+            "mentions": [{"kind": "person", "name": "Synthetic Person", "sentence": first}],
+        }
+
+    def embed(self, model, texts, timeout_s=None):
+        """Equal texts get equal vectors; nearness means nothing."""
+        return [[b - 127.5 for b in hashlib.shake_256(t.encode()).digest(search.DIM)] for t in texts]
+
+    def running(self):
+        return []
+
+    def identity(self, model):
+        return f"{model}@fake:0"
+
+
 def _socket(d: Path) -> str:
     """The admin socket: in DIR when its path is short enough for AF_UNIX, else the runtime dir."""
     path = d / "admin.sock"
@@ -97,6 +121,8 @@ def _config(d: Path, port: int) -> config.Config:
         device="cpu",
         compute_type="int8",
         public_url=f"http://127.0.0.1:{port}",
+        analysis_enabled=True,
+        defer_recheck_s=2,  # analysis waits for transcription; don't make a developer wait 5 minutes
     )
 
 
@@ -120,6 +146,7 @@ def _keys(d: Path):
 def serve(d: Path, port: int) -> int:
     from diary_brain.admin import AdminServer
     from diary_brain.api import Server
+    from diary_brain.derive import DeriveWorker
     from diary_brain.service import Brain
     from diary_brain.transcribe import Transcriber
     from diary_brain.worker import Worker
@@ -128,16 +155,17 @@ def serve(d: Path, port: int) -> int:
     _keys(d)
     cfg = _config(d, port)
     transcriber = Transcriber(cfg.models, "cpu", "int8", 300, loader=lambda path, device, compute_type: FakeModel())
-    brain = Brain(cfg, transcriber)
-    worker = Worker(brain)
+    brain = Brain(cfg, transcriber, llm=FakeLlm())
+    workers = [Worker(brain), DeriveWorker(brain)]
     http = Server(("127.0.0.1", port), brain)
     servers = [http, AdminServer(cfg.admin_socket, brain)]
     for s in servers:
         threading.Thread(target=s.serve_forever, daemon=True).start()
-    worker.start()
+    for w in workers:
+        w.start()
     info = brain.brain_info()
     (d / "dev.json").write_text(json.dumps({"url": f"http://127.0.0.1:{http.server_address[1]}", "admin_socket": cfg.admin_socket, "recipient_id": info["recipient_id"]}))
-    print(f"dev brain on http://127.0.0.1:{http.server_address[1]}  (fake transcriber; throwaway keys in {d})", flush=True)
+    print(f"dev brain on http://127.0.0.1:{http.server_address[1]}  (fake transcriber and analysis; throwaway keys in {d})", flush=True)
     print(f"brain fingerprint: {info['fingerprint']}", flush=True)
     done = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -145,7 +173,8 @@ def serve(d: Path, port: int) -> int:
     done.wait()
     for s in servers:
         s.shutdown()
-    worker.stop()
+    for w in workers:
+        w.stop()
     brain.close()
     return 0
 

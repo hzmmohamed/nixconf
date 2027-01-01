@@ -9,7 +9,8 @@ import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import auth, db, now_ms, sealed
+from . import analyse, auth, db, now_ms, sealed, search
+from .llm import LlamaSwap, LlmError
 from .metrics import Metrics
 from .store import Store, valid_entry_id, valid_photo_id
 from .transcribe import Transcriber
@@ -18,6 +19,13 @@ log = logging.getLogger("diary_brain")
 
 API_VERSION = 1
 MAX_NAME = 64
+MAX_QUERY_CHARS = 512
+SEARCH_MODES = ("fts", "semantic", "both")
+DERIVE_KINDS = ("index", "analyse")
+DERIVE_STATES = ("queued", "deferred", "running", "failed")
+# What a run holds, by its kind (`runs`).
+RUN_COUNTS = {"transcribe": "transcripts", "analyse": "analyses", "index": "index_entries"}
+INDEX_PARAMS = {"chunking": 1}  # bump when search.chunks or what is embedded changes
 
 
 class ApiError(Exception):
@@ -37,7 +45,7 @@ def _auth_error(e: auth.AuthError) -> ApiError:
 
 
 class Brain:
-    def __init__(self, config, transcriber: Transcriber | None = None, clock=now_ms):
+    def __init__(self, config, transcriber: Transcriber | None = None, clock=now_ms, llm=None):
         self.config = config
         self.clock = clock
         self.key = sealed.load_brain_key(Path(config.brain_key_file).read_bytes())
@@ -61,6 +69,13 @@ class Brain:
         if requeued:
             log.info("requeued %d interrupted job(s)", requeued)
         self.wake = lambda: None  # the worker replaces this
+        # Analysis and search. No llama-swap call here: identity() would load the models at boot.
+        self.llm = llm or LlamaSwap(config.llm_url)
+        self.wake_derive = lambda: None  # the derive worker replaces this
+        self.derive_runs = {}  # kind -> the run derive_run() last resolved
+        # Kinds whose backlog the derive worker still has to queue (design §5.5a): all of them at
+        # start-up, and a kind again when its run changes.
+        self.backlog_due = set(DERIVE_KINDS) if config.analysis_enabled else set()
 
     def close(self):
         self.db.close()
@@ -277,6 +292,72 @@ class Brain:
         if ready and self.db.enqueue(entry_id, self.ingest_run, e["audio_sha256"], self.clock()):
             self.wake()
 
+    # --- analysis and search (derive work) ---------------------------------------
+
+    def derive_model(self, kind: str) -> str:
+        return self.config.analysis_model if kind == "analyse" else self.config.embed_model
+
+    @staticmethod
+    def derive_params(kind: str) -> dict:
+        return analyse.params() if kind == "analyse" else INDEX_PARAMS
+
+    def derive_run(self, kind: str) -> str:
+        """The run [kind] work goes to now: the model file llama-swap serves, with this build's
+        params (design §5.5a). Calls llama-swap (and loads the model if needed)."""
+        model = self.derive_model(kind)
+        run_id = self.db.ensure_run(model, self.llm.identity(model), self.derive_params(kind), self.clock(), kind=kind)
+        if self.derive_runs.get(kind) != run_id:
+            self.derive_runs[kind] = run_id
+            self.backlog_due.add(kind)  # a new run (or the first this process sees): queue what it lacks
+        return run_id
+
+    def known_derive_run(self, kind: str) -> str | None:
+        """derive_run's last answer, else the active run, without calling llama-swap. A job queued
+        there moves to the current run at claim time if the model has changed since."""
+        return self.derive_runs.get(kind) or self.db.active_run(kind)
+
+    def on_transcript_saved(self, entry_id: str):
+        """After the worker stores the served transcript: queue its analysis and index."""
+        if not self.config.analysis_enabled:
+            return
+        served = self.db.served_transcript(entry_id)
+        if served is None:
+            return
+        now = self.clock()
+        for kind in DERIVE_KINDS:
+            run_id = self.known_derive_run(kind)
+            if run_id is None:
+                self.backlog_due.add(kind)  # no run yet: the derive worker's backlog pass picks it up
+            else:
+                self.db.enqueue_derive(entry_id, run_id, kind, db.transcript_etag(served), now)
+        self.wake_derive()
+
+    def queue_backlog(self, kind: str, run_id: str, deferred_since: int | None = None) -> int:
+        """Queues [kind] work in [run_id] for every entry that lacks it; idempotent."""
+        now = self.clock()
+        return sum(
+            self.db.enqueue_derive(eid, run_id, kind, etag, now, deferred_since) for eid, etag in self.db.derive_backlog(kind, run_id)
+        )
+
+    def may_analyse(self, deferred_since: int | None) -> bool:
+        """Turn-taking (design §5.2). Transcription first, always: none pending, and Whisper
+        unloaded (it and the analysis model are never loaded together). Then no other on-demand
+        chat model loaded, unless the job has waited max_defer_hours already. Raises LlmError
+        if llama-swap is down."""
+        now = self.clock()
+        if self.db.transcription_busy(now) or self.transcriber.loaded:
+            return False
+        if deferred_since is not None and now - deferred_since > self.config.max_defer_hours * 3_600_000:
+            return True
+        keep = {self.config.analysis_model, *self.config.resident_models}
+        return not [m for m in self.llm.running() if m not in keep]
+
+    def maybe_switch_index(self, run_id: str):
+        """A new index run serves search once every transcribed entry is in it (design §5.5a)."""
+        if run_id != self.db.active_run("index") and self.db.unindexed(run_id) == 0:
+            self.db.activate(run_id, self.clock())
+            log.info("index run %s active", run_id)
+
     # --- reading back ---------------------------------------------------------
 
     def _status(self, e) -> dict:
@@ -297,6 +378,30 @@ class Brain:
             out.update(run_id=served["run_id"], model_id=served["model_id"], etag=_etag(served), updated_at=served["created_at"])
         return out
 
+    def _analysis_status(self, e) -> dict:
+        """The feed's `analysis`: the state of the served transcript's analysis. The run and etag
+        are those of the analysis served now, which may still be of an older transcript."""
+        out = {"status": "hidden", "run_id": None, "model_id": None, "etag": None, "updated_at": None}
+        if e["hidden"]:
+            return out
+        row, _, _ = self.db.served_analysis(e["entry_id"])
+        if row is not None:
+            out.update(run_id=row["run_id"], model_id=row["model_id"], etag=_etag(row), updated_at=row["created_at"])
+        served = self.db.served_transcript(e["entry_id"])
+        if served is None:
+            out["status"] = "none"
+        elif row is not None and row["source_etag"] == _etag(served):
+            out["status"] = "done"
+        else:
+            job = self.db.analyse_job(e["entry_id"], _etag(served))
+            if job is None:
+                out["status"] = "waiting"
+            elif job["state"] == "queued" and job["deferred_since"] is not None:
+                out["status"] = "deferred"
+            else:
+                out["status"] = job["state"]
+        return out
+
     def _entry_json(self, e) -> dict:
         return {
             "entry_id": e["entry_id"],
@@ -307,6 +412,7 @@ class Brain:
             "purge_requested": e["purge_requested_at"] is not None,
             "purged": False,
             "transcript": self._status(e),
+            "analysis": self._analysis_status(e),
         }
 
     @staticmethod
@@ -320,6 +426,7 @@ class Brain:
             "purge_requested": False,
             "purged": True,
             "transcript": None,
+            "analysis": None,
         }
 
     def entry_state(self, entry_id: str) -> dict:
@@ -345,7 +452,8 @@ class Brain:
         entries = [self._entry_json(r) if kind == "entry" else self._purged_json(r) for kind, r in rows]
         return {"entries": entries, "next": entries[-1]["seq"] if entries else since, "more": more}
 
-    def transcript(self, entry_id: str, run_id: str | None) -> tuple[dict, str]:
+    def _readable(self, entry_id: str):
+        """Raises unless what is derived from the entry may be read."""
         if not valid_entry_id(entry_id):
             raise ApiError(400, "bad_request", "entry id")
         if self.db.is_purged(entry_id):
@@ -355,6 +463,9 @@ class Brain:
             raise ApiError(404, "not_found")
         if e["hidden"]:
             raise ApiError(404, "hidden")
+
+    def transcript(self, entry_id: str, run_id: str | None) -> tuple[dict, str]:
+        self._readable(entry_id)
         t = self.db.served_transcript(entry_id, run_id)
         if t is None:
             raise ApiError(404, "not_found", "no transcript yet")
@@ -383,6 +494,96 @@ class Brain:
         }
         return body, _etag(t)
 
+    def analysis(self, entry_id: str, run_id: str | None = None) -> tuple[dict, str]:
+        self._readable(entry_id)
+        row, mood, mentions = self.db.served_analysis(entry_id, run_id)
+        if row is None:
+            raise ApiError(404, "not_found", "no analysis yet")
+        guess = None
+        if mood is not None:
+            scale, words = mood["scale"], json.loads(mood["words"])
+            if scale is not None or words:
+                guess = {"scale": scale, "words": words}
+        body = {
+            "run_id": row["run_id"],
+            "model_id": row["model_id"],
+            "source_etag": row["source_etag"],
+            "mood_guess": guess,
+            "mentions": [
+                {
+                    "kind": m["kind"],
+                    "name": m["name"],
+                    "sentence_idx": m["sentence_idx"],
+                    "want_to_return": None if m["want_to_return"] is None else bool(m["want_to_return"]),
+                }
+                for m in mentions
+            ],
+        }
+        return body, _etag(row)
+
+    def search(self, q: str | None, limit: int | str | None = None, mode: str | None = None) -> dict:
+        """Sentences matching [q]: by words (fts), by meaning (semantic: the first sentence of
+        each nearest chunk), or both lists merged by reciprocal rank."""
+        q, mode = q or "", mode or "both"
+        try:
+            limit = 20 if limit is None else int(limit)
+        except ValueError as ex:
+            raise ApiError(400, "bad_request", "limit") from ex
+        if not 1 <= limit <= 50 or mode not in SEARCH_MODES or len(q) > MAX_QUERY_CHARS:
+            raise ApiError(400, "bad_request", "q/limit/mode out of range")
+        served = {}  # entry_id -> its served transcript (None if gone)
+
+        def serves(entry_id: str, source_etag: str | None) -> bool:
+            """The hit was indexed from the transcript the entry serves now. After `runs activate`
+            the index lags until the entry is re-indexed: its sentences may have moved, so none shows."""
+            if entry_id not in served:
+                served[entry_id] = self.db.served_transcript(entry_id)
+            t = served[entry_id]
+            return t is not None and db.transcript_etag(t) == source_etag
+
+        found = {}  # via -> (entry_id, sentence idx), best first
+        if mode != "semantic":
+            found["fts"] = [(r["entry_id"], r["idx"]) for r in self.db.search_fts(q, limit) if serves(r["entry_id"], r["source_etag"])]
+        if mode != "fts":
+            try:
+                found["semantic"] = self._semantic(q, limit, serves)
+            except (LlmError, ValueError) as e:  # ValueError: vectors of another size
+                log.warning("semantic search unavailable: %s", type(e).__name__)
+                if mode == "semantic":
+                    raise ApiError(503, "unavailable", "the embedder is not answering") from e
+        scores = search.rrf_scores(list(found.values()))
+        hits, sentences = [], {}
+        for (entry_id, idx), score in sorted(scores.items(), key=lambda item: item[1], reverse=True):
+            if entry_id not in sentences:
+                t = served.get(entry_id)
+                rows = self.db.sentences(entry_id, t["run_id"]) if t else []
+                sentences[entry_id] = {s["idx"]: s for s in rows}
+            s = sentences[entry_id].get(idx)
+            if s is None:  # the index is behind a newer, shorter transcript (or the entry just went)
+                continue
+            via = [name for name, ranked in found.items() if (entry_id, idx) in ranked]
+            hits.append(
+                {
+                    "entry_id": entry_id,
+                    "sentence_idx": idx,
+                    "start_ms": s["start_ms"],
+                    "end_ms": s["end_ms"],
+                    "text": s["text"],
+                    "score": score,
+                    "via": "both" if len(via) > 1 else via[0],
+                }
+            )
+        return {"hits": hits[:limit]}
+
+    def _semantic(self, q: str, limit: int, serves) -> list[tuple[str, int]]:
+        run_id = self.db.active_run("index")
+        if run_id is None:  # nothing indexed yet
+            return []
+        # The embedder that made the run's vectors, which after a model change is not yet the configured one.
+        model = self.db.run(run_id)["model"]
+        hits = search.semantic(self.db, self.llm, model, run_id, q, limit, timeout_s=self.config.search_embed_timeout_s)
+        return [(entry_id, idx) for entry_id, idx, _ in hits if serves(entry_id, self.db.index_source(entry_id, run_id))]
+
     def purge_request(self, entry_id: str, requested: bool) -> dict:
         self._entry_id(entry_id)
         if not self.db.set_purge_request(entry_id, requested, self.clock()):
@@ -406,8 +607,21 @@ class Brain:
             "active_run": self.db.active_run(),
             "model_loaded": self.transcriber.loaded,
             "jobs": self.db.job_counts(),
+            "derive": self._derive_counts(),
+            "index_pending": self._pending_index(),
             **self.db.counts(),
         }
+
+    def _derive_counts(self) -> dict:
+        counts = self.db.derive_counts()
+        return {kind: {state: counts.get((kind, state), 0) for state in DERIVE_STATES} for kind in DERIVE_KINDS}
+
+    def _pending_index(self) -> dict | None:
+        """The index run that isn't serving search yet, and how many entries it still lacks."""
+        run_id = self.derive_runs.get("index") or self.db.newest_run("index")
+        if run_id is None or run_id == self.db.active_run("index"):
+            return None
+        return {"run_id": run_id, "missing": self.db.unindexed(run_id)}
 
     def admin_enrol_list(self):
         return [_enrol_json(r) for r in self.db.pending_enrolments(self.clock())]
@@ -445,13 +659,14 @@ class Brain:
         return [
             {
                 "run_id": r["run_id"],
+                "kind": r["kind"],
                 "model": r["model"],
                 "model_id": r["model_id"],
                 "created_at": r["created_at"],
                 "note": r["note"],
                 "active": bool(r["active"]),
                 "ingest": r["run_id"] == self.ingest_run,
-                "transcripts": r["transcripts"],
+                RUN_COUNTS[r["kind"]]: r["done"],
                 "pending": r["pending"],
             }
             for r in self.db.runs()
@@ -460,18 +675,63 @@ class Brain:
     def admin_activate(self, run_id: str):
         if not self.db.activate(run_id, self.clock()):
             raise ValueError("no such run")
+        if self.config.analysis_enabled and self.db.run(run_id)["kind"] == "transcribe":
+            self.backlog_due.update(DERIVE_KINDS)  # every served transcript may have changed
+            self.wake_derive()
         return {"active": run_id}
 
-    def admin_rerun(self, model: str, date_from: str | None = None, date_to: str | None = None, note: str | None = None):
-        """A new run over every entry (or those recorded in [date_from, date_to], UTC days)."""
-        if model not in self.config.models:
-            raise ValueError(f"model {model!r} is not configured (have: {', '.join(sorted(self.config.models))})")
+    def admin_rerun(
+        self,
+        model: str | None = None,
+        kind: str = "transcribe",
+        date_from: str | None = None,
+        date_to: str | None = None,
+        note: str | None = None,
+    ):
+        """A new [kind] run over every entry (or those recorded in [date_from, date_to], UTC days).
+        [model] is for transcription; analysis and index runs take the known run's model file."""
+        if kind not in db.KINDS:
+            raise ValueError(f"unknown run kind {kind!r}")
         from_ms = _day_ms(date_from) if date_from else None
         to_ms = _day_ms(date_to) + 86_400_000 if date_to else None
+        if kind != "transcribe":
+            if model is not None:
+                raise ValueError("a model is only for transcribe")
+            return self._rerun_derive(kind, from_ms, to_ms, note)
+        if model is None:
+            raise ValueError("transcribe needs a model")
+        if model not in self.config.models:
+            raise ValueError(f"model {model!r} is not configured (have: {', '.join(sorted(self.config.models))})")
         now = self.clock()
         run_id = self.db.create_run(model, self.transcriber.model_id(model), self.transcriber.params(model), note, now)
         queued = sum(self.db.enqueue(r["entry_id"], run_id, r["audio_sha256"], now) for r in self.db.entries_for_run(from_ms, to_ms))
         self.wake()
+        return {"run_id": run_id, "queued": queued}
+
+    def _rerun_derive(self, kind: str, from_ms: int | None, to_ms: int | None, note: str | None) -> dict:
+        """An index run serves search only once it holds every entry, so the backlog pass queues
+        the ones outside the dates too."""
+        if not self.config.analysis_enabled:
+            raise ValueError("analysis is not enabled")
+        # No llama-swap call: identity() would load the analysis model now, on the admin
+        # thread, and could evict an agent's model (design §2). The new run takes the known
+        # run's model file; if llama-swap serves another by the first job, the job moves to
+        # that model's run at claim time (as any job does).
+        known = self.known_derive_run(kind)
+        if known is None:
+            raise ValueError(f"no {kind} run yet: the first one starts by itself")
+        now = self.clock()
+        run_id = self.db.create_run(self.derive_model(kind), self.db.run(known)["model_id"], self.derive_params(kind), note, now, kind=kind)
+        self.derive_runs[kind] = run_id
+        queued = 0
+        for r in self.db.entries_for_run(from_ms, to_ms):
+            served = self.db.served_transcript(r["entry_id"])
+            if served is None:
+                continue
+            self.db.supersede_derive(r["entry_id"], run_id, kind)
+            queued += self.db.enqueue_derive(r["entry_id"], run_id, kind, db.transcript_etag(served), now)
+        self.backlog_due.add(kind)
+        self.wake_derive()
         return {"run_id": run_id, "queued": queued}
 
     def admin_jobs(self):
@@ -480,6 +740,7 @@ class Brain:
     def admin_retry_failed(self):
         n = self.db.retry_failed(self.clock())
         self.wake()
+        self.wake_derive()
         return {"requeued": n}
 
     def admin_purge_list(self):
@@ -503,6 +764,9 @@ class Brain:
         jobs.update({k: v for k, v in self.db.job_counts().items() if k != "done"})
         return {
             "diary_brain_jobs": jobs,
+            "diary_brain_derive_jobs": {
+                (("kind", kind), ("state", state)): n for kind, states in self._derive_counts().items() for state, n in states.items()
+            },
             "diary_brain_entries": counts["entries"],
             "diary_brain_transcripts": counts["transcripts"],
             "diary_brain_devices": counts["devices"],
@@ -511,7 +775,7 @@ class Brain:
 
 
 def _etag(t) -> str:
-    return f'"{t["run_id"]}.{t["rev"]}"'
+    return db.transcript_etag(t)
 
 
 def _enrol_json(r) -> dict:

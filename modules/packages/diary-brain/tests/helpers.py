@@ -8,9 +8,11 @@ Run from the repo root:
 """
 
 import base64
+import hashlib
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -24,6 +26,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa  # noqa: E402
 
 from diary_brain import config as config_mod  # noqa: E402
 from diary_brain import new_ulid, sealed  # noqa: E402
+from diary_brain.transcribe import Transcriber  # noqa: E402
 
 GOLDEN = HERE / "golden"  # the phone's golden fixture (a symlink in the repo, a copy in the build)
 GOLDEN_ENTRY = next(p for p in GOLDEN.iterdir() if p.is_dir())
@@ -146,6 +149,13 @@ def photos(*ids):
     return [{"id": i, "role": "page", "takenAt": 1795000000000, "width": 3000, "height": 2250, "source": "camera"} for i in ids]
 
 
+def stalled_server(test) -> str:
+    """The URL of a loopback server that takes connections and never answers."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    test.addCleanup(listener.close)
+    return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
 def new_entry_id(at_ms=1795000000000):
     return new_ulid(at_ms)
 
@@ -252,3 +262,56 @@ class ScriptedLoader:
     def __call__(self, path, device, compute_type):
         self.loads += 1
         return self.model
+
+
+class IdleTranscriber(Transcriber):
+    """Unloads Whisper as each transcription ends, as if idle_unload_s had passed before the
+    derive worker looks (the tests step the workers by hand, and analysis never runs while
+    Whisper is loaded)."""
+
+    def transcribe(self, name, audio):
+        try:
+            return super().transcribe(name, audio)
+        finally:
+            self.unload()
+
+
+# --- a fake llama-swap --------------------------------------------------------
+
+
+class FakeLlm:
+    """Stands in for llm.LlamaSwap: chat_json pops [answers] (raising the exceptions among
+    them) and keeps what was asked in [chats]; equal texts embed to equal unit vectors."""
+
+    def __init__(self, answers=(), running_models=(), identities=None, dim=1024):
+        self.answers = list(answers)
+        self.running_models = list(running_models)
+        self.identities = dict(identities or {})
+        self.dim = dim
+        self.chats = []  # (model, messages, schema) per chat_json call
+        self.embed_timeouts = []  # timeout_s per embed call
+
+    def chat_json(self, model, messages, schema):
+        self.chats.append((model, messages, schema))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def embed(self, model, texts, timeout_s=None):
+        import numpy as np
+
+        self.embed_timeouts.append(timeout_s)
+
+        vectors = []
+        for text in texts:
+            seed = int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big")
+            v = np.random.default_rng(seed).standard_normal(self.dim)
+            vectors.append((v / np.linalg.norm(v)).tolist())
+        return vectors
+
+    def running(self):
+        return list(self.running_models)
+
+    def identity(self, model):
+        return self.identities[model]

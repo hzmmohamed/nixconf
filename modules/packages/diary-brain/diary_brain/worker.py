@@ -95,6 +95,9 @@ class Worker:
             b.metrics.inc("diary_brain_audio_seconds_total", result.duration_ms / 1000)
             b.metrics.inc("diary_brain_transcribe_seconds_total", elapsed)
             log.info("job %d run %s done: %.0f s of audio in %.1f s", job_id, job["run_id"], result.duration_ms / 1000, elapsed)
+            served = b.db.served_transcript(job["entry_id"])
+            if served is not None and served["run_id"] == job["run_id"]:
+                b.on_transcript_saved(job["entry_id"])
         else:
             b.metrics.inc("diary_brain_jobs_total", result="superseded")
             log.info("job %d discarded: entry changed while it ran", job_id)
