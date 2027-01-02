@@ -217,6 +217,9 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         private set
     /** The device sheet row whose actions are open (spec §5.6), if any. */
     var hostMenu by mutableStateOf<String?>(null)
+    /** Hosts woken from the sheet → when (Devices.kt: "waking…", then "didn't wake"). */
+    private var waking: Map<String, Long> = emptyMap()
+    private var wakeJob: Job? = null
     var clock by mutableStateOf<Pair<String, String>?>(null)
         private set
     var isHome by mutableStateOf(true)
@@ -279,7 +282,8 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         scope.launch {
             repo.snapshot.collect { s ->
                 hintList = capHints(hints(s, fleet))
-                deviceList = devices(s, fleet)
+                waking = nixconf.moss.model.stillWaking(s, fleet, waking)
+                deviceList = devices(s, fleet, waking)
                 checkedAt = s.routes?.at?.let { DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT).format(java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault())) }
             }
         }
@@ -326,6 +330,7 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         daySheetOpen = false
         hostMenu = null
         armed = null
+        wakeJob?.cancel() // the next onShown refresh picks the wake up again
     }
 
     fun updateClock() {
@@ -599,7 +604,11 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
                     openDay()
                     leaveSearch = false
                 }
-                e.isRemote && repo.snapshot.value.vpnUp == false -> showSnack("Tailnet off: not sent", error = true)
+                (e.isRemote || e.spec is CommandSpec.Wake) && repo.snapshot.value.vpnUp == false -> showSnack("Tailnet off: not sent", error = true)
+                e.spec is CommandSpec.Wake -> {
+                    wake(e.spec)
+                    leaveSearch = false
+                }
                 else -> when (val r = launch(context, e.spec, resultId = e.id)) {
                     LaunchResult.Ok -> if (e.isRemote) showSnack("Sending: ${e.label}…")
                     is LaunchResult.Missing -> showSnack("${appName(r.pkg) ?: e.label} is not installed", error = true)
@@ -871,7 +880,31 @@ class HomeModel(private val context: Context, private val scope: CoroutineScope)
         }
     }
 
-    fun actionsFor(host: String) = nixconf.moss.model.hostActions(fleet, host)
+    fun actionsFor(host: String) = nixconf.moss.model.hostActions(fleet, host, asleep = deviceList.any { it.name == host && it.asleep })
+
+    /**
+     * Asks butternut to wake [w]'s host; the row says "waking…" and /routes is re-read every
+     * 10 s until the host shows up or the window passes ("didn't wake"). Not sent: a snack.
+     */
+    private fun wake(w: CommandSpec.Wake) {
+        hostMenu = null
+        waking = waking + (w.host to System.currentTimeMillis())
+        deviceList = devices(repo.snapshot.value, fleet, waking)
+        wakeJob?.cancel()
+        wakeJob = scope.launch {
+            if (!nixconf.core.fleet.postWake(http, w.url)) {
+                waking = waking - w.host
+                deviceList = devices(repo.snapshot.value, fleet, waking)
+                showSnack("${w.host}: wake not sent", error = true)
+                return@launch
+            }
+            val since = waking[w.host] ?: return@launch
+            while (w.host in waking && System.currentTimeMillis() - since <= nixconf.moss.model.WAKE_WINDOW_MS) {
+                delay(10_000)
+                repo.refresh(force = true)
+            }
+        }
+    }
 
     private fun appName(pkg: String): String? = when (pkg) {
         "" -> null

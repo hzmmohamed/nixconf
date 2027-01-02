@@ -20,6 +20,8 @@ data class FleetHost(
     val tailnetName: String,
     val roles: List<String> = emptyList(),
     val alwaysOn: Boolean = false,
+    /** Has a MAC in the registry: butternut's POST /wake/<host> can send it a magic packet. */
+    val wakeable: Boolean = false,
     val services: List<FleetService> = emptyList(),
 )
 

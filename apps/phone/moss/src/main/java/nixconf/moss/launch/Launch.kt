@@ -75,6 +75,7 @@ fun launch(context: Context, spec: CommandSpec, resultId: String? = null): Launc
             }
         }
     }
+    is CommandSpec.Wake -> LaunchResult.Ok // an HTTP POST, sent by HomeModel.wake
     is CommandSpec.Url -> start(context, Intent(Intent.ACTION_VIEW, Uri.parse(spec.url)), null)
     is CommandSpec.WebSearch -> start(context, Intent(Intent.ACTION_WEB_SEARCH).putExtra(android.app.SearchManager.QUERY, spec.query), null)
         .let { if (it is LaunchResult.Missing) start(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://duckduckgo.com/?q=" + Uri.encode(spec.query))), null) else it }

@@ -1,6 +1,7 @@
 # phone-fleet: the fleet as the phone apps see it, rendered from the hosts
 # registry (modules/hosts-registry.nix) into apps/phone/core/src/main/assets/
-# fleet.json, so Gradle and CI stay Nix-free (Moss: hosts, `alwaysOn`, links):
+# fleet.json, so Gradle and CI stay Nix-free (Moss: hosts, `alwaysOn`, links,
+# `wakeable`: has a `mac`, so butternut's POST /wake/<host> can wake it):
 #
 #   nix run .#phone-fleet    (re)writes the file in the current checkout
 #
@@ -25,6 +26,7 @@
     inherit name tailnetName;
     roles = h.roles or [];
     alwaysOn = h.alwaysOn or false;
+    wakeable = (h.mac or null) != null;
     services = map (s: {
       inherit (s) name;
       url = url tailnetName s;

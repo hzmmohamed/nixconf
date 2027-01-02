@@ -254,7 +254,8 @@ private fun Root(m: HomeModel) {
                     menuFor = m.hostMenu,
                     actions = m::actionsFor,
                     onAction = {
-                        if (!(nixconf.moss.model.needsConfirm(it) && m.armed != it.id)) m.closeSheet()
+                        // wake stays on the sheet: its row says "waking…"
+                        if (!(nixconf.moss.model.needsConfirm(it) && m.armed != it.id) && it.spec !is nixconf.moss.model.CommandSpec.Wake) m.closeSheet()
                         m.open(it)
                     },
                     onMenuClose = { m.hostMenu = null },
