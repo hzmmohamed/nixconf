@@ -78,6 +78,7 @@
       self.nixosModules.cable-link
       self.nixosModules.remote-deploy
       self.nixosModules.wifi-home
+      self.nixosModules.wake-on-lan # `wake peacelily`, at home or away (relay below)
       self.nixosModules.syncthing
       self.nixosModules.sharepoint
 
@@ -96,6 +97,9 @@
     services.attn.device.deviceId = "56cc07c4-6dd9-4934-b0bb-2b3e2ce365c4";
     preferences.attn.sinkDevices = ["hazel" "butternut"];
     preferences.kb.remoteDevices = ["hazel" "butternut"];
+
+    # `wake peacelily` away from home: butternut (always on, home LAN) sends it too.
+    preferences.wakeOnLan.relay = "butternut";
 
     boot = {
       kernelPackages = pkgs.linuxPackages_latest;
