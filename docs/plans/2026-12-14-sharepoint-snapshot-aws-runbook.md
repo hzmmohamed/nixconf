@@ -6,7 +6,7 @@ in `modules/nixos/features/sharepoint/`. Run from butternut in the repo checkout
 merged and `origin/main` fetched before step 4. `tofu` comes from the dev shell (`nix develop` in
 the repo) or `nix shell nixpkgs#opentofu`.
 
-Your shell is fish; blocks that need bash say so (`bash <<'EOF'`). Used throughout (fish):
+Your shell is fish (no heredocs); the one bash block runs through `bash -c`. Used throughout (fish):
 
 ```fish
 set -x AWS_PROFILE tfc-admin          # aws sso login --profile tfc-admin  (IAM role + SSM + EC2)
@@ -19,15 +19,13 @@ set -x B (tofu -chdir=infra/aws/sharepoint-snapshot/bucket output -raw bucket_na
 Open question from review: does GNU tar exit 0 when it restores mtimes on ntfs3/ntfs-3g?
 
 ```fish
-bash <<'SMOKE'
-set -u
+bash -c '
 D=/run/media/hfahmi/TfC/SharePoint-backup
-T=$(mktemp -d); mkdir -p "$T/a/b"; echo hi > "$T/a/b/f.txt"; touch -d '2020-01-01' "$T/a/b/f.txt"
+T=$(mktemp -d); mkdir -p "$T/a/b"; echo hi > "$T/a/b/f.txt"; touch -d 2020-01-01 "$T/a/b/f.txt"
 U="$D/_unpack-test"; mkdir -p "$U"
-tar -C "$T" -cf - a | zstd | zstd -d | tar -x -C "$U"
-echo "tar exit: ${PIPESTATUS[*]}"; ls -l "$U/a/b/f.txt"
-rm -r "$U" "$T"
-SMOKE
+tar -C "$T" -cf - a | zstd -q | zstd -dq | tar -x -C "$U"
+echo "exit codes: ${PIPESTATUS[*]}"; ls -l "$U/a/b/f.txt"
+rm -r "$U" "$T"'
 ```
 
 All exit codes must be 0 and the file present. If tar exits non-zero, stop: tell Claude before step 1.
@@ -77,8 +75,8 @@ running (step 5). Never paste it anywhere.
 ```fish
 cd infra/aws/sharepoint-snapshot/job
 cp backend.hcl.example backend.hcl                 # edit: state bucket
-cp job.auto.tfvars.example job.auto.tfvars         # edit: bucket_name = "$B", rev below
-git -C ../../../.. fetch origin; and git -C ../../../.. rev-parse origin/main
+git fetch origin
+printf 'bucket_name = "%s"\nrev         = "%s"\n' $B (git rev-parse origin/main) > job.auto.tfvars
 tofu init -backend-config=backend.hcl
 tofu apply
 cd -
