@@ -22,6 +22,7 @@ ENROL_MAX = 16 << 10
 DRAIN_SLACK = 16 << 20
 ID = r"(?P<id>[^/]+)"
 PHOTO_ID = r"(?P<photo_id>[^/]+)"  # a ULID, checked by the brain (400 bad_request), like ID
+SEARCH_PARAMS = ("q", "limit", "mode", "from", "to", "kind", "person", "place")  # in Brain.search's order
 
 
 class Route:
@@ -54,7 +55,7 @@ def _routes(brain):
         ),
         Route("GET", rf"/v1/entries/{ID}/transcript", "transcript", lambda r: _tagged(brain.transcript, r)),
         Route("GET", rf"/v1/entries/{ID}/analysis", "analysis", lambda r: _tagged(brain.analysis, r)),
-        Route("GET", r"/v1/search", "search", lambda r: (200, brain.search(r.q("q"), r.q("limit"), r.q("mode")))),
+        Route("GET", r"/v1/search", "search", lambda r: (200, brain.search(*map(r.q, SEARCH_PARAMS)))),
         Route("POST", rf"/v1/entries/{ID}/purge-request", "purge-request", lambda r: (202, brain.purge_request(r.match["id"], True))),
         Route("DELETE", rf"/v1/entries/{ID}/purge-request", "purge-cancel", lambda r: (200, brain.purge_request(r.match["id"], False))),
     ]

@@ -9,7 +9,7 @@ import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import analyse, auth, db, now_ms, sealed, search
+from . import analyse, auth, db, now_ms, sealed, search, textfold
 from .llm import LlamaSwap, LlmError
 from .metrics import Metrics
 from .store import Store, valid_entry_id, valid_photo_id
@@ -521,9 +521,14 @@ class Brain:
         }
         return body, _etag(row)
 
-    def search(self, q: str | None, limit: int | str | None = None, mode: str | None = None) -> dict:
+    def search(
+        self, q: str | None, limit: int | str | None = None, mode: str | None = None,
+        date_from: str | None = None, date_to: str | None = None, kind: str | None = None,
+        person: str | None = None, place: str | None = None,
+    ) -> dict:
         """Sentences matching [q]: by words (fts), by meaning (semantic: the first sentence of
-        each nearest chunk), or both lists merged by reciprocal rank."""
+        each nearest chunk), or both lists merged by reciprocal rank. The filters narrow the entries
+        before either list is cut to [limit]; `semantic` says whether meaning search ran."""
         q, mode = q or "", mode or "both"
         try:
             limit = 20 if limit is None else int(limit)
@@ -531,6 +536,15 @@ class Brain:
             raise ApiError(400, "bad_request", "limit") from ex
         if not 1 <= limit <= 50 or mode not in SEARCH_MODES or len(q) > MAX_QUERY_CHARS:
             raise ApiError(400, "bad_request", "q/limit/mode out of range")
+        try:
+            from_ms = _day_ms(date_from) if date_from else None
+            to_ms = _day_ms(date_to) + 86_400_000 if date_to else None
+        except ValueError as ex:
+            raise ApiError(400, "bad_request", "from/to") from ex
+        mentions = [(k, textfold.fold(name.strip())) for k, name in (("person", person), ("place", place)) if name]
+        only = None  # every entry
+        if date_from or date_to or kind or mentions:
+            only = self.db.matching_entries(from_ms, to_ms, kind or None, mentions)
         served = {}  # entry_id -> its served transcript (None if gone)
 
         def serves(entry_id: str, source_etag: str | None) -> bool:
@@ -543,10 +557,13 @@ class Brain:
 
         found = {}  # via -> (entry_id, sentence idx), best first
         if mode != "semantic":
-            found["fts"] = [(r["entry_id"], r["idx"]) for r in self.db.search_fts(q, limit) if serves(r["entry_id"], r["source_etag"])]
+            found["fts"] = [(r["entry_id"], r["idx"]) for r in self.db.search_fts(q, limit, only) if serves(r["entry_id"], r["source_etag"])]
+        semantic = False
         if mode != "fts":
             try:
-                found["semantic"] = self._semantic(q, limit, serves)
+                ranked = self._semantic(q, limit, serves, only)
+                if ranked is not None:
+                    found["semantic"], semantic = ranked, True
             except (LlmError, ValueError) as e:  # ValueError: vectors of another size
                 log.warning("semantic search unavailable: %s", type(e).__name__)
                 if mode == "semantic":
@@ -573,15 +590,16 @@ class Brain:
                     "via": "both" if len(via) > 1 else via[0],
                 }
             )
-        return {"hits": hits[:limit]}
+        return {"hits": hits[:limit], "semantic": semantic}
 
-    def _semantic(self, q: str, limit: int, serves) -> list[tuple[str, int]]:
+    def _semantic(self, q: str, limit: int, serves, only: list[str] | None) -> list[tuple[str, int]] | None:
+        """None while there is no index to search."""
         run_id = self.db.active_run("index")
         if run_id is None:  # nothing indexed yet
-            return []
+            return None
         # The embedder that made the run's vectors, which after a model change is not yet the configured one.
         model = self.db.run(run_id)["model"]
-        hits = search.semantic(self.db, self.llm, model, run_id, q, limit, timeout_s=self.config.search_embed_timeout_s)
+        hits = search.semantic(self.db, self.llm, model, run_id, q, limit, timeout_s=self.config.search_embed_timeout_s, entry_ids=only)
         return [(entry_id, idx) for entry_id, idx, _ in hits if serves(entry_id, self.db.index_source(entry_id, run_id))]
 
     def purge_request(self, entry_id: str, requested: bool) -> dict:
@@ -791,5 +809,8 @@ def _enrol_json(r) -> dict:
 
 
 def _day_ms(text: str) -> int:
+    """The start of the UTC day YYYY-MM-DD; ValueError for anything else."""
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", text):
+        raise ValueError("not YYYY-MM-DD")
     d = date.fromisoformat(text)
     return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp() * 1000)

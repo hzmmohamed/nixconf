@@ -902,21 +902,42 @@ class Database:
             mentions = self.conn.execute("SELECT * FROM mentions WHERE entry_id = ? AND run_id = ? ORDER BY idx", key).fetchall()
             return row, mood, mentions
 
-    def search_fts(self, query: str, limit: int):
+    def matching_entries(self, from_ms: int | None, to_ms: int | None, kind: str | None, mentions: list[tuple[str, str]]) -> list[str]:
+        """The ids of the entries a search may answer from: recorded in [from_ms, to_ms), of
+        [kind], and whose served analysis has every (mention kind, folded name) of [mentions]."""
+        with self.lock:
+            rows = self.conn.execute(
+                """SELECT entry_id FROM entries WHERE (?1 IS NULL OR recorded_at >= ?1)
+                   AND (?2 IS NULL OR recorded_at < ?2) AND (?3 IS NULL OR kind = ?3)""",
+                (from_ms, to_ms, kind),
+            ).fetchall()
+            ids = [r["entry_id"] for r in rows]
+            for mention_kind, name in mentions:  # names are folded in Python, not in SQL
+                def named(m):
+                    return m["kind"] == mention_kind and fold(m["name"]) == name
+
+                rows = self.conn.execute("SELECT entry_id, kind, name FROM mentions WHERE kind = ?", (mention_kind,))
+                candidates = {r["entry_id"] for r in rows if named(r)}  # in any run; the served one decides
+                ids = [i for i in ids if i in candidates and any(map(named, self.served_analysis(i)[2]))]
+            return ids
+
+    def search_fts(self, query: str, limit: int, entry_ids: list[str] | None = None):
         """(entry_id, idx, rank, source_etag) of the sentences holding every word of [query], best
-        first. One set of rows per entry (its latest indexed transcript), whatever the index run;
+        first, of [entry_ids] only if given. One set of rows per entry (its latest indexed transcript), whatever the index run;
         source_etag is the transcript they were taken from."""
         match = fts_query(query)
         if match is None:
             return []
+        only = None if entry_ids is None else json.dumps(entry_ids)
         with self.lock:
             return self.conn.execute(
                 """SELECT sentences_fts.entry_id, sentences_fts.idx, sentences_fts.rank, index_entries.source_etag FROM sentences_fts
                    JOIN entries ON entries.entry_id = sentences_fts.entry_id
                    JOIN index_entries ON index_entries.entry_id = sentences_fts.entry_id AND index_entries.run_id = sentences_fts.run_id
-                   WHERE sentences_fts MATCH ? AND entries.hidden = 0
-                   ORDER BY sentences_fts.rank LIMIT ?""",
-                (match, limit),
+                   WHERE sentences_fts MATCH ?1 AND entries.hidden = 0
+                   AND (?2 IS NULL OR sentences_fts.entry_id IN (SELECT value FROM json_each(?2)))
+                   ORDER BY sentences_fts.rank LIMIT ?3""",
+                (match, only, limit),
             ).fetchall()
 
     def index_source(self, entry_id: str, run_id: str) -> str | None:
@@ -925,15 +946,18 @@ class Database:
             row = self.conn.execute("SELECT source_etag FROM index_entries WHERE entry_id = ? AND run_id = ?", (entry_id, run_id)).fetchone()
             return row[0] if row else None
 
-    def embedding_rows(self, run_id: str):
-        """(entry_id, first_idx, vector) of the run's chunks, hidden entries left out."""
+    def embedding_rows(self, run_id: str, entry_ids: list[str] | None = None):
+        """(entry_id, first_idx, vector) of the run's chunks, hidden entries left out, of
+        [entry_ids] only if given."""
+        only = None if entry_ids is None else json.dumps(entry_ids)
         with self.lock:
             return self.conn.execute(
                 """SELECT embeddings.entry_id, embeddings.first_idx, embeddings.vector FROM embeddings
                    JOIN entries ON entries.entry_id = embeddings.entry_id
-                   WHERE embeddings.run_id = ? AND entries.hidden = 0
+                   WHERE embeddings.run_id = ?1 AND entries.hidden = 0
+                   AND (?2 IS NULL OR embeddings.entry_id IN (SELECT value FROM json_each(?2)))
                    ORDER BY embeddings.entry_id, embeddings.first_idx""",
-                (run_id,),
+                (run_id, only),
             ).fetchall()
 
     def counts(self) -> dict:
