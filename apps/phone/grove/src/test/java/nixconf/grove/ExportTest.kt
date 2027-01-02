@@ -55,6 +55,21 @@ class ExportTest {
     }
 
     @Test
+    fun export_includes_the_names_book_as_sealed() {
+        File(tmp.root, "entry-1").mkdirs()
+        File(tmp.root, "entry-1/meta.pdy").writeBytes("meta-ciphertext".toByteArray())
+        val sealed = "names-ciphertext".toByteArray()
+        File(tmp.root, "names.pdy").writeBytes(sealed)
+        File(tmp.root, "names.pdy.tmp").writeBytes("half-written".toByteArray())
+
+        val out = ByteArrayOutputStream()
+        exportSealed(tmp.root, out)
+
+        assertEquals(setOf("entry-1/meta.pdy", "names.pdy"), zipEntryNames(out))
+        assertTrue(zipBytes(out, "names.pdy").contentEquals(sealed))
+    }
+
+    @Test
     fun export_skips_resume_key() {
         val entryDir = File(tmp.root, "entry-1").apply { mkdirs() }
         File(entryDir, "meta.pdy").writeBytes("meta-ciphertext".toByteArray())

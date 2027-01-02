@@ -4,10 +4,19 @@ package nixconf.grove.ui
 // page pushes it, system Back and every back/close icon pop one level. Each page encodes
 // to one string, so the stack survives rotation and process death as a plain string list.
 
+import java.time.LocalDate
+import java.time.format.DateTimeParseException
+import nixconf.grove.About
+import nixconf.grove.ReviewWeek
+
 sealed interface Page {
     data object Home : Page
-    data class Entry(val id: String) : Page
-    data object Write : Page
+
+    /** One entry; [atMs] is where to play from (a search hit's sentence), when it came from one. */
+    data class Entry(val id: String, val atMs: Long? = null) : Page
+
+    /** Write; with [about], a typed telling about that review week. */
+    data class Write(val about: About.Range? = null) : Page
     data object Settings : Page
     data object Hidden : Page
     data object RecoveryKey : Page
@@ -17,32 +26,61 @@ sealed interface Page {
     /** From paper: the paper loop (PaperFlow.kt). */
     data object Paper : Page
 
-    /** One string: "home", "entry:<id>", "write", "settings", "hidden", "recovery-key", "mood-words", "sync", "paper". */
+    /** The weekly Review of the week starting [week] ([ReviewWeek.range]'s first day); null: the current one. */
+    data class Review(val week: LocalDate? = null) : Page
+
+    /** Search (its own screen, 4A). */
+    data object Search : Page
+
+    /**
+     * One string: "home", "entry:<id>" or "entry:<id>@<ms>", "write" or "write:<from>:<to>",
+     * "settings", "hidden", "recovery-key", "mood-words", "sync", "paper", "review" or
+     * "review:<yyyy-mm-dd>", "search".
+     */
     fun encode(): String = when (this) {
         Home -> "home"
-        is Entry -> "entry:$id"
-        Write -> "write"
+        is Entry -> if (atMs == null) "entry:$id" else "entry:$id@$atMs"
+        is Write -> if (about == null) "write" else "write:${about.from}:${about.to}"
         Settings -> "settings"
         Hidden -> "hidden"
         RecoveryKey -> "recovery-key"
         MoodWords -> "mood-words"
         Sync -> "sync"
         Paper -> "paper"
+        is Review -> if (week == null) "review" else "review:$week"
+        Search -> "search"
     }
 
     companion object {
         /** [encode]'s inverse; null for anything else (a stack saved by another version). */
         fun decode(s: String): Page? = when {
             s == "home" -> Home
-            s.startsWith("entry:") && s.length > "entry:".length -> Entry(s.removePrefix("entry:"))
-            s == "write" -> Write
+            s.startsWith("entry:") -> entryOf(s.removePrefix("entry:"))
+            s == "write" -> Write()
+            s.startsWith("write:") -> s.removePrefix("write:").split(':').takeIf { it.size == 2 }
+                ?.let { (from, to) -> ReviewWeek.rangeOf(from, to) }?.let { Write(it) }
             s == "settings" -> Settings
             s == "hidden" -> Hidden
             s == "recovery-key" -> RecoveryKey
             s == "mood-words" -> MoodWords
             s == "sync" -> Sync
             s == "paper" -> Paper
+            s == "review" -> Review()
+            s.startsWith("review:") -> try {
+                Review(LocalDate.parse(s.removePrefix("review:")))
+            } catch (e: DateTimeParseException) {
+                null
+            }
+            s == "search" -> Search
             else -> null
+        }
+
+        private fun entryOf(rest: String): Entry? {
+            val id = rest.substringBefore('@')
+            if (id.isEmpty()) return null
+            if ('@' !in rest) return Entry(id)
+            val atMs = rest.substringAfter('@').toLongOrNull() ?: return null
+            return Entry(id, atMs)
         }
     }
 }

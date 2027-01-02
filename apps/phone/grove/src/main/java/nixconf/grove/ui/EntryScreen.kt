@@ -70,6 +70,7 @@ import nixconf.core.ui.Banner
 import nixconf.core.ui.Border
 import nixconf.core.ui.DangerButton
 import nixconf.core.ui.GroveTheme
+import nixconf.core.ui.GuessChip
 import nixconf.core.ui.InkButton
 import nixconf.core.ui.InlineConfirm
 import nixconf.core.ui.MenuItem
@@ -110,11 +111,14 @@ import nixconf.grove.applyEdit
 import nixconf.grove.fullImage
 import nixconf.grove.needsUnlock
 import nixconf.grove.recordedOn
+import nixconf.grove.shownMood
+import nixconf.grove.sync.MoodGuess
 import nixconf.grove.sync.Sentence
 import nixconf.grove.sync.Transcript
 import nixconf.grove.sync.playingSentence
 import nixconf.grove.thumbnail
 import nixconf.grove.totalDurationMs
+import nixconf.grove.userMood
 import nixconf.grove.wrapUpOf
 
 /** Bars the Entry screen draws across its 328 dp waveform. */
@@ -132,6 +136,8 @@ private const val GALLERY_PICK_MAX = 10
  * Photos (mockup A "Entry"): a strip above the chips, with an Add tile (Camera or Gallery);
  * without photos, an "Add photo" chip. A photo opens full screen ([PhotoViewer]), where it
  * can be removed; the camera ([CameraScreen]) takes the whole screen while it is up.
+ * Opened at [atMs] (a search hit's sentence), a recording plays from there once, with that
+ * sentence on the tint plate and kept in view; a typed entry ignores it.
  */
 @Composable
 internal fun EntryScreen(
@@ -142,6 +148,7 @@ internal fun EntryScreen(
     onBack: () -> Unit,
     onHidden: () -> Unit,
     onRequestUnlock: () -> Unit,
+    atMs: Long? = null,
 ) {
     var loadState by remember { mutableStateOf<EntryLoadState>(EntryLoadState.Loading) }
     var readEntry by remember { mutableStateOf<EntryStore.ReadEntry?>(null) }
@@ -154,6 +161,8 @@ internal fun EntryScreen(
     // The transcript diary-brain sent back, opened from its sealed cache (protocol §6.2);
     // decrypted, so dropped with the entry when the screen stops.
     var transcript by remember { mutableStateOf<Transcript?>(null) }
+    // The model's mood guess for this entry, shown only without a user mood; dropped likewise.
+    var guess by remember { mutableStateOf<MoodGuess?>(null) }
     var actionFailed by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val syncView by app.sync.view.collectAsState()
@@ -189,8 +198,28 @@ internal fun EntryScreen(
         }
     }
 
+    // Beside the transcript: an analysis comes in on a later sync pass.
+    // Only without a user mood: a guess shows nowhere else.
+    val untapped = entrySnapshot?.let { it.userMood == null } == true
+    LaunchedEffect(id, loadState, syncView.lastSyncedAt, untapped) {
+        if (loadState !is EntryLoadState.Loaded || !untapped) return@LaunchedEffect
+        loadGuesses(app, listOf(id))[id]?.let { guess = it }
+    }
+
     DisposableEffect(Unit) {
         onDispose { player?.release() } // signals the decode thread; never joins (review #6)
+    }
+
+    // Opened at a sentence: play from it, once (not again after a stop or a rotation).
+    var cued by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(player) {
+        val p = player ?: return@LaunchedEffect
+        val at = atMs ?: return@LaunchedEffect
+        val entry = entrySnapshot ?: return@LaunchedEffect
+        if (cued || entry.kind == Kind.typed || entry.codec == null) return@LaunchedEffect
+        cued = true
+        p.seekTo(at)
+        p.play()
     }
 
     // Each listed photo's thumbnail, decrypted and decoded in memory, one at a time. A file
@@ -297,6 +326,7 @@ internal fun EntryScreen(
         readEntry = null
         entrySnapshot = null
         transcript = null
+        guess = null
         thumbs.clear()
         loadState = EntryLoadState.Loading
     })
@@ -592,6 +622,7 @@ internal fun EntryScreen(
             } else {
                 MetaChips(
                     entry,
+                    guess,
                     today,
                     onEdit = { editing = true },
                     onChangeWrittenOn = if (paper) ({ changingWrittenOn = true }) else null,
@@ -636,13 +667,15 @@ internal fun EntryScreen(
 }
 
 /**
- * The row under the top bar: the mood (mark and words), what the entry is about when that's
+ * The row under the top bar: the mood (mark and words; without a user mood, the model's
+ * [guess] on a dashed chip that says so), what the entry is about when that's
  * another day, Edit, "Change written-on" for a paper entry ([onChangeWrittenOn]), and "Add photo" ([onAddPhoto], with [addMenu] anchored to it) while the
  * entry has none. Mic route joins when entries record it.
  */
 @Composable
 private fun MetaChips(
     entry: Entry,
+    guess: MoodGuess?,
     today: LocalDate,
     onEdit: () -> Unit,
     onChangeWrittenOn: (() -> Unit)? = null,
@@ -655,13 +688,21 @@ private fun MetaChips(
         horizontalArrangement = Arrangement.spacedBy(Space.s),
         verticalArrangement = Arrangement.spacedBy(Space.s),
     ) {
-        val mood = entry.mood
-        val words = mood?.words.orEmpty().joinToString(", ")
-        if (mood != null && (mood.scale != null || words.isNotEmpty())) {
-            val described = listOfNotNull(mood.scale?.let { stringResource(R.string.diary_mood_of, it, MoodSteps.MAX) }, words.ifEmpty { null })
+        val shown = shownMood(entry, guess)
+        if (shown?.guess == true) {
+            // Each word in its own direction inside the English "Guess: …" (FSI…PDI).
+            val said = listOfNotNull(
+                shown.scale?.toString(),
+                shown.words.joinToString(", ") { "\u2068$it\u2069" }.ifEmpty { null },
+            ).joinToString(" · ")
+            val mark: (@Composable () -> Unit)? = shown.scale?.let { scale -> { MoodMark(scale, guess = true, height = 16.dp) } }
+            GuessChip(stringResource(R.string.diary_guess_chip, said), leading = mark)
+        } else if (shown != null) {
+            val words = shown.words.joinToString(", ")
+            val described = listOfNotNull(shown.scale?.let { stringResource(R.string.diary_mood_of, it, MoodSteps.MAX) }, words.ifEmpty { null })
                 .joinToString(", ")
             MetaChip(Modifier.semantics(mergeDescendants = true) { contentDescription = described }) {
-                mood.scale?.let { MoodMark(it, height = 16.dp) }
+                shown.scale?.let { MoodMark(it, height = 16.dp) }
                 if (words.isNotEmpty()) ChipText(words)
             }
         }

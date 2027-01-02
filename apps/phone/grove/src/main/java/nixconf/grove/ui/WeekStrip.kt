@@ -14,39 +14,45 @@ import nixconf.core.ui.WeekStrip
 import nixconf.grove.Entry
 import nixconf.grove.R
 import nixconf.grove.journalDay
+import nixconf.grove.shownMood
+import nixconf.grove.sync.MoodGuess
 
 /**
- * One day of the week strip: [scale] is the mean (rounded half up) of that day's recorded
- * moods, or null when nobody tapped a mood that day; [entries] is how many entries (hidden
- * ones excluded) landed on that day, tapped or not.
+ * One day of the week strip: [scale] is the mean (rounded half up) of that day's tapped moods;
+ * on a day with none, of its guessed ones, and [guess] is set; null with neither. [entries] is
+ * how many entries (hidden ones excluded) landed on that day, with a mood or not.
  */
-data class StripDay(val date: LocalDate, val scale: Int?, val entries: Int)
+data class StripDay(val date: LocalDate, val scale: Int?, val entries: Int, val guess: Boolean = false)
 
 /**
- * The 7 days ending [today] (oldest first). Each entry is counted on its [journalDay]: the
- * local date of its [Entry.recordedAt] in its own [Entry.zone] - never by [Entry.about], so a
- * backfilled entry about a long-past day still counts for the day it was spoken into the
+ * The days [from] to [to], inclusive, oldest first. Each entry is counted on its [journalDay]:
+ * the local date of its [Entry.recordedAt] in its own [Entry.zone] - never by [Entry.about], so
+ * a backfilled entry about a long-past day still counts for the day it was spoken into the
  * phone - except a paper entry, which counts on the day it was written (and not at all when
  * that is only a period or unknown, so digitizing old pages never fills today). Hidden
  * entries never count, in the mean or in the count.
  *
- * The mean only ever counts a [Mood] whose [Mood.source] is "user" - model guesses (the field
- * exists for them, per Entry.kt's doc, but nothing produces one yet) must never silently pull
- * the mean toward what a model thought a day felt like.
- *
- * [zone] is accepted for API symmetry (a caller naturally has one) but unused: [today] already
- * pins the 7-day window, and every entry carries the zone it needs to find its own day.
+ * [guesses] (by entry id) only count for an entry with no user mood ([shownMood]), and never
+ * on a day that has a tap: a model's guess must not pull the mean of what the user said.
  */
-fun weekStrip(entries: List<Entry>, today: LocalDate, @Suppress("UNUSED_PARAMETER") zone: ZoneId): List<StripDay> {
+fun moodDays(entries: List<Entry>, from: LocalDate, to: LocalDate, guesses: Map<String, MoodGuess> = emptyMap()): List<StripDay> {
     val byDay = entries.filter { !it.hidden }.filter { it.journalDay() != null }.groupBy { it.journalDay()!! }
-    return (6 downTo 0).map { daysBack ->
-        val date = today.minusDays(daysBack.toLong())
+    return generateSequence(from) { it.plusDays(1) }.takeWhile { !it.isAfter(to) }.map { date ->
         val dayEntries = byDay[date].orEmpty()
-        val scales = dayEntries.mapNotNull { e -> e.mood?.takeIf { it.source == "user" }?.scale }
-        val scale = if (scales.isEmpty()) null else roundHalfUp(scales.sum(), scales.size)
-        StripDay(date, scale, dayEntries.size)
-    }
+        val (guessed, tapped) = dayEntries.mapNotNull { shownMood(it, guesses[it.id]) }.filter { it.scale != null }.partition { it.guess }
+        val moods = tapped.ifEmpty { guessed }
+        val scale = if (moods.isEmpty()) null else roundHalfUp(moods.sumOf { it.scale!! }, moods.size)
+        StripDay(date, scale, dayEntries.size, guess = tapped.isEmpty() && guessed.isNotEmpty())
+    }.toList()
 }
+
+/**
+ * The 7 days ending [today] ([moodDays]). [zone] is accepted for API symmetry (a caller
+ * naturally has one) but unused: [today] already pins the window, and every entry carries the
+ * zone it needs to find its own day.
+ */
+fun weekStrip(entries: List<Entry>, today: LocalDate, @Suppress("UNUSED_PARAMETER") zone: ZoneId, guesses: Map<String, MoodGuess> = emptyMap()): List<StripDay> =
+    moodDays(entries, today.minusDays(6), today, guesses)
 
 /** Mean of [sum]/[n] (both positive), rounded half up: 3 and 4 (sum 7, n 2) -> 3.5 -> 4. */
 private fun roundHalfUp(sum: Int, n: Int): Int = (2 * sum + n) / (2 * n)
@@ -68,13 +74,14 @@ fun HomeWeekStrip(days: List<StripDay>, today: LocalDate, modifier: Modifier = M
                 initial = GroveFormat.weekdayInitial(day.date.dayOfWeek, locale),
                 mood = day.scale,
                 hasEntries = day.entries > 0,
+                guess = day.guess,
                 isToday = day.date == today,
                 description = GroveFormat.dayDescription(
                     day,
                     locale,
                     entries = { n -> res.getQuantityString(R.plurals.diary_week_entries, n, n) },
                     noEntries = noEntries,
-                    mood = { n -> res.getString(R.string.diary_week_mood, n, MoodSteps.MAX) },
+                    mood = { n -> res.getString(if (day.guess) R.string.diary_week_mood_guess else R.string.diary_week_mood, n, MoodSteps.MAX) },
                     noMood = noMood,
                 ),
             )

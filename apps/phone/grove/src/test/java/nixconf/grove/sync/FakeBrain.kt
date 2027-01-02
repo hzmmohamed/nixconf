@@ -54,10 +54,19 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
     val purged = HashSet<String>()
     val seqs = HashMap<String, Long>()
     val transcripts = HashMap<String, Pair<String, Int>>() // id -> (json, rev)
+    val analyses = HashMap<String, Pair<String, Int>>() // id -> (json, rev)
+    /** Overrides the derived analysis status, with no new seq (a job put off or starting, §6.3). */
+    val analysisStatus = HashMap<String, String>()
+    /** Entries whose analysis the feed lists and the route answers 404 for. */
+    val analysisGone = HashSet<String>()
+    /** Entries `GET /v1/entries/{id}` answers with something that isn't one. */
+    val garbled = HashSet<String>()
     private var seq = 0L
     private val nonces = HashSet<String>()
 
     val calls = ArrayList<String>()
+    /** What `GET /v1/search` answers; [calls] keeps that call's whole target. */
+    var searchAnswer = """{"hits":[],"semantic":true}"""
 
     fun approve(deviceId: String) {
         devices[deviceId] = pending.remove(deviceId)!!.first
@@ -73,6 +82,17 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
         bump(id)
     }
 
+    /** An analysis of the served transcript (which must be there), under a new etag. */
+    fun finishAnalysis(id: String, place: String = "وادي دجلة", scale: Int = 2) {
+        val rev = (analyses[id]?.second ?: 0) + 1
+        analyses[id] = """{"run_id":"RUN1","model_id":"fake/model","source_etag":${quoted(etag(id)!!)},"mood_guess":{"scale":$scale,"words":["tired"]},"mentions":[{"kind":"place","name":"$place","sentence_idx":1,"want_to_return":null}]}""" to rev
+        bump(id)
+    }
+
+    private fun quoted(s: String) = "\"" + s.replace("\"", "\\\"") + "\""
+
+    private fun analysisEtag(id: String) = analyses[id]?.let { "\"RUN1.${it.second}\"" }
+
     private fun etag(id: String) = transcripts[id]?.let { "\"RUN1.${it.second}\"" }
 
     private fun json(status: Int, body: String, headers: Map<String, String> = emptyMap()) = HttpResponse(status, headers, body.toByteArray())
@@ -80,7 +100,11 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
     private fun error(status: Int, code: String, extra: String = "") = json(status, """{"error":"$code","detail":""$extra}""")
 
     override fun exchange(request: HttpRequest): HttpResponse {
-        calls += "${request.method} ${request.target.substringBefore('?').replace(Regex("[0-9A-Z]{26}"), "{id}")}"
+        calls += if (request.target.startsWith("/v1/search?")) {
+            "${request.method} ${request.target}"
+        } else {
+            "${request.method} ${request.target.substringBefore('?').replace(Regex("[0-9A-Z]{26}"), "{id}")}"
+        }
         if (offline > 0) {
             offline--
             throw IOException("unreachable")
@@ -131,6 +155,7 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
         val sub = m?.groupValues?.get(2).orEmpty()
         return when {
             request.method == "GET" && path == "/v1/device" -> json(200, """{"device_id":"$device","name":"Test","enrolled_at":1}""")
+            request.method == "GET" && path == "/v1/search" -> json(200, searchAnswer)
             request.method == "GET" && path == "/v1/entries" -> feed(query["since"]!!.toLong(), query["limit"]!!.toInt())
             id != null && id in purged -> error(410, "purged")
             request.method == "PUT" && sub == "/audio" -> putAudio(id!!, body)
@@ -141,6 +166,15 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
                 if (request.headers["If-None-Match"] == etag(id!!)) return HttpResponse(304, mapOf("etag" to etag(id)!!), ByteArray(0))
                 json(200, t.first, mapOf("etag" to etag(id)!!))
             }
+            request.method == "GET" && sub == "/analysis" -> {
+                val a = analyses[id]?.takeIf { id !in analysisGone } ?: return error(404, "not_found")
+                if (hidden[id] == true) return error(404, "hidden")
+                val tag = analysisEtag(id!!)!!
+                if (request.headers["If-None-Match"] == tag) return HttpResponse(304, mapOf("etag" to tag), ByteArray(0))
+                json(200, a.first, mapOf("etag" to tag))
+            }
+            request.method == "GET" && id != null && sub == "" && id in garbled -> json(200, "not json")
+            request.method == "GET" && id != null && sub == "" -> seqs[id]?.let { json(200, item(id, it)) } ?: error(404, "not_found")
             sub == "/purge-request" -> {
                 if (id !in meta && id !in audio) return error(404, "not_found")
                 if (request.method == "POST") purgeRequested += id!! else purgeRequested -= id!!
@@ -157,6 +191,7 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
         audio.remove(id)
         photos.keys.removeAll { it.first == id }
         transcripts.remove(id)
+        analyses.remove(id)
         purgeRequested.remove(id)
         purged += id
         bump(id)
@@ -242,22 +277,29 @@ class FakeBrain(val brainKeys: KeyPair = KeyPairGenerator.getInstance("RSA").app
     private fun feed(since: Long, limit: Int): HttpResponse {
         val rows = seqs.filter { it.value > since }.entries.sortedBy { it.value }
         val page = rows.take(limit)
-        val items = page.joinToString(",") { (id, s) ->
-            if (id in purged) {
-                """{"entry_id":"$id","seq":$s,"meta":null,"audio":null,"hidden":false,"purge_requested":false,"purged":true,"transcript":null}"""
-            } else {
-                val mt = meta[id]?.let { """{"sha256":"${DiarySig.sha256Hex(it.bytes)}","rev":${it.rev},"size":${it.bytes.size}}""" } ?: "null"
-                val au = audio[id]?.let { """{"sha256":"${DiarySig.sha256Hex(it.bytes)}","size":${it.bytes.size}}""" } ?: "null"
-                val status = when {
-                    hidden[id] == true -> "hidden"
-                    id in transcripts -> "done"
-                    else -> "queued"
-                }
-                val tag = if (status == "done") "\"${etag(id)!!.replace("\"", "\\\"")}\"" else "null"
-                """{"entry_id":"$id","seq":$s,"meta":$mt,"audio":$au,"hidden":${hidden[id] == true},"purge_requested":${id in purgeRequested},"purged":false,"transcript":{"status":"$status","run_id":null,"model_id":null,"etag":$tag,"updated_at":null}}"""
-            }
-        }
+        val items = page.joinToString(",") { (id, s) -> item(id, s) }
         val next = page.lastOrNull()?.value ?: since
         return json(200, """{"entries":[$items],"next":$next,"more":${rows.size > page.size}}""")
+    }
+
+    /** One entry as the feed and `GET /v1/entries/{id}` give it. */
+    private fun item(id: String, s: Long): String {
+        if (id in purged) {
+            return """{"entry_id":"$id","seq":$s,"meta":null,"audio":null,"hidden":false,"purge_requested":false,"purged":true,"transcript":null,"analysis":null}"""
+        }
+        val mt = meta[id]?.let { """{"sha256":"${DiarySig.sha256Hex(it.bytes)}","rev":${it.rev},"size":${it.bytes.size}}""" } ?: "null"
+        val au = audio[id]?.let { """{"sha256":"${DiarySig.sha256Hex(it.bytes)}","size":${it.bytes.size}}""" } ?: "null"
+        val status = when {
+            hidden[id] == true -> "hidden"
+            id in transcripts -> "done"
+            else -> "queued"
+        }
+        val tag = if (status == "done") quoted(etag(id)!!) else "null"
+        val analysis = when {
+            hidden[id] == true -> "hidden"
+            else -> analysisStatus[id] ?: if (id in analyses) "done" else if (id in transcripts) "waiting" else "none"
+        }
+        val analysisTag = analysisEtag(id)?.takeIf { hidden[id] != true }?.let(::quoted) ?: "null"
+        return """{"entry_id":"$id","seq":$s,"meta":$mt,"audio":$au,"hidden":${hidden[id] == true},"purge_requested":${id in purgeRequested},"purged":false,"transcript":{"status":"$status","run_id":null,"model_id":null,"etag":$tag,"updated_at":null},"analysis":{"status":"$analysis","run_id":null,"model_id":null,"etag":$analysisTag,"updated_at":null}}"""
     }
 }

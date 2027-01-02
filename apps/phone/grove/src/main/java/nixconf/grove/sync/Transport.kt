@@ -76,8 +76,8 @@ private const val MAX_RESPONSE = 32 shl 20
 
 /**
  * [Transport] over [HttpURLConnection] to [baseUrl] (`https://host:port`, see [BrainUrl]). The
- * target goes on the request line as given: ids are `[0-9A-Z]` and queries are plain digits, so
- * nothing is re-encoded and the signed target is the sent one. [allowHttp] is for the JVM tests'
+ * target goes on the request line as given: ids are `[0-9A-Z]` and query values are percent-encoded
+ * already, so nothing is re-encoded and the signed target is the sent one. [allowHttp] is for the JVM tests'
  * loopback server only; the app passes false (and Android refuses cleartext anyway).
  */
 class UrlConnectionTransport(

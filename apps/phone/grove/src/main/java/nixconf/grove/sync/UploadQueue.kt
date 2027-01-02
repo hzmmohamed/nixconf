@@ -57,6 +57,9 @@ data class EntrySync(
     val transcript: TranscriptRef? = null,
     /** ETag of the transcript cached sealed as `transcript.pdy`. */
     val cachedEtag: String? = null,
+    val analysis: AnalysisRef? = null,
+    /** ETag of the analysis cached sealed as `analysis.pdy`. */
+    val cachedAnalysisEtag: String? = null,
     val metaStamp: FileStamp? = null,
     val audioStamp: FileStamp? = null,
     val photoStamps: Map<String, FileStamp> = emptyMap(),
@@ -273,7 +276,7 @@ object UploadQueue {
         for (f in changes.entries) {
             s = s.with(f.entryId) { e ->
                 if (f.purged) {
-                    e.copy(purged = true, brainMeta = null, brainAudio = null, brainPhotos = emptyMap(), transcript = null, brainPurgeRequested = false, metaAttempt = null)
+                    e.copy(purged = true, brainMeta = null, brainAudio = null, brainPhotos = emptyMap(), transcript = null, analysis = null, brainPurgeRequested = false, metaAttempt = null)
                 } else {
                     e.copy(
                         brainMeta = f.meta,
@@ -282,6 +285,7 @@ object UploadQueue {
                         hidden = f.hidden,
                         brainPurgeRequested = f.purgeRequested,
                         transcript = f.transcript,
+                        analysis = f.analysis,
                     )
                 }
             }
@@ -295,6 +299,22 @@ object UploadQueue {
             val t = e.transcript
             id in localIds && !e.purged && !e.hidden && t?.status == "done" && t.etag != null && t.etag != e.cachedEtag
         }.keys.sorted()
+
+    /**
+     * Entries with an analysis the phone hasn't cached (or cached an older one of). Whatever its
+     * status: while a new one runs the route still serves the older one (§6.3).
+     */
+    fun analysesToFetch(state: SyncState, localIds: Set<String>): List<String> =
+        state.entries.filter { (id, e) ->
+            val etag = e.analysis?.etag
+            id in localIds && !e.purged && !e.hidden && etag != null && etag != e.cachedAnalysisEtag
+        }.keys.sorted()
+
+    /** True when a pass has a transcript or analysis of [ids] to fetch: after a refresh, start one now. */
+    fun fetchWaits(state: SyncState, ids: Collection<String>): Boolean {
+        val local = ids.toSet()
+        return transcriptsToFetch(state, local).isNotEmpty() || analysesToFetch(state, local).isNotEmpty()
+    }
 
     fun summary(state: SyncState, locals: List<LocalEntry>, activeId: String?): SyncSummary {
         var waiting = 0

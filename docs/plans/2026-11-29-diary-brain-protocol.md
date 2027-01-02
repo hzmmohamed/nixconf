@@ -387,7 +387,9 @@ analysis run's first), or, while there is none of it, the older one;
 
 **Grove will cache this JSON sealed**, as `analysis.pdy` in the entry
 directory, with a role reserved for it: `ROLE_ANALYSIS = 5` (one frame,
-sealed like the transcript cache, §6.2). The brain never writes it.
+sealed like the transcript cache, §6.2). The brain never writes it. Role 6
+(`ROLE_NAMES`) is Grove's own keep/drop file for suggested names (`names.pdy`);
+it never leaves the phone.
 
 ### 6.4 `GET /v1/search?q={text}&limit={n}&mode={mode}[&filters]`
 

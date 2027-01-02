@@ -59,7 +59,10 @@ class SyncEngineTest {
         activeId = { store.activeId },
         clock = { brain.now },
         deleteLocal = { deleted += it; store.discard(it) },
+        analyses = analyses(),
     )
+
+    private fun analyses() = AnalysisCache(root, { listOf(device) }, OAEP_SHA256)
 
     @After
     fun tearDown() {
@@ -421,5 +424,96 @@ class SyncEngineTest {
         brain.finishTranscript(id, "A second run.")
         engine.pass()
         assertEquals("A second run.", cache.read(id, deviceKeys.private)!!.sentences[0].text)
+    }
+
+    @Test
+    fun analyses_are_fetched_once_and_cached_sealed() {
+        val id = spoken()
+        engine.pass()
+        brain.finishTranscript(id)
+        brain.finishAnalysis(id)
+        engine.pass()
+        val a = analyses().read(id, deviceKeys.private)!!
+        assertEquals(listOf("وادي دجلة"), a.mentions.map { it.name })
+        brain.calls.clear()
+        engine.pass()
+        assertFalse("same etag: not asked", brain.calls.any { it.endsWith("/analysis") })
+        brain.finishAnalysis(id, place = "the Corniche")
+        engine.pass()
+        assertEquals("the Corniche", analyses().read(id, deviceKeys.private)!!.mentions[0].name)
+    }
+
+    @Test
+    fun an_analysis_the_brain_no_longer_serves_does_not_fail_the_pass() {
+        val id = spoken()
+        engine.pass()
+        brain.finishTranscript(id)
+        brain.finishAnalysis(id)
+        brain.analysisGone += id // listed in the feed, 404 on the route
+        assertEquals(PassResult.Done, engine.pass())
+        assertFalse(analyses().has(id))
+    }
+
+    @Test
+    fun a_confirmed_purge_takes_the_cached_analysis_with_it() {
+        val id = spoken()
+        engine.pass()
+        brain.finishTranscript(id)
+        brain.finishAnalysis(id)
+        engine.pass()
+        assertTrue(File(root, "$id/analysis.pdy").isFile)
+        assertFalse(engine.deleteEverywhere(id))
+        engine.pass()
+        brain.purge(id)
+        engine.pass()
+        assertFalse(File(root, "$id/analysis.pdy").exists())
+        assertEquals(null, state().entry(id).analysis)
+    }
+
+    @Test
+    fun refresh_reads_deferred_without_a_new_seq() {
+        val id = spoken()
+        engine.pass()
+        brain.finishTranscript(id)
+        engine.pass()
+        assertEquals("waiting", state().entry(id).analysis!!.status)
+        val cursor = state().cursor
+        brain.analysisStatus[id] = "deferred"
+        engine.refreshEntries(listOf(id))
+        assertEquals("deferred", state().entry(id).analysis!!.status)
+        assertEquals(cursor, state().cursor)
+    }
+
+    @Test
+    fun refresh_is_quiet_offline_and_skips_entries_the_brain_lacks() {
+        val id = spoken()
+        engine.pass()
+        brain.analysisStatus[id] = "running"
+        brain.offline = 1
+        engine.refreshEntries(listOf(id))
+        assertEquals("none", state().entry(id).analysis!!.status)
+        engine.refreshEntries(listOf(spoken(chunks = 3), id)) // the first never left the phone
+        assertEquals("running", state().entry(id).analysis!!.status)
+    }
+
+    @Test
+    fun refresh_goes_on_past_a_bad_answer_for_one_entry() {
+        val first = spoken()
+        val second = spoken(chunks = 3)
+        engine.pass()
+        brain.analysisStatus[second] = "running"
+        brain.garbled += first
+        engine.refreshEntries(listOf(first, second))
+        assertEquals("running", state().entry(second).analysis!!.status)
+    }
+
+    @Test
+    fun refresh_is_quiet_when_the_state_cannot_be_saved() {
+        val id = spoken()
+        engine.pass()
+        brain.analysisStatus[id] = "running"
+        File(dir, "sync/state.json.tmp").mkdirs() // in the way of the atomic write
+        engine.refreshEntries(listOf(id))
+        assertEquals("none", state().entry(id).analysis!!.status)
     }
 }

@@ -62,6 +62,7 @@ import nixconf.core.ui.Tone
 import nixconf.core.ui.TopBar
 import nixconf.core.ui.applyPaperStyle
 import nixconf.core.ui.paperEditTextStyle
+import nixconf.grove.About
 import nixconf.grove.CaptureKind
 import nixconf.grove.Codec
 import nixconf.grove.DiaryLog
@@ -83,10 +84,11 @@ private const val GALLERY_PICK_MAX = 10
  * hairline, the editor above the keyboard; closing with text asks "Discard this entry?"
  * inline (Discard / Keep writing), system Back the same; Save seals the entry and shows the
  * typed wrap-up ("Saved · 38 words", mood, words, Done). The flow is
- * [WriteDraft]'s; [onLeave] pops the page.
+ * [WriteDraft]'s; [onLeave] pops the page. With [about] (the Review's Write instead) the
+ * entry is a typed telling about that week.
  */
 @Composable
-internal fun WriteScreen(app: GroveServices, lifecycle: Lifecycle, onLeave: () -> Unit) {
+internal fun WriteScreen(app: GroveServices, lifecycle: Lifecycle, about: About.Range? = null, onLeave: () -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     var stageName by rememberSaveable { mutableStateOf(WriteStage.Editing.name) }
     var saveFailed by rememberSaveable { mutableStateOf(false) }
@@ -120,7 +122,7 @@ internal fun WriteScreen(app: GroveServices, lifecycle: Lifecycle, onLeave: () -
                 // create() needs a non-null Codec; a typed entry has no audio, so the codec is
                 // cleared right back out before finish(). active = false: this must never
                 // steal EntryStore.activeId from a real recording that might be in progress.
-                app.store.create(Kind.typed, Codec.pcm_s16le, ZoneId.systemDefault().id, active = false).also {
+                app.store.create(Kind.typed, Codec.pcm_s16le, ZoneId.systemDefault().id, active = false, about = about).also {
                     it.update { e -> e.copy(codec = null, text = toSave) }
                     it.finish(0)
                 }

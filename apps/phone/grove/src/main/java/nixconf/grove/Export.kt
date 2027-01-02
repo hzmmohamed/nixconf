@@ -17,13 +17,17 @@ import java.util.zip.ZipOutputStream
 
 private val SEALED_NAMES = listOf("meta.pdy", "audio.pdy")
 
+/** The keep/drop book of names ([NameStore]), at the top of the diary: already sealed to the recovery key. */
+private const val NAMES_BOOK = "names.pdy"
+
 /**
  * A zip of every entry dir under [root]: just `<id>/meta.pdy`, `<id>/audio.pdy` and each
  * `<id>/photo-<photoId>.pdy` (whichever exist - a typed entry has no audio.pdy), stored without compression (ciphertext doesn't
  * compress, and compressing it would cost CPU for nothing). `meta.pdy.tmp` (a leftover from an
  * interrupted rewrite), a photo's `.tmp`/`.rewrap`, the wrapped resume key (`resume.key`: never
  * exported, see [ResumeKeys]) and anything else under an entry's directory
- * is left out: apps/phone/grove/tools/diary_recover.py only ever reads the names above.
+ * is left out: apps/phone/grove/tools/diary_recover.py only ever reads the names above. The
+ * names book ([NAMES_BOOK], without its `.tmp`) goes at the top of the zip, as it sits on disk.
  *
  * audio.pdy is copied only up to its last whole frame ([wholeFramesEnd]), as uploads are: a
  * frame a kill left half-written is re-sealed under the same index (and nonce) when the entry
@@ -37,18 +41,22 @@ fun exportSealed(root: File, out: OutputStream) {
         for (name in SEALED_NAMES + photos) {
             val file = File(dir, name)
             if (!file.isFile) continue
-            val bytes = if (name == "audio.pdy") wholeFrames(file) else file.readBytes()
-            val entry = ZipEntry("${dir.name}/$name")
-            entry.method = ZipEntry.STORED
-            entry.size = bytes.size.toLong()
-            entry.compressedSize = bytes.size.toLong()
-            entry.crc = crc32(bytes)
-            zip.putNextEntry(entry)
-            zip.write(bytes)
-            zip.closeEntry()
+            zip.putStored("${dir.name}/$name", if (name == "audio.pdy") wholeFrames(file) else file.readBytes())
         }
     }
+    File(root, NAMES_BOOK).takeIf { it.isFile }?.let { zip.putStored(NAMES_BOOK, it.readBytes()) }
     zip.finish()
+}
+
+private fun ZipOutputStream.putStored(name: String, bytes: ByteArray) {
+    val entry = ZipEntry(name)
+    entry.method = ZipEntry.STORED
+    entry.size = bytes.size.toLong()
+    entry.compressedSize = bytes.size.toLong()
+    entry.crc = crc32(bytes)
+    putNextEntry(entry)
+    write(bytes)
+    closeEntry()
 }
 
 /**

@@ -34,6 +34,26 @@ data class SyncView(
     val somethingWaits: Boolean get() = paired && summary.waiting > 0
 }
 
+/** How a search went. [Unreachable] also covers an answer the phone can't use. */
+sealed interface SearchOutcome {
+    data class Answered(val response: SearchResponse) : SearchOutcome
+
+    data object Unreachable : SearchOutcome
+
+    data object NotPaired : SearchOutcome
+}
+
+/** [call]'s answer or why there is none. It never throws, and logs no more than the failure's kind. */
+fun searchOutcome(call: () -> SearchResponse): SearchOutcome = try {
+    SearchOutcome.Answered(call())
+} catch (e: BrainError) {
+    DiaryLog.w("search refused: ${e.status}")
+    if (e.status == 401 && (e.code == "revoked" || e.code == "unknown_device")) SearchOutcome.NotPaired else SearchOutcome.Unreachable
+} catch (e: Exception) {
+    DiaryLog.w("search failed: ${e.javaClass.simpleName}")
+    SearchOutcome.Unreachable
+}
+
 /**
  * Grove's [Sync] to diary-brain over the tailnet (protocol 2026-11-29, design §11). Local-first:
  * Grove works the same without it, and nothing here ever blocks capture or reading. Sealed
@@ -48,13 +68,14 @@ class BrainSync(
     private val context: Context,
     private val store: EntryStore,
     private val diaryRoot: File,
-    /** The phone's own recipients (device + recovery), for sealing transcripts without the brain. */
+    /** The phone's own recipients (device + recovery), for sealing transcripts and analyses without the brain. */
     private val ownRecipients: () -> List<Recipient>,
 ) : Sync {
     private val dir = File(context.filesDir, SYNC_DIR)
     private val pairingStore = PairingStore(File(dir, "pairing.json"))
     private val stateStore = SyncStateStore(File(dir, "state.json"))
     val transcripts = TranscriptCache(diaryRoot, ownRecipients, OAEP_DEVICE)
+    val analyses = AnalysisCache(diaryRoot, ownRecipients, OAEP_DEVICE)
 
     @Volatile private var pairing: Pairing? = pairingStore.load()
     @Volatile private var state: SyncState = stateStore.load()
@@ -123,6 +144,7 @@ class BrainSync(
             val now = System.currentTimeMillis()
             if (now - lastPublish > 1_000) publish()
         },
+        analyses = analyses,
     )
 
     /** One pass (the worker calls this, off the main thread). */
@@ -176,6 +198,12 @@ class BrainSync(
         if (done > 0) kickNow()
     }
 
+    /** Searches the brain's transcripts (§6.4). Network: off the main thread; it doesn't wait for a running pass. */
+    fun search(q: String, filters: ServerFilters): SearchOutcome {
+        val p = pairing?.takeIf { paired() } ?: return SearchOutcome.NotPaired
+        return searchOutcome { client(p).search(q, filters) }
+    }
+
     /** The cached transcript of [id], if any. Needs the unlocked device key. */
     fun transcript(id: String, privateKey: PrivateKey): Transcript? = try {
         transcripts.read(id, privateKey)
@@ -183,6 +211,31 @@ class BrainSync(
         if (needsUnlock(e)) throw e
         DiaryLog.w("transcript unreadable: ${e.javaClass.simpleName}")
         null
+    }
+
+    /** The cached analysis of [id], if any. Needs the unlocked device key. */
+    fun analysis(id: String, privateKey: PrivateKey): Analysis? = try {
+        analyses.read(id, privateKey)
+    } catch (e: Exception) {
+        if (needsUnlock(e)) throw e
+        DiaryLog.w("analysis unreadable: ${e.javaClass.simpleName}")
+        null
+    }
+
+    /** What sync knows of [id], or null before it has heard of it. */
+    fun entrySync(id: String): EntrySync? = state.entries[id]
+
+    /**
+     * Asks the brain how [ids] stand now ([SyncEngine.refreshEntries]), and starts a pass when
+     * that found a transcript or analysis to fetch. Off the main thread; waits for a running pass.
+     */
+    fun refreshEntries(ids: List<String>) {
+        synchronized(lock) {
+            val p = pairing?.takeIf { paired() } ?: return
+            engine(p).refreshEntries(ids)
+            refresh()
+        }
+        if (UploadQueue.fetchWaits(state, ids)) kickNow()
     }
 
     /** What the brain says about [id]'s transcript (status), for the Entry screen's caption. */

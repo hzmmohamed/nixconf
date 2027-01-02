@@ -134,7 +134,8 @@ sealed interface PassResult {
 
 /**
  * One sync pass (protocol §5-§7): send what the brain lacks, one file at a time, oldest
- * entry first; read the change feed; fetch new transcripts into [transcripts]. Blocking; the
+ * entry first; read the change feed; fetch new transcripts into [transcripts] and new analyses
+ * into [analyses]. Blocking; the
  * caller ([SyncWorker], tests) runs it off the main thread, one pass at a time. [onState] gets
  * every saved state, so the UI and `uploaded()` follow along. [deleteLocal] removes an entry
  * this phone asked the brain to purge once the brain confirms it (§7).
@@ -148,6 +149,7 @@ class SyncEngine(
     private val clock: () -> Long = System::currentTimeMillis,
     private val deleteLocal: (String) -> Unit = {},
     private val onState: (SyncState) -> Unit = {},
+    private val analyses: AnalysisCache? = null,
 ) {
     private var state = store.load()
 
@@ -191,6 +193,7 @@ class SyncEngine(
             // was asked for here: ask now rather than on some later pass.
             if (state.entries.any { (_, e) -> e.purgeWanted == true && !e.brainPurgeRequested && e.onBrain && !e.purged }) upload()
             fetchTranscripts()
+            fetchAnalyses()
             save(state.copy(failures = 0, offlineSince = null, lastSyncedAt = clock()))
             PassResult.Done
         } catch (e: IOException) {
@@ -312,24 +315,87 @@ class SyncEngine(
     private fun fetchTranscripts() {
         for (id in UploadQueue.transcriptsToFetch(state, scan.ids())) {
             val e = state.entry(id)
-            val etag = e.transcript?.etag ?: continue
+            fetchSealed(
+                id,
+                what = "transcript",
+                feedEtag = e.transcript?.etag ?: continue,
+                cachedEtag = e.cachedEtag?.takeIf { transcripts.has(id) },
+                get = client::transcript,
+                write = transcripts::write,
+            ) { copy(cachedEtag = it) }
+        }
+    }
+
+    private fun fetchAnalyses() {
+        val cache = analyses ?: return
+        for (id in UploadQueue.analysesToFetch(state, scan.ids())) {
+            val e = state.entry(id)
+            fetchSealed(
+                id,
+                what = "analysis",
+                feedEtag = e.analysis?.etag ?: continue,
+                cachedEtag = e.cachedAnalysisEtag?.takeIf { cache.has(id) },
+                get = client::analysis,
+                write = cache::write,
+            ) { copy(cachedAnalysisEtag = it) }
+        }
+    }
+
+    /** One transcript or analysis into its sealed cache, and its ETag into the state ([cached]). */
+    private fun fetchSealed(
+        id: String,
+        what: String,
+        feedEtag: String,
+        cachedEtag: String?,
+        get: (String, String?) -> EtagFetch,
+        write: (String, ByteArray) -> Unit,
+        cached: EntrySync.(String) -> EntrySync,
+    ) {
+        try {
+            when (val r = get(id, cachedEtag)) {
+                is EtagFetch.Fetched -> try {
+                    write(id, r.json)
+                    save(state.with(id) { it.cached(r.etag) })
+                } catch (bad: Exception) {
+                    // Not one we can keep (malformed, or the entry went meanwhile): the next pass asks again.
+                    DiaryLog.w("$what not cached: ${bad.javaClass.simpleName}")
+                }
+                EtagFetch.NotModified -> save(state.with(id) { it.cached(feedEtag) })
+            }
+        } catch (err: BrainError) {
+            when (err.status) {
+                410 -> save(state.with(id) { it.copy(purged = true) })
+                404 -> Unit // hidden or gone since the feed: the next feed says
+                else -> throw err
+            }
+        }
+    }
+
+    /**
+     * Reads [ids] one by one, for what the feed can't tell: a job put off or starting gives an
+     * entry no new `seq` (§6.3). The cursor stays. Never throws for the network, the brain or
+     * the state file: its caller is the UI, and the next pass catches up.
+     */
+    fun refreshEntries(ids: List<String>) {
+        state = store.load()
+        for (id in ids) {
+            val f = try {
+                client.entry(id)
+            } catch (e: IOException) {
+                return
+            } catch (e: BrainError) {
+                // Auth, throttling and a failing brain would answer the next id the same way.
+                if (e.status == 401 || e.status == 429 || e.status >= 500) {
+                    DiaryLog.w("entry refresh failed (${e.status} ${e.code})")
+                    return
+                }
+                continue // this entry's own: never sent, purged, or an answer that isn't one
+            }
             try {
-                when (val r = client.transcript(id, e.cachedEtag?.takeIf { transcripts.has(id) })) {
-                    is TranscriptFetch.Fetched -> try {
-                        transcripts.write(id, r.json)
-                        save(state.with(id) { it.copy(cachedEtag = r.etag) })
-                    } catch (bad: Exception) {
-                        // Not one we can keep (malformed, or the entry went meanwhile): the next pass asks again.
-                        DiaryLog.w("transcript not cached: ${bad.javaClass.simpleName}")
-                    }
-                    TranscriptFetch.NotModified -> save(state.with(id) { it.copy(cachedEtag = etag) })
-                }
-            } catch (err: BrainError) {
-                when (err.status) {
-                    410 -> save(state.with(id) { it.copy(purged = true) })
-                    404 -> Unit // hidden or gone since the feed: the next feed says
-                    else -> throw err
-                }
+                save(UploadQueue.withFeed(state, Changes(listOf(f), state.cursor, false)))
+            } catch (e: IOException) {
+                DiaryLog.w("entry refresh not saved: ${e.javaClass.simpleName}")
+                return
             }
         }
     }

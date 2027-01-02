@@ -45,8 +45,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import java.time.DayOfWeek
+import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nixconf.core.ui.GroveTheme
@@ -58,6 +61,7 @@ import nixconf.grove.DiaryLog
 import nixconf.grove.EntryStore
 import nixconf.grove.GroveServices
 import nixconf.grove.Listed
+import nixconf.grove.Nudges
 import nixconf.grove.R
 import nixconf.grove.RecState
 import nixconf.grove.RecordActivity
@@ -82,6 +86,9 @@ import nixconf.grove.needsUnlock
 class DiaryActivity : ComponentActivity() {
     private lateinit var app: GroveServices
 
+    /** A page an intent asked for ([EXTRA_OPEN]), until [Root] opens it (once). */
+    private val openRequest = MutableStateFlow<String?>(null)
+
     // Read by SettingsScreen: whether the "Notifications are off" banner shows. Never asked
     // for on app start - only its "Turn on" asks.
     var notificationsOn by mutableStateOf(true)
@@ -100,7 +107,15 @@ class DiaryActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         app = GroveServices.of(this)
         notificationsOn = notificationsEnabled(this)
-        setContent { GroveTheme { Root(app, this) } }
+        // A recreation keeps its own stack: the intent that opened it was already handled.
+        if (savedInstanceState == null) openRequest.value = openRequestOf(intent.getStringExtra(EXTRA_OPEN), intent.flags)
+        setContent { GroveTheme { Root(app, this, openRequest) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openRequestOf(intent.getStringExtra(EXTRA_OPEN), intent.flags)?.let { openRequest.value = it }
     }
 
     override fun onResume() {
@@ -118,6 +133,12 @@ class DiaryActivity : ComponentActivity() {
 
     private fun openNotificationSettings() {
         startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+    }
+
+    companion object {
+        /** A page to open over Home: [OPEN_REVIEW] (the weekly nudge's tap). */
+        const val EXTRA_OPEN = "open"
+        const val OPEN_REVIEW = "review"
     }
 }
 
@@ -277,8 +298,15 @@ private val PageStackSaver = listSaver<List<Page>, String>(save = { PageStack.en
 private fun fadeThrough(ms: Int): ContentTransform =
     fadeIn(tween(ms * 65 / 100, delayMillis = ms * 35 / 100)) togetherWith fadeOut(tween(ms * 35 / 100))
 
+/**
+ * The page an intent's [DiaryActivity.EXTRA_OPEN] asks for. Reopened from Recents, the intent
+ * is the one that first started the task (the nudge's tap): it asks for nothing again.
+ */
+internal fun openRequestOf(extra: String?, flags: Int): String? =
+    extra.takeIf { (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0 }
+
 @Composable
-private fun Root(app: GroveServices, activity: DiaryActivity) {
+private fun Root(app: GroveServices, activity: DiaryActivity, openRequest: MutableStateFlow<String?>) {
     // The back stack (PageStack): every screen pushes what it opens, system Back and each
     // screen's back/close pop one level, down to Home. Each page keeps its own saved state
     // (scroll, drafts) while it is on the stack, and drops it when popped.
@@ -293,6 +321,8 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
     var keyLostDismissed by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    // Search's query, filters and hits, above its page so Back from a hit's entry finds them.
+    val search = remember { SearchSession() }
     fun reload() {
         reloadToken++
     }
@@ -305,10 +335,30 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
     fun back() {
         val next = PageStack.pop(stack)
         if (next == stack) return
+        // Leaving Search drops what it found (decrypted), so it opens afresh next time.
+        if (stack.last() == Page.Search) search.clear()
         pages.removeState(stack.last().encode())
         stack = next
         // What was changed up there (a mood, a new typed entry) shows on the way back.
         if (next.last() == Page.Home) reload()
+    }
+
+    // The weekly nudge's tap: the Review of the current week, on top of whatever is open (a
+    // draft under it is kept), and the notification goes.
+    val requested by openRequest.collectAsState()
+    LaunchedEffect(requested) {
+        if (requested == DiaryActivity.OPEN_REVIEW) {
+            Nudges.cancelNotification(activity, Nudges.KIND_WEEKLY)
+            open(Page.Review())
+        }
+        if (requested != null) openRequest.value = null
+    }
+    // The arrows in the Review: the same page, another week.
+    fun showWeek(week: LocalDate?) {
+        val top = stack.last()
+        if (top !is Page.Review || top.week == week) return
+        pages.removeState(top.encode())
+        stack = stack.dropLast(1) + Page.Review(week)
     }
 
     // Registered before any page's own handler, so Write (discard first) and an open Edit
@@ -337,7 +387,10 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
     // Leaving the screen drops every decrypted entry (the list; EntryScreen drops its own);
     // coming back reloads - silently within the key's 300 s auth window, Locked (with its
     // Unlock button) after it.
-    OnStopAndRestart(activity.lifecycle, onStop = { homeState = HomeLoadState.Loading }, onRestart = { reload() })
+    OnStopAndRestart(activity.lifecycle, onStop = {
+        homeState = HomeLoadState.Loading
+        search.clear()
+    }, onRestart = { reload() })
 
     // The single prompt owner for the whole Activity (R#2): every screen below asks for
     // unlock through requestUnlock()/onRequestUnlock, never by showing a prompt itself.
@@ -351,6 +404,15 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
     val causeStatus = (listed.firstNotNullOfOrNull { it.cause } ?: (homeState as? HomeLoadState.Locked)?.cause)
         ?.let { keyStatusOf(it, recoverySet) }
     val banner = keyBanner(app.keys.status(), causeStatus, keyLostDismissed)
+    // Home's way into the Review: a banner inside the weekly nudge's window (the setting is read
+    // again with each reload, so a changed day shows on the way back from Settings).
+    val today = LocalDate.now()
+    var weeklyDay by remember { mutableStateOf<DayOfWeek?>(null) }
+    LaunchedEffect(homeState, reloadToken) { weeklyDay = withContext(Dispatchers.IO) { Nudges.settings(activity).weeklyDay } }
+    val pausedId = (recState as? RecState.Paused)?.entryId
+    val reviewBanner = remember(listed, pausedId, today, weeklyDay) {
+        weeklyDay?.let { day -> reviewBanner(listed.mapNotNull { it.entry }.filter { it.id != pausedId }, today, day) }
+    }
 
     // Hide (Entry's overflow) goes back to Home and offers Undo there for the snackbar's 5 s.
     val hiddenMessage = stringResource(R.string.diary_entry_hidden)
@@ -377,13 +439,15 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
         pages.SaveableStateProvider(page.encode()) {
             when (page) {
                 Page.Home -> HomeScreen(
+                    app = app,
+                    lifecycle = activity.lifecycle,
                     homeState = homeState,
                     banner = banner,
                     snackbar = snackbar,
                     onDismissKeyLost = { app.keys.dismissKeyLost(); keyLostDismissed = true; reload() },
                     onOpenEntry = { open(Page.Entry(it)) },
                     onRecord = { activity.startActivity(RecordActivity.intentFor(activity, RecordActivity.SOURCE_APP)) },
-                    onWrite = { open(Page.Write) },
+                    onWrite = { open(Page.Write()) },
                     onPaper = { open(Page.Paper) },
                     onSettings = { open(Page.Settings) },
                     onUnlock = ::requestUnlock,
@@ -393,6 +457,9 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                         PausedHome(it.entryId, it.durationMs, app.recording.pausedNeedsKey(), app.recording.pausedAt)
                     },
                     onResumePaused = { activity.startActivity(RecordActivity.resumePausedIntent(activity)) },
+                    reviewBanner = reviewBanner,
+                    onReview = { open(Page.Review()) },
+                    onSearch = { open(Page.Search) },
                 )
                 is Page.Entry -> EntryScreen(
                     app = app,
@@ -402,9 +469,10 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                     onBack = ::back,
                     onHidden = { entryHidden(page.id) },
                     onRequestUnlock = ::requestUnlock,
+                    atMs = page.atMs,
                 )
                 // The once-only Do Not Disturb ask comes before the first capture of any kind.
-                Page.Write -> QuietAccessGate(app.quiet) { WriteScreen(app, activity.lifecycle, onLeave = ::back) }
+                is Page.Write -> QuietAccessGate(app.quiet) { WriteScreen(app, activity.lifecycle, about = page.about, onLeave = ::back) }
                 Page.Settings -> SettingsScreen(
                     app,
                     listed = (homeState as? HomeLoadState.Loaded)?.listed,
@@ -424,6 +492,27 @@ private fun Root(app: GroveServices, activity: DiaryActivity) {
                 Page.MoodWords -> MoodWordsScreen(app, onBack = ::back)
                 Page.Sync -> SyncScreen(app, onBack = ::back)
                 Page.Paper -> QuietAccessGate(app.quiet) { PaperFlowScreen(app, onLeave = ::back, onRequestUnlock = ::requestUnlock) }
+                is Page.Review -> ReviewScreen(
+                    app = app,
+                    lifecycle = activity.lifecycle,
+                    globalReload = reloadToken,
+                    week = page.week,
+                    onWeek = ::showWeek,
+                    onClose = ::back,
+                    onWrite = { open(Page.Write(it)) },
+                    onOpenEntry = { id, atMs -> open(Page.Entry(id, atMs)) },
+                    onRequestUnlock = ::requestUnlock,
+                )
+                Page.Search -> SearchScreen(
+                    app = app,
+                    session = search,
+                    lifecycle = activity.lifecycle,
+                    globalReload = reloadToken,
+                    onBack = ::back,
+                    onOpenEntry = { id, atMs -> open(Page.Entry(id, atMs)) },
+                    onSync = { open(Page.Sync) },
+                    onRequestUnlock = ::requestUnlock,
+                )
             }
         }
     }

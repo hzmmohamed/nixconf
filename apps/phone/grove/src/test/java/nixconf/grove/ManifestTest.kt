@@ -31,6 +31,13 @@ class ManifestTest {
     }
 
     @Test
+    fun the_diary_is_single_top() {
+        // The weekly nudge opens the Review in the diary already on screen (onNewIntent), not in a second one.
+        val diary = elements("activity").single { it.getAttributeNS(ns, "name") == ".ui.DiaryActivity" }
+        assertEquals("singleTop", diary.getAttributeNS(ns, "launchMode"))
+    }
+
+    @Test
     fun declares_use_biometric_for_the_unlock_prompt() {
         assertTrue(permissions().contains("android.permission.USE_BIOMETRIC"))
     }

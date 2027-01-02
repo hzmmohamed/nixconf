@@ -2,11 +2,14 @@ package nixconf.grove
 
 import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NudgesTest {
@@ -205,5 +208,16 @@ class NudgesTest {
         assertEquals(defaults.dailyAt, decoded.dailyAt)
         assertEquals(defaults.weeklyDay, decoded.weeklyDay)
         assertEquals(defaults.weeklyAt, decoded.weeklyAt)
+    }
+
+    @Test
+    fun review_window_is_the_weekly_day_and_two_after() {
+        assertTrue(reviewWindow(LocalDate.of(2026, 12, 27), DayOfWeek.SUNDAY))
+        assertTrue(reviewWindow(LocalDate.of(2026, 12, 29), DayOfWeek.SUNDAY))
+        assertFalse(reviewWindow(LocalDate.of(2026, 12, 30), DayOfWeek.SUNDAY))
+        assertFalse(reviewWindow(LocalDate.of(2026, 12, 26), DayOfWeek.SUNDAY))
+        // Across the week's turn: a Saturday review day runs Sat, Sun, Mon.
+        assertTrue(reviewWindow(LocalDate.of(2026, 12, 28), DayOfWeek.SATURDAY))
+        assertFalse(reviewWindow(LocalDate.of(2026, 12, 29), DayOfWeek.SATURDAY))
     }
 }

@@ -88,10 +88,10 @@ enum class NavIcon(val icon: Int) {
 /**
  * One top-bar action: an icon button with [label] as its content description. [dot] adds the
  * 8 dp `warning` dot (the sync glyph when entries wait); say why in [label] too, since the dot
- * itself is not announced.
+ * itself is not announced. [enabled] false greys it out (the Review's next week, on this week).
  */
 @Immutable
-data class TopBarAction(val icon: Int, val label: String, val dot: Boolean = false, val onClick: () -> Unit)
+data class TopBarAction(val icon: Int, val label: String, val dot: Boolean = false, val enabled: Boolean = true, val onClick: () -> Unit)
 
 /** One overflow menu item. */
 @Immutable
@@ -100,7 +100,7 @@ data class MenuItem(val label: String, val icon: Int? = null, val destructive: B
 /**
  * The top bar (§5 `TopBar`): 64 high, an optional [nav] icon (described by [navLabel]), a
  * start-aligned [title] (`title`, or `headline` when [large], as on Home) with an optional
- * caption [subtitle], at most two [actions] (more are ignored: put them in [overflow]), an
+ * caption [subtitle], at most three [actions] (more are ignored: put them in [overflow]), an
  * overflow menu when [overflow] is not empty ([overflowLabel] describes its button), and
  * [trailing] at the end for a text action (Write's Save). [titleGuess] dashes a guessed date
  * in the title (a paper entry's "Written ~Spring 2019", see [GuessText]), [subtitleGuess] one in the
@@ -149,9 +149,9 @@ fun TopBar(
                 )
             }
         }
-        for (action in actions.take(2)) {
+        for (action in actions.take(3)) {
             Tooltip(action.label) {
-                IconButton(onClick = action.onClick) {
+                IconButton(onClick = action.onClick, enabled = action.enabled) {
                     Box {
                         Icon(painterResource(action.icon), contentDescription = action.label)
                         if (action.dot) WarningDot(Modifier.align(Alignment.TopEnd).offset(x = 1.dp))
