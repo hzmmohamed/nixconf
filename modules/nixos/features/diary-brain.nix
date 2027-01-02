@@ -242,7 +242,9 @@
         systemd.services.diary-brain = {
           description = "diary-brain (voice diary server)";
           wantedBy = ["multi-user.target"];
-          after = ["network.target"];
+          # After llama-swap, so the boot backlog pass finds it listening (else one LlmError
+          # and a wait of defer_recheck_s). Ordering only: it doesn't pull llama-swap in.
+          after = ["network.target"] ++ lib.optional (cfg.analysis.enable && config.services.llama-swap.enable) "llama-swap.service";
           restartTriggers = [configFile];
           environment = {
             DIARY_BRAIN_CONFIG = "/etc/diary-brain/config.json";
