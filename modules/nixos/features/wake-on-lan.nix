@@ -10,8 +10,12 @@
   #   sender  `wake <host>` on every host that imports this: a magic packet to
   #           the host's MAC as a LAN broadcast, then waits for its sshd over
   #           the tailnet. A powered-off machine has no tailscaled, so the
-  #           packet must come from a box on the home LAN: from anywhere else,
-  #           `ssh butternut wake peacelily`.
+  #           packet must come from a box on the home LAN. A host that leaves
+  #           home sets `preferences.wakeOnLan.relay` (e.g. hazel: butternut):
+  #           `wake` then also asks the relay, over the tailnet, to send it, so
+  #           the same command works at home and away. The phone (Moss's
+  #           device sheet) asks butternut's POST /wake/<host>
+  #           (features/data-usage/routes.py), which runs `wake -n`.
   flake.nixosModules.wake-on-lan = {
     config,
     lib,
@@ -32,7 +36,7 @@
 
     wake = pkgs.writeShellApplication {
       name = "wake";
-      runtimeInputs = with pkgs; [wakeonlan coreutils bash];
+      runtimeInputs = with pkgs; [wakeonlan coreutils bash openssh];
       text = ''
         usage() {
           echo "usage: wake [-n] <host>   (-n: send only, don't wait for it to come up)" >&2
@@ -64,6 +68,15 @@
         wakeonlan -i ${homeBroadcast} "$mac" >/dev/null
         wakeonlan -i 255.255.255.255 "$mac" >/dev/null
         echo ">> magic packet sent to $host ($mac)"
+        ${lib.optionalString (cfg.relay != null) ''
+          # Away from home the local broadcast goes nowhere; the relay is on
+          # the home LAN. Harmless at home (one more packet).
+          if ssh -o BatchMode=yes -o ConnectTimeout=5 ${lib.escapeShellArg cfg.relay} wake -n "$host" >/dev/null; then
+            echo ">> and via ${cfg.relay}"
+          else
+            echo "wake: relay ${cfg.relay} unreachable; only the local packet went out" >&2
+          fi
+        ''}
 
         [ "$wait_up" = 1 ] || exit 0
         for i in $(seq 1 90); do
@@ -75,6 +88,20 @@
       '';
     };
   in {
+    options.preferences.wakeOnLan.relay = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "butternut";
+      description = "Always-on host on the home LAN that `wake` also asks (over SSH on the tailnet) to send the packet, for hosts that leave home.";
+    };
+
+    options.preferences.wakeOnLan.package = lib.mkOption {
+      type = lib.types.package;
+      default = wake;
+      readOnly = true;
+      description = "The `wake` command, for services that send the packet on someone's behalf.";
+    };
+
     options.preferences.wakeOnLan.target = lib.mkOption {
       type = lib.types.bool;
       default = false;

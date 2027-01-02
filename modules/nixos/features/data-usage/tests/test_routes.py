@@ -214,3 +214,76 @@ class PhoneExtrasWaitingSince(unittest.TestCase):
             e = routes.read_extras(d)
             self.assertNotIn("waiting_since", e)
             self.assertNotIn("waiting_since", routes.routes_body(STATUS, {}, requester="100.64.0.8", extras=e))
+
+
+class Wake(unittest.TestCase):
+    """POST /wake/<host>: the phones only, registry hosts with a mac only."""
+    PHONES = {"100.88.1.2"}
+    WAKEABLE = {"peacelily"}
+
+    def refusal(self, host, requester):
+        return routes.wake_refusal(host, requester, STATUS, self.PHONES, self.WAKEABLE)
+
+    def test_phone_may_wake_a_wakeable_host(self):
+        self.assertIsNone(self.refusal("peacelily", "100.88.1.2"))
+        self.assertIsNone(self.refusal("peacelily", "::ffff:100.88.1.2"))
+
+    def test_only_the_phones(self):
+        for ip in ("100.64.0.8", "127.0.0.1", "::1", "100.105.41.75", "192.168.1.10", None, ""):
+            self.assertEqual(self.refusal("peacelily", ip), (403, "not allowed"), ip)
+
+    def test_butternut_itself_is_refused_even_if_listed(self):
+        refused = routes.wake_refusal("peacelily", "100.105.41.75", STATUS, {"100.105.41.75"}, self.WAKEABLE)
+        self.assertEqual(refused[0], 403)
+
+    def test_only_allowlisted_names_reach_the_command(self):
+        for host in ("maple", "", "peacelily;reboot", "-n", "../peacelily", "PEACELILY", "$(id)"):
+            self.assertEqual(self.refusal(host, "100.88.1.2"), (404, "not wakeable"), host)
+
+    def test_run_wake_outcomes(self):
+        class P:
+            def __init__(self, rc, out):
+                self.returncode, self.stdout = rc, out
+        calls = []
+
+        def fake(rc, out):
+            def run(args, **kw):
+                calls.append(args)
+                return P(rc, out)
+            return run
+        self.assertEqual(routes.run_wake("/bin/wake", "peacelily", fake(0, ">> magic packet sent to peacelily\n")), "sent")
+        self.assertEqual(calls[-1], ["/bin/wake", "-n", "peacelily"])
+        self.assertEqual(routes.run_wake("/bin/wake", "peacelily", fake(0, "peacelily is already up\n")), "up")
+        self.assertEqual(routes.run_wake("/bin/wake", "peacelily", fake(2, "")), "failed")
+
+        def boom(args, **kw):
+            raise OSError("no such file")
+        self.assertEqual(routes.run_wake("/nope", "peacelily", boom), "failed")
+
+    def test_server_refuses_local_and_unknown_paths(self):
+        import socket
+        import threading
+        import urllib.error
+        import urllib.request
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        orig = routes.tailscale_status
+        routes.tailscale_status = lambda: STATUS
+        try:
+            threading.Thread(target=routes.serve, args=(port, Path("/nonexistent.sqlite"), frozenset(self.PHONES), None,
+                                                        "/bin/false", frozenset(self.WAKEABLE)), daemon=True).start()
+            url = f"http://127.0.0.1:{port}"
+            for _ in range(100):
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=0.1).close()
+                    break
+                except OSError:
+                    import time
+                    time.sleep(0.02)
+            for path, code in (("/wake/peacelily", 403), ("/wake", 404), ("/wake/a/b", 404), ("/routes", 404)):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(urllib.request.Request(url + path, method="POST", data=b""), timeout=3)
+                self.assertEqual(cm.exception.code, code, path)
+        finally:
+            routes.tailscale_status = orig

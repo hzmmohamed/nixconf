@@ -61,7 +61,8 @@
           "url": "http://butternut.tail1a9f7c.ts.net:9091/transmission/web/"
         }
       ],
-      "tailnetName": "butternut"
+      "tailnetName": "butternut",
+      "wakeable": false
     },
     {
       "alwaysOn": false,
@@ -71,7 +72,8 @@
         "cloud"
       ],
       "services": [],
-      "tailnetName": "fern"
+      "tailnetName": "fern",
+      "wakeable": false
     },
     {
       "alwaysOn": false,
@@ -82,7 +84,8 @@
         "t3"
       ],
       "services": [],
-      "tailnetName": "hazel"
+      "tailnetName": "hazel",
+      "wakeable": false
     },
     {
       "alwaysOn": true,
@@ -92,7 +95,8 @@
         "relay"
       ],
       "services": [],
-      "tailnetName": "maple"
+      "tailnetName": "maple",
+      "wakeable": false
     },
     {
       "alwaysOn": false,
@@ -125,7 +129,8 @@
           "url": "http://peacelily.tail1a9f7c.ts.net:9292/running"
         }
       ],
-      "tailnetName": "peacelily"
+      "tailnetName": "peacelily",
+      "wakeable": true
     },
     {
       "alwaysOn": false,
@@ -134,7 +139,8 @@
         "phone"
       ],
       "services": [],
-      "tailnetName": "wildflower"
+      "tailnetName": "wildflower",
+      "wakeable": false
     }
   ],
   "sshPort": 7654

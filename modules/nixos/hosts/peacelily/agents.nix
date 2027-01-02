@@ -47,7 +47,7 @@
       # background analysis: the governor unloads it once idle while agents are
       # busy. Not loading it mid-task is diary-brain's own turn-taking (it waits
       # for /running to show no other chat model), not the governor's.
-      governor.busyModels = ["qwen3.6:35b-a3b" "qwen3.6:35b-a3b-dflash2" "inkling-2-mini" "diary:9b"];
+      governor.busyModels = ["qwen3.6:35b-a3b" "qwen3.6:35b-a3b-dflash2" "inkling-2-mini" "qwen4:35b-a3b" "diary:9b"];
     };
   };
 }

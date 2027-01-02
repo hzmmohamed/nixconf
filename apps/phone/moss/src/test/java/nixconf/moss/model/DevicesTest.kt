@@ -19,6 +19,28 @@ class DevicesTest {
     }
 
     @Test
+    fun wakingUntilItShowsUpThenDidntWake() {
+        val asleep = Fx.snap(routes = Fx.routes(peers = listOf("maple")))
+        assertEquals(true, row(asleep, "peacelily").asleep)
+        val sent = mapOf("peacelily" to Fx.NOW - 30_000)
+        assertEquals(listOf("waking…" to Tone.MUTED), devices(asleep, Fx.fleet, sent).single { it.name == "peacelily" }.states)
+        val late = mapOf("peacelily" to Fx.NOW - WAKE_WINDOW_MS - 1)
+        assertEquals(listOf("didn't wake" to Tone.WARNING), devices(asleep, Fx.fleet, late).single { it.name == "peacelily" }.states)
+        assertEquals(false, row(Fx.snap(), "peacelily").asleep)
+    }
+
+    @Test
+    fun stillWakingDropsOnlineAndOld() {
+        val sent = mapOf("peacelily" to Fx.NOW - 30_000)
+        assertEquals(sent, stillWaking(Fx.snap(routes = Fx.routes(peers = listOf("maple"))), Fx.fleet, sent))
+        assertEquals(emptyMap<String, Long>(), stillWaking(Fx.snap(), Fx.fleet, sent)) // peacelily is in the routes
+        val old = mapOf("peacelily" to Fx.NOW - WAKE_WINDOW_MS - WAKE_FAILED_SHOWN_MS)
+        assertEquals(emptyMap<String, Long>(), stillWaking(Fx.snap(routes = Fx.routes(peers = listOf("maple"))), Fx.fleet, old))
+        // butternut unreachable: keep waiting
+        assertEquals(sent, stillWaking(Fx.snap(routes = null), Fx.fleet, sent))
+    }
+
+    @Test
     fun upIsEvergreenOrAwakeButFaultsStayLiteral() {
         assertEquals(listOf("evergreen" to Tone.MUTED), row(Fx.snap(), "maple").states)
         assertEquals(listOf("down" to Tone.WARNING), row(Fx.snap(routes = Fx.routes(peers = listOf("peacelily"))), "maple").states)

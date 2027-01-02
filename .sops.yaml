@@ -25,7 +25,8 @@ creation_rules:
       - *primary
       - *fern # fern-recipient
       - *peacelily
-  - path_regex: secrets/shared/wifi\.yaml$
+  # Wi-Fi: meadow (every host) and the phone hotspot (peacelily's fallback).
+  - path_regex: secrets/shared/wifi(-hotspot)?\.yaml$
     key_groups:
     - age:
       - *primary

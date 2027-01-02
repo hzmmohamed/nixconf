@@ -12,7 +12,7 @@ class HostActionsTest {
         d, 7654,
         listOf(
             FleetHost("butternut", "butternut", services = listOf(FleetService("routes", "http://butternut.$d:8193/routes"))),
-            FleetHost("peacelily", "peacelily", services = listOf(FleetService("t3", "https://peacelily.$d/"), FleetService("immich", "https://peacelily.$d:8444/"))),
+            FleetHost("peacelily", "peacelily", wakeable = true, services = listOf(FleetService("t3", "https://peacelily.$d/"), FleetService("immich", "https://peacelily.$d:8444/"))),
             FleetHost("phone", "wildflower", roles = listOf("phone")),
         ),
     )
@@ -30,6 +30,14 @@ class HostActionsTest {
             listOf("ssh butternut", "Caffeine on butternut, 1 h", "Caffeine off on butternut", "Server mode on butternut: toggle", "Play/pause on butternut"),
             hostActions(fleet, "butternut").map { it.label },
         )
+    }
+
+    @Test
+    fun wakeFirstOnlyWhenAsleepAndWakeable() {
+        val a = hostActions(fleet, "peacelily", asleep = true)
+        assertEquals(listOf("wake peacelily", "ssh peacelily", "T3 Code", "Photos (Immich)"), a.map { it.label })
+        assertEquals(CommandSpec.Wake("peacelily", "http://butternut.$d:8193/wake/peacelily"), a.first().spec)
+        assertEquals("ssh butternut", hostActions(fleet, "butternut", asleep = true).first().label) // no mac
     }
 
     @Test

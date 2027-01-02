@@ -203,6 +203,9 @@
                 connection.metered = 1; # keyfile encoding of "yes"
                 # Shows up by name in the phone's hotspot client list: the
                 # fallback for finding a headless laptop's IP.
+                # An [ipv4] section needs its method, or NetworkManager
+                # rejects the whole profile ("ipv4.method: property is missing").
+                ipv4.method = "auto";
                 ipv4.dhcp-send-hostname = 1; # ternary in keyfiles: 1 = yes
               };
             };

@@ -62,6 +62,11 @@
       networkmanager.enable = true;
     };
 
+    # Fallback when meadow is out of sight (router down): the phone hotspot
+    # (priority 10, metered; secrets/shared/wifi-hotspot.yaml, features/wifi-home.nix).
+    # `trustedNetworks.everywhere` below opens the LAN ports on it too.
+    preferences.wifi.hotspot.enable = true;
+
     # Stationary home server: LAN service ports on every interface (the AI
     # services themselves stay tailscale0-only, ai-server.nix).
     preferences.trustedNetworks.everywhere = true;

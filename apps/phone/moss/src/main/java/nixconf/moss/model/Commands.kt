@@ -22,6 +22,9 @@ sealed interface CommandSpec {
 
     /** The default browser's web search (ACTION_WEB_SEARCH). */
     data class WebSearch(val query: String) : CommandSpec
+
+    /** butternut's POST /wake/<host> (HomeModel sends it; no intent). */
+    data class Wake(val host: String, val url: String) : CommandSpec
 }
 
 /** Runs out of sight on another machine: matched by alias only (audit F1). */
@@ -99,10 +102,18 @@ fun commands(fleet: nixconf.core.fleet.Fleet): List<CommandEntry> {
 /** Services that are machine endpoints, not pages to open. */
 private val NOT_PAGES = setOf("routes", "battery", "llama")
 
-/** A device sheet row's actions (spec §5.6): its ssh, then its web pages. */
-fun hostActions(fleet: nixconf.core.fleet.Fleet, host: String): List<CommandEntry> {
+/**
+ * A device sheet row's actions (spec §5.6): its ssh, then its web pages; first `wake <host>`
+ * when it's [asleep] and wakeable (a MAC in the registry) and butternut's routes server is known.
+ */
+fun hostActions(fleet: nixconf.core.fleet.Fleet, host: String, asleep: Boolean = false): List<CommandEntry> {
     val h = fleet.hosts.firstOrNull { it.name == host } ?: return emptyList()
     if ("phone" in h.roles) return emptyList()
+    val wake = if (asleep && h.wakeable) {
+        fleet.hosts.firstNotNullOfOrNull { b -> b.services.firstOrNull { it.name == "routes" }?.url }
+            ?.let { nixconf.core.fleet.wakeUrl(it, h.name) }
+            ?.let { CommandEntry("wake ${h.name}", "wake ${h.name}", CommandSpec.Wake(h.name, it)) }
+    } else null
     val all = commands(fleet)
     val ssh = all.filter { (it.spec as? CommandSpec.Termux)?.args?.lastOrNull() == h.tailnetName }
     val pages = h.services.filter { it.name !in NOT_PAGES }.mapNotNull { s ->
@@ -111,7 +122,7 @@ fun hostActions(fleet: nixconf.core.fleet.Fleet, host: String): List<CommandEntr
     val remote = if (h.services.any { it.name == "routes" }) all.filter { c ->
         (c.spec as? CommandSpec.Termux)?.let { it.background && h.tailnetName in it.args } == true
     } else emptyList()
-    return ssh + remote + pages
+    return listOfNotNull(wake) + ssh + remote + pages
 }
 
 /**
