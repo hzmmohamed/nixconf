@@ -347,6 +347,34 @@
                   "--spec-draft-p-min 0"
                 ];
               });
+            # OpenCode `qwen4-35b-a3b`: trial of plan row 5
+            # (docs/plans/2027-01-01-local-ai-update.md), beside the Qwen3.6
+            # entry until it is measured. Qwen4-35B-A3B (2026-12-03, Apache
+            # 2.0): 35B / 3B active plus a 20B n-gram embedding table. Every
+            # Unsloth quant is two shards, the second the 11.5 GB n-gram table.
+            # UD-IQ2_XXS (12.4 GB transformer shard) fits the GPU like the
+            # Qwen3.6 IQ3_XXS; the table stays on NVMe, read on demand
+            # (--lazy-mode on, needs mmap; -ot keeps it off the GPU), so it
+            # doesn't crowd the 16 GB of RAM. Sampling: the card's thinking
+            # preset (temp 1.0). Same 64k context as the Qwen3.6 entry, for
+            # like-for-like comparison. Not measured on peacelily yet.
+            "qwen4:35b-a3b" = mkModel 8020 ([
+                "-hf unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_XXS"
+                "--no-mmproj"
+                "--load-mode mmap"
+                "--lazy-mode on"
+                "-ot per_layer_token_embd=CPU"
+                "--ctx-size 65536"
+                "--parallel 1"
+                "--batch-size 2048"
+                "--ubatch-size 512"
+                "--threads 12"
+                "--temp 1.0"
+                "--top-p 0.95"
+                "--top-k 20"
+                "--min-p 0"
+              ]
+              ++ chatFlags);
             # OpenCode `inkling-2-mini`. Inkling-2-Mini (Thinking Machines,
             # 2026-11-20, Apache 2.0): 26.2B MoE, 3.4B active, middle layers
             # looped 3x (~5.4B effective per token). Card: SWE-bench Verified
