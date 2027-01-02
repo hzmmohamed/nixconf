@@ -13,7 +13,9 @@
   #           packet must come from a box on the home LAN. A host that leaves
   #           home sets `preferences.wakeOnLan.relay` (e.g. hazel: butternut):
   #           `wake` then also asks the relay, over the tailnet, to send it, so
-  #           the same command works at home and away.
+  #           the same command works at home and away. The phone (Moss's
+  #           device sheet) asks butternut's POST /wake/<host>
+  #           (features/data-usage/routes.py), which runs `wake -n`.
   flake.nixosModules.wake-on-lan = {
     config,
     lib,
@@ -91,6 +93,13 @@
       default = null;
       example = "butternut";
       description = "Always-on host on the home LAN that `wake` also asks (over SSH on the tailnet) to send the packet, for hosts that leave home.";
+    };
+
+    options.preferences.wakeOnLan.package = lib.mkOption {
+      type = lib.types.package;
+      default = wake;
+      readOnly = true;
+      description = "The `wake` command, for services that send the packet on someone's behalf.";
     };
 
     options.preferences.wakeOnLan.target = lib.mkOption {

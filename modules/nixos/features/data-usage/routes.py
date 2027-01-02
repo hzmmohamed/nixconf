@@ -6,9 +6,17 @@ tile: how butternut reaches *you*, with today's tailnet GB for that peer.
 Requests from butternut itself (loopback or its own tailnet addresses) get
 routes without any figures: usage data is not shown to agents. The CLI
 (`data-usage routes`) never shows figures either.
+
+`POST /wake/<host>` (the phone's device sheet): the registry's phones only
+(the same allowlist as the figures, never butternut itself), hosts with a
+`mac` only; runs `wake -n <host>` (features/wake-on-lan.nix: a magic packet
+as a home-LAN broadcast, no root needed) and answers at once:
+202 {"host", "status": "sent"}, 200 {"host", "status": "up"} (already up),
+403 not a phone, 404 not wakeable, 502 the packet could not be sent.
 """
 import ipaddress
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -106,8 +114,7 @@ def routes_body(status: dict, today_bytes: dict, requester, figure_clients=froze
     hosts (agent hosts). `extras` (read_extras): counts any tailnet peer may
     see, agents working and waiting (and since when the oldest has waited) and
     server mode, no titles."""
-    if requester and requester.lower().startswith("::ffff:"):  # dual-stack socket, IPv4 client
-        requester = requester[7:]
+    requester = _unmapped(requester)
     figures = bool(requester) and requester in figure_clients and not _own(status, requester)
     peers, you = [], None
     for p in sorted((status.get("Peer") or {}).values(), key=lambda p: (p.get("HostName") or "").lower()):
@@ -130,6 +137,38 @@ def routes_body(status: dict, today_bytes: dict, requester, figure_clients=froze
         if extras.get("waiting_since"):
             body["waiting_since"] = extras["waiting_since"]
     return body
+
+
+HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+
+
+def _unmapped(requester):
+    if requester and requester.lower().startswith("::ffff:"):  # dual-stack socket, IPv4 client
+        return requester[7:]
+    return requester
+
+
+def wake_refusal(host: str, requester, status: dict, clients, wakeable):
+    """Why this wake request is refused, as (code, reason), or None to send it.
+    Only the phones (`clients`, tailnet IPs), never a local requester; only a
+    host name on the `wakeable` allowlist (so nothing else reaches the command)."""
+    requester = _unmapped(requester)
+    if not requester or requester not in clients or _own(status, requester):
+        return 403, "not allowed"
+    if not HOST_NAME.match(host or "") or host not in wakeable:
+        return 404, "not wakeable"
+    return None
+
+
+def run_wake(cmd: str, host: str, run=subprocess.run) -> str:
+    """`wake -n <host>`: "up" if it answered already, "sent", or "failed"."""
+    try:
+        p = run([cmd, "-n", host], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return "failed"
+    if p.returncode != 0:
+        return "failed"
+    return "up" if "already up" in (p.stdout or "") else "sent"
 
 
 class StatusCache:
@@ -172,7 +211,7 @@ def cli(args) -> int:
     return 0
 
 
-def serve(port: int, db_path, figure_clients=frozenset(), status_dir=None):
+def serve(port: int, db_path, figure_clients=frozenset(), status_dir=None, wake_cmd=None, wakeable=frozenset()):
     import views
     from store import Store
 
@@ -212,6 +251,28 @@ def serve(port: int, db_path, figure_clients=frozenset(), status_dir=None):
             self.end_headers()
             self.wfile.write(body)
 
+        def do_POST(self):
+            parts = self.path.split("?")[0].strip("/").split("/")
+            if len(parts) != 2 or parts[0] != "wake" or not wake_cmd:
+                self.send_error(404)
+                return
+            host = parts[1]
+            refused = wake_refusal(host, self.client_address[0], status.get(), figure_clients, wakeable)
+            if refused:
+                self.reply(refused[0], {"error": refused[1]})
+                return
+            result = run_wake(wake_cmd, host)
+            code = {"sent": 202, "up": 200}.get(result, 502)
+            self.reply(code, {"host": host, "status": result})
+
+        def reply(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def log_message(self, *a):  # no access log: requests reveal nothing worth keeping
             pass
 
@@ -238,8 +299,12 @@ def main():
                     help="tailnet IP allowed its own GB today (the phones); repeatable")
     ap.add_argument("--status-dir", default="/run/phone-status",
                     help="phone-status files: agents waiting, server mode, quota verdict")
+    ap.add_argument("--wake-cmd", help="the `wake` program (features/wake-on-lan.nix); unset: no POST /wake")
+    ap.add_argument("--wake-host", action="append", default=[],
+                    help="host the phones may wake (registry hosts with a mac); repeatable")
     args = ap.parse_args()
-    serve(args.port, Path(args.db), frozenset(args.figures_for), Path(args.status_dir))
+    serve(args.port, Path(args.db), frozenset(args.figures_for), Path(args.status_dir),
+          args.wake_cmd, frozenset(args.wake_host))
 
 
 if __name__ == "__main__":

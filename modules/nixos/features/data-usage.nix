@@ -39,6 +39,14 @@
       lib.filter (ip: ip != null) (lib.mapAttrsToList (_: h: h.ts4 or null)
         (lib.filterAttrs (_: h: lib.elem "phone" (h.roles or [])) self.hosts));
     tailscale = config.services.tailscale;
+    # POST /wake/<host> for the phones, where this host sends magic packets
+    # (imports features/wake-on-lan.nix): registry hosts with a mac, not itself.
+    wakeArgs = lib.optionals (config.preferences ? wakeOnLan) (
+      ["--wake-cmd" (lib.getExe config.preferences.wakeOnLan.package)]
+      ++ lib.concatMap (n: ["--wake-host" n]) (lib.attrNames (lib.filterAttrs
+        (n: h: (h.mac or null) != null && n != config.networking.hostName)
+        self.hosts))
+    );
 
     toolPath =
       [pkgs.iproute2 config.networking.networkmanager.package pkgs.vnstat]
@@ -150,7 +158,7 @@
       # GET /routes for the phone's tile: its own unprivileged unit (a network
       # listener doesn't share the collector's root). Reads the store through
       # the data-usage group; today's GB only for the registry's phones, and
-      # only about themselves.
+      # only about themselves. POST /wake/<host> for the same phones (wakeArgs).
       systemd.services.data-usage-routes = {
         description = "Data usage: tailnet route per peer (GET /routes)";
         wantedBy = ["multi-user.target"];
@@ -158,7 +166,7 @@
         path = lib.optional tailscale.enable tailscale.package;
         serviceConfig = {
           ExecStart =
-            lib.escapeShellArgs ["${py}/bin/python3" "${src}/routes.py" "--port" (toString cfg.routesPort)]
+            lib.escapeShellArgs (["${py}/bin/python3" "${src}/routes.py" "--port" (toString cfg.routesPort)] ++ wakeArgs)
             + lib.concatMapStrings (ip: " --figures-for ${ip}") phoneIps;
           DynamicUser = true;
           SupplementaryGroups = ["data-usage"];
